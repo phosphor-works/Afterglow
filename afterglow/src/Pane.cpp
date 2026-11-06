@@ -1455,18 +1455,17 @@ QString Pane::knownDirectory() const
     return m_pty ? QFile::decodeName(QByteArray::fromStdString(m_pty->currentWorkingDirectory())) : QString();
 }
 
-QString Pane::workingDirectory() const
+std::optional<QString> Pane::localPathDirectory() const
 {
-    const QString known = knownDirectory();
-    // A daemon on another host answers through its ssh link, and with a path
-    // there: the window asks it itself where a new pane of that session
-    // starts (TerminalWindow::createSessionLaunchPane).
-    if (!known.isEmpty() || !m_session || m_sessionGone || m_session->remote())
-        return known;
-    // A local daemon shares the machine with the window, so its path is one
-    // here, though the directory can go before the window uses it.
-    const QString asked = m_session->directory(m_sessionPane);
-    return QFileInfo(asked).isDir() ? asked : QString();
+    QString reported;
+    {
+        std::lock_guard lock(m_mutex);
+        if (m_directoryElsewhere || m_contextKind == QLatin1String("remote") || m_contextKind == QLatin1String("container"))
+            return std::nullopt;
+        reported = m_reportedDirectory;
+    }
+    if (!reported.isEmpty()) return reported;
+    return m_pty ? QFile::decodeName(QByteArray::fromStdString(m_pty->currentWorkingDirectory())) : QString();
 }
 
 void Pane::reportInputFailure()
@@ -1899,6 +1898,7 @@ void Pane::workingDirectoryChanged(std::string_view directory)
     // answer, which knows the local end of the session (for a pane of a
     // local session, the daemon's, through workingDirectory).
     QByteArray path;
+    m_directoryElsewhere = false;
     if (directory.starts_with("file://")) {
         const std::string_view rest = directory.substr(7);
         const std::size_t slash = rest.find('/');
@@ -1906,6 +1906,7 @@ void Pane::workingDirectoryChanged(std::string_view directory)
         static const QString here = QSysInfo::machineHostName();
         const bool local = host.isEmpty() || host.compare(QLatin1String("localhost"), Qt::CaseInsensitive) == 0
             || host.compare(here, Qt::CaseInsensitive) == 0;
+        m_directoryElsewhere = !local;
         if (local && slash != std::string_view::npos) {
             const std::string_view encoded = rest.substr(slash);
             path = QByteArray::fromPercentEncoding(QByteArray(encoded.data(), qsizetype(encoded.size())));

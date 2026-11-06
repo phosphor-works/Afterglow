@@ -454,42 +454,14 @@ public:
     /// so this is for a user's action, such as a new tab. Empty for a pane of
     /// a session of another host, whose directories are not on this machine.
     QString workingDirectory() const;
-    /// workingDirectory without a call to the daemon, for what reads every
-    /// pane often (Control::describe, the snapshot of each script event): a
-    /// session pane gives only what its shell reported, and a pane of a
-    /// session of another host gives nothing.
-    QString knownDirectory() const;
-    /// At most MaxText bytes of UTF-8, as the terminal reads by default.
-    /// @p arriving, when given, says that a session pane's rows of the
-    /// scope are still on their way from the daemon: the text has blank
-    /// lines in their place. @p truncated, when given: the text stopped at
-    /// MaxText.
-    QString text(AfterglowVt::Terminal::TextScope scope, const AfterglowVt::TextFormat& format = {},
-                 bool* arriving = nullptr, bool* truncated = nullptr);
-    /// Terminal::textSince(), at most MaxText bytes, with @p stale as the
-    /// terminal gives it, and @p arriving, when given, as text() has it for
-    /// the rows from @p from to the cursor.
-    QString textSince(const AfterglowVt::TextMark& from, const AfterglowVt::TextFormat& format, bool* truncated,
-                      bool* trimmed, bool* stale, bool* arriving);
-    static constexpr std::size_t MaxText = 1024 * 1024;
-    /// The events of one budget that wait for the GUI thread (queueEvent()).
-    static constexpr std::size_t MaxQueuedEvents = 256;
-    /// The text of output region @p id in @p format, at most MaxText bytes,
-    /// as text(). Empty when it left the history, and while a session
-    /// pane's rows of it are on their way (regionArriving).
-    QString regionText(std::uint64_t id, const AfterglowVt::TextFormat& format = {}) const;
-    /// The output regions that a read names by where they are: kitty's
-    /// first_cmd_output_on_screen and last_visited_cmd_output.
-    enum class OutputRegion : std::uint8_t {
-        FirstOnScreen,
-        LastVisited
-    };
-    /// readRegion() of the output region @p which, with one look at the
-    /// session and one lock: not available when there is none. @p format as
-    /// for regionText(). @p arriving: not available because the session
-    /// pane still gets the region's rows, not because there is none.
-    QVariantMap readOutputRegion(OutputRegion which, std::size_t limit, const AfterglowVt::TextFormat& format = {},
-                                 bool* arriving = nullptr) const;
+    /// The directory that file paths in the pane's text start from, found
+    /// without a stat, so that a hung mount cannot block the caller: the
+    /// reported directory, else the foreground job's from /proc, else empty.
+    /// None while the pane's paths name another machine's files: its shell
+    /// runs on another host or in a container (OSC 3008, iTerm2 RemoteHost),
+    /// or its last OSC 7 named another host.
+    std::optional<QString> localPathDirectory() const;
+    QString text(AfterglowVt::Terminal::TextScope scope);
     /// At most `limit` bytes of text. The caller bounds the limit: scripts
     /// to their max_bytes range, show_last_output to Terminal.pagerOutputLimit.
     /// Not available while a session pane's rows of the scope (its last
@@ -1027,8 +999,8 @@ private:
     QString m_contextLabel; ///< guarded by m_mutex
     QString m_contextKind; ///< guarded by m_mutex
     QString m_reportedDirectory; ///< local, absolute; guarded by m_mutex
-    QHash<QString, QString> m_userVars; ///< guarded by m_mutex
-    bool m_userVarsFull = false; ///< the warning about MaxUserVars was given; guarded by m_mutex
+    bool m_directoryElsewhere = false; ///< the last OSC 7 named another host; guarded by m_mutex
+    QHash<QString, QString> m_userVars;
     /// Changed user variables that wait for the GUI thread, guarded by m_mutex.
     std::vector<std::pair<QString, QString>> m_pendingUserVars;
     Signals m_signals{};
