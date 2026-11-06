@@ -178,7 +178,8 @@ This document describes each of them.
 `aglow` is one static binary with no shared libraries.
 It runs on a Linux computer of its architecture whose kernel is as new as the static C library of the build host needs.
 On x86-64, the processor must also have the instruction level that the build needs.
-The build prints both requirements, for example "needs Linux 6.1.0 or later".
+When `readelf` is installed, the build prints both requirements, for example "needs Linux 6.1.0 or later".
+When the compiler or linker flags contain `-fsanitize`, `aglow` links dynamically. See [build and install](BUILD.md#install).
 Afterglow installs it next to `afterglow`. To use the protocols over SSH, install `aglow` on the remote host (see [remote hosts](#remote-hosts)).
 The `kitten` client of Kitty also works with Afterglow.
 `aglow transfer`, `aglow dnd`, `aglow icat` and `aglow clipboard` take the options of the `kitten` command of the same name.
@@ -215,7 +216,8 @@ aglow clipboard --get-clipboard --mime image/png ./copy.png
 ### Remote hosts
 
 Afterglow does not copy `aglow` to a remote host.
-Install `aglow` on the remote host from a package, or build it there with `AFTERGLOW_AGLOW_ONLY` (see [build aglow alone](BUILD.md#build-aglow-alone)).
+Copy the static `aglow` of your build to a remote host whose kernel and processor it supports.
+You can also install `aglow` on the remote host from a package, or build it there with `AFTERGLOW_AGLOW_ONLY` (see [build aglow alone](BUILD.md#build-aglow-alone)).
 That build does not need Qt or the Phosphor libraries.
 `kitten` also works over SSH for file transfer, drag and drop, images and the clipboard, because these are Kitty protocols.
 `aglow run` reaches only an Afterglow on the same computer.
