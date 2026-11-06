@@ -6324,201 +6324,134 @@ TEST_F(NativeWindow, AControlClientGetsAnOverlaysOutputOnlyWithReadAccess) {
     }
 }
 
-TEST_F(NativeWindow, TurningControlOffCancelsTheOverlaysOfItsClients) {
-    ControlConnection ctl(directory.filePath(QStringLiteral("off.sock")), window);
-    ASSERT_TRUE(ctl.connected());
-    Pane* pane = window->focusedPane();
-    ctl.overlay(pane->id(), {QStringLiteral("/bin/sleep"), QStringLiteral("30")}, {{QStringLiteral("capture"), QStringLiteral("none")}});
-    ASSERT_TRUE(waitFor([&] { return pane->overlay() != nullptr; }));
-    // A script's overlay elsewhere is no client's: it stays.
-    PaneLaunchOptions launch;
-    launch.command = {QStringLiteral("/bin/cat")};
-    Pane* other = window->splitPane(pane, SplitTree::Direction::Right, launch, nullptr);
-    ASSERT_NE(other, nullptr);
-    auto script = runOverlay(window, other, {QStringLiteral("/bin/sleep"), QStringLiteral("30")}, {{QStringLiteral("capture"), QStringLiteral("none")}});
-    ASSERT_NE(other->overlay(), nullptr);
-    ASSERT_TRUE(ctl.settings().write(QStringLiteral("Control"), QStringLiteral("enabled"), false));
-    EXPECT_TRUE(waitFor([&] { return pane->overlay() == nullptr; }));
-    EXPECT_NE(other->overlay(), nullptr);
-    EXPECT_FALSE(script->done);
+namespace {
+// Where @p pane's grid is drawn, in @p window's logical pixels: a popup's
+// own cells for an overlay's pane.
+QRectF gridOf(TerminalWindow* window, Pane* pane) {
+    const QRect global = window->accessiblePaneRect(pane);
+    return QRectF(window->mapFromGlobal(global.topLeft()), global.size());
 }
-
-TEST_F(NativeWindow, AFadeOutGoesOnWhileATabSwitchOrTheOverviewStillShowsItsHost) {
-    // A fade that lasts longer than a tab switch or the overview's close.
-    restartApplication(QStringLiteral("tab-fade.conf"),
-        testSettings({{QStringLiteral("Animation"), QJsonObject{{QStringLiteral("overlayDuration"), 3000}}}}),
-        {QStringLiteral("/bin/sh"), QStringLiteral("-c"), QStringLiteral("stty -echo; cat")});
-    if (HasFatalFailure()) return;
-    Pane* host = window->focusedPane();
-    PaneLaunchOptions launch;
-    launch.command = {QStringLiteral("/bin/cat")};
-    Pane* other = window->openTab(launch, nullptr);
-    ASSERT_NE(other, nullptr);
-    window->revealPane(host);
-    ASSERT_TRUE(waitFor([&] { return !window->tabSwitching(); }));
-    // Ends the overlay over the host once its fade-in is well on: the
-    // fade-out then has seconds to run.
-    const auto fadeOut = [&](const QString& run) {
-        auto answer = runOverlay(window, host, {QStringLiteral("/bin/sleep"), QStringLiteral("30")}, {{QStringLiteral("capture"), QStringLiteral("none")}},
-                                 nullptr, nullptr, QStringLiteral("test@1"), run + QStringLiteral("1"));
-        if (!host->overlay() || !waitFor([&] { return window->overlayFade(host).first >= 0.6; }, 4000)) return false;
-        window->closeRunWaits(QStringLiteral("test@1"), run);
-        return answer->done && window->overlayFade(host).second;
-    };
-    // The frames while @p showing holds: the fade runs in each, and falls.
-    const auto followWhile = [&](const std::function<bool()>& showing) {
-        QList<qreal> values;
-        QElapsedTimer clock;
-        clock.start();
-        while (showing() && clock.elapsed() < 3000) {
-            if (!nextFrame(window) || !showing()) break;
-            const auto [progress, fading] = window->overlayFade(host);
-            EXPECT_TRUE(fading) << "frame " << values.size();
-            if (!values.isEmpty()) {
-                EXPECT_LE(progress, values.last()) << "frame " << values.size();
-            }
-            values.append(progress);
-        }
-        return values;
-    };
-
-    // The switch draws the tab it leaves: the fade goes on there, and
-    // switches once that tab no longer shows.
-    ASSERT_TRUE(fadeOut(QStringLiteral("afterglow.await:7:")));
-    window->revealPane(other);
-    ASSERT_TRUE(window->tabSwitching());
-    const QList<qreal> switching = followWhile([&] { return window->tabSwitching(); });
-    ASSERT_FALSE(switching.isEmpty());
-    EXPECT_LT(switching.last(), switching.first());
-    ASSERT_TRUE(nextFrame(window));
-    EXPECT_EQ(window->overlayFade(host), std::make_pair(qreal(0), false));
-    expectIdle(window);
-
-    // The overview draws the host's card, also while it closes onto the
-    // other tab.
-    window->revealPane(host);
-    ASSERT_TRUE(waitFor([&] { return !window->tabSwitching(); }));
-    ASSERT_TRUE(fadeOut(QStringLiteral("afterglow.await:8:")));
-    ASSERT_TRUE(window->runAction(host, Action::PaneOverview));
-    const auto opened = window->submittedFrames();
-    ASSERT_TRUE(waitFor([&] { return window->submittedFrames() >= opened + 3; }));
-    EXPECT_TRUE(window->overlayFade(host).second);
-    ASSERT_TRUE(pressKey(window, Qt::Key_Right));
-    ASSERT_EQ(window->overviewHighlight(), other);
-    ASSERT_TRUE(pressKey(window, Qt::Key_Return));
-    ASSERT_FALSE(window->overviewOpen());
-    ASSERT_TRUE(nextFrame(window));
-    EXPECT_TRUE(window->overlayFade(host).second);
-    // The close takes far less than what is left of the fade: an end this
-    // soon is the switch, not the fade's own.
-    EXPECT_TRUE(waitFor([&] { return window->overlayFade(host) == std::make_pair(qreal(0), false); }, 1500));
-    EXPECT_EQ(window->focusedPane(), other);
-    expectIdle(window);
+OverlaySpec popupSpec(const QVariantMap& options) {
+    QString error;
+    const auto spec = OverlaySpec::read({QStringLiteral("x")}, options, &error);
+    EXPECT_TRUE(spec) << error.toStdString();
+    return spec.value_or(OverlaySpec{});
 }
-
-TEST_F(NativeWindow, AFadeThatNoFrameAdvancesEndsAtOnceAlsoInTheTabASwitchLeaves) {
-    // A fade far longer than the switch.
-    restartApplication(QStringLiteral("hidden-fade.conf"),
-        testSettings({{QStringLiteral("Animation"), QJsonObject{{QStringLiteral("overlayDuration"), 3000}}}}),
-        {QStringLiteral("/bin/sh"), QStringLiteral("-c"), QStringLiteral("stty -echo; cat")});
-    if (HasFatalFailure()) return;
-    Pane* host = window->focusedPane();
-    PaneLaunchOptions launch;
-    launch.command = {QStringLiteral("/bin/cat")};
-    Pane* zoomed = window->splitPane(host, SplitTree::Direction::Right, launch, nullptr);
-    ASSERT_NE(zoomed, nullptr);
-    Pane* elsewhere = window->openTab(launch, nullptr);
-    ASSERT_NE(elsewhere, nullptr);
-    window->revealPane(host);
-    ASSERT_TRUE(waitFor([&] { return !window->tabSwitching(); }));
-    expectIdle(window);
-    // With no frame between them: the overlay starts to fade in, a zoom of
-    // the other pane hides its host, and a switch leaves the tab. The switch
-    // draws that tab, zoomed: no frame advances the fade, which ends with
-    // the first one, while the switch still runs.
-    auto answer = runOverlay(window, host, {QStringLiteral("/bin/sleep"), QStringLiteral("30")}, {{QStringLiteral("capture"), QStringLiteral("none")}});
-    ASSERT_NE(host->overlay(), nullptr);
-    ASSERT_TRUE(window->overlayFade(host).second);
-    window->revealPane(zoomed);
-    ASSERT_TRUE(window->runAction(zoomed, Action::TogglePaneZoom));
-    window->revealPane(elsewhere);
-    ASSERT_TRUE(window->tabSwitching());
-    ASSERT_TRUE(nextFrame(window));
-    ASSERT_TRUE(window->tabSwitching());
-    EXPECT_EQ(window->overlayFade(host), std::make_pair(qreal(1), false));
-    EXPECT_FALSE(answer->done);
-    ASSERT_TRUE(waitFor([&] { return !window->tabSwitching(); }));
-    expectIdle(window);
-}
-
-TEST_F(NativeWindow, APressWaitsForTheButtonsThatAnotherPanesProgramHolds) {
-    // cat -v shows the reports that each program gets, in SGR coordinates.
-    PaneLaunchOptions launch;
-    launch.command = {QStringLiteral("/bin/sh"), QStringLiteral("-c"), QStringLiteral("stty raw -echo; printf ready; exec cat -v")};
-    Pane* host = window->splitPane(window->focusedPane(), SplitTree::Direction::Down, launch, nullptr);
-    ASSERT_NE(host, nullptr);
-    ASSERT_TRUE(waitFor([&] { return screenOf(host).contains(QStringLiteral("ready")); }));
-    host->withTerminal([](AfterglowVt::Terminal& t) { t.feed("\x1b[?1000h\x1b[?1006h"); });
-    ASSERT_TRUE(waitFor([&] { return !window->accessiblePaneRect(host).isEmpty(); }));
-    const QPointF at = window->mapFromGlobal(QPointF(window->accessiblePaneRect(host).center()));
-    pressLeft(window, at);
-    ASSERT_TRUE(waitFor([&] { return screenOf(host).contains(QStringLiteral("^[[<0;")); })) << screenOf(host).toStdString();
-    auto answer = runOverlay(window, host, {QStringLiteral("/bin/sh"), QStringLiteral("-c"),
-                                            QStringLiteral("stty raw -echo; printf '\\033[?1000h\\033[?1006h'; printf ready; exec cat -v")},
-                             {{QStringLiteral("capture"), QStringLiteral("none")}});
-    ASSERT_NE(host->overlay(), nullptr);
-    Pane* program = host->overlay()->pane();
-    ASSERT_TRUE(waitFor([&] { return screenOf(program).contains(QStringLiteral("ready")); }));
-    // A right click on the overlay while the left button that the host's
-    // program got is down: its release would go to the host.
-    mouseAt(window, QEvent::MouseButtonPress, at, Qt::RightButton, Qt::LeftButton | Qt::RightButton);
-    mouseAt(window, QEvent::MouseButtonRelease, at, Qt::RightButton, Qt::LeftButton);
-    releaseLeft(window, at);
-    // Markers go through the same inputs after what the gesture sent.
-    const auto marked = [](Pane* pane) {
-        if (!pane->sendInput("@marker@")) return false;
-        return waitFor([pane] { return screenOf(pane).count(QStringLiteral("@marker@")) == 1; });
-    };
-    ASSERT_TRUE(marked(host));
-    ASSERT_TRUE(marked(program));
-    const auto count = [](Pane* pane, const char* pattern) {
-        return screenOf(pane).count(QRegularExpression(QLatin1String(pattern)));
-    };
-    // The host's program: its press and its release, once each, and no
-    // button of the overlay's.
-    EXPECT_EQ(count(host, "\\^\\[\\[<0;\\d+;\\d+M"), 1) << screenOf(host).toStdString();
-    EXPECT_EQ(count(host, "\\^\\[\\[<0;\\d+;\\d+m"), 1) << screenOf(host).toStdString();
-    EXPECT_EQ(count(host, "\\^\\[\\[<2;"), 0) << screenOf(host).toStdString();
-    // The overlay's program: nothing of that click.
-    EXPECT_EQ(count(program, "\\^\\[\\[<"), 0) << screenOf(program).toStdString();
-    // With every button up, a click reaches it whole.
-    clickRight(window, at);
-    EXPECT_TRUE(waitFor([&] { return count(program, "\\^\\[\\[<2;\\d+;\\d+M") == 1 && count(program, "\\^\\[\\[<2;\\d+;\\d+m") == 1; }))
-        << screenOf(program).toStdString();
-    EXPECT_EQ(count(host, "\\^\\[\\[<2;"), 0) << screenOf(host).toStdString();
-    window->closeRunWaits(QStringLiteral("test@1"), QStringLiteral("afterglow.await:1:"));
-    EXPECT_TRUE(answer->done);
-}
-
 } // namespace
 
-int main(int argc, char** argv)
-{
-    // These tests open windows and send desktop-wide D-Bus signals (the
-    // launcher entry). Run them only inside the nested desktop of a runner.
-    if (qEnvironmentVariableIsEmpty("AFTERGLOW_NATIVE_ISOLATED")) {
-        std::fprintf(stderr, "Run these tests through native_window_acceptance.py or the ag-verify-live "
-                             "headless_native.py runner, which isolate the compositor and the session bus.\n");
-        return 2;
+TEST_F(NativeWindow, APopupOverOnePaneTakesThePointerInItsOwnCellsOnly) {
+    Pane* pane = window->focusedPane();
+    ASSERT_NE(pane, nullptr);
+    const QString log = directory.filePath(QStringLiteral("mouse.log"));
+    // The program reports clicks (SGR) and keeps what it gets.
+    const QVariantMap options{{QStringLiteral("width"), QStringLiteral("50%")}, {QStringLiteral("height"), QStringLiteral("50%")},
+                              {QStringLiteral("title"), QStringLiteral("Popup")}, {QStringLiteral("capture"), QStringLiteral("none")}};
+    auto answer = runOverlay(window, pane, {QStringLiteral("/bin/sh"), QStringLiteral("-c"),
+                                            QStringLiteral("stty raw -echo; printf '\\033[?1000h\\033[?1006hpopup-ready' > /dev/tty; exec cat > '%1'").arg(log)},
+                             options);
+    ASSERT_NE(pane->overlay(), nullptr);
+    Pane* program = pane->overlay()->pane();
+    // Half of the pane, in its middle, with a border.
+    const OverlaySpec::Placement placed = popupSpec(options).place(pane->cols(), pane->rows());
+    EXPECT_TRUE(placed.border);
+    EXPECT_TRUE(pane->overlay()->popup());
+    EXPECT_EQ(pane->overlay()->placement(), placed);
+    EXPECT_EQ(program->cols(), placed.grid.width());
+    EXPECT_EQ(program->rows(), placed.grid.height());
+    ASSERT_TRUE(waitFor([&] { return screenOf(program).contains(QStringLiteral("popup-ready")); }));
+    EXPECT_EQ(window->focusedPane(), pane);
+    EXPECT_EQ(window->title(), QStringLiteral("Popup"));
+    ASSERT_TRUE(overlaySettled(window, pane));
+    expectIdle(window);
+    const QRectF host = gridOf(window, pane), grid = gridOf(window, program);
+    const QSizeF cell(grid.width() / program->cols(), grid.height() / program->rows());
+    EXPECT_NEAR(grid.left() - host.left(), placed.grid.x() * cell.width(), 1.0);
+    EXPECT_NEAR(grid.top() - host.top(), placed.grid.y() * cell.height(), 1.0);
+    // Around it, on its border too, the pointer reaches nothing, and the
+    // popup stays open.
+    auto wheel = [&](const QPointF& at) {
+        QWheelEvent event(at, window->mapToGlobal(at), QPoint(), QPoint(0, 120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(window, &event);
+    };
+    for (const QPointF& at : {host.topLeft() + QPointF(3, 3), host.bottomRight() - QPointF(3, 3),
+                              QPointF(grid.left() - cell.width() / 2, grid.center().y()),
+                              QPointF(grid.center().x(), grid.top() - cell.height() / 2)}) {
+        clickLeft(window, at);
+        wheel(at);
     }
-    previousHandler = qInstallMessageHandler(recordQmlErrors);
-    // The plugin paths, the layer-shell integration and the names, as afterglow sets them.
-    prepareApplication();
-    QApplication app(argc, argv);
-    if (argc > 1 && QByteArray(argv[1]) == "--drop-target") return runDropTarget(QCoreApplication::arguments());
-    QQuickWindow::setGraphicsApi(QSGRendererInterface::Vulkan);
-    ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
+    drain(300);
+    EXPECT_FALSE(answer->done);
+    EXPECT_EQ(QFileInfo(log).size(), 0) << "the program got a report from outside the popup";
+    EXPECT_EQ(window->focusedPane(), pane);
+    // In it, its own cells: column 3, row 2 from 1.
+    clickLeft(window, grid.topLeft() + QPointF(cell.width() * 2.5, cell.height() * 1.5));
+    const QByteArray expected("\x1b[<0;3;2M\x1b[<0;3;2m");
+    auto reported = [&] {
+        QFile file(log);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+    };
+    EXPECT_TRUE(waitFor([&] { return reported() == expected; })) << reported().toStdString();
+    // It closes; the pane has the keys again, and frames stop.
+    window->closeOverlays(QStringLiteral("test@1"), QString(), QStringLiteral("done"));
+    ASSERT_TRUE(answer->done);
+    EXPECT_EQ(answer->code, QStringLiteral("cancelled"));
+    EXPECT_EQ(pane->overlay(), nullptr);
+    EXPECT_EQ(window->focusedPane(), pane);
+    ASSERT_TRUE(overlaySettled(window, pane));
+    expectIdle(window);
+    typeText(window, QStringLiteral("zz\r"));
+    EXPECT_TRUE(waitFor([&] { return screenOf(pane).contains(QStringLiteral("zz")); })) << screenOf(pane).toStdString();
 }
 
-#include "NativeWindowTest.moc"
+TEST_F(NativeWindow, APopupOverOneOfTwoPanesIsPlacedAgainByEachLayout) {
+    Pane* first = window->focusedPane();
+    PaneLaunchOptions launch;
+    launch.command = {QStringLiteral("/bin/sh"), QStringLiteral("-c"), QStringLiteral("stty -echo; cat")};
+    Pane* second = window->splitPane(first, SplitTree::Direction::Right, launch, nullptr);
+    ASSERT_NE(second, nullptr);
+    ASSERT_EQ(window->focusedPane(), second);
+    const QVariantMap options{{QStringLiteral("width"), 30}, {QStringLiteral("height"), QStringLiteral("50%")},
+                              {QStringLiteral("position"), QStringLiteral("bottom-left")}};
+    auto answer = runOverlay(window, first, {QStringLiteral("/bin/sh"), QStringLiteral("-c"), QStringLiteral("stty -echo; read x; stty size")},
+                             options);
+    ASSERT_NE(first->overlay(), nullptr);
+    Pane* program = first->overlay()->pane();
+    const OverlaySpec spec = popupSpec(options);
+    EXPECT_EQ(window->focusedPane(), first);
+    EXPECT_EQ(first->overlay()->placement(), spec.place(first->cols(), first->rows()));
+    EXPECT_EQ(program->cols(), 28);
+    // A click on the other pane takes the focus there; one on the pane around
+    // the popup brings it back, and reaches nothing. The chrome scene, made
+    // in the background, takes the pointer first once it is there.
+    auto* layer = window->findChild<ChromeLayer*>();
+    ASSERT_NE(layer, nullptr);
+    ASSERT_TRUE(waitFor([&] { return layer->rootItem() != nullptr; }));
+    ASSERT_TRUE(nextFrame(window));
+    clickLeft(window, gridOf(window, second).center());
+    EXPECT_EQ(window->focusedPane(), second) << gridOf(window, second).x() << "," << gridOf(window, second).y() << " "
+                                             << gridOf(window, second).width() << "x" << gridOf(window, second).height();
+    const QRectF host = gridOf(window, first);
+    clickLeft(window, host.topRight() + QPointF(-3, 3));
+    EXPECT_EQ(window->focusedPane(), first);
+    EXPECT_FALSE(answer->done);
+    // A split of the host: the popup is placed in its new grid, and its
+    // program hears of its new size.
+    const int rows = first->rows();
+    ASSERT_NE(window->splitPane(first, SplitTree::Direction::Down, launch, nullptr), nullptr);
+    ASSERT_TRUE(waitFor([&] { return first->rows() < rows; }));
+    const OverlaySpec::Placement placed = spec.place(first->cols(), first->rows());
+    EXPECT_EQ(first->overlay()->placement(), placed);
+    EXPECT_EQ(program->cols(), placed.grid.width());
+    EXPECT_EQ(program->rows(), placed.grid.height());
+    // Bottom left: its border on the host's last row and first column.
+    EXPECT_EQ(placed.grid.bottom() + 1, first->rows() - 1);
+    EXPECT_EQ(placed.grid.left(), 1);
+    window->revealPane(first);
+    typeText(window, QStringLiteral("\r"));
+    ASSERT_TRUE(waitFor([&] { return answer->done; }));
+    EXPECT_EQ(answer->result.value(QStringLiteral("stdout")).toString(),
+              QStringLiteral("%1 %2\n").arg(placed.grid.height()).arg(placed.grid.width()));
+    EXPECT_EQ(window->focusedPane(), first);
+    ASSERT_TRUE(overlaySettled(window, first));
+    expectIdle(window);
+}

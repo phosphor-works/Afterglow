@@ -1596,21 +1596,22 @@ void ScriptHost::applyEffect(const ScriptPtr& script, const QVariantMap& raw, qu
                 error = QStringLiteral("left, right, up and down need a target pane. new-tab and new-window take none");
         }
         if (kind == QLatin1String("overlay")) {
-            // The helper passes the options through whole: OverlaySpec, the
-            // rules of the control socket's overlay call too, sees their own
-            // types and refuses a misspelled one. The spec that it reads goes
-            // on to the window, so a long stdin is converted once.
-            const QVariant value = raw.value(QStringLiteral("options"));
-            if (value.isValid() && !value.isNull() && value.typeId() != QMetaType::QVariantMap
-                && !(value.typeId() == QMetaType::QVariantList && value.toList().isEmpty()))
-                error = QStringLiteral("Overlay options must be an object");
-            else if (error.isEmpty()) {
-                QString problem;
-                if (auto spec = OverlaySpec::read(effect.value(QStringLiteral("command")).toStringList(), value.toMap(), &problem))
-                    effect.insert(QStringLiteral("spec"), QVariant::fromValue(std::move(*spec)));
-                else
-                    error = problem;
+            // The rules of the control socket's overlay call too.
+            const QVariant input = raw.value(QStringLiteral("stdin"));
+            if (input.isValid() && !input.isNull()) effect.insert(QStringLiteral("stdin"), input);
+            QVariantMap options{{QStringLiteral("cwd"), str(effect, "cwd")}, {QStringLiteral("capture"), str(effect, "capture")},
+                                {QStringLiteral("title"), str(effect, "title")}, {QStringLiteral("env"), effect.value(QStringLiteral("env"))}};
+            if (input.isValid() && !input.isNull()) options.insert(QStringLiteral("stdin"), input);
+            // A popup's shape goes through as given: OverlaySpec checks it.
+            for (const char* key : {"width", "height", "position", "border"}) {
+                const QVariant value = raw.value(QLatin1String(key));
+                if (!value.isValid() || value.isNull()) continue;
+                effect.insert(QLatin1String(key), value);
+                options.insert(QLatin1String(key), value);
             }
+            QString problem;
+            if (error.isEmpty() && !OverlaySpec::read(effect.value(QStringLiteral("command")).toStringList(), options, &problem))
+                error = problem;
         }
         if (kind == QLatin1String("select")) {
             const auto entries = raw.value(QStringLiteral("items")).toList();

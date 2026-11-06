@@ -147,21 +147,12 @@ function script.run_command(_, ev)
         listed[item] = true
     end
     -- fzf when it runs: its list on stdin, its screen on the pane, its choice on stdout.
-    if afterglow.await(afterglow.exec("fzf:" .. ev.run, {config.fzf, "--version"})) then
-        local picked, err, event = afterglow.await(afterglow.overlay(ev.pane, {config.fzf, "--layout=reverse", "--prompt=pick> "},
-            {stdin = table.concat(items, "\n"), cwd = dir, title = Title}))
-        if not picked then return failed(ev, err) end
-        -- No match (1) and Escape (130) choose nothing. Another status is a
-        -- failure, such as 2 for an option that an old fzf does not know.
-        if picked.exit_code == 1 or picked.exit_code == 130 then return noPath(ev) end
-        -- -1: the status is not known.
-        if picked.exit_code == -1 then return noPath(ev, config.fzf .. " ended with a status that is not known.") end
-        if picked.exit_code ~= 0 then
-            return noPath(ev, config.fzf .. " exited with status " .. tostring(picked.exit_code) .. ".")
-        end
-        local choice = string.gsub(picked.stdout, "\n$", "")
-        if not listed[choice] then return noPath(ev) end
-        return act(ev, choice, dir, event)
+    if afterglow.await(afterglow.exec("fzf", {config.fzf, "--version"})) then
+        local picked = afterglow.await(afterglow.overlay(ev.pane, {config.fzf, "--layout=reverse", "--prompt=pick> "},
+            {stdin = table.concat(items, "\n"), cwd = dir, title = Title, width = "80%", height = "60%"}))
+        -- Esc (130), no match (1) and a cancelled run choose nothing.
+        if not picked or picked.exit_code ~= 0 then return nil end
+        return act(ev, (string.gsub(picked.stdout, "\n$", "")))
     end
     -- Without fzf: the select dialog, with the first entries.
     local list = {}

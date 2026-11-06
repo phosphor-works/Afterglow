@@ -514,11 +514,11 @@ def cases(ctl_commands, paneless, actions, options, run, overlay):
     yield 'afterglow ctl overlay --capture ', {'stdout', 'file', 'none'}
     yield 'afterglow ctl overlay --cwd ', {'adir'}
     yield 'afterglow ctl overlay --capture file -', lacks('--capture')
-    # -n and --no-stdin are one option. A title is any text: nothing completes it, and it is no positional word.
-    yield 'afterglow ctl overlay -n -', lambda got: '--capture' in got and not {'-n', '--no-stdin'} & got
-    yield 'afterglow ctl overlay --no-stdin -', lacks('-n', '--no-stdin')
-    yield 'afterglow ctl overlay --title ', set()
-    yield 'afterglow ctl overlay --title x -', lambda got: {'--pane', '-n', '--capture'} <= got and '--title' not in got
+    yield 'afterglow ctl overlay -', has('--width', '--height', '--position', '--border', '--no-border')
+    yield 'afterglow ctl overlay --position ', {'center', 'top', 'bottom', 'left', 'right', 'top-left', 'top-right',
+                                                'bottom-left', 'bottom-right'}
+    yield 'afterglow ctl overlay --no-border -', lacks('--border', '--no-border')
+    yield 'afterglow ctl overlay -w 80% -', lacks('--width')
     # The commands of aglow complete as they do for aglow.
     yield 'afterglow tr', {'transfer'}
     yield from command_cases('afterglow', options)

@@ -19,6 +19,15 @@ Pane* TerminalWindow::inputPane(Pane* pane)
     return pane && pane->overlay() ? pane->overlay()->pane() : pane;
 }
 
+Pane* TerminalWindow::pointerTarget(Pane* pane, const QPointF& pos) const
+{
+    Pane* target = inputPane(pane);
+    if (!target || target == pane || !m_splits) return target;
+    // The program's own cells: a popup's grid, which its border is not.
+    const QRect grid = contentRect(target, m_splits->rectOf(hostOf(target)));
+    return pane->overlay()->popup() && !grid.contains((pos * devicePixelRatio()).toPoint()) ? nullptr : target;
+}
+
 QString TerminalWindow::openOverlay(const QString& owner, const QString& request, Pane* pane, const OverlaySpec& spec,
                                     OverlayReply reply, QString& code)
 {
@@ -151,13 +160,18 @@ void TerminalWindow::dropOverlayUi(Pane* program)
     if (m_copyPane == program) stopCopyMode();
     if (m_hover.pane == program) m_hover = {};
     if (m_lastClickPane == program) m_lastClickPane = nullptr;
-    // The search bar, Unicode input and the composition act on the focused
-    // pane's input pane, which this was.
-    if (hostOf(program) == m_focused) {
-        if (m_controller->searchOpen()) m_controller->setSearchOpen(false);
-        stopUnicodeInput();
-        program->setPreedit({}, 0);
-        if (isActive()) QGuiApplication::inputMethod()->reset();
+    const bool focused = host == m_focused;
+    if (focused && m_controller->searchOpen()) m_controller->setSearchOpen(false);
+    program->clearSearch();
+    program->setPreedit({}, 0);
+    if (focused && isActive()) QGuiApplication::inputMethod()->reset();
+    // It fades out from where its fade is, on its last frame.
+    if (tabOf(host) >= 0 && m_overlayTransitionAvailable) {
+        startOverlayFade(host, 0.0);
+        OverlayFade& fade = m_overlayFades[host];
+        fade.last = std::make_shared<AfterglowRender::PaneSnapshot>(program->snapshot());
+        fade.lastPopup = overlay->popup() ? std::optional(overlay->placement()) : std::nullopt;
+        fade.lastTitle = overlay->title();
     }
     program->clearSearch();
 }
@@ -226,14 +240,15 @@ void TerminalWindow::prepareOverlay(Pane* pane, const QRect& layoutRect, Aftergl
     if (!overlay && fade == m_overlayFades.end()) return;
     float progress = 1.0f;
     std::shared_ptr<AfterglowRender::PaneSnapshot> last;
+    std::optional<OverlaySpec::Placement> lastPopup;
+    QString lastTitle;
     if (fade != m_overlayFades.end()) {
-        auto& value = fade->second.progress;
-        value.advance();
-        fade->second.advanced = true;
-        // A fade stops the first time it reaches its target: a curve that
-        // overshoots (a spring) does not swing back over it.
-        const bool reached = value.to() >= 0.5 ? value.value() >= 1.0 : value.value() <= 0.0;
-        if (value.isAnimating() && !reached) {
+        fade->second.progress.advance();
+        progress = float(std::clamp(fade->second.progress.value(), 0.0, 1.0));
+        last = fade->second.last;
+        lastPopup = fade->second.lastPopup;
+        lastTitle = fade->second.lastTitle;
+        if (fade->second.progress.isAnimating()) {
             animating = true;
             progress = float(std::clamp(value.value(), 0.0, 1.0));
             last = fade->second.last;
@@ -245,6 +260,9 @@ void TerminalWindow::prepareOverlay(Pane* pane, const QRect& layoutRect, Aftergl
     }
     AfterglowRender::WindowRenderer::Pane::Overlay shown;
     shown.progress = progress;
+    // A popup's grid is its own part of the host's, wherever the host is drawn.
+    if (overlay && overlay->popup()) preparePopup(overlay->placement(), overlay->title(), wp.params.contentOrigin, shown);
+    else if (!overlay && lastPopup) preparePopup(*lastPopup, lastTitle, wp.params.contentOrigin, shown);
     if (overlay) {
         Pane* program = overlay->pane();
         AfterglowRender::FrameBuilder::PaneParams own;
@@ -266,6 +284,24 @@ void TerminalWindow::prepareOverlay(Pane* pane, const QRect& layoutRect, Aftergl
         shown.snapshot = last.get();
     }
     wp.overlay = shown;
+}
+
+void TerminalWindow::preparePopup(const OverlaySpec::Placement& placement, const QString& title, QPoint origin,
+                                  AfterglowRender::WindowRenderer::Pane::Overlay& shown) const
+{
+    const Settings& settings = m_settings.settings();
+    const auto& m = m_renderer->fonts().fonts->metrics();
+    const QRect grid = placement.grid;
+    shown.params.contentOrigin = origin + QPoint(grid.x() * m.cellWidth, grid.y() * m.cellHeight);
+    shown.params.rect = QRect(shown.params.contentOrigin, QSize(grid.width() * m.cellWidth, grid.height() * m.cellHeight));
+    AfterglowRender::WindowRenderer::Pane::Overlay::Popup popup;
+    popup.border = placement.border;
+    popup.title = title.toStdString();
+    // The theme's: the dividers' colour for the line, the text's for the title.
+    popup.borderColor = settings.window.dividerColor;
+    popup.titleColor = AfterglowRender::packRgba(settings.terminal.defaultForeground);
+    popup.dim = float(settings.window.popupDim);
+    shown.popup = std::move(popup);
 }
 
 } // namespace Afterglow
