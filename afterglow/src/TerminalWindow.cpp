@@ -4348,7 +4348,6 @@ bool TerminalWindow::sendPasteEvent(QClipboard::Mode mode)
 
 void TerminalWindow::paste(QClipboard::Mode mode)
 {
-    finishOverviewReveal();
     // An overlay's program gets the paste while one runs over the pane.
     Pane* target = inputPane(m_focused);
     if (!target) {

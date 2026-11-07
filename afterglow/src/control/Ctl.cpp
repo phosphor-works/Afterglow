@@ -34,8 +34,6 @@
 #include <poll.h>
 #include <unistd.h>
 
-#include <unistd.h>
-
 namespace Afterglow {
 
 namespace {
@@ -199,7 +197,7 @@ private:
         // The socket stays open for launches: the control target is what
         // Control.enabled takes away, also from a running watch.
         if (error.code == QLatin1String(PhosphorIpc::ErrorCode::NoSuchTarget)) {
-            fail(QStringLiteral("Control.enabled is off in %1").arg(m_own ? owner() : QStringLiteral("the running afterglow")));
+            fail(QStringLiteral("Control.enabled is off in %1").arg(m_own ? owner() : QStringLiteral("the running Afterglow")));
         } else if (error.tooLong) {
             fail(QStringLiteral("the request is over what one call carries (%1 MiB)").arg(IpcClient::MaxLineBytes >> 20));
         } else if (error.timedOut) {
@@ -703,9 +701,10 @@ int runCtl(int argc, char** argv)
         if (words.isEmpty()) {
             return usage(QStringLiteral("notify needs a title"));
         }
-        return run(QStringLiteral("notify"), {*pane, words.value(0), words.mid(1).join(QLatin1Char(' '))});
-    }
-    if (command == QLatin1String("overlay")) {
+        act = [&, title = words.value(0), body = words.mid(1).join(QLatin1Char(' '))](qint64 pane) {
+            return run(QStringLiteral("notify"), {pane, title, body});
+        };
+    } else if (command == QLatin1String("overlay")) {
         const QString capture = takeValue(QStringLiteral("--capture")).value_or(QStringLiteral("stdout"));
         // By default the directory of ctl, which "." names.
         const QString cwd = takeValue(QStringLiteral("--cwd")).value_or(QStringLiteral("."));

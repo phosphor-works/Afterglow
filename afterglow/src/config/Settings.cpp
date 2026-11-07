@@ -666,7 +666,8 @@ PhosphorConfig::Schema buildSchema()
         intKey(QStringLiteral("tabDuration"), anim.tabDuration, 16, 5000,
                QStringLiteral("Duration of tab switches in milliseconds for curves other than springs.")),
         intKey(QStringLiteral("paneEffectDuration"), anim.paneEffectDuration, 16, 5000,
-               QStringLiteral("Milliseconds a pane takes to open or close in Shaders.paneEffects.")),
+               QStringLiteral("Milliseconds that a pane takes to open or close in Shaders.paneEffects. The portal of a pane "
+                              "whose shell moves to another host, user or container takes the same time.")),
         curveKey(QStringLiteral("overlayCurve"), anim.overlayCurve,
                  QStringLiteral("Curve of the fade of an overlay over its pane (Shaders.overlayTransition), in the "
                                 "splitCurve format. The fade stops the first time that it reaches its target. A curve that "
@@ -720,7 +721,9 @@ PhosphorConfig::Schema buildSchema()
         stringKey(QStringLiteral("tabTransition"), d.shaders.tabTransition,
                   QStringLiteral("Shader that animates switching tabs. An empty value switches at once.")),
         stringKey(QStringLiteral("paneEffects"), d.shaders.paneEffects,
-                  QStringLiteral("Shader that animates panes as they split open and close. An empty value turns it off.")),
+                  QStringLiteral("Shader that animates panes as they split open and close. It draws a portal when the shell "
+                                 "of a pane moves to another host, user or container. While the shell stays there, it draws "
+                                 "the away frame around the pane. An empty value turns it off.")),
         stringKey(QStringLiteral("overlayTransition"), d.shaders.overlayTransition,
                   QStringLiteral("Shader that blends a pane and the overlay that runs over it, as the overlay opens and closes. "
                                  "An empty value, or a pack that does not load, switches at once.")),
