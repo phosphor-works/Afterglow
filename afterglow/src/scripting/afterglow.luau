@@ -390,10 +390,7 @@ afterglow = {
     -- alone makes one that fills the pane. They pass through whole, so a misspelled option is
     -- refused rather than dropped.
     overlay = function(pane, command, options)
-        local o = options or {}
-        return { kind = "overlay", pane = paneId(pane), command = list(command), stdin = o.stdin,
-                 capture = o.capture or "stdout", cwd = o.cwd or "", env = o.env, title = o.title or "",
-                 width = o.width, height = o.height, position = o.position, border = o.border }
+        return { kind = "overlay", pane = paneId(pane), command = list(command), options = options }
     end,
     status = function(pane, text, tab_title) return {kind="status", pane=paneId(pane), text=text or "", tab_title=tab_title or ""} end,
     override = function(pane, values) return {kind="override", pane=paneId(pane), values=values} end,

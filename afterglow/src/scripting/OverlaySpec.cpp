@@ -81,6 +81,29 @@ OverlaySpec::Placement OverlaySpec::place(int cols, int rows) const
     return {QRect(x + edge, y + edge, w - 2 * edge, h - 2 * edge), border};
 }
 
+QString EnvironmentOverrides::read(const QVariant& value, QVariantMap& env)
+{
+    env.clear();
+    if (!value.isValid() || value.isNull()) return {};
+    if (value.typeId() == QMetaType::QVariantList && value.toList().isEmpty()) return {};
+    if (value.typeId() != QMetaType::QVariantMap) return QStringLiteral("env must be an object");
+    const QVariantMap variables = value.toMap();
+    if (variables.size() > MaxVariables)
+        return QStringLiteral("env sets at most %1 variables").arg(MaxVariables);
+    qsizetype bytes = 0;
+    for (auto it = variables.cbegin(); it != variables.cend(); ++it) {
+        const QVariant& v = it.value();
+        bytes += it.key().toUtf8().size() + v.toString().toUtf8().size();
+        if (it.key().isEmpty() || it.key().contains(QLatin1Char('=')) || it.key().contains(QChar::Null)
+            || !((v.typeId() == QMetaType::QString && !v.toString().contains(QChar::Null))
+                 || (v.typeId() == QMetaType::Bool && !v.toBool())))
+            return QStringLiteral("env needs valid variable names and string values or false to remove");
+    }
+    if (bytes > MaxBytes) return QStringLiteral("env is over %1 KiB of names and values").arg(MaxBytes >> 10);
+    env = variables;
+    return {};
+}
+
 std::optional<OverlaySpec> OverlaySpec::read(const QStringList& argv, const QVariantMap& options, QString* error)
 {
     auto refuse = [error](const QString& message) -> std::optional<OverlaySpec> {
@@ -135,22 +158,18 @@ std::optional<OverlaySpec> OverlaySpec::read(const QStringList& argv, const QVar
         return refuse(QStringLiteral("The overlay title has a control character, a line break or a bidirectional control"));
     if (const QString problem = EnvironmentOverrides::read(option("env"), spec.env); !problem.isEmpty()) return refuse(problem);
     // Unset and null both leave an option at its default.
-    auto given = [&options](const char* key) {
-        const QVariant v = options.value(QLatin1String(key));
-        return v.isValid() && !v.isNull() ? std::optional<QVariant>(v) : std::nullopt;
-    };
     for (const char* key : {"width", "height"}) {
-        const auto value = given(key);
-        if (!value) continue;
-        const auto size = extent(*value);
+        const QVariant value = option(key);
+        if (!given(value)) continue;
+        const auto size = extent(value);
         if (!size)
             return refuse(QStringLiteral("%1 must be a number of cells from 1 to %2, or a percentage from \"1%\" to \"100%\"")
                               .arg(QLatin1String(key))
                               .arg(MaxCells));
         (qstrcmp(key, "width") == 0 ? spec.width : spec.height) = size;
     }
-    if (const auto value = given("position")) {
-        const QString name = value->typeId() == QMetaType::QString ? value->toString() : QString();
+    if (const QVariant value = option("position"); given(value)) {
+        const QString name = value.typeId() == QMetaType::QString ? value.toString() : QString();
         const auto known = std::find_if(std::begin(Positions), std::end(Positions),
                                         [&name](const auto& p) { return name == QLatin1String(p.first); });
         if (known == std::end(Positions)) {
@@ -161,9 +180,9 @@ std::optional<OverlaySpec> OverlaySpec::read(const QStringList& argv, const QVar
         }
         spec.position = known->second;
     }
-    if (const auto value = given("border")) {
-        if (value->typeId() != QMetaType::Bool) return refuse(QStringLiteral("border must be true or false"));
-        spec.border = value->toBool();
+    if (const QVariant value = option("border"); given(value)) {
+        if (value.typeId() != QMetaType::Bool) return refuse(QStringLiteral("border must be true or false"));
+        spec.border = value.toBool();
     }
     return spec;
 }

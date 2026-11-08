@@ -4,6 +4,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QMetaType>
 #include <QRect>
 #include <QString>
 #include <QStringList>
@@ -99,8 +100,8 @@ struct OverlaySpec
     static constexpr int MaxCells = 10000;
 
     /// @p argv with @p options (stdin, capture, cwd, env, title, width,
-    /// height, position, border), or nothing
-    /// with @p error set when one breaks a rule.
+    /// height, position, border), or nothing with @p error set when one
+    /// breaks a rule. An option that is not listed is refused, not dropped.
     static std::optional<OverlaySpec> read(const QStringList& argv, const QVariantMap& options, QString* error);
 };
 

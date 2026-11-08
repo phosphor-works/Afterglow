@@ -112,10 +112,10 @@ _afterglow_ctl()
             # Text follows, or the command takes nothing after it.
             return
             ;;
-        --pane | --cwd | --layout | --capture | --title | -w | --width | -h | --height | --position)
+        --pane | --cwd | --layout)
             ((i++))
             ;;
-        --capture | --title)
+        --capture | --title | -w | --width | -h | --height | --position)
             # The options of overlay. Elsewhere they are no option of ctl.
             [[ $command == overlay ]] && ((i++))
             ;;
@@ -127,15 +127,7 @@ _afterglow_ctl()
         esac
     done
     case $prev in
-    --pane | --layout | --title | -w | --width | -h | --height) return ;;
-    --capture)
-        _afterglow_matching stdout file none
-        return
-        ;;
-    --position)
-        _afterglow_matching center top bottom left right top-left top-right bottom-left bottom-right
-        return
-        ;;
+    --pane | --layout) return ;;
     --cwd)
         _afterglow_files -d
         return
@@ -143,9 +135,13 @@ _afterglow_ctl()
     esac
     if [[ $command == overlay ]]; then
         case $prev in
-        --title) return ;;
+        --title | -w | --width | -h | --height) return ;;
         --capture)
             _afterglow_matching stdout file none
+            return
+            ;;
+        --position)
+            _afterglow_matching center top bottom left right top-left top-right bottom-left bottom-right
             return
             ;;
         esac

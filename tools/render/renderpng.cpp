@@ -837,9 +837,9 @@ int run(QGuiApplication& app)
         overlay.running = !ended;
         if (spec->popup()) {
             // Its own cells of the pane's grid, as the window places it.
-            overlay.params.contentOrigin += QPoint(grid.x() * metrics.cellWidth, grid.y() * metrics.cellHeight);
-            overlay.params.rect = QRect(overlay.params.contentOrigin, QSize(grid.width() * metrics.cellWidth, grid.height() * metrics.cellHeight));
             AfterglowRender::WindowRenderer::Pane::Overlay::Popup popup;
+            popup.rect = QRect(panes.front().params.contentOrigin + QPoint(grid.x() * metrics.cellWidth, grid.y() * metrics.cellHeight),
+                               QSize(grid.width() * metrics.cellWidth, grid.height() * metrics.cellHeight));
             popup.border = placement.border;
             popup.title = spec->title.toStdString();
             // The window's look (popupLook): a border halfway from the

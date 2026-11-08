@@ -825,17 +825,18 @@ void TerminalWindow::closePane(Pane* pane)
 {
     // Its overlay closes first: the program gets SIGHUP, and its result is
     // "cancelled". It goes with no fade, and the pane gets no focus back
-    // for a moment. When it shows, its last frame is the one that closes.
+    // for a moment. When it shows, its last frame is the one that closes;
+    // a popup's grid is only part of the pane, which closes on its own.
     std::shared_ptr<AfterglowRender::PaneSnapshot> shownFrame;
     if (const QPointer<PaneOverlay> overlay = pane->overlay()) {
-        if (overlayFade(pane).first >= 0.5)
+        if (!overlay->popup() && overlayFade(pane).first >= 0.5)
             shownFrame = std::make_shared<AfterglowRender::PaneSnapshot>(overlay->pane()->takeSnapshot());
         QObject::disconnect(overlay.data(), nullptr, this, nullptr);
         overlay->cancel(QStringLiteral("The pane under the overlay closed"));
         if (overlay) overlayEnded(pane, overlay, true);
     } else if (const auto fade = m_overlayFades.find(pane); fade != m_overlayFades.end()) {
         // An overlay that ended still fades out: from halfway it is what shows.
-        if (fade->second.last && overlayFade(pane).first >= 0.5) shownFrame = fade->second.last;
+        if (fade->second.last && !fade->second.lastPopup && overlayFade(pane).first >= 0.5) shownFrame = fade->second.last;
         m_overlayFades.erase(fade);
     }
     const int index = tabOf(pane);

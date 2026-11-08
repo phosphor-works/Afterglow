@@ -5598,24 +5598,20 @@ end }
         EXPECT_TRUE(rec.results[i].second.contains(QLatin1String(reasons[i]))) << i << ": " << rec.results[i].second.toStdString();
     for (int i = refusedRows; i < refusedRows + 2; ++i) EXPECT_TRUE(rec.results[i].second.isEmpty()) << rec.results[i].second.toStdString();
     ASSERT_EQ(overlays.size(), 2);
-    // The window reads them by the same rules.
-    QString error;
-    const QVariantMap& e = overlays[0];
-    QVariantMap options;
-    for (const char* key : {"width", "height", "position", "border"}) options.insert(QLatin1String(key), e.value(QLatin1String(key)));
-    const auto spec = OverlaySpec::read({QStringLiteral("fzf")}, options, &error);
-    ASSERT_TRUE(spec) << error.toStdString();
-    EXPECT_EQ(spec->width, (OverlaySpec::Extent{80, true}));
-    EXPECT_EQ(spec->height, (OverlaySpec::Extent{20, false}));
-    EXPECT_EQ(spec->position, OverlaySpec::Position::BottomRight);
-    EXPECT_EQ(spec->border, false);
-    EXPECT_TRUE(spec->popup());
-    EXPECT_FALSE(spec->framed());
-    // Unset options stay out: the defaults apply.
-    EXPECT_FALSE(overlays[1].contains("height"));
-    EXPECT_FALSE(overlays[1].contains("position"));
-    EXPECT_FALSE(overlays[1].contains("border"));
-    EXPECT_EQ(overlays[1].value("width").toInt(), 60);
+    // The spec that ScriptHost read goes to the window.
+    const OverlaySpec spec = overlays[0].value("spec").value<OverlaySpec>();
+    EXPECT_EQ(spec.width, (OverlaySpec::Extent{80, true}));
+    EXPECT_EQ(spec.height, (OverlaySpec::Extent{20, false}));
+    EXPECT_EQ(spec.position, OverlaySpec::Position::BottomRight);
+    EXPECT_EQ(spec.border, false);
+    EXPECT_TRUE(spec.popup());
+    EXPECT_FALSE(spec.framed());
+    // Unset options stay at the defaults.
+    const OverlaySpec plain = overlays[1].value("spec").value<OverlaySpec>();
+    EXPECT_EQ(plain.width, (OverlaySpec::Extent{60, false}));
+    EXPECT_FALSE(plain.height);
+    EXPECT_EQ(plain.position, OverlaySpec::Position::Center);
+    EXPECT_FALSE(plain.border);
 }
 
 TEST(OverlaySpecTest, PopupOptionsTakeCellsPercentagesPositionsAndABorder)
@@ -5887,13 +5883,14 @@ protected:
         const bool done = await([&] {
             if (!overlays.isEmpty() && pendingReply) {
                 // fzf's list on stdin, in the pane's directory.
-                const QVariantMap overlay = overlays.takeFirst();
-                EXPECT_TRUE(overlay.value("stdin").toString().contains("file: src/it's.c")) << overlay.value("stdin").toString().toStdString();
-                EXPECT_EQ(overlay.value("cwd").toString(), files.path());
-                EXPECT_EQ(overlay.value("command").toStringList().value(0), fzf);
+                const OverlaySpec spec = overlays.takeFirst().value("spec").value<OverlaySpec>();
+                listed = QString::fromUtf8(spec.input.value_or(QByteArray())).split(QLatin1Char('\n'));
+                EXPECT_EQ(spec.cwd, files.path());
+                EXPECT_EQ(spec.argv.value(0), program);
+                if (during) during();
                 // A popup over the pane, which shows around it.
-                EXPECT_EQ(overlay.value("width").toString(), QStringLiteral("80%"));
-                EXPECT_EQ(overlay.value("height").toString(), QStringLiteral("60%"));
+                EXPECT_EQ(spec.width, (OverlaySpec::Extent{80, true}));
+                EXPECT_EQ(spec.height, (OverlaySpec::Extent{60, true}));
                 std::exchange(pendingReply, {})({{}, {{"exit_code", 0}, {"stdout", "file: src/it's.c\n"}, {"truncated", false}}, {}});
             }
             return acted() != rec.applied.cend();

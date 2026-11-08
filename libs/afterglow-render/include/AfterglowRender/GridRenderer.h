@@ -223,13 +223,11 @@ public:
         /// docks and through the pane's chains, card and tab image. A popup
         /// takes a part of the pane's grid instead, over the pane, which
         /// still shows around it. It fades in by @c progress: 0 shows the
-        /// pane, 1 the overlay, through the overlay transition when one runs.
+        /// pane, 1 the overlay. Between, the overlay transition chain blends
+        /// the two; without that chain the overlay shows from halfway.
         struct Overlay
         {
             const PaneSnapshot* snapshot = nullptr;
-            /// As the pane's own, for the overlay's grid: the same rectangle,
-            /// or the popup's grid.
-            FrameBuilder::PaneParams params;
             float progress = 1;
             /// It runs and has the pane's keyboard. One that ended fades out
             /// on its last frame, and the pane has its keyboard again.
@@ -249,6 +247,9 @@ public:
             /// then the popup's grid, then the dim around them.
             struct Popup
             {
+                /// The popup's grid, in framebuffer pixels; cell (0,0) is
+                /// its top left. The border goes around it.
+                QRect rect;
                 /// A line one cell wide around the grid, with @c title
                 /// (UTF-8) in its top edge, on the grid's default background.
                 bool border = false;

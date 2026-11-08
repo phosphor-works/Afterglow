@@ -169,18 +169,13 @@ void TerminalWindow::dropOverlayUi(Pane* program)
     if (m_copyPane == program) stopCopyMode();
     if (m_hover.pane == program) m_hover = {};
     if (m_lastClickPane == program) m_lastClickPane = nullptr;
-    const bool focused = host == m_focused;
-    if (focused && m_controller->searchOpen()) m_controller->setSearchOpen(false);
-    program->clearSearch();
-    program->setPreedit({}, 0);
-    if (focused && isActive()) QGuiApplication::inputMethod()->reset();
-    // It fades out from where its fade is, on its last frame.
-    if (tabOf(host) >= 0 && m_overlayTransitionAvailable) {
-        startOverlayFade(host, 0.0);
-        OverlayFade& fade = m_overlayFades[host];
-        fade.last = std::make_shared<AfterglowRender::PaneSnapshot>(program->snapshot());
-        fade.lastPopup = overlay->popup() ? std::optional(overlay->placement()) : std::nullopt;
-        fade.lastTitle = overlay->title();
+    // The search bar, Unicode input and the composition act on the focused
+    // pane's input pane, which this was.
+    if (hostOf(program) == m_focused) {
+        if (m_controller->searchOpen()) m_controller->setSearchOpen(false);
+        stopUnicodeInput();
+        program->setPreedit({}, 0);
+        if (isActive()) QGuiApplication::inputMethod()->reset();
     }
     program->clearSearch();
 }
@@ -265,15 +260,18 @@ void TerminalWindow::prepareOverlay(Pane* pane, const QRect& layoutRect, Aftergl
     std::optional<OverlaySpec::Placement> lastPopup;
     std::string lastTitle;
     if (fade != m_overlayFades.end()) {
-        fade->second.progress.advance();
-        progress = float(std::clamp(fade->second.progress.value(), 0.0, 1.0));
-        last = fade->second.last;
-        lastPopup = fade->second.lastPopup;
-        lastTitle = fade->second.lastTitle;
-        if (fade->second.progress.isAnimating()) {
+        auto& value = fade->second.progress;
+        value.advance();
+        fade->second.advanced = true;
+        // A fade stops the first time it reaches its target: a curve that
+        // overshoots (a spring) does not swing back over it.
+        const bool reached = value.to() >= 0.5 ? value.value() >= 1.0 : value.value() <= 0.0;
+        if (value.isAnimating() && !reached) {
             animating = true;
             progress = float(std::clamp(value.value(), 0.0, 1.0));
             last = fade->second.last;
+            lastPopup = fade->second.lastPopup;
+            lastTitle = fade->second.lastTitle;
         } else {
             // Settled: an overlay that runs shows whole, one that ended is gone.
             m_overlayFades.erase(fade);
@@ -314,9 +312,9 @@ void TerminalWindow::preparePopup(const OverlaySpec::Placement& placement, const
 {
     const auto& m = m_renderer->fonts().fonts->metrics();
     const QRect grid = placement.grid;
-    shown.params.contentOrigin = origin + QPoint(grid.x() * m.cellWidth, grid.y() * m.cellHeight);
-    shown.params.rect = QRect(shown.params.contentOrigin, QSize(grid.width() * m.cellWidth, grid.height() * m.cellHeight));
     shown.popup = popupLook(m_settings.settings(), placement.border, title);
+    shown.popup->rect = QRect(origin + QPoint(grid.x() * m.cellWidth, grid.y() * m.cellHeight),
+                              QSize(grid.width() * m.cellWidth, grid.height() * m.cellHeight));
 }
 
 AfterglowRender::WindowRenderer::Pane::Overlay::Popup popupLook(const Settings& settings, bool border, const std::string& title)

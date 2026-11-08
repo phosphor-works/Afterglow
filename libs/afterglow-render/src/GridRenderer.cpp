@@ -1046,6 +1046,8 @@ void resolveOverlays(std::vector<WindowRenderer::Pane>& panes, std::vector<Windo
             overlay.progress = 1.0f;
             pane.overlay = std::move(overlay);
         } else {
+            // The overlay's grid in the pane's place: the pane's rectangle,
+            // focus, opacity, chain inputs and effects stay.
             pane.snapshot = overlay.snapshot;
             pane.params.cursorPosition = overlay.cursorPosition;
             pane.params.scrollShift = overlay.scrollShift;
@@ -1061,6 +1063,22 @@ void resolveOverlays(std::vector<WindowRenderer::Pane>& panes, std::vector<Windo
 const WindowRenderer::Pane::Overlay* popupOver(const WindowRenderer::Pane& pane)
 {
     return pane.overlay && pane.overlay->popup && pane.overlay->snapshot ? &*pane.overlay : nullptr;
+}
+
+/// The params of @p popup's grid over @p pane: the pane's, in the popup's
+/// rectangle and with the popup's own grid state.
+FrameBuilder::PaneParams popupParams(const WindowRenderer::Pane& pane, const WindowRenderer::Pane::Overlay& popup)
+{
+    FrameBuilder::PaneParams params = pane.params;
+    params.rect = popup.popup->rect;
+    params.contentOrigin = popup.popup->rect.topLeft();
+    params.cursorPosition = popup.cursorPosition;
+    params.scrollShift = popup.scrollShift;
+    params.hoveredLink = popup.hoveredLink;
+    params.hoverRow = popup.hoverRow;
+    params.hoverColStart = popup.hoverColStart;
+    params.hoverColEnd = popup.hoverColEnd;
+    return params;
 }
 
 /// Calls @p fn with the parts of @p area outside @p hole: @p area itself
@@ -1225,6 +1243,9 @@ const PaneSnapshot& WindowRenderer::popupFrame(const Pane::Overlay& overlay, int
     return s;
 }
 
+// The overview's cards, the tab a switch leaves and a closing pane take the
+// tab image, which an overlay transition would need too: their overlays
+// switch at once.
 void WindowRenderer::setOverview(Overview overview)
 {
     for (OverviewTab& tab : overview.otherTabs) resolveOverlays(tab.panes);
@@ -1589,12 +1610,12 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
             // After the pane and its docks: the border, then the popup's
             // grid, each its own small pane inside the pane's scissor.
             const FontMetrics& m = res.fonts->metrics();
-            QRect whole = popup->params.rect;
+            const QRect inside = popup->popup->rect;
+            QRect whole = inside;
             if (popup->popup->border && m.cellWidth > 0 && m.cellHeight > 0) {
                 whole = whole.adjusted(-m.cellWidth, -m.cellHeight, m.cellWidth, m.cellHeight);
                 Pane border;
-                border.snapshot = &popupFrame(*popup, popup->params.rect.width() / m.cellWidth + 2,
-                                              popup->params.rect.height() / m.cellHeight + 2);
+                border.snapshot = &popupFrame(*popup, inside.width() / m.cellWidth + 2, inside.height() / m.cellHeight + 2);
                 border.params.rect = whole;
                 border.params.contentOrigin = whole.topLeft();
                 border.params.backgroundAlpha = pane.params.backgroundAlpha;
@@ -1604,7 +1625,7 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
             }
             Pane grid;
             grid.snapshot = popup->snapshot;
-            grid.params = popup->params;
+            grid.params = popupParams(pane, *popup);
             DrawRange inner = appendPane(grid, !m_translucent && !post);
             inner.scissor = inner.content = inner.scissor.intersected(range.scissor);
             range.docks.push_back(std::move(inner));
@@ -1660,7 +1681,7 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
             appendImages(*pane.docks[d].snapshot, pane.docks[d].rect.topLeft(), 0, m_ranges[i].docks[d]);
         // A popup's grid is the last of them.
         if (const Pane::Overlay* popup = popupOver(pane))
-            appendImages(*popup->snapshot, popup->params.contentOrigin, popup->params.scrollShift, m_ranges[i].docks.back());
+            appendImages(*popup->snapshot, popup->popup->rect.topLeft(), popup->scrollShift, m_ranges[i].docks.back());
     }
     for (std::size_t i = 0; i < m_dockRanges.size(); ++i)
         appendImages(*docks[i].snapshot, docks[i].params.contentOrigin, docks[i].params.scrollShift, m_dockRanges[i]);
@@ -1923,10 +1944,11 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
             const Pane::Overlay* over = popupOver(pane);
             const Pane::Overlay* popup = over && over->running ? over : nullptr;
             const PaneSnapshot& typed = popup ? *popup->snapshot : snap;
-            const FrameBuilder::PaneParams& typedParams = popup ? popup->params : pane.params;
+            const QPoint typedOrigin = popup ? popup->popup->rect.topLeft() : pane.params.contentOrigin;
+            const float typedShift = popup ? popup->scrollShift : pane.params.scrollShift;
             // Tracked before the scroll shift, so smooth scrolling is not a cursor move.
-            const QRectF cursor = cursorBox(typed, m).translated(typedParams.contentOrigin);
-            const QPointF shift(0, -double(typedParams.scrollShift));
+            const QRectF cursor = cursorBox(typed, m).translated(typedOrigin);
+            const QPointF shift(0, -double(typedShift));
             const int style = !pane.params.focused                                         ? 1
                               : typed.cursorShape == AfterglowVt::CursorShape::Bar         ? 2
                               : typed.cursorShape == AfterglowVt::CursorShape::Underline   ? 3

@@ -65,7 +65,8 @@ PaneOverlay* PaneOverlay::start(Pane& host, const OverlaySpec& spec, const Launc
     // Queued from the pty thread: the reply is set before it arrives.
     connect(pane, &Pane::closed, overlay.get(), &PaneOverlay::programExited);
     const QRect grid = overlay->m_placement.grid;
-    if (!pane->start(options, launch.term, grid.width(), grid.height(), launch.cellWidth, launch.cellHeight, error)) return nullptr;
+    if (!pane->start(std::move(options), launch.term, grid.width(), grid.height(), launch.cellWidth, launch.cellHeight, error))
+        return nullptr;
     host.setOverlay(overlay.get());
     return overlay.release();
 }
