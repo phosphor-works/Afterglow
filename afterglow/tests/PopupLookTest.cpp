@@ -5,6 +5,7 @@
 // color, the title color and the dim, rendered offscreen. The native suite
 // checks where a popup goes and what the pointer reaches.
 
+#include "GpuTestDevice.h"
 #include "TerminalWindow.h"
 #include "config/Settings.h"
 
@@ -22,6 +23,8 @@
 
 #include <cstdlib>
 #include <memory>
+#include <string>
+#include <utility>
 
 using namespace Afterglow;
 
@@ -59,7 +62,10 @@ TEST(PopupLook, TheBorderTitleAndDimComeFromTheSettings)
             ADD_FAILURE() << "cannot write " << name.toStdString();
             return {};
         }
-        file.write(data);
+        if (file.write(data) != data.size()) {
+            ADD_FAILURE() << "cannot write " << name.toStdString();
+            return {};
+        }
         return file.fileName();
     };
     const QString boxed = write(QStringLiteral("boxed.json"),
@@ -132,19 +138,12 @@ TEST(PopupLook, TheBorderTitleAndDimComeFromTheSettings)
 int main(int argc, char** argv)
 {
     ::testing::InitGoogleTest(&argc, argv);
-    // Vulkan needs a real platform; the offscreen QPA has no Vulkan support.
-    if (qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY")) qputenv("QT_QPA_PLATFORM", "offscreen");
-    // Not the desktop's theme plugin, which reaches the desktop's services.
-    qputenv("QT_QPA_PLATFORMTHEME", "generic");
+    AfterglowRender::Testing::selectPlatform();
     QGuiApplication app(argc, argv);
-    if (QGuiApplication::platformName() == QLatin1String("wayland")) {
-        try {
-            s_device = std::make_unique<AfterglowRender::GpuDevice>(AfterglowRender::FontSpec{});
-            if (!s_device->rhi(nullptr)) s_device.reset();
-        } catch (const std::exception&) {
-            s_device.reset();
-        }
-    }
+    AfterglowRender::Testing::Device made = AfterglowRender::Testing::makeDevice();
+    s_device = std::move(made.device);
+    s_noDevice = std::move(made.reason);
+    s_noVulkan = made.skip;
     const int result = RUN_ALL_TESTS();
     s_device.reset();
     return result;
