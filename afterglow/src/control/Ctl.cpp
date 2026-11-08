@@ -75,7 +75,10 @@ of the active window or of the window that was active last.
                                         run CMD over the pane until it exits, print its
                                         result and exit with its status. Standard input,
                                         unless it is a terminal or -n is given, goes to
-                                        CMD (at most 4 MiB)
+                                        CMD (at most 4 MiB). A width or a height
+                                        (cells, or N% of the pane) or --border makes a
+                                        popup at POS (center, top, bottom, left, right,
+                                        top-left, top-right, bottom-left or bottom-right)
   watch                                 print events as JSON lines until interrupted
 
 Put text that starts with -- after a "--": send-text -- --stdin.

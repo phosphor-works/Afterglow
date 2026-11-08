@@ -311,7 +311,16 @@ The `cancel_overlay` action closes the overlay of the focused pane.
 While an overlay runs, `sendText` and `getText` act on the pane under it, not on the program of the overlay.
 Thus `afterglow ctl send-text` types into the pane under the overlay.
 
-The `overlay` call takes the pane (0 for the focused pane), the argv list and an object of options: `stdin`, `capture`, `cwd`, `env` and `title`.
+The `overlay` call takes the pane (0 for the focused pane), the argv list and an object of options.
+
+| Option | Type |
+| --- | --- |
+| `stdin`, `capture`, `cwd`, `title` | string |
+| `env` | object |
+| `width`, `height` | a JSON integer of cells, or a string such as `"80%"` |
+| `position` | string |
+| `border` | boolean |
+
 In place of `stdin`, the option `input` names standard input that came before the call in `overlayInput` calls.
 Give the parts in order, and `true` as the end with the last part.
 The name is 1 to 64 letters, digits, `_` and `-`, and belongs to the connection.
@@ -791,7 +800,7 @@ It is that value also when it starts with `-`, but not when it is `--`.
 | --- | --- |
 | 0 | The command succeeded. `afterglow ctl --help` also exits with status 0. |
 | 1 | An error, for example no Afterglow, a call that failed or no reply in 10 seconds. |
-| 2 | A usage error, for example an unknown command, a missing argument or an option that the command does not take. `afterglow ctl` with no command also gives status 2. So does refused text for `send-text`: over 32 MiB, or standard input that is not UTF-8 text. So does standard input for `overlay` over 4 MiB or not UTF-8 text. `afterglow ctl` checks the text before it connects. |
+| 2 | A usage error, for example an unknown command, a missing argument or an option that the command does not take. An option that takes a value, given two times, is a usage error too. So is an `overlay` option or command that breaks a rule. `afterglow ctl` with no command also gives status 2. So does refused text for `send-text`: over 32 MiB, or standard input that is not UTF-8 text. So does standard input for `overlay` over 4 MiB or not UTF-8 text. `afterglow ctl` checks the text before it connects. |
 | 0 to 255 from `overlay` | `afterglow ctl overlay` exits with the exit status of its program. Thus a status of 1 or 2 can come from the program. A failed or cancelled overlay gives 1. So does an exit status outside 0 to 255. |
 
 `afterglow ctl watch` prints events until the connection or a subscription ends.

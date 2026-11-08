@@ -1804,14 +1804,15 @@ TEST(CtlOverlayTest, SendsAPopupsOptionsInTheirJsonTypes)
                    {QStringLiteral("--pane"), QStringLiteral("3"), QStringLiteral("--title"), QStringLiteral("-n"), QStringLiteral("--"), QStringLiteral("fzf")});
     EXPECT_EQ(r.outcome.status, 0) << qPrintable(r.outcome.err);
     EXPECT_EQ(overlayOptions(r.calls).value(QStringLiteral("title")).toString(), QStringLiteral("-n"));
-    EXPECT_TRUE(overlayOptions(r.calls).contains(QStringLiteral("stdin")));
+    EXPECT_NE(overlayInput(r.calls), std::nullopt);
     // --pane as a title, before the --pane that names the pane.
     r = ctlAgainst(overlayResult({{QStringLiteral("exit_code"), 0}}),
                    {QStringLiteral("--title"), QStringLiteral("--pane"), QStringLiteral("--pane"), QStringLiteral("3"), QStringLiteral("--"),
                     QStringLiteral("fzf")});
     EXPECT_EQ(r.outcome.status, 0) << qPrintable(r.outcome.err);
-    ASSERT_EQ(r.calls.size(), 1);
-    EXPECT_EQ(r.calls.first().value(QStringLiteral("args")).toArray().at(0).toInteger(), 3);
+    // The standard input, then the overlay.
+    ASSERT_EQ(r.calls.size(), 2);
+    EXPECT_EQ(r.calls.last().value(QStringLiteral("args")).toArray().at(0).toInteger(), 3);
     EXPECT_EQ(overlayOptions(r.calls).value(QStringLiteral("title")).toString(), QStringLiteral("--pane"));
 }
 

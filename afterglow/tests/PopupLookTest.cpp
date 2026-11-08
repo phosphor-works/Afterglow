@@ -21,6 +21,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
 #include <cstdlib>
 #include <memory>
 #include <string>
@@ -31,6 +32,10 @@ using namespace Afterglow;
 namespace {
 
 std::unique_ptr<AfterglowRender::GpuDevice> s_device;
+/// Why there is no device. A machine without Vulkan skips the test. On one
+/// with Vulkan, a device that cannot be made fails it.
+std::string s_noDevice;
+bool s_noVulkan = false;
 
 struct QuietHost : AfterglowVt::ITerminalHost {
     void writeToPty(std::string_view) override {}
@@ -53,7 +58,10 @@ bool showsColor(const QImage& image, const QRect& rect, QRgb color)
 
 TEST(PopupLook, TheBorderTitleAndDimComeFromTheSettings)
 {
-    if (!s_device) GTEST_SKIP() << "no Wayland display or no Vulkan device";
+    if (!s_device) {
+        if (s_noVulkan) GTEST_SKIP() << s_noDevice;
+        FAIL() << s_noDevice;
+    }
     QTemporaryDir directory;
     ASSERT_TRUE(directory.isValid());
     auto write = [&](const QString& name, const QByteArray& data) -> QString {
