@@ -15,6 +15,8 @@ qt_add_library(afterglow_app STATIC
     src/DockArea.h
     src/NestedLoop.h
     src/Pane.cpp
+    src/PaneDialog.cpp
+    src/PaneDialog.h
     src/PaneLaunch.cpp
     src/PaneLaunch.h
     src/PaneText.cpp
