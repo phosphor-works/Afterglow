@@ -88,11 +88,10 @@ struct MouseSettings
     /// Milliseconds between the rows a selection scrolls while it is
     /// extended past the top or bottom of its pane.
     int autoScrollInterval = 50;
-    /// A single press inside the selection and a move drag its text out, to
-    /// another pane or another application. A click there without a move
-    /// clears the selection. Off, as in Kitty: a press inside the selection
-    /// selects as it does elsewhere.
-    bool dragSelection = false;
+    /// The friction of the coast after a finger scroll on a touchpad or a
+    /// touchscreen: the part of the speed kept each 8 ms. 0 turns the coast
+    /// off. kitty's default.
+    double momentumScroll = 0.96;
     bool operator==(const MouseSettings&) const = default;
 };
 

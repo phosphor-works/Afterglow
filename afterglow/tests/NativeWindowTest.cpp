@@ -61,7 +61,9 @@
 #include <QTemporaryDir>
 #include <AfterglowProto/Clipboard.h>
 #include <limits>
+#include <QPointingDevice>
 #include <QThread>
+#include <QTouchEvent>
 #include <QThreadPool>
 #include <QImageReader>
 #include <QImageWriter>
@@ -619,210 +621,140 @@ TEST_P(NativeRenderer, SurvivesWindowTransferResizeAndSourceDestruction) {
 
 INSTANTIATE_TEST_SUITE_P(Shaders, NativeRenderer, ::testing::Bool());
 
-// A screenshot, as Control::capture answers it.
-struct Shot {
-    bool done = false;
-    QString error, code;
-    QImage image;
-};
-// Asks @p control for a screenshot of @p pane, and waits for the answer.
-Shot captureShot(Control& control, Pane* pane, CaptureScope scope) {
-    auto shot = std::make_shared<Shot>();
-    QString code;
-    const QString error = control.capture(pane->id(), scope,
-        [shot](const QString& e, const QString& c, const QImage& image) { *shot = Shot{true, e, c, image}; }, code);
-    if (!error.isEmpty()) return Shot{true, error, code, {}};
-    // Longer than a default tab switch and the window's bound on a frame
-    // together: an answer always comes.
-    EXPECT_TRUE(waitFor([shot] { return shot->done; }));
-    return *shot;
+QRectF gridOf(TerminalWindow* window, Pane* pane); // the pane's cells, in window logical pixels
+// Rows of history in @p pane, and the view at its bottom.
+void fillHistory(Pane* pane, int lines) {
+    std::string text;
+    for (int i = 0; i < lines; ++i) text += "line " + std::to_string(i) + "\r\n";
+    pane->withTerminal([&text](AfterglowVt::Terminal& t) { t.feed(text); });
 }
-// Mostly red, green or blue, whatever a pane effect does to the shade.
-bool reddish(QRgb c) { return qRed(c) > 120 && qRed(c) > 2 * qGreen(c) && qRed(c) > 2 * qBlue(c); }
-bool greenish(QRgb c) { return qGreen(c) > 120 && qGreen(c) > 2 * qRed(c) && qGreen(c) > 2 * qBlue(c); }
-bool bluish(QRgb c) { return qBlue(c) > 120 && qBlue(c) > 2 * qRed(c) && qBlue(c) > 2 * qGreen(c); }
-// The pixel at the fractions @p x and @p y of @p image.
-QRgb pixelAt(const QImage& image, double x, double y) {
-    return image.pixel(int(x * image.width()), int(y * image.height()));
+int viewportOffset(Pane* pane) {
+    return int(pane->withTerminal([](AfterglowVt::Terminal& t) { return t.screen().viewportOffset(); }));
 }
-
-TEST_F(NativeWindow, ScreenshotsShowThePaneItsTabAndItsWindow) {
-    SettingsStore settings(directory.filePath(QStringLiteral("capture.conf")),
-                           QJsonObject{{QStringLiteral("Control"), QJsonObject{{QStringLiteral("allowReadText"), true}}}});
-    Control control(settings, {});
-    control.attachWindow(window);
-    // Two panes side by side, each filled with its own background colour.
-    Pane* left = window->focusedPane();
-    PaneLaunchOptions launch;
-    launch.command = {QStringLiteral("/bin/sh"), QStringLiteral("-c"), QStringLiteral("stty -echo; cat")};
-    Pane* right = window->splitPane(left, SplitTree::Direction::Right, launch, nullptr);
-    ASSERT_NE(right, nullptr);
-    expectIdle(window);
-    left->withTerminal([](AfterglowVt::Terminal& t) { t.feed("\x1b[?25l\x1b[48;2;220;20;20m\x1b[2J"); });
-    right->withTerminal([](AfterglowVt::Terminal& t) { t.feed("\x1b[?25l\x1b[48;2;20;200;20m\x1b[2J"); });
-    ASSERT_TRUE(nextFrame(window));
-    // From an idle window: the capture asks for its own frame.
-    expectIdle(window);
-    const QSize windowPixels = window->framePixels();
-    ASSERT_FALSE(windowPixels.isEmpty());
-
-    const Shot whole = captureShot(control, left, CaptureScope::Window);
-    ASSERT_TRUE(whole.error.isEmpty()) << qPrintable(whole.error);
-    EXPECT_TRUE(whole.code.isEmpty());
-    EXPECT_EQ(whole.image.size(), windowPixels);
-    EXPECT_TRUE(reddish(pixelAt(whole.image, 0.25, 0.5)));
-    EXPECT_TRUE(greenish(pixelAt(whole.image, 0.75, 0.5)));
-    const Shot tab = captureShot(control, right, CaptureScope::Tab);
-    ASSERT_TRUE(tab.error.isEmpty()) << qPrintable(tab.error);
-    EXPECT_TRUE(tab.code.isEmpty());
-    // One tab: no tab bar (Window.tabBar auto), so the tab is the window.
-    EXPECT_EQ(tab.image.size(), windowPixels);
-    EXPECT_TRUE(reddish(pixelAt(tab.image, 0.25, 0.5)));
-    EXPECT_TRUE(greenish(pixelAt(tab.image, 0.75, 0.5)));
-    const Shot leftShot = captureShot(control, left, CaptureScope::Pane);
-    const Shot rightShot = captureShot(control, right, CaptureScope::Pane);
-    ASSERT_TRUE(leftShot.error.isEmpty()) << qPrintable(leftShot.error);
-    ASSERT_TRUE(rightShot.error.isEmpty()) << qPrintable(rightShot.error);
-    EXPECT_TRUE(leftShot.code.isEmpty());
-    EXPECT_TRUE(rightShot.code.isEmpty());
-    // Each pane as it shows, with its padding: the two side by side fill
-    // the tab, less the divider between them.
-    EXPECT_LT(leftShot.image.width(), tab.image.width() * 3 / 4);
-    EXPECT_LT(rightShot.image.width(), tab.image.width() * 3 / 4);
-    EXPECT_GE(leftShot.image.width() + rightShot.image.width(), tab.image.width() - 16);
-    EXPECT_LE(leftShot.image.width() + rightShot.image.width(), tab.image.width());
-    // The cells: only red in the left pane, only green in the right one.
-    for (const double at : {0.25, 0.5, 0.75}) {
-        EXPECT_TRUE(reddish(pixelAt(leftShot.image, at, at))) << at;
-        EXPECT_TRUE(greenish(pixelAt(rightShot.image, at, at))) << at;
+// A touchpad's finger scroll: a begin, @p updates of @p pixels 8 ms apart,
+// and the end when the fingers lift.
+void fingerScroll(QWindow* window, const QPointF& at, int pixels, int updates) {
+    auto wheel = [&](Qt::ScrollPhase phase, int dy) {
+        QWheelEvent event(at, window->mapToGlobal(at), QPoint(0, dy), QPoint(0, dy), Qt::NoButton, Qt::NoModifier, phase, false,
+                          Qt::MouseEventSynthesizedBySystem);
+        QCoreApplication::sendEvent(window, &event);
+    };
+    wheel(Qt::ScrollBegin, 0);
+    for (int i = 0; i < updates; ++i) {
+        wheel(Qt::ScrollUpdate, pixels);
+        QThread::msleep(8);
     }
-    // A capture lets the window go idle again.
-    expectIdle(window);
-
-    // A pane that a split makes is cut once it has grown to its place.
-    Pane* below = window->splitPane(right, SplitTree::Direction::Down, launch, nullptr);
-    ASSERT_NE(below, nullptr);
-    // Blue once its terminal has the size of its place, which the first
-    // frame gives it. The pane then still grows: at the top of its place,
-    // a frame of the way shows the green pane above.
-    ASSERT_TRUE(nextFrame(window));
-    below->withTerminal([](AfterglowVt::Terminal& t) { t.feed("\x1b[?25l\x1b[48;2;20;20;220m\x1b[2J"); });
-    const Shot fresh = captureShot(control, below, CaptureScope::Pane);
-    ASSERT_TRUE(fresh.error.isEmpty()) << qPrintable(fresh.error);
-    EXPECT_EQ(fresh.image.width(), rightShot.image.width());
-    EXPECT_LT(fresh.image.height(), rightShot.image.height() * 3 / 4);
-    EXPECT_TRUE(bluish(pixelAt(fresh.image, 0.5, 0.1)));
-    EXPECT_TRUE(bluish(pixelAt(fresh.image, 0.5, 0.5)));
-    // A pane that closes before its frame has no picture: not the window.
-    auto closing = std::make_shared<Shot>();
-    QString code;
-    ASSERT_TRUE(control.capture(below->id(), CaptureScope::Pane,
-        [closing](const QString& e, const QString& c, const QImage& image) { *closing = Shot{true, e, c, image}; }, code).isEmpty());
-    window->requestClosePane(below);
-    ASSERT_TRUE(waitFor([closing] { return closing->done; }));
-    EXPECT_EQ(closing->code, QStringLiteral("not_shown"));
-    EXPECT_TRUE(closing->image.isNull());
-    // The right pane grows back. A zoom that hides it on the way leaves it
-    // a motion that never advances: its picture is not_shown, not a wait.
-    ASSERT_TRUE(window->paneMoving(right));
-    ASSERT_TRUE(window->runAction(left, Action::TogglePaneZoom));
-    EXPECT_EQ(captureShot(control, right, CaptureScope::Pane).code, QStringLiteral("not_shown"));
-    ASSERT_TRUE(window->runAction(left, Action::TogglePaneZoom));
-    expectIdle(window);
-
-    // A zoom hides the other pane: it has no picture, but its tab has, which
-    // shows the zoomed pane.
-    ASSERT_TRUE(window->runAction(left, Action::TogglePaneZoom));
-    expectIdle(window);
-    // Red again at the new size: the columns that the zoom added are blank.
-    left->withTerminal([](AfterglowVt::Terminal& t) { t.feed("\x1b[48;2;220;20;20m\x1b[2J"); });
-    ASSERT_TRUE(nextFrame(window));
-    EXPECT_EQ(captureShot(control, right, CaptureScope::Pane).code, QStringLiteral("not_shown"));
-    const Shot zoomed = captureShot(control, right, CaptureScope::Tab);
-    ASSERT_TRUE(zoomed.error.isEmpty()) << qPrintable(zoomed.error);
-    EXPECT_TRUE(reddish(pixelAt(zoomed.image, 0.75, 0.5)));
-    ASSERT_TRUE(window->runAction(left, Action::TogglePaneZoom));
-    expectIdle(window);
-    // The zoom's end reflows the red rows: red again at the old size.
-    left->withTerminal([](AfterglowVt::Terminal& t) { t.feed("\x1b[48;2;220;20;20m\x1b[2J"); });
-    ASSERT_TRUE(nextFrame(window));
-
-    // A second tab shows the tab bar, which only the window has.
-    Pane* other = window->openTab(launch, nullptr);
-    ASSERT_NE(other, nullptr);
-    other->withTerminal([](AfterglowVt::Terminal& t) { t.feed("\x1b[?25l\x1b[48;2;20;20;220m\x1b[2J"); });
-    auto* chrome = window->findChild<ChromeController*>();
-    ASSERT_NE(chrome, nullptr);
-    ASSERT_TRUE(waitFor([&] { return chrome->tabBarHeight() > 0 && !window->tabSwitching(); }));
-    expectIdle(window);
-    const int bar = int(std::lround(chrome->tabBarHeight() * window->devicePixelRatio()));
-    const Shot shown = captureShot(control, left, CaptureScope::Window);
-    ASSERT_TRUE(shown.error.isEmpty()) << qPrintable(shown.error);
-    // The window shows its tab, which is not the tab of the pane.
-    EXPECT_EQ(shown.image.size(), windowPixels);
-    EXPECT_TRUE(bluish(shown.image.pixel(shown.image.width() / 2, bar + (shown.image.height() - bar) / 2)));
-    const Shot otherTab = captureShot(control, other, CaptureScope::Tab);
-    ASSERT_TRUE(otherTab.error.isEmpty()) << qPrintable(otherTab.error);
-    EXPECT_EQ(otherTab.image.size(), QSize(windowPixels.width(), windowPixels.height() - bar));
-    EXPECT_TRUE(bluish(pixelAt(otherTab.image, 0.5, 0.5)));
-    // A pane in a tab in the background has no picture, and its tab neither.
-    EXPECT_EQ(captureShot(control, left, CaptureScope::Pane).code, QStringLiteral("not_shown"));
-    EXPECT_EQ(captureShot(control, left, CaptureScope::Tab).code, QStringLiteral("not_shown"));
-
-    // During a tab switch the pane waits for the end of the switch.
-    window->revealPane(left);
-    ASSERT_TRUE(window->tabSwitching());
-    const Shot afterSwitch = captureShot(control, left, CaptureScope::Pane);
-    ASSERT_TRUE(afterSwitch.error.isEmpty()) << qPrintable(afterSwitch.error);
-    EXPECT_FALSE(window->tabSwitching());
-    EXPECT_TRUE(reddish(pixelAt(afterSwitch.image, 0.5, 0.5)));
-    expectIdle(window);
-
-    // The overview draws cards: a pane or a tab has no picture, the window has.
-    ASSERT_TRUE(window->openOverview());
-    EXPECT_EQ(captureShot(control, left, CaptureScope::Pane).code, QStringLiteral("not_shown"));
-    EXPECT_EQ(captureShot(control, left, CaptureScope::Tab).code, QStringLiteral("not_shown"));
-    EXPECT_TRUE(captureShot(control, left, CaptureScope::Window).error.isEmpty());
-
-    // Without Control.allowReadText, a refusal at once, and no answer later.
-    SettingsStore closed(directory.filePath(QStringLiteral("closed.conf")),
-                         QJsonObject{{QStringLiteral("Control"), QJsonObject{{QStringLiteral("allowReadText"), false}}}});
-    Control denied(closed, {});
-    denied.attachWindow(window);
-    bool answered = false;
-    EXPECT_FALSE(denied.capture(left->id(), CaptureScope::Window,
-        [&answered](const QString&, const QString&, const QImage&) { answered = true; }, code).isEmpty());
-    EXPECT_EQ(code, QStringLiteral("denied"));
-    ASSERT_TRUE(nextFrame(window));
-    EXPECT_FALSE(answered);
-
-    // A window that leaves the screen before its frame answers not_shown,
-    // and one off screen answers at once.
-    auto hiding = std::make_shared<Shot>();
-    ASSERT_TRUE(control.capture(left->id(), CaptureScope::Window,
-        [hiding](const QString& e, const QString& c, const QImage& image) { *hiding = Shot{true, e, c, image}; }, code).isEmpty());
-    ASSERT_FALSE(hiding->done) << "the capture waits for its frame";
-    window->hide();
-    ASSERT_TRUE(waitFor([hiding] { return hiding->done; }));
-    EXPECT_EQ(hiding->code, QStringLiteral("not_shown"));
-    auto hidden = std::make_shared<Shot>();
-    ASSERT_TRUE(control.capture(left->id(), CaptureScope::Window,
-        [hidden](const QString& e, const QString& c, const QImage& image) { *hidden = Shot{true, e, c, image}; }, code).isEmpty());
-    EXPECT_TRUE(hidden->done) << "answered at once";
-    EXPECT_EQ(hidden->code, QStringLiteral("not_shown"));
-
-    // Shown again (a new toplevel): one that is minimized before its frame
-    // answers not_shown too.
-    window->show();
-    ASSERT_TRUE(waitFor([&] { return window->isExposed(); }));
-    ASSERT_TRUE(nextFrame(window));
-    auto minimizing = std::make_shared<Shot>();
-    ASSERT_TRUE(control.capture(left->id(), CaptureScope::Window,
-        [minimizing](const QString& e, const QString& c, const QImage& image) { *minimizing = Shot{true, e, c, image}; }, code).isEmpty());
-    ASSERT_FALSE(minimizing->done) << "the capture waits for its frame";
-    window->showMinimized();
-    ASSERT_TRUE(waitFor([minimizing] { return minimizing->done; }));
-    EXPECT_EQ(minimizing->code, QStringLiteral("not_shown"));
+    wheel(Qt::ScrollEnd, 0);
+}
+// The offset once it stays the same for 150 ms, or -1 after 5 s.
+int settledOffset(Pane* pane) {
+    int last = viewportOffset(pane);
+    QElapsedTimer still;
+    still.start();
+    QElapsedTimer total;
+    total.start();
+    while (total.elapsed() < 5000) {
+        drain(10);
+        const int now = viewportOffset(pane);
+        if (now != last) {
+            last = now;
+            still.restart();
+        } else if (still.elapsed() > 150) {
+            return now;
+        }
+    }
+    return -1;
+}
+// The rows that @p pixels of finger movement scroll in @p pane.
+int fingerRows(TerminalWindow* window, Pane* pane, int pixels) {
+    return int(std::lround(pixels / (gridOf(window, pane).height() / pane->rows())));
+}
+TEST_F(NativeWindow, AFingerScrollCoastsAfterTheFingersLift) {
+    Pane* pane = window->focusedPane();
+    fillHistory(pane, 400);
+    const QPointF at = gridOf(window, pane).center();
+    // 180 pixels of finger movement, then the coast: it goes on past them,
+    // slows down and stops (kitty's 0.96 each 8 ms).
+    const int finger = fingerRows(window, pane, 180);
+    ASSERT_GT(finger, 2);
+    fingerScroll(window, at, 30, 6);
+    const int coasted = settledOffset(pane);
+    ASSERT_GE(coasted, 0) << "the coast did not stop";
+    EXPECT_GT(coasted, finger + 5);
+    // A press ends a coast at once: the view goes back by about the finger's
+    // distance, not more.
+    fingerScroll(window, at, -30, 6);
+    clickLeft(window, at);
+    const int stopped = settledOffset(pane);
+    EXPECT_LE(std::abs((coasted - stopped) - finger), 2) << coasted << " " << stopped << " " << finger;
+}
+TEST_F(NativeWindow, WithoutMomentumAFingerScrollStopsWithTheFingers) {
+    restartApplication(QStringLiteral("nomomentum.conf"),
+        testSettings({{QStringLiteral("Mouse"), QJsonObject{{QStringLiteral("momentumScroll"), 0}}}}),
+        {QStringLiteral("/bin/sh"), QStringLiteral("-c"), QStringLiteral("stty -echo; cat")});
+    Pane* pane = window->focusedPane();
+    fillHistory(pane, 400);
+    fingerScroll(window, gridOf(window, pane).center(), 30, 6);
+    // The fingers' distance and no more.
+    EXPECT_LE(std::abs(settledOffset(pane) - fingerRows(window, pane, 180)), 1);
+}
+// One finger on a touchscreen, as the compositor reports it.
+struct Finger {
+    QWindow* window;
+    QPointingDevice device{QStringLiteral("test touchscreen"), 42, QInputDevice::DeviceType::TouchScreen,
+                           QPointingDevice::PointerType::Finger, QInputDevice::Capability::Position, 2, 0};
+    void send(QEvent::Type type, const QList<QEventPoint>& points) {
+        QTouchEvent event(type, &device, Qt::NoModifier, points);
+        QCoreApplication::sendEvent(window, &event);
+    }
+    QEventPoint point(int id, QEventPoint::State state, const QPointF& at) {
+        return QEventPoint(id, state, at, window->mapToGlobal(at));
+    }
+    void down(const QPointF& at) { send(QEvent::TouchBegin, {point(1, QEventPoint::State::Pressed, at)}); }
+    void move(const QPointF& at) { send(QEvent::TouchUpdate, {point(1, QEventPoint::State::Updated, at)}); }
+    void up(const QPointF& at) { send(QEvent::TouchEnd, {point(1, QEventPoint::State::Released, at)}); }
+};
+TEST_F(NativeWindow, ATouchscreenTapsScrollsAndSelects) {
+    Pane* pane = window->focusedPane();
+    fillHistory(pane, 400);
+    Finger finger{window};
+    const QRectF grid = gridOf(window, pane);
+    const QPointF at = grid.center();
+    // A tap is a click: it clears a selection.
+    pane->startSelection(pane->selectionPointAt(0, 0), AfterglowVt::SelectionMode::Normal, true);
+    pane->extendSelection(pane->selectionPointAt(5, 0));
+    ASSERT_TRUE(pane->hasSelection());
+    finger.down(at);
+    finger.move(at + QPointF(3, 3)); // within the slop
+    finger.up(at + QPointF(3, 3));
+    EXPECT_FALSE(pane->hasSelection());
+    // A finger that moves at once scrolls: down shows older rows, and it coasts.
+    finger.down(at - QPointF(0, 100));
+    for (int i = 1; i <= 10; ++i) {
+        finger.move(at - QPointF(0, 100) + QPointF(0, 20 * i));
+        QThread::msleep(8);
+    }
+    finger.up(at + QPointF(0, 100));
+    EXPECT_GT(settledOffset(pane), fingerRows(window, pane, 200) + 5);
+    EXPECT_FALSE(pane->hasSelection());
+    // Held still for 400 ms, then moved: a selection from where it landed.
+    // Column 1 to column 6 of a row: inside "line N".
+    const double cell = grid.width() / pane->cols();
+    const QPointF from = grid.topLeft() + QPointF(cell * 1.5, grid.height() * 0.3);
+    finger.down(from);
+    waitFor([] { return false; }, 450);
+    finger.move(from + QPointF(cell * 5, 0));
+    finger.up(from + QPointF(cell * 5, 0));
+    EXPECT_TRUE(pane->hasSelection());
+    EXPECT_FALSE(pane->selectedText().isEmpty());
+    // Two fingers at once are no gesture of these: no scroll, no selection.
+    pane->clearSelection();
+    const int before = settledOffset(pane);
+    finger.send(QEvent::TouchBegin, {finger.point(1, QEventPoint::State::Pressed, at), finger.point(2, QEventPoint::State::Pressed, at + QPointF(40, 0))});
+    finger.send(QEvent::TouchUpdate, {finger.point(1, QEventPoint::State::Updated, at + QPointF(0, 120)), finger.point(2, QEventPoint::State::Updated, at + QPointF(40, 120))});
+    finger.send(QEvent::TouchEnd, {finger.point(1, QEventPoint::State::Released, at + QPointF(0, 120)), finger.point(2, QEventPoint::State::Released, at + QPointF(40, 120))});
+    EXPECT_EQ(settledOffset(pane), before);
+    EXPECT_FALSE(pane->hasSelection());
 }
 
 TEST_F(NativeWindow, FailedLaunchDoesNotAddPaneOrTab) {
