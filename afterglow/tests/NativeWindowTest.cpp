@@ -60,7 +60,6 @@
 #include <QQuickItem>
 #include <QKeyEvent>
 #include <QTemporaryDir>
-#include <AfterglowProto/Base64.h>
 #include <AfterglowProto/Clipboard.h>
 #include <limits>
 #include <QThread>
@@ -79,8 +78,11 @@
 #include <mutex>
 #include <thread>
 #include <utility>
+#include "QStringPrinter.h"
+#include "SavedEnvironment.h"
 #include <gtest/gtest.h>
 using namespace Afterglow;
+using Afterglow::Test::Saved;
 namespace {
 
 /// The tests' Applications share a socket that listens nowhere: they take no
@@ -91,26 +93,6 @@ InstanceSocket& testSocket()
     return socket;
 }
 
-// Gives the test process the environment variable @p name, with @p value,
-// until the guard goes. Then the variable is as the test inherited it: set
-// to its old value, or not set.
-class ScopedEnvironment {
-public:
-    ScopedEnvironment(const char* name, const QByteArray& value)
-        : m_name(name), m_wasSet(qEnvironmentVariableIsSet(name)), m_old(qgetenv(name)) {
-        qputenv(name, value);
-    }
-    ~ScopedEnvironment() {
-        if (m_wasSet) qputenv(m_name, m_old);
-        else qunsetenv(m_name);
-    }
-    ScopedEnvironment(const ScopedEnvironment&) = delete;
-    ScopedEnvironment& operator=(const ScopedEnvironment&) = delete;
-private:
-    const char* m_name;
-    bool m_wasSet;
-    QByteArray m_old;
-};
 
 void drain(int ms = 100) {
     QElapsedTimer timer; timer.start();
@@ -131,6 +113,40 @@ bool waitFor(const std::function<bool()>& condition, int ms = 3000) {
     while (!condition() && timer.elapsed() < ms) drain(10);
     return condition();
 }
+// Like waitFor, but deletes what was left with deleteLater on each look:
+// a test body runs outside an event loop, where nothing else does.
+bool waitDeleting(const std::function<bool()>& condition, int ms = 3000) {
+    return waitFor([&] {
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        return condition();
+    }, ms);
+}
+// Waits until @p object is deleted.
+template <class T>
+bool waitDeleted(const QPointer<T>& object) {
+    return waitDeleting([&] { return object.isNull(); });
+}
+// The visible top-level dialog of type @p T whose title starts with
+// @p title, once one shows. Null when none shows in time.
+template <class T>
+QPointer<T> waitForDialog(const QString& title) {
+    QPointer<T> found;
+    waitFor([&] {
+        for (auto* widget : QApplication::topLevelWidgets())
+            if (auto* dialog = qobject_cast<T*>(widget); dialog && dialog->isVisible() && dialog->windowTitle().startsWith(title)) found = dialog;
+        return !found.isNull();
+    });
+    return found;
+}
+// Feeds @p bytes to @p pane's terminal as its program's output, from a
+// thread that stands in for the PTY reader: a receiver on the GUI thread
+// takes the pane's mutex, which a feed from the GUI thread would hold.
+void feedFromReader(Pane* pane, std::string_view bytes) {
+    std::thread reader([pane, bytes] { pane->withTerminal([bytes](AfterglowVt::Terminal& t) { t.feed(bytes); }); });
+    reader.join();
+}
+// A program's request to read the clipboard (OSC 52).
+void requestClipboardRead(Pane* pane) { feedFromReader(pane, "\x1b]52;c;?\x07"); }
 // Runs the event loop until every call posted before this one has run:
 // queued calls and zero timers run in the order they were posted. A call
 // that one of them posts in turn runs in the drain that follows.
@@ -542,10 +558,7 @@ TEST_F(NativeWindow, TabDragOutPreservesLiveSplitAndMenuTargetsBackgroundTab) {
     releaseLeft(window, QPointF(-50, 150));
     // The window that the last tab left goes with deleteLater, which only
     // a running event loop or an explicit send delivers.
-    EXPECT_TRUE(waitFor([&] {
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        return source.isNull();
-    }));
+    EXPECT_TRUE(waitDeleted(source));
     window = source.data();
     ASSERT_FALSE(lastPane.isNull());
     ASSERT_NE(qobject_cast<TerminalWindow*>(lastPane->parent()), nullptr);
@@ -580,10 +593,7 @@ TEST_P(NativeRenderer, SurvivesWindowTransferResizeAndSourceDestruction) {
     QPointer<Pane> pane = source->focusedPane();
     ASSERT_TRUE(pane);
     Q_EMIT source->transferRequested(pane, true);
-    ASSERT_TRUE(waitFor([&] {
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        return source.isNull();
-    }));
+    ASSERT_TRUE(waitDeleted(source));
     ASSERT_TRUE(pane);
     auto* destination = qobject_cast<TerminalWindow*>(pane->parent());
     ASSERT_TRUE(destination);
@@ -838,11 +848,11 @@ TEST_F(NativeWindow, LaunchOptionsAndClosedIdentity) {
                               {QStringLiteral("size"), .25}};
     QString error;
     {
-        const ScopedEnvironment removed("AFTERGLOW_REMOVE_TEST", "inherited");
+        const Saved removed("AFTERGLOW_REMOVE_TEST", "inherited");
         // These tests listen on no socket: an inherited one must not reach the
         // pane, where afterglow ctl, afterglow run and aglow run would act on the
         // Afterglow that it names.
-        const ScopedEnvironment socket("AFTERGLOW_SOCKET", "/inherited");
+        const Saved socket("AFTERGLOW_SOCKET", "/inherited");
         const QStringList command{QStringLiteral("/bin/sh"), QStringLiteral("-c"),
             QStringLiteral("printf '%s|%s|%s|%s\\n' \"$AFTERGLOW_LAUNCH_TEST\" \"${AFTERGLOW_REMOVE_TEST-unset}\" "
                            "\"${AFTERGLOW_SOCKET-unset}\" \"$AFTERGLOW_PANE_ID\"; exec cat")};
@@ -927,8 +937,11 @@ TEST_F(NativeWindow, PasteConfirmsRawLineTerminatorsAndHonorsBracketedMode) {
     ASSERT_NE(chrome, nullptr);
     for (const auto& text : {QStringLiteral("command\n"), QStringLiteral("command\r"),
                             QStringLiteral("first\rsecond"), QStringLiteral("command\r\n")}) {
+        SCOPED_TRACE(text.toStdString());
         QGuiApplication::clipboard()->setText(text);
-        ASSERT_TRUE(window->runAction(pane, Action::Paste));
+        const bool asked = window->runAction(pane, Action::Paste);
+        EXPECT_TRUE(asked);
+        if (!asked) continue;
         EXPECT_TRUE(chrome->pasteConfirmOpen());
         chrome->answerPaste(false);
         EXPECT_FALSE(chrome->pasteConfirmOpen());
@@ -1246,12 +1259,7 @@ TEST_F(NativeWindow, ClosingStatusWindowRepublishesLauncherAggregate) {
     auto* contributor = application->newWindow(options);
     ASSERT_NE(contributor, nullptr);
     // Terminal status originates on the PTY thread; its GUI receiver takes the pane mutex.
-    std::thread statusOutput([pane = contributor->focusedPane()] {
-        pane->withTerminal([](AfterglowVt::Terminal& terminal) {
-            terminal.feed("\x1b]7501;state=working:progress=50\x1b\\");
-        });
-    });
-    statusOutput.join();
+    feedFromReader(contributor->focusedPane(), "\x1b]7501;state=working:progress=50\x1b\\");
     // A window that closed in an earlier test can still have an update on
     // the bus: wait for the one that this progress sends.
     const auto lastShowsProgress = [&] {
@@ -1639,10 +1647,7 @@ TEST_F(NativeWindow, AWindowWhoseOnlyPaneClosesGoesAfterThePaneAndItsDock) {
     }));
     QPointer<TerminalWindow> closing = window;
     window->requestClosePane(pane);
-    ASSERT_TRUE(waitFor([&] {
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        return closing.isNull();
-    }));
+    ASSERT_TRUE(waitDeleted(closing));
     window = nullptr;
     EXPECT_TRUE(pane.isNull());
     EXPECT_EQ(QAccessible::accessibleInterface(area), nullptr);
@@ -1728,7 +1733,10 @@ TEST_F(NativeWindow, AccessiblePaneRunsThePaneActionsOfThePalette) {
     EXPECT_EQ(expected.size(), 44);
     EXPECT_EQ(actions->actionNames(), expected);
     EXPECT_EQ(actions->keyBindingsForAction(QStringLiteral("Copy")), QStringList{QStringLiteral("Ctrl+Shift+C")});
-    EXPECT_TRUE(actions->keyBindingsForAction(QStringLiteral("next_tab")).isEmpty());
+    // Titles only: the token of a pane action, and the title of an action
+    // that is not a pane's, name nothing.
+    EXPECT_TRUE(actions->keyBindingsForAction(QStringLiteral("copy")).isEmpty());
+    EXPECT_TRUE(actions->keyBindingsForAction(Keybinds::title(Action::NextTab)).isEmpty());
 
     // A structural action, as its keys run it.
     actions->doAction(QStringLiteral("Split Right"));
@@ -1792,7 +1800,7 @@ TEST_F(NativeWindow, AccessiblePaneRunsThePaneActionsOfThePalette) {
     // One at a time: a close confirmation from one would make the rest
     // refuse for another reason.
     const QPointer<TerminalWindow> alive = window;
-    for (const QString& name : {QStringLiteral("close_window"), Keybinds::title(Action::CloseWindow), Keybinds::title(Action::CloseTab),
+    for (const QString& name : {QStringLiteral("close_window"), QStringLiteral("split_right"), Keybinds::title(Action::CloseWindow), Keybinds::title(Action::CloseTab),
                                 Keybinds::title(Action::CommandPalette), Keybinds::title(Action::PaneOverview)}) {
         SCOPED_TRACE(name.toStdString());
         actions->doAction(name);
@@ -1961,8 +1969,13 @@ TEST_F(NativeWindow, NotificationReplacementAndPaneScopedImageCache) {
     center.handle(second, request);
     ASSERT_TRUE(waitFor([&] { return server.count == 3; }));
     EXPECT_TRUE(server.images.last().isEmpty());
-    // Past the 200 ms expiry of the notice that was replaced.
+    // Past the 200 ms expiry of the notice that was replaced. A close would
+    // come before the next notice: the calls of one connection arrive in
+    // the order sent.
     drain(250);
+    request.id = "barrier";
+    center.handle(second, request);
+    ASSERT_TRUE(waitFor([&] { return server.count == 4; }));
     EXPECT_EQ(server.closes, 0);
 }
 // Shows @p window full screen for the runner's compositor input, whose
@@ -2059,8 +2072,8 @@ TEST_F(NativeWindow, FileTransferPermissionFollowsMovedPane) {
     QList<QPointer<QMessageBox>> prompts;
     const auto rejectAll = qScopeGuard([&prompts] {
         for (const auto& box : prompts)
-            if (box) box->reject();
-        drain(50);
+            if (box && box->testAttribute(Qt::WA_DeleteOnClose)) box->reject();
+        drainDeferredDeletes();
     });
     waitFor([&] {
         prompts.clear();
@@ -2074,6 +2087,7 @@ TEST_F(NativeWindow, FileTransferPermissionFollowsMovedPane) {
     drain(50);
     EXPECT_FALSE(QFileInfo::exists(destinationPath));
     // The window's Yes reaches the transfer, which makes the directory it approved.
+    ASSERT_TRUE(prompts.front()) << "the prompt went";
     prompts.front()->button(QMessageBox::Yes)->click();
     EXPECT_TRUE(waitFor([&] { return QFileInfo(destinationPath).isDir(); }));
 }
@@ -3287,9 +3301,12 @@ TEST_F(NativeWindow, ScriptKeyModeOverviewTabSwitchAndPulse) {
     const int seen = keys.size();
     ASSERT_TRUE(pressKey(window, Qt::Key_Left));
     EXPECT_EQ(keys.size(), seen);
-    // Pulses and tab switches.
+    // Pulses and tab switches. A pulse animates, for frames of its own; it
+    // lasts 400 ms, and then the window stops asking for frames.
+    expectIdle(window);
+    const auto beforePulse = window->submittedFrames();
     EXPECT_TRUE(window->pulsePane(first, 2, 400, 1).isEmpty());
-    // The pulse lasts 400 ms; then the window stops asking for frames.
+    EXPECT_TRUE(waitFor([&] { return window->submittedFrames() >= beforePulse + 3; })) << window->submittedFrames() - beforePulse;
     expectIdle(window);
     QObject::connect(window, &TerminalWindow::tabSwitched, &listener, [&](quint32 from, quint32 to, int direction) {
         EXPECT_EQ(direction, 1);
@@ -3919,10 +3936,7 @@ TEST_F(NativeWindow, ClipboardReadFromABackgroundTabAsksWithoutSwitching) {
     auto* chrome = window->findChild<ChromeController*>();
     ASSERT_NE(chrome, nullptr);
     // The request originates on the PTY thread; its GUI receiver reads the pane title under the pane mutex.
-    std::thread request([background] {
-        background->withTerminal([](AfterglowVt::Terminal& terminal) { terminal.feed("\x1b]52;c;?\x07"); });
-    });
-    request.join();
+    requestClipboardRead(background);
     ASSERT_TRUE(waitFor([&] { return chrome->clipboardPromptOpen(); }));
     // The prompt names where the program is; the user's tab and focus stay.
     EXPECT_EQ(window->activeTabId(), tab);
@@ -5001,10 +5015,7 @@ TEST_F(NativeWindow, PaneDocksCloseWithTheirPaneAndGoWithItToAnotherWindow) {
     window->requestClosePane(second);
     EXPECT_EQ(events.last("on_dock_hover").pane, secondId);
     EXPECT_FALSE(events.last("on_dock_hover").event.contains(QStringLiteral("item")));
-    ASSERT_TRUE(waitFor([&] {
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        return gone.isNull();
-    }));
+    ASSERT_TRUE(waitDeleted(gone));
     EXPECT_EQ(shownDock(window, "title", secondId), nullptr);
     EXPECT_NE(shownDock(window, "title", first->id()), nullptr);
     EXPECT_EQ(first->docks().size(), 1u);
@@ -5169,10 +5180,7 @@ TEST_F(NativeWindow, ControlDocksAtAPaneAndFindsNoPaneOnceItClosed) {
     // undock through, so its pane is not found.
     QPointer<Pane> gone(second);
     second->sendInput("\x04"); // its cat ends, and the pane with it
-    ASSERT_TRUE(waitFor([&] {
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        return gone.isNull();
-    }));
+    ASSERT_TRUE(waitDeleted(gone));
     const auto undocked = apply(untitle, created);
     EXPECT_FALSE(undocked.error.isEmpty());
     EXPECT_EQ(undocked.code, QStringLiteral("no_pane"));
@@ -5211,10 +5219,7 @@ TEST_F(NativeWindow, AccessiblePaneDocksAreKeptApartByPaneAndGoWithIt) {
     // A pane that closes takes its area out of the tree.
     QPointer<Pane> gone(second);
     window->requestClosePane(second);
-    ASSERT_TRUE(waitFor([&] {
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        return gone.isNull();
-    }));
+    ASSERT_TRUE(waitDeleted(gone));
     EXPECT_EQ(QAccessible::accessibleInterface(secondArea), nullptr);
     EXPECT_TRUE(waitFor([&] { return areaOf(window, "SecondTitle") == nullptr; }));
     EXPECT_NE(areaOf(window, "FirstTitle"), nullptr);
@@ -5657,10 +5662,7 @@ TEST_F(NativeWindow, ControlUndocksThroughAPaneThatMovedOrClosed) {
     ASSERT_TRUE(waitFor([&] { return chrome->paneArea().height() < height; }));
     QPointer<Pane> gone(closing);
     closing->sendInput("\x04"); // its cat ends, and the pane with it
-    ASSERT_TRUE(waitFor([&] {
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        return gone.isNull();
-    }));
+    ASSERT_TRUE(waitDeleted(gone));
     EXPECT_TRUE(control.scriptDock(QStringLiteral("a@1"), created, undock).isEmpty());
     EXPECT_TRUE(waitFor([&] { return chrome->paneArea().height() == height; })) << chrome->paneArea().height();
     // An id that never docked is still not a pane.
@@ -6182,8 +6184,7 @@ TEST_F(NativeWindow, ClosingTheHostPaneCancelsItsOverlay) {
     ASSERT_TRUE(answer->done);
     EXPECT_EQ(answer->code, QStringLiteral("cancelled"));
     // The program got SIGHUP, and is gone.
-    EXPECT_TRUE(waitFor([&] {
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    EXPECT_TRUE(waitDeleting([&] {
         return ::kill(pid, 0) != 0;
     }));
     EXPECT_EQ(window->focusedPane(), first);
@@ -6380,8 +6381,7 @@ TEST_F(NativeWindow, AnOverlaysResultFileIsTheUsersAloneAndGoesWithTheOverlay) {
     ASSERT_TRUE(waitFor([&] { return answer->done; }));
     EXPECT_EQ(answer->result.value(QStringLiteral("stdout")).toString(), QStringLiteral("kept\n"));
     // It goes with the overlay, which the window deletes later.
-    EXPECT_TRUE(waitFor([&] {
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    EXPECT_TRUE(waitDeleting([&] {
         return !QFileInfo::exists(QFile::decodeName(result));
     })) << result.toStdString();
 }
@@ -6390,7 +6390,7 @@ TEST_F(NativeWindow, OnlyAnOverlayThatAnswersThroughAFileGetsAfterglowResult) {
     Pane* pane = window->focusedPane();
     // Neither the spec's env nor what Afterglow inherited names a result
     // file that nobody reads.
-    const ScopedEnvironment inherited("AFTERGLOW_RESULT", "/inherited");
+    const Saved inherited("AFTERGLOW_RESULT", "/inherited");
     const QString fromEnv = directory.filePath(QStringLiteral("named-by-env"));
     const QVariantMap env{{QStringLiteral("AFTERGLOW_RESULT"), fromEnv}};
     const QString print = QStringLiteral("printf '%s' \"${AFTERGLOW_RESULT-unset}\"");
@@ -6549,8 +6549,7 @@ return {
     EXPECT_FALSE((*titleWhenClosed)->startsWith(QLatin1String("after:")));
     EXPECT_EQ(pane->userTitle(), QStringLiteral("after:cancelled"));
     EXPECT_EQ(pane->overlay(), nullptr);
-    EXPECT_TRUE(waitFor([&] {
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    EXPECT_TRUE(waitDeleting([&] {
         return ::kill(pid, 0) != 0;
     }));
     ASSERT_TRUE(overlaySettled(window, pane));
@@ -6590,15 +6589,6 @@ TEST_F(NativeWindow, AnOverlayTransitionThatDoesNotLoadSwitchesAtOnce) {
 
 // --- overlays: where their input, prompts and effects go ---
 
-// Feeds @p bytes to @p pane's terminal as its program's output, from a
-// thread that stands in for the PTY reader: a receiver on the GUI thread
-// takes the pane's mutex, which a feed from the GUI thread would hold.
-void feedFromReader(Pane* pane, std::string_view bytes) {
-    std::thread reader([pane, bytes] { pane->withTerminal([bytes](AfterglowVt::Terminal& t) { t.feed(bytes); }); });
-    reader.join();
-}
-// A program's request to read the clipboard (OSC 52).
-void requestClipboardRead(Pane* pane) { feedFromReader(pane, "\x1b]52;c;?\x07"); }
 
 TEST_F(NativeWindow, AFileDroppedOnAnOverlayFocusesItsHostAndReachesItsProgram) {
     Pane* first = window->focusedPane();
@@ -6756,8 +6746,7 @@ TEST_F(NativeWindow, ClosingATabClosesThePromptOfItsOverlaysProgram) {
     chrome->closeTab(window->tabIndexOf(closing));
     ASSERT_EQ(window->tabs().size(), 1);
     EXPECT_FALSE(chrome->clipboardPromptOpen());
-    EXPECT_TRUE(waitFor([&] {
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    EXPECT_TRUE(waitDeleting([&] {
         return gone.isNull() && answer->done;
     }));
     EXPECT_EQ(answer->code, QStringLiteral("cancelled"));
@@ -7070,7 +7059,7 @@ TEST_F(NativeWindow, AResultFileThatIsNoPlainFileGivesNoAnswer) {
 
 TEST_F(NativeWindow, AnOverlayStartsInADirectoryUnderHome) {
     // The test's directory is home for the window, which reads $HOME.
-    const ScopedEnvironment home("HOME", QFile::encodeName(directory.path()));
+    const Saved home("HOME", QFile::encodeName(directory.path()));
     ASSERT_TRUE(QDir().mkpath(directory.filePath(QStringLiteral("inside"))));
     Pane* pane = window->focusedPane();
     auto answer = runOverlay(window, pane, {QStringLiteral("/bin/sh"), QStringLiteral("-c"), QStringLiteral("pwd -P")},
@@ -7141,10 +7130,7 @@ TEST_F(NativeWindow, ClosingAFocusedHostSendsItNoFocusAndLeavesNoFade) {
     const QByteArray got = fileContent(reports);
     const QByteArray afterOverlay = got.mid(got.lastIndexOf("^[[O"));
     EXPECT_FALSE(afterOverlay.contains("^[[I")) << got.toStdString();
-    ASSERT_TRUE(waitFor([&] {
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        return gone.isNull();
-    }));
+    ASSERT_TRUE(waitDeleted(gone));
     EXPECT_EQ(window->focusedPane(), first);
     expectIdle(window);
 }
@@ -7800,10 +7786,7 @@ TEST_F(NativeWindow, ClosingTheLastTabFreesItsPanesOutOfAnyTab) {
     auto* chrome = window->findChild<ChromeController*>();
     ASSERT_NE(chrome, nullptr);
     chrome->closeTab(0);
-    ASSERT_TRUE(waitFor([&] {
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        return closing.isNull();
-    }));
+    ASSERT_TRUE(waitDeleted(closing));
     window = nullptr;
     EXPECT_EQ(listed, (QList<qsizetype>{0, 0}));
     EXPECT_EQ(announced.value(firstId), QList<quint32>{tab});
@@ -8061,59 +8044,81 @@ TEST_F(NativeWindow, TheKeyThatClosesAHeldPaneDoesNotRepeatIntoTheNextPane) {
     sendKey(window, Qt::Key_Return, Qt::NoModifier, QStringLiteral("\r"));
     EXPECT_TRUE(waitFor([&] { return screenOf(first).contains(QLatin1Char('y')); })) << screenOf(first).toStdString();
     EXPECT_FALSE(screenOf(first).contains(QLatin1Char('q'))) << screenOf(first).toStdString();
-    EXPECT_TRUE(waitFor([&] {
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        return gone.isNull();
-    }));
+    EXPECT_TRUE(waitDeleted(gone));
 }
 
-TEST_F(NativeWindow, AnOverlaysTransferPromptMovesWithItsPaneWhenItsWindowCloses) {
-    // The prompt of an overlay's program waits over its window. The pane
-    // moves to another window, and its first window closes: the prompt
-    // moves too, and is not refused.
-    WindowOptions options; options.command = {QStringLiteral("/bin/cat")};
-    QPointer<TerminalWindow> source = application->newWindow(options); ASSERT_TRUE(source);
-    source->show();
-    auto* destination = application->newWindow(options); ASSERT_NE(destination, nullptr);
-    destination->show();
-    QPointer<Pane> host = source->focusedPane(); ASSERT_TRUE(host);
-    auto answer = runOverlay(source, host, {QStringLiteral("/bin/cat")}, {{QStringLiteral("capture"), QStringLiteral("none")}});
-    ASSERT_NE(host->overlay(), nullptr);
-    Pane* program = host->overlay()->pane();
-    const QString sent = directory.filePath(QStringLiteral("sent-from-overlay"));
-    program->fileTransfers()->handle("ac=send;id=overlay");
-    program->fileTransfers()->handle("ac=file;id=overlay;fid=f;ft=directory;n=" + sent.toUtf8().toBase64());
+// The two dialogs that ask over a pane's window: the file transfer prompt
+// and the Save dialog of a download. A dialog that a test left unanswered,
+// also one that the platform hid, is refused at the end: it would ask over
+// the next test's window, and a Save dialog keeps the one download that
+// Pane::downloadFile takes at a time. A dialog that closed has no
+// WA_DeleteOnClose any more (QWidgetPrivate::handleClose).
+struct PaneDialogs {
     QPointer<QMessageBox> prompt;
-    const auto rejectAll = qScopeGuard([&prompt] {
-        if (prompt) prompt->reject();
-        drain(50);
-    });
-    ASSERT_TRUE(waitFor([&] {
-        for (auto* widget : QApplication::topLevelWidgets())
-            if (auto* box = qobject_cast<QMessageBox*>(widget); box && box->isVisible() && box->windowTitle() == QStringLiteral("File transfer")) prompt = box;
-        return !prompt.isNull();
-    }));
-    EXPECT_EQ(prompt->windowHandle()->transientParent(), source.data());
-    ASSERT_TRUE(source->movePaneTo(host, destination, destination->focusedPane(), SplitTree::Direction::Right).isEmpty());
-    if (source) source->close();
-    ASSERT_TRUE(waitFor([&] {
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        return source.isNull();
-    }));
-    drain(50);
-    ASSERT_TRUE(prompt) << "the prompt was refused";
-    EXPECT_TRUE(prompt->isVisible());
-    EXPECT_EQ(prompt->windowHandle()->transientParent(), destination);
-    EXPECT_FALSE(QFileInfo::exists(sent));
-    prompt->button(QMessageBox::Yes)->click();
-    EXPECT_TRUE(waitFor([&] { return QFileInfo(sent).isDir(); }));
-    ASSERT_TRUE(host);
-    if (host->overlay()) host->overlay()->pane()->sendInput("\x04");
+    QPointer<QFileDialog> save;
+    QString sent; ///< the directory that a Yes to the prompt makes
+    PaneDialogs() = default;
+    PaneDialogs(const PaneDialogs&) = delete;
+    PaneDialogs& operator=(const PaneDialogs&) = delete;
+    ~PaneDialogs() {
+        if (prompt && prompt->testAttribute(Qt::WA_DeleteOnClose)) prompt->reject();
+        if (save && save->testAttribute(Qt::WA_DeleteOnClose)) save->reject();
+        drainDeferredDeletes();
+    }
+};
+// The program of @p asking asks to send the directory @p sent and sends a
+// download: both dialogs open. An approval makes the directory at once, so
+// its absence shows that nothing ran before the answer.
+void openPaneDialogs(Pane* asking, const QString& sent, PaneDialogs& dialogs) {
+    dialogs.sent = sent;
+    // A session of its own each time: the sessions here stay open, and the id
+    // of an open session is taken.
+    static int sessions = 0;
+    const QByteArray id = "dialogs" + QByteArray::number(++sessions);
+    asking->fileTransfers()->handle("ac=send;id=" + id);
+    asking->fileTransfers()->handle("ac=file;id=" + id + ";fid=f;ft=directory;n=" + sent.toUtf8().toBase64());
+    feedFromReader(asking, "\x1b]1337;File=name=" + QByteArray("notes.txt").toBase64().toStdString() + ";size=5;inline=0:"
+                               + QByteArray("hello").toBase64().toStdString() + "\x07");
+    dialogs.prompt = waitForDialog<QMessageBox>(QStringLiteral("File transfer"));
+    dialogs.save = waitForDialog<QFileDialog>(QStringLiteral("Save file received from"));
+}
+// A window on the screen with a title that starts with @p title, over
+// @p window: what the user sees of a dialog. A native dialog (Plasma's file
+// dialog) is a window of its own, which the dialog object only stands for.
+bool shownOver(const QString& title, QWindow* window) {
+    for (auto* widget : QApplication::topLevelWidgets())
+        if (widget->isVisible() && !widget->testAttribute(Qt::WA_DontShowOnScreen) && widget->windowTitle().startsWith(title)
+            && widget->windowHandle() && widget->windowHandle()->transientParent() == window)
+            return true;
+    return false;
+}
+// Both dialogs still ask, over @p window.
+void expectDialogsOver(const PaneDialogs& dialogs, QWindow* window) {
+    ASSERT_TRUE(dialogs.prompt) << "the prompt was refused";
+    ASSERT_TRUE(dialogs.save) << "the Save dialog closed";
+    EXPECT_TRUE(dialogs.prompt->isVisible());
+    EXPECT_TRUE(dialogs.save->isVisible());
+    EXPECT_TRUE(shownOver(QStringLiteral("File transfer"), window));
+    // The GTK file dialog and the desktop portal's are no windows of Qt:
+    // ANativeGtkSaveDialogKeepsItsNameWhenItsWindowCloses tests the GTK one.
+    const QByteArray theme = qgetenv("QT_QPA_PLATFORMTHEME");
+    if (theme != "gtk3" && theme != "xdgdesktopportal") {
+        EXPECT_TRUE(shownOver(QStringLiteral("Save file received from"), window));
+    }
+}
+// The prompt's Yes still reaches the transfer.
+void expectPromptAnswers(PaneDialogs& dialogs) {
+    ASSERT_TRUE(dialogs.prompt);
+    EXPECT_FALSE(QFileInfo::exists(dialogs.sent));
+    dialogs.prompt->button(QMessageBox::Yes)->click();
+    EXPECT_TRUE(waitFor([&] { return QFileInfo(dialogs.sent).isDir(); }));
 }
 
-TEST_F(NativeWindow, ADownloadsSaveDialogMovesWithItsPaneWhenItsWindowCloses) {
-    // The dialog moves while the window it was over still exists: the
-    // compositor closes the dialogs over a surface that goes away.
+TEST_F(NativeWindow, APanesDialogsMoveWithItAndOutliveTheWindowItLeft) {
+    // The pane moves to another window, and the window it left closes
+    // later: its dialogs then ask over the pane's new window. Qt's Wayland
+    // platform hides the transient children of a window whose surface it
+    // destroys.
     WindowOptions options; options.command = {QStringLiteral("/bin/cat")};
     QPointer<TerminalWindow> source = application->newWindow(options); ASSERT_TRUE(source);
     source->show();
@@ -8121,32 +8126,1096 @@ TEST_F(NativeWindow, ADownloadsSaveDialogMovesWithItsPaneWhenItsWindowCloses) {
     destination->show();
     ASSERT_TRUE(waitFor([&] { return source->isExposed() && destination->isExposed(); }));
     QPointer<Pane> pane = source->focusedPane(); ASSERT_TRUE(pane);
-    pane->withTerminal([](AfterglowVt::Terminal& t) {
-        t.feed("\x1b]1337;File=name=" + AfterglowProto::base64Encode("notes.txt") + ";size=5;inline=0:"
-               + AfterglowProto::base64Encode("hello") + "\x07");
+    PaneLaunchOptions launch; launch.command = {QStringLiteral("/bin/cat")};
+    QPointer<Pane> stays = source->splitPane(pane, SplitTree::Direction::Right, launch, nullptr); ASSERT_TRUE(stays);
+    PaneDialogs dialogs;
+    openPaneDialogs(pane, directory.filePath(QStringLiteral("sent-moved")), dialogs);
+    ASSERT_TRUE(dialogs.prompt && dialogs.save);
+    EXPECT_EQ(dialogs.prompt->windowHandle()->transientParent(), source.data());
+    EXPECT_EQ(dialogs.save->windowHandle()->transientParent(), source.data());
+    ASSERT_TRUE(source->movePaneTo(pane, destination, destination->focusedPane(), SplitTree::Direction::Right).isEmpty());
+    ASSERT_TRUE(source);
+    // The dialogs stay over the window that shows while it is there
+    // (keepDialogOverPane).
+    ASSERT_NO_FATAL_FAILURE(expectDialogsOver(dialogs, source));
+    // The pane that stayed ends: its window closes.
+    stays->sendInput("\x04");
+    ASSERT_TRUE(waitDeleted(source));
+    ASSERT_TRUE(settleQueued());
+    ASSERT_NO_FATAL_FAILURE(expectDialogsOver(dialogs, destination));
+    ASSERT_NO_FATAL_FAILURE(expectPromptAnswers(dialogs));
+}
+
+TEST_F(NativeWindow, APanesDialogsFollowItToANewWindow) {
+    // Moved alone or with its tab, the only pane of a window goes to a new
+    // window, which shows only after the window it left closed.
+    for (const Action action : {Action::MovePaneToWindow, Action::DetachTab}) {
+        SCOPED_TRACE(Keybinds::title(action).toStdString());
+        WindowOptions options; options.command = {QStringLiteral("/bin/cat")};
+        QPointer<TerminalWindow> source = application->newWindow(options); ASSERT_TRUE(source);
+        source->show();
+        ASSERT_TRUE(waitFor([&] { return source->isExposed(); }));
+        QPointer<Pane> pane = source->focusedPane(); ASSERT_TRUE(pane);
+        PaneDialogs dialogs;
+        openPaneDialogs(pane, directory.filePath(QStringLiteral("sent-%1").arg(int(action))), dialogs);
+        ASSERT_TRUE(dialogs.prompt && dialogs.save);
+        ASSERT_TRUE(source->runAction(pane, action));
+        QPointer<TerminalWindow> moved;
+        ASSERT_TRUE(waitDeleting([&] {
+            moved = pane ? qobject_cast<TerminalWindow*>(pane->parent()) : nullptr;
+            return moved && moved != source && source.isNull();
+        }));
+        ASSERT_TRUE(waitFor([&] { return moved && moved->isExposed(); }));
+        ASSERT_TRUE(settleQueued());
+        ASSERT_NO_FATAL_FAILURE(expectDialogsOver(dialogs, moved));
+        ASSERT_NO_FATAL_FAILURE(expectPromptAnswers(dialogs));
+        // Its last pane closes, and the window with it.
+        ASSERT_TRUE(moved && pane);
+        moved->requestClosePane(pane);
+        ASSERT_TRUE(waitDeleted(moved));
+    }
+}
+
+TEST_F(NativeWindow, AnOverlaysDialogsMoveWithItsHost) {
+    // The dialogs of an overlay's program ask over its host's window, and
+    // go with the host.
+    WindowOptions options; options.command = {QStringLiteral("/bin/cat")};
+    QPointer<TerminalWindow> source = application->newWindow(options); ASSERT_TRUE(source);
+    source->show();
+    auto* destination = application->newWindow(options); ASSERT_NE(destination, nullptr);
+    destination->show();
+    ASSERT_TRUE(waitFor([&] { return source->isExposed() && destination->isExposed(); }));
+    QPointer<Pane> host = source->focusedPane(); ASSERT_TRUE(host);
+    PaneLaunchOptions launch; launch.command = {QStringLiteral("/bin/cat")};
+    QPointer<Pane> stays = source->splitPane(host, SplitTree::Direction::Right, launch, nullptr); ASSERT_TRUE(stays);
+    auto answer = runOverlay(source, host, {QStringLiteral("/bin/cat")}, {{QStringLiteral("capture"), QStringLiteral("none")}});
+    ASSERT_NE(host->overlay(), nullptr);
+    PaneDialogs dialogs;
+    openPaneDialogs(host->overlay()->pane(), directory.filePath(QStringLiteral("sent-from-overlay")), dialogs);
+    ASSERT_TRUE(dialogs.prompt && dialogs.save);
+    EXPECT_EQ(dialogs.prompt->windowHandle()->transientParent(), source.data());
+    EXPECT_EQ(dialogs.save->windowHandle()->transientParent(), source.data());
+    ASSERT_TRUE(source->movePaneTo(host, destination, destination->focusedPane(), SplitTree::Direction::Right).isEmpty());
+    ASSERT_TRUE(source);
+    ASSERT_NO_FATAL_FAILURE(expectDialogsOver(dialogs, source));
+    stays->sendInput("\x04");
+    ASSERT_TRUE(waitDeleted(source));
+    ASSERT_TRUE(settleQueued());
+    ASSERT_NO_FATAL_FAILURE(expectDialogsOver(dialogs, destination));
+    ASSERT_NO_FATAL_FAILURE(expectPromptAnswers(dialogs));
+    ASSERT_TRUE(host);
+    if (host->overlay()) host->overlay()->pane()->sendInput("\x04");
+}
+
+TEST_F(NativeWindow, APanesDialogsCloseWithTheWindowItIsIn) {
+    // Nobody is left to answer: the transfer is refused, and the download
+    // is not saved.
+    restartApplication(QStringLiteral("close-dialogs.conf"),
+        testSettings({{QStringLiteral("Terminal"), QJsonObject{{QStringLiteral("confirmClose"), false}}}}), {QStringLiteral("/bin/cat")});
+    PaneDialogs dialogs;
+    openPaneDialogs(window->focusedPane(), directory.filePath(QStringLiteral("sent-closed")), dialogs);
+    ASSERT_TRUE(dialogs.prompt && dialogs.save);
+    QPointer<TerminalWindow> closing = window;
+    window->close();
+    ASSERT_TRUE(waitDeleted(closing));
+    window = nullptr;
+    ASSERT_TRUE(waitDeleting([&] { return dialogs.prompt.isNull() && dialogs.save.isNull(); }));
+    drain(50);
+    EXPECT_FALSE(QFileInfo::exists(dialogs.sent));
+}
+
+TEST_F(NativeWindow, TheQuickTerminalSlidesOutForItsPanesDialogs) {
+    // A layer surface is no parent for a dialog: the dialog would open
+    // under the quick terminal, modal to it. The quick terminal slides out
+    // until its last dialog closes, and then slides in again.
+    WindowOptions options; options.command = {QStringLiteral("/bin/cat")}; options.quick = true;
+    QPointer<TerminalWindow> quick = application->newWindow(options); ASSERT_TRUE(quick);
+    quick->toggleQuick();
+    ASSERT_TRUE(waitFor([&] { return quick && quick->isExposed(); }));
+    PaneDialogs dialogs;
+    openPaneDialogs(quick->focusedPane(), directory.filePath(QStringLiteral("sent-from-quick")), dialogs);
+    ASSERT_TRUE(dialogs.prompt && dialogs.save);
+    // The quick terminal slides out in a queued call.
+    ASSERT_TRUE(settleQueued());
+    EXPECT_FALSE(quick->quickShown());
+    EXPECT_EQ(dialogs.prompt->windowHandle()->transientParent(), nullptr);
+    EXPECT_EQ(dialogs.save->windowHandle()->transientParent(), nullptr);
+    // One dialog left: the quick terminal stays out.
+    dialogs.save->reject();
+    ASSERT_TRUE(settleQueued());
+    EXPECT_FALSE(quick->quickShown());
+    ASSERT_NO_FATAL_FAILURE(expectPromptAnswers(dialogs));
+    EXPECT_TRUE(waitFor([&] { return quick && quick->quickShown() && quick->isExposed(); }));
+    // The rejected Save dialog goes, and with it the one download that
+    // Pane::downloadFile takes at a time.
+    drainDeferredDeletes();
+    // The user brings it back over two dialogs: an answer to one of them
+    // does not slide it out again.
+    PaneDialogs again;
+    openPaneDialogs(quick->focusedPane(), directory.filePath(QStringLiteral("sent-again")), again);
+    ASSERT_TRUE(again.prompt && again.save);
+    ASSERT_TRUE(waitFor([&] { return !quick->quickShown(); }));
+    quick->toggleQuick();
+    again.save->reject();
+    ASSERT_TRUE(settleQueued());
+    EXPECT_TRUE(quick->quickShown());
+}
+
+TEST_F(NativeWindow, TheQuickTerminalSlidesInWhenThePaneOfItsDialogCloses) {
+    // The pane's dialogs go with it: the quick terminal slid out for them
+    // and comes back.
+    WindowOptions options; options.command = {QStringLiteral("/bin/cat")}; options.quick = true;
+    QPointer<TerminalWindow> quick = application->newWindow(options); ASSERT_TRUE(quick);
+    quick->toggleQuick();
+    ASSERT_TRUE(waitFor([&] { return quick && quick->isExposed(); }));
+    PaneLaunchOptions launch; launch.command = {QStringLiteral("/bin/cat")};
+    QPointer<Pane> closing = quick->splitPane(quick->focusedPane(), SplitTree::Direction::Right, launch, nullptr);
+    ASSERT_TRUE(closing);
+    PaneDialogs dialogs;
+    openPaneDialogs(closing, directory.filePath(QStringLiteral("sent-closing")), dialogs);
+    ASSERT_TRUE(dialogs.prompt && dialogs.save);
+    ASSERT_TRUE(settleQueued());
+    ASSERT_TRUE(quick && closing);
+    EXPECT_FALSE(quick->quickShown());
+    quick->requestClosePane(closing);
+    ASSERT_TRUE(waitDeleted(closing));
+    EXPECT_TRUE(waitDeleting([&] { return quick && quick->quickShown(); }));
+    EXPECT_FALSE(dialogs.prompt);
+    EXPECT_FALSE(dialogs.save);
+}
+
+TEST_F(NativeWindow, ARequestFromAClosedPaneOpensNoDialog) {
+    // A transfer request, or a clipboard write that asks, that the pane
+    // sent before it closed: nobody is left to answer it.
+    restartApplication(QStringLiteral("closed-requests.conf"),
+        testSettings({{QStringLiteral("Terminal"), QJsonObject{{QStringLiteral("clipboardWrite"), QStringLiteral("ask")}}}}),
+        {QStringLiteral("/bin/cat")});
+    PaneLaunchOptions launch; launch.command = {QStringLiteral("/bin/cat")};
+    Pane* first = window->focusedPane();
+    QPointer<Pane> closing = window->splitPane(first, SplitTree::Direction::Right, launch, nullptr); ASSERT_TRUE(closing);
+    auto* chrome = window->findChild<ChromeController*>(); ASSERT_NE(chrome, nullptr);
+    const QString sent = directory.filePath(QStringLiteral("sent-after-close"));
+    closing->fileTransfers()->handle("ac=send;id=closed");
+    closing->fileTransfers()->handle("ac=file;id=closed;fid=f;ft=directory;n=" + sent.toUtf8().toBase64());
+    feedFromReader(closing, "\x1b]52;c;" + QByteArray("written").toBase64().toStdString() + "\x07");
+    // Closed before the requests reach the window: the pane is deleted
+    // later, so they still find it.
+    window->requestClosePane(closing);
+    ASSERT_TRUE(closing);
+    drain(300);
+    EXPECT_TRUE(waitForDialog<QMessageBox>(QStringLiteral("File transfer")).isNull());
+    EXPECT_FALSE(chrome->clipboardPromptOpen());
+    EXPECT_FALSE(QFileInfo::exists(sent));
+    // The other pane still asks.
+    feedFromReader(first, "\x1b]52;c;" + QByteArray("written").toBase64().toStdString() + "\x07");
+    EXPECT_TRUE(waitFor([&] { return chrome->clipboardPromptOpen(); }));
+    chrome->answerClipboard(0);
+}
+
+TEST_F(NativeWindow, ADownloadKeepsTheCharactersOfItsNameOutsideTheBmp) {
+    // Two UTF-16 units each, and neither one printable alone.
+    Pane* pane = window->focusedPane();
+    const QString name = QStringLiteral("\U0001F4F7 photo \U00020000.txt");
+    feedFromReader(pane, "\x1b]1337;File=name=" + name.toUtf8().toBase64().toStdString() + ";size=5;inline=0:"
+                             + QByteArray("hello").toBase64().toStdString() + "\x07");
+    QPointer<QFileDialog> save = waitForDialog<QFileDialog>(QStringLiteral("Save file received from"));
+    ASSERT_TRUE(save);
+    const auto refuse = qScopeGuard([&save] {
+        if (save && save->testAttribute(Qt::WA_DeleteOnClose)) save->reject();
+        drainDeferredDeletes();
     });
+    ASSERT_EQ(save->selectedFiles().size(), 1);
+    EXPECT_EQ(QFileInfo(save->selectedFiles().front()).fileName(), name);
+}
+
+TEST_F(NativeWindow, ADownloadsNameFitsAFileName) {
+    // NAME_MAX is 255 bytes: a long name is cut short of it in UTF-8,
+    // keeps its extension, and keeps whole characters (an accent stays
+    // with its letter).
+    Pane* pane = window->focusedPane();
+    const QString accented = QStringLiteral("e\u0301");
+    const std::pair<QString, QString> names[] = {
+        {QString(300, QChar(0x00E9)) + QStringLiteral(".txt"), QString(98, QChar(0x00E9)) + QStringLiteral(".txt")},
+        {accented.repeated(100) + QStringLiteral(".txt"), accented.repeated(65) + QStringLiteral(".txt")},
+    };
+    for (const auto& [name, expected] : names) {
+        SCOPED_TRACE(expected.toStdString());
+        feedFromReader(pane, "\x1b]1337;File=name=" + name.toUtf8().toBase64().toStdString() + ";size=5;inline=0:"
+                                 + QByteArray("hello").toBase64().toStdString() + "\x07");
+        QPointer<QFileDialog> save = waitForDialog<QFileDialog>(QStringLiteral("Save file received from"));
+        ASSERT_TRUE(save);
+        const auto refuse = qScopeGuard([&save] {
+            if (save && save->testAttribute(Qt::WA_DeleteOnClose)) save->reject();
+            // The dialog goes, and with it the one download at a time.
+            drainDeferredDeletes();
+        });
+        ASSERT_EQ(save->selectedFiles().size(), 1);
+        EXPECT_TRUE(QFileInfo(save->selectedFiles().front()).fileName() == expected)
+            << QFileInfo(save->selectedFiles().front()).fileName().toStdString();
+    }
+}
+
+TEST_F(NativeWindow, TheScrollBarAtTheBottomShowsTheLiveScreen) {
+    // The bottom of the scroll bar is 1 - size. For some history sizes its
+    // product with the row count falls just short of the live view's top
+    // row in floating point: truncated, it left the view one row up.
+    Pane* pane = window->focusedPane();
+    const auto [history, cursor] = pane->withTerminal([](AfterglowVt::Terminal& t) {
+        return std::pair{t.screen().historySize(), t.screen().cursor.y};
+    });
+    const int rows = pane->rows();
+    std::size_t target = history + 1;
+    const auto shortOfTop = [rows](std::size_t h) {
+        const double total = double(std::size_t(rows) + h);
+        return (1.0 - double(rows) / total) * total < double(h);
+    };
+    while (target < history + 100000 && !shortOfTop(target)) ++target;
+    ASSERT_TRUE(shortOfTop(target));
+    feedFromReader(pane, std::string(std::size_t(rows - 1 - cursor) + (target - history), '\n'));
+    ASSERT_EQ(pane->withTerminal([](AfterglowVt::Terminal& t) { return t.screen().historySize(); }), target);
+    pane->scrollHistory(0.0);
+    const double size = pane->historyPosition().value(QStringLiteral("size")).toDouble();
+    pane->scrollHistory(1.0 - size);
+    EXPECT_TRUE(pane->withTerminal([](AfterglowVt::Terminal& t) { return t.screen().viewportTop() == t.screen().historySize(); }));
+}
+
+TEST_F(NativeWindow, AHeldFrameIsDrawnWhenItsHoldTimesOutAndNotBefore) {
+    // A program that begins a synchronized update (mode 2026) and goes
+    // quiet holds its pane's frame for a second. The window looks again
+    // then, and draws no frames before.
+    Pane* pane = window->focusedPane();
+    expectIdle(window);
+    const auto before = window->submittedFrames();
+    QElapsedTimer held; held.start();
+    // Through the program, as the PTY reader tells the window of output.
+    pane->sendInput("\x1b[?2026hheld\n");
+    drain(700);
+    const auto during = window->submittedFrames();
+    EXPECT_LE(during - before, 1u) << "frames while the frame was held";
+    EXPECT_TRUE(waitFor([&] { return window->submittedFrames() > during; }, 2000));
+    EXPECT_GE(held.elapsed(), 900);
+    pane->sendInput("\x1b[?2026l\n");
+    expectIdle(window);
+}
+
+TEST_F(NativeWindow, AMoveBesideAPaneWithNoRoomIsRefused) {
+    // As a split of that pane: both panes keep the least size, or nothing
+    // moves.
+    WindowOptions options; options.command = {QStringLiteral("/bin/cat")};
+    auto* destination = application->newWindow(options); ASSERT_NE(destination, nullptr);
+    destination->resize(900, 600);
+    destination->show();
+    ASSERT_TRUE(waitFor([&] { return destination->isExposed() && destination->submittedFrames() > 0; }));
+    PaneLaunchOptions launch; launch.command = {QStringLiteral("/bin/cat")};
+    Pane* narrow = destination->focusedPane();
+    QString error;
+    for (int i = 0; i < 64 && error.isEmpty(); ++i) {
+        if (Pane* added = destination->splitPane(narrow, SplitTree::Direction::Right, launch, &error)) narrow = added;
+        ASSERT_TRUE(nextFrame(destination));
+    }
+    ASSERT_EQ(error, TerminalWindow::noRoomForPane());
+    const auto panes = destination->panes().size();
+    Pane* moving = window->splitPane(window->focusedPane(), SplitTree::Direction::Right, launch, nullptr);
+    ASSERT_NE(moving, nullptr);
+    EXPECT_EQ(window->movePaneTo(moving, destination, narrow, SplitTree::Direction::Right),
+              QStringLiteral("There is not enough room beside that pane"));
+    EXPECT_EQ(moving->parent(), window);
+    EXPECT_EQ(window->panes().size(), 2);
+    EXPECT_EQ(destination->panes().size(), panes);
+    // Zoomed, the pane shows at the whole window's size: its room is still
+    // its own.
+    ASSERT_TRUE(destination->runAction(narrow, Action::TogglePaneZoom));
+    EXPECT_EQ(window->movePaneTo(moving, destination, narrow, SplitTree::Direction::Right),
+              QStringLiteral("There is not enough room beside that pane"));
+    ASSERT_TRUE(destination->runAction(narrow, Action::TogglePaneZoom));
+    // Below it there is room.
+    EXPECT_TRUE(window->movePaneTo(moving, destination, narrow, SplitTree::Direction::Down).isEmpty());
+    EXPECT_EQ(moving->parent(), destination);
+}
+
+// The platform theme of the run: generic (the widget dialog of Qt), or the
+// one that headless_native.py --platform-theme names.
+QByteArray platformTheme() {
+    return qgetenv("QT_QPA_PLATFORMTHEME");
+}
+// Why the tests that type in the save dialog cannot do it in this run, or
+// empty. The GTK dialog has a test of its own.
+std::string untypableDialog() {
+    const QByteArray theme = platformTheme();
+    if (theme == "gtk3") return "the GTK file dialog is no Qt widget: ANativeGtkSaveDialogKeepsItsNameWhenItsWindowCloses tests it";
+    if (theme == "xdgdesktopportal") return "the file dialog of the desktop portal runs in another process";
+    return {};
+}
+// With --platform-theme kde, the native KDE dialog shows in place of the
+// widget dialog of Qt. The widget dialog there means that the KDE theme did
+// not load (plasma-integration), and the run would test no native dialog.
+bool themeDialogShows(QFileDialog* dialog) {
+    return platformTheme() != "kde" || dialog->testAttribute(Qt::WA_DontShowOnScreen);
+}
+// The widget that the user sees for @p dialog: the dialog itself, or the
+// native dialog of the platform theme (the KDE file dialog), which shows in a
+// window of its own while the dialog's window stays hidden.
+QWidget* shownDialog(QFileDialog* dialog) {
+    if (!dialog->testAttribute(Qt::WA_DontShowOnScreen)) return dialog;
+    for (auto* widget : QApplication::topLevelWidgets())
+        if (widget != dialog && widget->isVisible() && qobject_cast<QDialog*>(widget)) return widget;
+    return nullptr;
+}
+// The line edit in @p widget that holds @p text: the file name field.
+QLineEdit* editHolding(QWidget* widget, const QString& text) {
+    for (auto* edit : widget->findChildren<QLineEdit*>())
+        if (edit->isVisible() && edit->text() == text) return edit;
+    return nullptr;
+}
+// Saves @p name in @p folder through @p dialog as the user would: in the
+// name field that holds @p typed, and through the Save button of a native
+// dialog, which reads its own name field.
+void saveThrough(QFileDialog* dialog, const QString& typed, const QString& folder, const QString& name) {
+    QWidget* const shown = shownDialog(dialog);
+    ASSERT_NE(shown, nullptr);
+    QLineEdit* const edit = editHolding(shown, typed);
+    ASSERT_NE(edit, nullptr) << "no name field holds " << typed.toStdString();
+    dialog->setDirectory(folder);
+    edit->setText(name);
+    if (shown == dialog) {
+        // QFileDialog::accept is protected: the QDialog slot reaches it.
+        static_cast<QDialog*>(dialog)->accept();
+        return;
+    }
+    for (auto* button : shown->findChildren<QPushButton*>())
+        if (button->isVisible() && button->isDefault()) { button->click(); return; }
+    ADD_FAILURE() << "the native dialog has no default button";
+}
+
+// The visible save dialog of a download, once @p ready holds for it.
+QPointer<QFileDialog> downloadDialog(const std::function<bool(QFileDialog*)>& ready) {
     QPointer<QFileDialog> dialog;
-    const auto rejectAll = qScopeGuard([&dialog] {
-        if (dialog) dialog->reject();
-        drain(50);
-    });
-    ASSERT_TRUE(waitFor([&] {
+    const bool shown = waitFor([&] {
         for (auto* widget : QApplication::topLevelWidgets())
             if (auto* box = qobject_cast<QFileDialog*>(widget); box && box->isVisible()) dialog = box;
-        return !dialog.isNull();
-    }));
-    EXPECT_EQ(dialog->windowHandle()->transientParent(), source.data());
-    ASSERT_TRUE(source->movePaneTo(pane, destination, destination->focusedPane(), SplitTree::Direction::Right).isEmpty());
-    EXPECT_EQ(dialog->windowHandle()->transientParent(), destination);
-    if (source) source->close();
-    ASSERT_TRUE(waitFor([&] {
+        return !dialog.isNull() && ready(dialog);
+    });
+    return shown ? dialog : QPointer<QFileDialog>();
+}
+// A window whose program sends a file (OSC 1337 File, named moved.txt), and
+// the save dialog that the download opens over it, once its name field
+// shows the name. With @p quick, the window is a quick terminal, slid in.
+QPointer<QFileDialog> openDownloadDialog(Application& application, QPointer<TerminalWindow>& source,
+                                         const std::function<bool(QFileDialog*)>& ready = {}, bool quick = false) {
+    WindowOptions options; options.command = {QStringLiteral("/bin/sh"), QStringLiteral("-c"),
+        QStringLiteral("printf '\\033]1337;File=name=bW92ZWQudHh0;size=2:aGk=\\007'; exec cat")};
+    options.quick = quick;
+    source = application.newWindow(options);
+    if (!source) return {};
+    if (quick) source->toggleQuick();
+    else source->show();
+    if (ready) return downloadDialog(ready);
+    return downloadDialog([](QFileDialog* dialog) {
+        return shownDialog(dialog) && editHolding(shownDialog(dialog), QStringLiteral("moved.txt"));
+    });
+}
+
+// Closes @p window and waits until it is gone.
+bool closeAndWait(QPointer<TerminalWindow> window) {
+    if (window) window->close();
+    const bool gone = waitFor([&] {
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        return source.isNull();
-    }));
-    drain(200);
-    ASSERT_TRUE(dialog) << "the dialog closed with the window it left";
+        return window.isNull();
+    });
+    drain(50);
+    return gone;
+}
+
+TEST_F(NativeWindow, ADownloadsSaveDialogMovesWithItsPaneWhenItsWindowCloses) {
+    // The save dialog of a download waits over its pane's window. The pane
+    // moves to another window, and its first window closes: the dialog
+    // moves too, with the name that the user typed in it, and is not
+    // cancelled. The default run tests the widget dialog of Qt, and a run
+    // with --platform-theme kde the native KDE dialog, which moves by a
+    // hide and a show.
+    if (const std::string why = untypableDialog(); !why.empty()) GTEST_SKIP() << why;
+    QPointer<TerminalWindow> source;
+    QPointer<QFileDialog> dialog = openDownloadDialog(*application, source);
+    const auto rejectAll = qScopeGuard([&dialog] {
+        if (dialog) dialog->reject();
+        drainDeferredDeletes();
+    });
+    ASSERT_TRUE(source);
+    ASSERT_TRUE(dialog);
+    ASSERT_TRUE(themeDialogShows(dialog)) << "the KDE platform theme did not load: no native dialog";
+    WindowOptions plain; plain.command = {QStringLiteral("/bin/cat")};
+    auto* destination = application->newWindow(plain); ASSERT_NE(destination, nullptr);
+    destination->show();
+    QPointer<Pane> pane = source->focusedPane(); ASSERT_TRUE(pane);
+    const QPointer<QWidget> shown = shownDialog(dialog);
+    ASSERT_TRUE(shown);
+    EXPECT_EQ(shown->windowHandle()->transientParent(), source.data());
+    QLineEdit* const name = editHolding(shown, QStringLiteral("moved.txt"));
+    ASSERT_NE(name, nullptr);
+    name->setText(QStringLiteral("typed.txt"));
+    ASSERT_TRUE(source->movePaneTo(pane, destination, destination->focusedPane(), SplitTree::Direction::Right).isEmpty());
+    ASSERT_TRUE(closeAndWait(source));
+    ASSERT_TRUE(dialog) << "the dialog was cancelled";
     EXPECT_TRUE(dialog->isVisible());
+    ASSERT_TRUE(shown) << "the native dialog went";
+    EXPECT_EQ(shownDialog(dialog), shown.data());
+    EXPECT_TRUE(shown->isVisible());
+    EXPECT_EQ(shown->windowHandle()->transientParent(), destination);
+    EXPECT_NE(editHolding(shown, QStringLiteral("typed.txt")), nullptr) << "the typed name is lost";
+    const QString saved = directory.filePath(QStringLiteral("typed.txt"));
+    saveThrough(dialog, QStringLiteral("typed.txt"), directory.path(), QStringLiteral("typed.txt"));
+    EXPECT_TRUE(waitFor([&] { return QFileInfo(saved).size() == 2; }));
+}
+
+TEST_F(NativeWindow, ADownloadsSaveDialogMovesWithItsPaneTwice) {
+    // The window that the dialog moved to closes in its turn, after the
+    // pane moved on: the dialog follows it again.
+    if (const std::string why = untypableDialog(); !why.empty()) GTEST_SKIP() << why;
+    // The windows close with their programs running, with no question.
+    restartApplication(QStringLiteral("no-confirm.conf"),
+        testSettings({{QStringLiteral("Terminal"), QJsonObject{{QStringLiteral("confirmClose"), false}}}}), {QStringLiteral("/bin/cat")});
+    if (HasFatalFailure()) return;
+    QPointer<TerminalWindow> source;
+    QPointer<QFileDialog> dialog = openDownloadDialog(*application, source);
+    const auto rejectAll = qScopeGuard([&dialog] {
+        if (dialog) dialog->reject();
+        drainDeferredDeletes();
+    });
+    ASSERT_TRUE(source);
+    ASSERT_TRUE(dialog);
+    ASSERT_TRUE(themeDialogShows(dialog)) << "the KDE platform theme did not load: no native dialog";
+    WindowOptions plain; plain.command = {QStringLiteral("/bin/cat")};
+    QPointer<TerminalWindow> middle = application->newWindow(plain); ASSERT_TRUE(middle);
+    middle->show();
+    auto* destination = application->newWindow(plain); ASSERT_NE(destination, nullptr);
+    destination->show();
+    QPointer<Pane> pane = source->focusedPane(); ASSERT_TRUE(pane);
+    ASSERT_TRUE(source->movePaneTo(pane, middle, middle->focusedPane(), SplitTree::Direction::Right).isEmpty());
+    ASSERT_TRUE(closeAndWait(source));
+    ASSERT_TRUE(dialog) << "the dialog was cancelled at the first move";
+    ASSERT_NE(shownDialog(dialog), nullptr);
+    EXPECT_EQ(shownDialog(dialog)->windowHandle()->transientParent(), middle.data());
+    ASSERT_TRUE(pane);
+    ASSERT_TRUE(middle->movePaneTo(pane, destination, destination->focusedPane(), SplitTree::Direction::Right).isEmpty());
+    ASSERT_TRUE(closeAndWait(middle));
+    ASSERT_TRUE(dialog) << "the dialog was cancelled at the second move";
+    ASSERT_NE(shownDialog(dialog), nullptr);
+    EXPECT_TRUE(shownDialog(dialog)->isVisible());
+    EXPECT_EQ(shownDialog(dialog)->windowHandle()->transientParent(), destination);
+    const QString saved = directory.filePath(QStringLiteral("moved.txt"));
+    saveThrough(dialog, QStringLiteral("moved.txt"), directory.path(), QStringLiteral("moved.txt"));
+    EXPECT_TRUE(waitFor([&] { return QFileInfo(saved).size() == 2; }));
+}
+
+TEST_F(NativeWindow, ADownloadsSaveDialogGoesWithItsPanesWindow) {
+    // The pane closes with its window: its dialog is cancelled, and saves
+    // nothing. Two paths cancel it, and each one alone passes this test:
+    // the dialog keeper, when the window's surface goes with the pane
+    // still in it, and the pane's own destroyed signal (Pane.cpp).
+    if (const std::string why = untypableDialog(); !why.empty()) GTEST_SKIP() << why;
+    // The windows close with their programs running, with no question.
+    restartApplication(QStringLiteral("no-confirm.conf"),
+        testSettings({{QStringLiteral("Terminal"), QJsonObject{{QStringLiteral("confirmClose"), false}}}}), {QStringLiteral("/bin/cat")});
+    if (HasFatalFailure()) return;
+    QPointer<TerminalWindow> source;
+    QPointer<QFileDialog> dialog = openDownloadDialog(*application, source);
+    const auto rejectAll = qScopeGuard([&dialog] {
+        if (dialog) dialog->reject();
+        drainDeferredDeletes();
+    });
+    ASSERT_TRUE(source);
+    ASSERT_TRUE(dialog);
+    ASSERT_TRUE(themeDialogShows(dialog)) << "the KDE platform theme did not load: no native dialog";
+    const QPointer<QWidget> shown = shownDialog(dialog);
+    ASSERT_TRUE(closeAndWait(source));
+    EXPECT_TRUE(waitFor([&] {
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        return dialog.isNull();
+    })) << "the dialog of a closed pane stays";
+    EXPECT_TRUE(!shown || !shown->isVisible());
+    EXPECT_TRUE(QDir(directory.path()).entryList({QStringLiteral("moved.txt")}, QDir::Files).isEmpty());
+}
+
+TEST_F(NativeWindow, ADownloadsSaveDialogStaysWhileItsWindowHides) {
+    // A window that hides keeps its surface: the dialog over it stays,
+    // with the name that the user typed in it, and is over the window
+    // again when it shows. A layer surface is no parent for a dialog: the
+    // quick terminal slides out on its own while the dialog asks, hides
+    // when it has slid out, and slides in again when the dialog closes.
+    if (const std::string why = untypableDialog(); !why.empty()) GTEST_SKIP() << why;
+    for (const bool quick : {false, true}) {
+        SCOPED_TRACE(quick ? "quick terminal" : "window");
+        QPointer<TerminalWindow> source;
+        QPointer<QFileDialog> dialog = openDownloadDialog(*application, source, {}, quick);
+        const auto rejectAll = qScopeGuard([&dialog] {
+            if (dialog) dialog->reject();
+            drainDeferredDeletes();
+        });
+        ASSERT_TRUE(source);
+        ASSERT_TRUE(dialog);
+        ASSERT_TRUE(themeDialogShows(dialog)) << "the KDE platform theme did not load: no native dialog";
+        const QPointer<QWidget> shown = shownDialog(dialog);
+        ASSERT_TRUE(shown);
+        QLineEdit* const name = editHolding(shown, QStringLiteral("moved.txt"));
+        ASSERT_NE(name, nullptr);
+        name->setText(QStringLiteral("typed.txt"));
+        if (!quick) {
+            expectIdle(source);
+            source->hide();
+        }
+        ASSERT_TRUE(waitFor([&] { return source && !source->isVisible(); }, 5000));
+        drain(200);
+        ASSERT_TRUE(dialog) << "the dialog was cancelled";
+        ASSERT_TRUE(shown);
+        EXPECT_TRUE(shown->isVisible());
+        if (!quick) {
+            source->show();
+            ASSERT_TRUE(waitFor([&] { return source && source->isExposed(); }, 5000));
+        }
+        ASSERT_TRUE(dialog) << "the dialog was cancelled when its window showed";
+        EXPECT_EQ(shownDialog(dialog), shown.data());
+        EXPECT_EQ(shown->windowHandle()->transientParent(), quick ? nullptr : source.data());
+        const QString saved = directory.filePath(quick ? QStringLiteral("quick.txt") : QStringLiteral("window.txt"));
+        saveThrough(dialog, QStringLiteral("typed.txt"), directory.path(), QFileInfo(saved).fileName());
+        EXPECT_TRUE(waitFor([&] { return QFileInfo(saved).size() == 2; }));
+        if (quick) {
+            EXPECT_TRUE(waitFor([&] { return source && source->quickShown() && source->isExposed(); }, 5000));
+        }
+    }
+}
+
+TEST_F(NativeWindow, AQuickTerminalToggledBackMidSlideEndsWhereItWasSent) {
+    // A slide starts where the last one is. Toggled out before its slide
+    // in has moved, the quick terminal has no distance to go: it still
+    // hides. Toggled in again while it slides out, it stays. A slide in
+    // starts at the edge, where no frame callback comes to a surface that
+    // is wholly off screen: it still moves.
+    using PhosphorWayland::LayerSurface;
+    const auto openQuick = [this] {
+        WindowOptions options;
+        options.command = {QStringLiteral("/bin/sh"), QStringLiteral("-c"), QStringLiteral("exec cat")};
+        options.quick = true;
+        return QPointer<TerminalWindow>(application->newWindow(options));
+    };
+    const auto slidOut = [](const QPointer<TerminalWindow>& quick) {
+        return waitFor([&] { return quick && !quick->isVisible(); }, 5000);
+    };
+    {
+        SCOPED_TRACE("out before any frame");
+        QPointer<TerminalWindow> quick = openQuick();
+        ASSERT_TRUE(quick);
+        quick->toggleQuick();
+        quick->toggleQuick();
+        EXPECT_TRUE(slidOut(quick)) << "the quick terminal stays shown";
+    }
+    {
+        SCOPED_TRACE("out after the first frame");
+        QPointer<TerminalWindow> quick = openQuick();
+        ASSERT_TRUE(quick);
+        quick->toggleQuick();
+        ASSERT_TRUE(waitFor([&] { return quick && quick->isExposed() && quick->submittedFrames() > 0; }));
+        quick->toggleQuick();
+        EXPECT_TRUE(slidOut(quick)) << "the quick terminal stays shown";
+    }
+    {
+        SCOPED_TRACE("out while it slides in");
+        QPointer<TerminalWindow> quick = openQuick();
+        ASSERT_TRUE(quick);
+        quick->toggleQuick();
+        const int hidden = LayerSurface::get(quick)->margins().top();
+        ASSERT_LT(hidden, 0);
+        ASSERT_TRUE(waitFor([&] { return quick && LayerSurface::get(quick)->margins().top() > hidden / 2; }))
+            << "the slide in stays at " << LayerSurface::get(quick)->margins().top();
+        quick->toggleQuick();
+        EXPECT_TRUE(slidOut(quick)) << "the quick terminal stays shown";
+    }
+    {
+        SCOPED_TRACE("in again before its slide out moved");
+        QPointer<TerminalWindow> quick = openQuick();
+        ASSERT_TRUE(quick);
+        quick->toggleQuick();
+        expectIdle(quick);
+        ASSERT_EQ(LayerSurface::get(quick)->margins().top(), 0);
+        quick->toggleQuick();
+        quick->toggleQuick();
+        expectIdle(quick);
+        EXPECT_TRUE(quick->isVisible());
+        EXPECT_EQ(LayerSurface::get(quick)->margins().top(), 0);
+    }
+    {
+        // With no slide to go in, the slide out stops where it is: the
+        // quick terminal must still show at its edge.
+        SCOPED_TRACE("in with no slide while it slides out");
+        QPointer<TerminalWindow> quick = openQuick();
+        ASSERT_TRUE(quick);
+        quick->toggleQuick();
+        expectIdle(quick);
+        ASSERT_EQ(LayerSurface::get(quick)->margins().top(), 0);
+        SettingsStore file(directory.filePath(QStringLiteral("afterglow.conf")));
+        ASSERT_TRUE(file.write(QStringLiteral("QuickTerminal"), QStringLiteral("duration"), 5000));
+        ASSERT_TRUE(quick->runAction(quick->focusedPane(), Action::ReloadConfig));
+        quick->toggleQuick();
+        ASSERT_TRUE(waitFor([&] { return quick && LayerSurface::get(quick)->margins().top() < -10; }))
+            << "the slide out stays at " << LayerSurface::get(quick)->margins().top();
+        ASSERT_TRUE(file.write(QStringLiteral("QuickTerminal"), QStringLiteral("animate"), false));
+        ASSERT_TRUE(quick->runAction(quick->focusedPane(), Action::ReloadConfig));
+        quick->toggleQuick();
+        expectIdle(quick);
+        EXPECT_TRUE(quick->isVisible());
+        EXPECT_EQ(LayerSurface::get(quick)->margins().top(), 0);
+    }
+}
+
+TEST_F(NativeWindow, AHeldChordWithNothingToDoRepeatsIntoTheProgram) {
+    // Fullscreen has nothing to do in a quick terminal: F11 reaches the
+    // program, which must get its repeats too. cat -v in raw mode shows
+    // each F11 as "^[[23~".
+    const QString program = directory.filePath(QStringLiteral("cat-v.sh"));
+    {
+        QFile script(program);
+        ASSERT_TRUE(script.open(QIODevice::WriteOnly));
+        script.write("#!/bin/sh\nstty raw -echo; printf ready; exec cat -v\n");
+    }
+    ASSERT_TRUE(QFile::setPermissions(program, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    WindowOptions options;
+    options.command = {program};
+    options.quick = true;
+    QPointer<TerminalWindow> quick = application->newWindow(options);
+    ASSERT_TRUE(quick);
+    quick->toggleQuick();
+    Pane* pane = quick->focusedPane();
+    ASSERT_NE(pane, nullptr);
+    ASSERT_TRUE(waitFor([&] { return screenOf(pane).contains(QStringLiteral("ready")); }));
+    holdKey(quick, Qt::Key_F11, Qt::NoModifier, {}, 3);
+    ASSERT_TRUE(settleQueued());
+    const QString key = QStringLiteral("^[[23~");
+    EXPECT_TRUE(waitFor([&] { return screenOf(pane).count(key) >= 4; })) << screenOf(pane).toStdString();
+    drain(200);
+    EXPECT_EQ(screenOf(pane).count(key), 4) << screenOf(pane).toStdString();
+    EXPECT_FALSE(quick->windowStates().testFlag(Qt::WindowFullScreen));
+}
+
+TEST_F(NativeWindow, AQuickTerminalMovesToTheScreenNamedWhileItShowedAtItsNextShow) {
+    // A shown layer surface keeps its output: a QuickTerminal.screen set
+    // while it shows takes effect when it shows again, and meanwhile it
+    // keeps the size of the output that it is on.
+    using PhosphorWayland::LayerSurface;
+    const QList<QScreen*> screens = QGuiApplication::screens();
+    if (screens.size() < 2) GTEST_SKIP() << "needs two outputs (kwin_wayland --output-count 2)";
+    QScreen* const first = QGuiApplication::primaryScreen();
+    QScreen* const second = screens.value(0) == first ? screens.value(1) : screens.value(0);
+    WindowOptions options;
+    options.command = {QStringLiteral("/bin/sh"), QStringLiteral("-c"), QStringLiteral("exec cat")};
+    options.quick = true;
+    QPointer<TerminalWindow> quick = application->newWindow(options);
+    ASSERT_TRUE(quick);
+    quick->toggleQuick();
+    ASSERT_TRUE(waitFor([&] { return quick && quick->isExposed() && quick->submittedFrames() > 0; }));
+    expectIdle(quick);
+    ASSERT_EQ(LayerSurface::get(quick)->screen(), first);
+    const int height = quick->height();
+    SettingsStore file(directory.filePath(QStringLiteral("afterglow.conf")));
+    ASSERT_TRUE(file.write(QStringLiteral("QuickTerminal"), QStringLiteral("screen"), second->name()));
+    ASSERT_TRUE(quick->runAction(quick->focusedPane(), Action::ReloadConfig));
+    EXPECT_EQ(LayerSurface::get(quick)->screen(), first);
+    // The outputs of the runner have one size, so this guards the height: it
+    // cannot tell the height of the new screen from the old one.
+    EXPECT_EQ(quick->height(), height);
+    quick->toggleQuick();
+    ASSERT_TRUE(waitFor([&] { return quick && !quick->isVisible(); }, 5000));
+    quick->toggleQuick();
+    ASSERT_TRUE(waitFor([&] { return quick && quick->isExposed(); }));
+    EXPECT_EQ(LayerSurface::get(quick)->screen(), second);
+    EXPECT_TRUE(waitFor([&] { return quick && quick->screen() == second; })) << "the quick terminal shows on " << (quick && quick->screen() ? quick->screen()->name() : QString()).toStdString();
+    expectIdle(quick);
+    EXPECT_EQ(LayerSurface::get(quick)->margins().top(), 0);
+}
+
+// The file chooser of the gtk3 platform theme, which is no Qt widget: the
+// test reaches it through the GTK that the theme loaded.
+class GtkChooser
+{
+public:
+    GtkChooser()
+        : m_gtk(dlopen("libgtk-3.so.0", RTLD_NOLOAD | RTLD_LAZY)), m_glib(dlopen("libglib-2.0.so.0", RTLD_NOLOAD | RTLD_LAZY)),
+          m_gobject(dlopen("libgobject-2.0.so.0", RTLD_NOLOAD | RTLD_LAZY))
+    {
+    }
+    ~GtkChooser()
+    {
+        for (void* library : {m_gtk, m_glib, m_gobject})
+            if (library) dlclose(library);
+    }
+    GtkChooser(const GtkChooser&) = delete;
+    GtkChooser& operator=(const GtkChooser&) = delete;
+    /// The visible file chooser dialogs.
+    std::vector<void*> shown() const
+    {
+        struct List { void* data; List* next; List* previous; };
+        const auto list = symbol<List* (*)()>(m_gtk, "gtk_window_list_toplevels");
+        const auto chooserType = symbol<std::size_t (*)()>(m_gtk, "gtk_file_chooser_get_type");
+        const auto isA = symbol<int (*)(void*, std::size_t)>(m_gobject, "g_type_check_instance_is_a");
+        const auto visible = symbol<int (*)(void*)>(m_gtk, "gtk_widget_get_visible");
+        const auto release = symbol<void (*)(List*)>(m_glib, "g_list_free");
+        std::vector<void*> out;
+        if (!list || !chooserType || !isA || !visible || !release) return out;
+        List* const all = list();
+        for (List* each = all; each; each = each->next)
+            if (isA(each->data, chooserType()) && visible(each->data)) out.push_back(each->data);
+        release(all);
+        return out;
+    }
+    QString name(void* chooser) const
+    {
+        const auto get = symbol<char* (*)(void*)>(m_gtk, "gtk_file_chooser_get_current_name");
+        const auto release = symbol<void (*)(void*)>(m_glib, "g_free");
+        if (!get || !release) return {};
+        char* const text = get(chooser);
+        const QString out = QString::fromUtf8(text);
+        release(text);
+        return out;
+    }
+    /// Types @p name in the name field, as the user would.
+    void setName(void* chooser, const QString& name) const
+    {
+        if (const auto set = symbol<void (*)(void*, const char*)>(m_gtk, "gtk_file_chooser_set_current_name"))
+            set(chooser, name.toUtf8().constData());
+    }
+    /// The Save button (GTK_RESPONSE_OK, which the theme gives it).
+    void save(void* chooser) const
+    {
+        if (const auto respond = symbol<void (*)(void*, int)>(m_gtk, "gtk_dialog_response")) respond(chooser, -5);
+    }
+
+private:
+    template <class Function>
+    static Function symbol(void* library, const char* name)
+    {
+        return library ? reinterpret_cast<Function>(dlsym(library, name)) : nullptr;
+    }
+    void* m_gtk;
+    void* m_glib;
+    void* m_gobject;
+};
+
+TEST_F(NativeWindow, ANativeGtkSaveDialogKeepsItsNameWhenItsWindowCloses) {
+    // The GTK dialog shows in a window that is not Qt's, and the window
+    // that closes does not close it. It stays as it is: shown again, it
+    // would take back the first name, and what the user typed would go.
+    if (platformTheme() != "gtk3") GTEST_SKIP() << "runs with --platform-theme gtk3";
+    const GtkChooser gtk;
+    QPointer<TerminalWindow> source;
+    QPointer<QFileDialog> dialog = openDownloadDialog(*application, source, [&](QFileDialog*) {
+        const auto shown = gtk.shown();
+        return shown.size() == 1 && gtk.name(shown.front()) == QStringLiteral("moved.txt");
+    });
+    const auto rejectAll = qScopeGuard([&dialog] {
+        if (dialog) dialog->reject();
+        drainDeferredDeletes();
+    });
+    ASSERT_TRUE(source);
+    ASSERT_TRUE(dialog) << "no GTK file chooser shows the name";
+    void* const chooser = gtk.shown().front();
+    gtk.setName(chooser, QStringLiteral("typed.txt"));
+    WindowOptions plain; plain.command = {QStringLiteral("/bin/cat")};
+    auto* destination = application->newWindow(plain); ASSERT_NE(destination, nullptr);
+    destination->show();
+    QPointer<Pane> pane = source->focusedPane(); ASSERT_TRUE(pane);
+    ASSERT_TRUE(source->movePaneTo(pane, destination, destination->focusedPane(), SplitTree::Direction::Right).isEmpty());
+    ASSERT_TRUE(closeAndWait(source));
+    drain(200);
+    ASSERT_TRUE(dialog) << "the dialog was cancelled";
     EXPECT_EQ(dialog->windowHandle()->transientParent(), destination);
+    ASSERT_EQ(gtk.shown(), std::vector<void*>{chooser});
+    EXPECT_EQ(gtk.name(chooser).toStdString(), "typed.txt") << "the typed name is lost";
+    const QString saved = directory.filePath(QStringLiteral("typed.txt"));
+    dialog->setDirectory(directory.path());
+    ASSERT_TRUE(waitFor([&] { return dialog->selectedFiles() == QStringList{saved}; }))
+        << dialog->selectedFiles().join(QLatin1Char(',')).toStdString();
+    gtk.save(chooser);
+    EXPECT_TRUE(waitFor([&] { return QFileInfo(saved).size() == 2; }));
+}
+
+TEST_F(NativeWindow, NewTabFromTheMenuOfABackgroundTabSwitchesTabsOnce) {
+    // The tab menu's New Tab on a tab that does not show opens the new tab
+    // beside that tab, with one switch: from the current tab to the new
+    // one, not through the menu's tab first.
+    PaneLaunchOptions launch;
+    launch.command = {QStringLiteral("/bin/cat")};
+    Pane* second = window->openTab(launch, nullptr);
+    ASSERT_NE(second, nullptr);
+    ASSERT_EQ(window->focusedPane(), second);
+    auto* chrome = window->findChild<ChromeController*>();
+    ASSERT_NE(chrome, nullptr);
+    ASSERT_TRUE(settleQueued());
+    const quint32 current = window->activeTabId();
+    QList<std::pair<quint32, quint32>> switches;
+    QObject listener;
+    QObject::connect(window, &TerminalWindow::tabSwitched, &listener,
+                     [&](quint32 from, quint32 to, int) { switches.append({from, to}); });
+    chrome->tabMenu(0, 50, 15);
+    int newTab = -1;
+    for (const auto& item : chrome->contextMenu().value(QStringLiteral("items")).toList())
+        if (item.toMap().value(QStringLiteral("title")).toString() == QStringLiteral("New Tab"))
+            newTab = item.toMap().value(QStringLiteral("id")).toInt();
+    ASSERT_GE(newTab, 0);
+    chrome->activateMenuItem(newTab);
+    ASSERT_TRUE(waitFor([&] { return window->tabs().size() == 3; }));
+    ASSERT_TRUE(settleQueued());
+    ASSERT_EQ(switches.size(), 1);
+    EXPECT_EQ(switches[0].first, current);
+    EXPECT_EQ(switches[0].second, window->activeTabId());
+    EXPECT_EQ(window->tabIndexOf(window->focusedPane()), 1);
+}
+
+TEST_F(NativeWindow, AProgramWhoseTabClosedShowsAndWritesNothing) {
+    // What a program sends while its tab closes arrives after the close: a
+    // new notice, a status that asks for attention, a bell and a clipboard
+    // write from a program that is ending reach nothing, and the close of a
+    // notice it showed still goes through.
+    RegisteredNotificationServer notices;
+    ASSERT_TRUE(notices.registered);
+    // The bell's sound is a pw-play of the test's own, which counts the
+    // bells that play.
+    const QString bin = directory.filePath(QStringLiteral("bin"));
+    const QString bells = directory.filePath(QStringLiteral("bells"));
+    ASSERT_TRUE(QDir().mkpath(bin));
+    {
+        QFile player(bin + QStringLiteral("/pw-play"));
+        ASSERT_TRUE(player.open(QIODevice::WriteOnly));
+        player.write(QStringLiteral("#!/bin/sh\necho \"$1\" >> '%1'\n").arg(bells).toUtf8());
+    }
+    ASSERT_TRUE(QFile::setPermissions(bin + QStringLiteral("/pw-play"), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    const QByteArray path = qgetenv("PATH");
+    qputenv("PATH", QFile::encodeName(bin) + ':' + path);
+    const auto restorePath = qScopeGuard([path] { qputenv("PATH", path); });
+    const auto played = [&] {
+        QFile file(bells);
+        return file.open(QIODevice::ReadOnly) ? file.readAll().count('\n') : 0;
+    };
+    restartApplication(QStringLiteral("closed-tab.conf"),
+        testSettings({{QStringLiteral("Terminal"), QJsonObject{{QStringLiteral("confirmClose"), false},
+                                                               {QStringLiteral("clipboardWrite"), QStringLiteral("ask")},
+                                                               {QStringLiteral("bell"), QStringLiteral("visual")},
+                                                               {QStringLiteral("bellSound"), directory.filePath(QStringLiteral("bell.oga"))},
+                                                               {QStringLiteral("bellSoundInterval"), 0}}}}),
+        {QStringLiteral("/bin/cat")});
+    if (HasFatalFailure()) return;
+    auto* chrome = window->findChild<ChromeController*>();
+    ASSERT_NE(chrome, nullptr);
+    QPointer<Pane> first = window->focusedPane();
+    PaneLaunchOptions launch;
+    launch.command = {QStringLiteral("/bin/cat")};
+    Pane* second = window->openTab(launch, nullptr);
+    ASSERT_NE(second, nullptr);
+    feedFromReader(first, "\x1b]99;i=shown;before\x1b\\");
+    ASSERT_TRUE(waitFor([&] { return notices.server.count == 1; }));
+    ASSERT_TRUE(window->runAction(first, Action::CloseTab));
+    ASSERT_EQ(window->tabs().size(), 1);
+    // The pane lives until its deferred delete, which the test holds back.
+    ASSERT_TRUE(first);
+    ASSERT_EQ(notices.server.closes, 0);
+    feedFromReader(first, "\x1b]99;i=late;after\x1b\\" "\x1b]9;after\x07" "\x1b]7501;state=error\x1b\\" "\a"
+                          "\x1b]52;c;bGF0ZQ==\x07" "\x1b]99;i=shown:p=close;\x1b\\");
+    EXPECT_TRUE(waitFor([&] { return notices.server.closes == 1; })) << "the close of the notice did not arrive";
+    ASSERT_TRUE(settleQueued());
+    drain(100);
+    EXPECT_EQ(notices.server.count, 1) << notices.server.bodies.join(QLatin1Char('|')).toStdString();
+    EXPECT_FALSE(chrome->clipboardPromptOpen());
+    // The same write and bell from a program in a tab ask and ring. The
+    // bell of the closed tab would have played first.
+    feedFromReader(second, "\a");
+    EXPECT_TRUE(waitFor([&] { return played() >= 1; })) << "no bell plays";
+    drain(200);
+    EXPECT_EQ(played(), 1) << "the bell of the closed tab played";
+    feedFromReader(second, "\x1b]52;c;bGF0ZQ==\x07");
+    EXPECT_TRUE(waitFor([&] { return chrome->clipboardPromptOpen(); }));
+}
+
+TEST_F(NativeWindow, AHeldChordSplitsOpensAndClosesOnce) {
+    // Each auto-repeat of a held chord would split, open or close one more,
+    // or turn a toggle back. The repeats are taken: no program gets one of
+    // them. Every pane runs cat -v in raw mode, which shows a chord that
+    // reached it as "^[^R". A setting that no group has makes each reload
+    // of the configuration show its problems again.
+    RegisteredNotificationServer notices;
+    ASSERT_TRUE(notices.registered);
+    const QString program = directory.filePath(QStringLiteral("cat-v.sh"));
+    {
+        QFile script(program);
+        ASSERT_TRUE(script.open(QIODevice::WriteOnly));
+        script.write("#!/bin/sh\nstty raw -echo; printf ready; exec cat -v\n");
+    }
+    ASSERT_TRUE(QFile::setPermissions(program, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    restartApplication(QStringLiteral("held.conf"),
+        testSettings({{QStringLiteral("Terminal"), QJsonObject{{QStringLiteral("confirmClose"), false}, {QStringLiteral("shell"), program}}},
+                      {QStringLiteral("Keybinds"), QJsonObject{{QStringLiteral("bindings"), QJsonObject{
+                          {QStringLiteral("split_right"), QStringLiteral("Ctrl+Alt+R")},
+                          {QStringLiteral("new_tab"), QStringLiteral("Ctrl+Alt+N")},
+                          {QStringLiteral("close_pane"), QStringLiteral("Ctrl+Alt+W")},
+                          {QStringLiteral("toggle_pane_zoom"), QStringLiteral("Ctrl+Alt+Z")},
+                          {QStringLiteral("reload_config"), QStringLiteral("Ctrl+Alt+L")}}}}},
+                      {QStringLiteral("NoSuchGroup"), QJsonObject{{QStringLiteral("key"), 1}}}}),
+        {});
+    if (HasFatalFailure()) return;
+    // The panes of every tab, each once its program is ready for keys.
+    const auto ready = [&] {
+        return waitFor([&] {
+            for (Pane* pane : window->panes())
+                if (!screenOf(pane).contains(QStringLiteral("ready"))) return false;
+            return true;
+        });
+    };
+    const auto noKeyReached = [&] {
+        for (Pane* pane : window->panes()) EXPECT_FALSE(screenOf(pane).contains(QLatin1Char('^'))) << screenOf(pane).toStdString();
+    };
+    ASSERT_TRUE(ready());
+    holdKey(window, Qt::Key_R, Qt::ControlModifier | Qt::AltModifier, QStringLiteral("r"), 4);
+    ASSERT_TRUE(settleQueued());
+    EXPECT_EQ(window->panes().size(), 2);
+    ASSERT_TRUE(ready());
+    holdKey(window, Qt::Key_N, Qt::ControlModifier | Qt::AltModifier, QStringLiteral("n"), 4);
+    ASSERT_TRUE(settleQueued());
+    EXPECT_EQ(window->tabs().size(), 2);
+    ASSERT_TRUE(ready());
+    noKeyReached();
+    // The new tab's pane closes, and its tab with it: the split stays.
+    holdKey(window, Qt::Key_W, Qt::ControlModifier | Qt::AltModifier, QStringLiteral("w"), 4);
+    ASSERT_TRUE(settleQueued());
+    EXPECT_EQ(window->tabs().size(), 1);
+    ASSERT_EQ(window->panes().size(), 2);
+    // A held toggle turns once: four presses would turn it back.
+    Pane* const zoomed = window->focusedPane();
+    Pane* const other = window->panes().value(0) == zoomed ? window->panes().value(1) : window->panes().value(0);
+    holdKey(window, Qt::Key_Z, Qt::ControlModifier | Qt::AltModifier, QStringLiteral("z"), 3);
+    ASSERT_TRUE(settleQueued());
+    EXPECT_TRUE(waitFor([&] { return window->accessiblePaneRect(other).isEmpty() && !window->accessiblePaneRect(zoomed).isEmpty(); }))
+        << "the zoom turned back";
+    drain(100);
+    noKeyReached();
+    // A held reload shows the problems once.
+    drain(300);
+    const int shown = notices.server.count;
+    holdKey(window, Qt::Key_L, Qt::ControlModifier | Qt::AltModifier, QStringLiteral("l"), 3);
+    ASSERT_TRUE(settleQueued());
+    EXPECT_TRUE(waitFor([&] { return notices.server.count > shown; })) << "the reload showed no problems";
+    drain(300);
+    EXPECT_EQ(notices.server.count, shown + 1);
+    noKeyReached();
+}
+
+TEST_F(NativeWindow, ASplitFromAfterglowCtlDoesNotShowItsWindow) {
+    // afterglow ctl and scripts split a pane where it is: its tab shows and
+    // the new pane takes the focus, and the window is neither shown,
+    // raised nor activated.
+    Pane* first = window->focusedPane();
+    PaneLaunchOptions launch;
+    launch.command = {QStringLiteral("/bin/cat")};
+    ASSERT_NE(window->openTab(launch, nullptr), nullptr);
+    window->hide();
+    ASSERT_TRUE(waitFor([&] { return !window->isVisible(); }));
+    QString error;
+    Pane* added = window->splitPane(first, SplitTree::Direction::Right, launch, &error);
+    ASSERT_NE(added, nullptr) << error.toStdString();
+    ASSERT_TRUE(settleQueued());
+    EXPECT_FALSE(window->isVisible());
+    EXPECT_EQ(window->tabIndexOf(added), window->tabIndexOf(first));
+    EXPECT_EQ(window->tabIndexOf(window->focusedPane()), window->tabIndexOf(first));
+    EXPECT_EQ(window->focusedPane(), added);
+}
+
+TEST_F(NativeWindow, AProjectSavesTheTabOfTheLastOutputAsAShell) {
+    // The pager of show_last_output reads a temporary file that goes with
+    // its tab: a project saves that tab as a shell, not as the pager.
+    restartApplication(QStringLiteral("pager.conf"),
+        testSettings({{QStringLiteral("Terminal"), QJsonObject{{QStringLiteral("pager"), QStringLiteral("/usr/bin/tail -f")}}}}),
+        {QStringLiteral("/bin/sh"), QStringLiteral("-c"), QStringLiteral("stty -echo; cat")});
+    if (HasFatalFailure()) return;
+    Pane* pane = window->focusedPane();
+    feedFromReader(pane, "\x1b]133;A\x1b\\$ \x1b]133;B\x1b\\echo test\x1b]133;C\x1b\\result\r\n\x1b]133;D;0\x1b\\");
+    ASSERT_TRUE(settleQueued());
+    ASSERT_TRUE(window->runAction(pane, Action::ShowLastOutput));
+    ASSERT_EQ(window->tabs().size(), 2);
+    Pane* pager = window->focusedPane();
+    ASSERT_NE(pager, pane);
+    ASSERT_TRUE(waitFor([&] { return screenOf(pager).contains(QStringLiteral("result")); })) << screenOf(pager).toStdString();
+    bool found = false;
+    for (const auto tab : window->projectLayout().value(QStringLiteral("tabs")).toArray()) {
+        const QJsonObject saved = tab.toObject().value(QStringLiteral("tree")).toObject().value(QStringLiteral("pane")).toObject();
+        if (saved.value(QStringLiteral("id")).toString() != QString::number(pager->id())) continue;
+        found = true;
+        EXPECT_TRUE(saved.value(QStringLiteral("command")).toArray().isEmpty())
+            << QJsonDocument(saved).toJson(QJsonDocument::Compact).toStdString();
+    }
+    EXPECT_TRUE(found);
+}
+
+TEST_F(NativeWindow, AWindowWhoseJobNamesNothingClosesWithNoQuestion) {
+    // A job whose name is only characters that disguise text names nothing
+    // in the question: the window closes at once, as with no job.
+    const QString program = directory.filePath(QString(QChar(0x200B)));
+    ASSERT_TRUE(QFile::link(QStringLiteral("/bin/cat"), program));
+    WindowOptions options;
+    options.command = {program};
+    QPointer<TerminalWindow> other = application->newWindow(options);
+    ASSERT_TRUE(other);
+    other->show();
+    ASSERT_TRUE(waitFor([&] { return other->isExposed(); }));
+    auto* chrome = other->findChild<ChromeController*>();
+    ASSERT_NE(chrome, nullptr);
+    EXPECT_TRUE(other->close());
+    EXPECT_FALSE(chrome->confirmPromptOpen());
+    EXPECT_TRUE(waitFor([&] {
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        return other.isNull();
+    })) << "the window stayed";
+}
+
+TEST_F(NativeWindow, AHeldPaneSaysWhichSignalEndedItsProgram) {
+    // A program killed by a signal did not exit with a status: the note
+    // names the signal, not the 128 + N of a shell's $?.
+    Pane* first = window->focusedPane();
+    PaneLaunchOptions launch;
+    launch.command = {QStringLiteral("/bin/sh"), QStringLiteral("-c"), QStringLiteral("read line; kill -9 $$")};
+    Pane* held = window->splitPane(first, SplitTree::Direction::Right, launch, nullptr);
+    ASSERT_NE(held, nullptr);
+    held->setHold(true);
+    ASSERT_TRUE(settleQueued());
+    ASSERT_TRUE(held->sendInput("\n"));
+    ASSERT_TRUE(waitFor([&] { return held->isHeld(); }));
+    ASSERT_TRUE(waitFor([&] { return screenOf(held).contains(QStringLiteral("Press any key")); })) << screenOf(held).toStdString();
+    EXPECT_TRUE(screenOf(held).contains(QStringLiteral("killed by signal 9"))) << screenOf(held).toStdString();
+    EXPECT_FALSE(screenOf(held).contains(QStringLiteral("137"))) << screenOf(held).toStdString();
+}
+
+TEST_F(NativeWindow, AProjectPaneWhoseProgramCannotStartGetsAShellInItsDirectory) {
+    // The program of a restored pane exists but cannot run (its interpreter
+    // is missing): the pane holds a plain sh, in the pane's directory.
+    const QString place = directory.filePath(QStringLiteral("project-place"));
+    ASSERT_TRUE(QDir().mkpath(place));
+    const QString broken = directory.filePath(QStringLiteral("broken-program"));
+    {
+        QFile file(broken);
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+        file.write("#!/nonexistent/afterglow-interpreter\n");
+    }
+    ASSERT_TRUE(QFile::setPermissions(broken, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+    const QJsonObject paneData{{QStringLiteral("id"), QStringLiteral("p")}, {QStringLiteral("cwd"), place},
+                               {QStringLiteral("title"), QString()}, {QStringLiteral("command"), QJsonArray{broken}}};
+    const QJsonObject document{{QStringLiteral("version"), 1}, {QStringLiteral("active_tab"), QStringLiteral("t")},
+        {QStringLiteral("tabs"), QJsonArray{QJsonObject{{QStringLiteral("id"), QStringLiteral("t")}, {QStringLiteral("title"), QString()},
+            {QStringLiteral("active_pane"), QStringLiteral("p")}, {QStringLiteral("tree"), QJsonObject{{QStringLiteral("pane"), paneData}}}}}}};
+    WindowOptions options;
+    options.empty = true;
+    QPointer<TerminalWindow> restored = application->newWindow(options);
+    ASSERT_TRUE(restored);
+    const QVariantMap result = restored->restoreProject(document);
+    ASSERT_TRUE(result.value(QStringLiteral("error")).toString().isEmpty()) << result.value(QStringLiteral("error")).toString().toStdString();
+    EXPECT_TRUE(result.value(QStringLiteral("warnings")).toStringList().join(QLatin1Char('\n')).contains(QStringLiteral("/bin/sh recovery")));
+    restored->show();
+    Pane* pane = restored->focusedPane();
+    ASSERT_NE(pane, nullptr);
+    EXPECT_TRUE(waitFor([&] { return pane->workingDirectory() == place; })) << pane->workingDirectory().toStdString();
 }
 
 TEST_F(NativeWindow, AnOverlaysProgramGetsTheRemoteSocketOfItsHost) {
