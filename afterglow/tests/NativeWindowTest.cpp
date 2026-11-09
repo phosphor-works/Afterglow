@@ -398,11 +398,8 @@ private:
 // tests: a test that needs scripts turns them on. A pane with no command
 // runs /bin/sh, not the developer's login shell with its startup files.
 QJsonObject testSettings(const QJsonObject& overrides = {}) {
-    // /bin/sh, not the user's login shell: the runners keep the user's HOME
-    // and XDG_RUNTIME_DIR, where the user's startup files could reach the
-    // user's sockets (tmux, the mux daemon).
-    QJsonObject settings{{QStringLiteral("Terminal"),
-                          QJsonObject{{QStringLiteral("cursorBlink"), false}, {QStringLiteral("shell"), QStringLiteral("/bin/sh")}}},
+    QJsonObject settings{{QStringLiteral("Terminal"), QJsonObject{{QStringLiteral("cursorBlink"), false},
+                                                                  {QStringLiteral("shell"), QStringLiteral("/bin/sh")}}},
                          {QStringLiteral("Scripts"), QJsonObject{{QStringLiteral("enabled"), false}}}};
     for (auto group = overrides.begin(); group != overrides.end(); ++group) {
         QJsonObject merged = settings.value(group.key()).toObject();
@@ -1782,9 +1779,9 @@ TEST_F(NativeWindow, AccessiblePaneRunsThePaneActionsOfThePalette) {
     // menu, not a split, not a focus change. Another menu would open at the
     // other pane's cursor, with items of its own.
     const QVariantMap menu = chrome->contextMenu();
-    QAccessibleInterface* const otherInterface = QAccessible::queryAccessibleInterface(other);
-    ASSERT_NE(otherInterface, nullptr);
-    QAccessibleActionInterface* const otherActions = otherInterface->actionInterface();
+    auto* otherAccessible = QAccessible::queryAccessibleInterface(other);
+    ASSERT_NE(otherAccessible, nullptr);
+    auto* otherActions = otherAccessible->actionInterface();
     ASSERT_NE(otherActions, nullptr);
     otherActions->doAction(QAccessibleActionInterface::showMenuAction());
     otherActions->doAction(QStringLiteral("Split Down"));
@@ -7725,16 +7722,12 @@ TEST_F(NativeWindow, AFadeOutGoesOnWhileATabSwitchOrTheOverviewStillShowsItsHost
     ASSERT_FALSE(window->overviewOpen());
     ASSERT_TRUE(nextFrame(window));
     EXPECT_TRUE(window->overlayFade(host).second);
-    // The switch ends the fade while it still shows the host: the last
-    // value before the end is far from 0, which a fade that ran to its own
-    // end reaches first, however slow the test computer is.
-    qreal lastShown = 1;
-    EXPECT_TRUE(waitFor([&] {
-        const auto fade = window->overlayFade(host);
-        if (fade.second) lastShown = fade.first;
-        return fade == std::make_pair(qreal(0), false);
-    }, 4000));
-    EXPECT_GT(lastShown, 0.1) << "the fade ran to its own end";
+    // The close takes far less than what is left of the fade: the fade
+    // ends with it, from well above zero, and does not run out on its own.
+    const QList<qreal> closing = followWhile([&] { return window->overlayFade(host).second; });
+    ASSERT_FALSE(closing.isEmpty());
+    EXPECT_GT(closing.last(), 0.1) << "the fade ran out after " << closing.size() << " frames";
+    EXPECT_EQ(window->overlayFade(host), std::make_pair(qreal(0), false));
     EXPECT_EQ(window->focusedPane(), other);
     expectIdle(window);
 }

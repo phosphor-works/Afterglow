@@ -5165,9 +5165,11 @@ void TerminalWindow::mousePressEvent(QMouseEvent* e)
             return;
         }
     }
-    // The gap between panes is no pane's: a press there would reach the
-    // focused pane's program at its edge cell, as hover does not.
-    if (!p) return;
+    // A left press where no pane shows (between panes, over the tab bar's
+    // band) starts no selection. No press there reaches a program. The menu
+    // and a middle paste are the focused pane's, wherever the press is, but
+    // not around a popup (below).
+    if (!p && e->button() == Qt::LeftButton) return;
     // Around a popup the pane only shows: the press reaches nothing.
     if (!pointerTarget(m_focused, e->position())) return;
     const Qt::KeyboardModifiers linkModifier = m_settings.settings().links.modifier;
