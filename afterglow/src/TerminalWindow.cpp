@@ -44,6 +44,7 @@
 #include <QKeyEvent>
 #include <QLoggingCategory>
 #include <QDBusConnection>
+#include <QDrag>
 #include <QMimeData>
 #include <QProcess>
 #include <QTemporaryFile>
@@ -4282,6 +4283,7 @@ void TerminalWindow::toggleQuick()
         // A hidden quick terminal has no slide: the next one starts at its edge.
         m_slide.cancel();
         hide();
+        abortCaptures(QStringLiteral("the window is not on screen"));
         return;
     }
     scheduleRender();

@@ -502,7 +502,7 @@ def mux_cases(commands, options):
     yield 'afterglow mux server ', set()
 
 
-def cases(ctl_commands, paneless, actions, options, run, overlay, mux):
+def cases(ctl_commands, paneless, actions, options, run, overlay, screenshot, mux):
     """(line, expected) pairs. A set is the exact result, a callable checks the result."""
     files = FILES
     yield 'afterglow ', {'ctl', 'mux', 'run', 'ssh', 'transfer', 'dnd', 'icat', 'clipboard'}
@@ -632,7 +632,8 @@ def check_value_options():
 def main():
     source = CTL.read_text()
     sources = (string_list(source, 'Commands'), set(string_list(source, 'Paneless')), keybind_actions(),
-               aglow_options(), run_options(), ctl_options(source, 'overlay'), mux_commands())
+               aglow_options(), run_options(), ctl_options(source, 'overlay'), ctl_options(source, 'screenshot'),
+               mux_commands())
     check_value_options()
     with tempfile.TemporaryDirectory(prefix='afterglow-completion-') as tmp:
         shells = Shells(Path(tmp))
