@@ -27,19 +27,36 @@ enum class ImageFormats : std::uint8_t {
     Common, ///< iTerm2 inline images: PNG, JPEG, GIF and WebP (their first frame) and BMP
 };
 
-/// Decodes @p data into RGBA8 with straight alpha, as the window's
-/// decodeBoundedImage does with Qt. The daemon has no Qt: AfterglowImage
-/// decodes with the libraries that Qt uses (libpng, libjpeg-turbo, libwebp),
-/// in a process of its own. @p decoder runs with
-/// DecodeImageArgument and limits on its memory, its CPU time and its core
-/// files, so that a corrupt file ends that process, not the daemon and its
-/// sessions. The daemon passes its own executable, which a rebuild cannot
-/// replace while it runs. A process with threads cannot fork without an exec
-/// safely. False when the format is not one of @p formats, when the image is
-/// larger than the store takes, when the decoder fails or when it takes more
-/// than DecodeWaitMs.
-bool decodeImage(std::string_view data, ImageFormats formats, std::uint32_t& width, std::uint32_t& height,
-                 std::vector<std::uint8_t>& rgba, const char* decoder = "/proc/self/exe");
+/// Decodes the images of the programs of sessions into RGBA8 with straight
+/// alpha, as the window's decodeBoundedImage does with Qt. The daemon has no
+/// Qt: AfterglowImage decodes, with libpng, libjpeg-turbo and libwebp built
+/// in.
+///
+/// Each image decodes in a process of its own, so that a corrupt file ends
+/// that process, not the daemon and its sessions. Those processes fork from
+/// a server that the daemon starts once, with its own executable: a fork
+/// costs less than an exec, and the server's code and libraries are those
+/// of the daemon's start, also after an upgrade replaced them on disk. The
+/// daemon has threads, and a process with threads cannot fork without an
+/// exec safely: the server has none. A decoding process ends with the
+/// server, the server with the daemon.
+///
+/// The limits of a decoding process are the safety bounds of untrusted
+/// input, as those of aglow's decoder, not settings: its CPU time and its
+/// memory from the size in the image's header, no core file, no new
+/// privileges, and only the system calls that decoding needs.
+///
+/// decode() is safe to call from any thread: the PTY reader threads of the
+/// panes decode at once, each in a process of its own.
+class ImageDecoder
+{
+public:
+    /// How long decode() waits for the pixels of an image before it kills
+    /// its process. The CPU limit ends a decode that computes first.
+    static constexpr int WaitMs = 30000;
+    /// The most bytes of an image file, and of its pixels: the store's
+    /// default quota, as the window's decodeBoundedImage takes.
+    static constexpr std::size_t MaxBytes = AfterglowProto::GraphicsDefaultQuota;
 
     /// The server is @p executable with DecodeServerArgument: the daemon
     /// passes /proc/self/exe. It starts now, with the daemon, and again
