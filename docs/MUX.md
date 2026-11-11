@@ -180,10 +180,8 @@ While the pane overview is open, you can see only the panes that it shows as car
 
 A session pane differs from a pane outside a session in these ways:
 
-- An iTerm2 image can be PNG, JPEG, GIF or BMP. A pane outside a session also shows WebP.
-- A sixel or iTerm2 image does not show when the program prints it before any window shows the session. A kitty image that the program places then does not move the cursor. The daemon places images in cells, and only a window measures a cell.
-- An image shows when all of its pixels came from the daemon. The pixels of a large image come in more than one frame, so the image can show a short time after the text around it.
-- When a program sends an image again before its pixels came, the window shows each version that came whole.
+- An iTerm2 image does not show when the program prints it before a window first showed the session. The size of an iTerm2 image is in cells, and only a window measures a cell.
+- An image shows when all of its pixels came from the daemon. A large image can show some frames after the text around it.
 - The session keeps the terminal settings and the colors of the `afterglow mux new` that started it (see [environment](#environment)).
 
 These commands and options are not available. Each stops with exit status 1 and writes this message on standard error:
@@ -327,7 +325,7 @@ While a window shows the session, these answers go through the window, as the an
 | Notification query (OSC 99 `p=?`) | The daemon gives the answer of a window |
 | Query of the socket of an ssh session (OSC 24569) | The daemon answers that there is none (`error=off`) |
 | Visibility report (mode 2033) | The window says whether you can see the pane. Until a window says it, the program hears that you cannot see the pane. This is also true after a takeover, and while no window shows the session. |
-| Images | The daemon keeps the images, also while no window shows the session. It decodes PNG (kitty graphics `f=100`) and iTerm2 images in processes that its decoder (`afterglow-mux --decode-images`) starts, one for each image. Each process has limits on its memory, its CPU time and the system calls that it can make. A decoder process that crashes or takes too long ends, and the daemon and the other sessions go on. The images do not decode on a kernel that cannot limit the system calls of a process (seccomp). They also do not decode on a processor other than x86-64, little-endian AArch64, RISC-V 64 and little-endian POWER. The daemon then writes why on its standard error, which is the journal when it runs in `afterglow-mux.service`. The window shows the images that the daemon keeps. |
+| Images | The daemon keeps the images, also while no window shows the session. It decodes PNG (kitty graphics `f=100`) and iTerm2 images (PNG, JPEG, GIF, WebP and BMP) in a process of its own (`afterglow-mux --decode-image`), with limits on its memory and its time. It uses the libraries that Qt uses in a window: libpng, libjpeg-turbo and libwebp. A corrupt file ends that process, not the daemon. The window shows the images that the daemon keeps. |
 
 While no window shows the session, the daemon also answers these requests.
 
