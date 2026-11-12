@@ -10,11 +10,11 @@ target_include_directories(afterglow_mux_protocol PUBLIC protocol)
 target_link_libraries(afterglow_mux_protocol PUBLIC Afterglow::Vt Afterglow::Proto PhosphorChannel::PhosphorChannel)
 set_target_properties(afterglow_mux_protocol PROPERTIES POSITION_INDEPENDENT_CODE ON AUTOMOC OFF AUTOUIC OFF)
 
-# The image decoder of the daemon (afterglow-mux --decode-image), which the
+# The image decoder of the daemon (afterglow-mux --decode-images), which the
 # tests link too.
 add_library(afterglow_mux_image STATIC src/ImageDecoder.cpp)
-target_include_directories(afterglow_mux_image PUBLIC src)
-target_link_libraries(afterglow_mux_image PUBLIC Afterglow::Vt Afterglow::Proto PRIVATE Afterglow::Image)
+target_include_directories(afterglow_mux_image PRIVATE src)
+target_link_libraries(afterglow_mux_image PUBLIC Afterglow::Proto PRIVATE Afterglow::Image Afterglow::Pty)
 set_target_properties(afterglow_mux_image PROPERTIES AUTOMOC OFF AUTOUIC OFF)
 
 # afterglow-mux: the daemon that keeps sessions running while no window shows
