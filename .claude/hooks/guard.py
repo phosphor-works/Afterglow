@@ -126,11 +126,13 @@ MSG_CTL = (
     'drive their instance.'
 )
 MSG_MUX = (
-    "`afterglow mux`, `afterglow ctl --session`, `afterglow-mux` and `afterglow --mux-attach` reach the user's mux "
+    "`afterglow mux`, `afterglow ctl --session`, `aglow-mux` (`afterglow-mux` in an older build) and "
+    "`afterglow --mux-attach` reach the user's mux "
     "daemon, which holds the user's "
-    'terminal sessions. The daemon listens in $XDG_RUNTIME_DIR/afterglow-mux and in $XDG_STATE_HOME/afterglow-mux '
-    '(else ~/.local/state/afterglow-mux), and with the runtime directory /run/user/UID it starts in the systemd user '
-    'unit afterglow-mux.service. These sockets do not depend on the display, so WAYLAND_DISPLAY does not isolate them. '
+    'terminal sessions. The daemon listens in $XDG_RUNTIME_DIR/aglow-mux and in $XDG_STATE_HOME/aglow-mux '
+    '(else ~/.local/state/aglow-mux), and with the runtime directory /run/user/UID it starts in the systemd user '
+    'unit aglow-mux.service. A daemon of an older build, which the user may still run, uses afterglow-mux in each of '
+    'these names. These sockets do not depend on the display, so WAYLAND_DISPLAY does not isolate them. '
     'A window of a session ends the session when it closes. Name a '
     'private runtime directory and a private state directory under /tmp on the command '
     '(XDG_RUNTIME_DIR=/tmp/... XDG_STATE_HOME=/tmp/...), and kill the sessions that you made with the same '
@@ -142,7 +144,7 @@ MSG_MUX = (
     'directory above them (rm, unlink, rmdir, mv, shred, trash, gio, ln, find -delete or -exec, rsync --delete or '
     '--remove-source-files, and a removal under xargs or parallel on a line that names such a path): that ends or '
     'strands the sessions. `afterglow mux` alone, `afterglow mux --help` (-h, help), `afterglow mux server --help` '
-    '(-h) and `afterglow-mux --help` (-h, --version) connect to nothing.'
+    '(-h) and `aglow-mux --help` (-h, --version) connect to nothing.'
 )
 MSG_LAUNCH = (
     "This starts Afterglow on the user's own Wayland display: it opens a window on the user's desktop, or hands the "
@@ -482,13 +484,13 @@ def user_bases():
     return {os.path.realpath(b) for b in bases}
 
 
-def mux_directories():
-    return {os.path.join(base, name) for base in user_bases() for name in MUX_DAEMONS}
-
-
-def isolated_mux(env):
-    """Whether a mux command reaches a daemon other than the user's: a literal XDG_RUNTIME_DIR and a state
-    directory (XDG_STATE_HOME, else HOME/.local/state) that are not the user's."""
+def isolated_mux(wrappers):
+    """Whether an afterglow mux or aglow-mux command reaches a daemon other than the user's. The daemon listens
+    on a socket in XDG_RUNTIME_DIR and on one in the state directory, and a client tries both, so neither may be one
+    of user_bases(), the directories that mux_directories() protects. With the user's runtime directory the daemon
+    also starts in the user's systemd unit. WAYLAND_DISPLAY plays no part. Only literal values count, as in
+    isolated_client, and the runtime directory must be one."""
+    env = environment(wrappers)
     runtime = env.get('XDG_RUNTIME_DIR')
     if not runtime or not runtime.startswith('/'):
         return False
@@ -506,15 +508,18 @@ def isolated_mux(env):
 
 # The words after afterglow mux that print the usage and connect to nothing (runMux in afterglow/src/control/Mux.cpp)
 MUX_HELP = {'-h', '--help', 'help'}
-# The one argument with which afterglow-mux prints and exits before it listens (main in mux/src/main.cpp).
+# The names of the daemon: aglow-mux, and afterglow-mux of an older build, which the user may still run with
+# its sessions. Both name its executable, its systemd unit and its socket directories.
+MUX_DAEMONS = ('aglow-mux', 'afterglow-mux')
+# The one argument with which aglow-mux prints and exits before it listens (main in mux/src/main.cpp).
 # --decode-images is left out on purpose: it is the daemon's own image decoder, which no session runs by hand.
 MUX_DAEMON_PRINTS = {'--version', '--help', '-h'}
 
 
 def reaches_mux(wrappers, word, args):
-    """Whether WORD ARGS runs afterglow mux or afterglow-mux against the user's mux daemon. afterglow mux alone
-    prints the usage, and so do afterglow mux server --help and afterglow-mux with one of MUX_DAEMON_PRINTS, unless
-    xargs or parallel adds the words of its input. Any other afterglow-mux counts, and so does afterglow
+    """Whether WORD ARGS runs afterglow mux or a daemon of MUX_DAEMONS against the user's mux daemon. afterglow mux
+    alone prints the usage, and so do afterglow mux server --help and the daemon with one of MUX_DAEMON_PRINTS,
+    unless xargs or parallel adds the words of its input. Any other run of the daemon counts, and so does afterglow
     --mux-attach, the hidden option of afterglow mux new and attach: its window attaches to the user's daemon
     whatever display it opens on, and afterglow ctl --session, which acts on a session through the daemon whatever
     AFTERGLOW_SOCKET names. afterglow mux --ssh reaches the daemon of another host, which nothing here isolates."""
@@ -535,19 +540,58 @@ def reaches_mux(wrappers, word, args):
         # directory does not isolate: the user's own, there.
         if any(a == '--ssh' or a.startswith('--ssh=') for a in args[1:]):
             return True
-    elif word != 'afterglow-mux':
+    elif word not in MUX_DAEMONS:
         return False
     elif len(args) == 1 and args[0] in MUX_DAEMON_PRINTS and not appended:
         return False
     return not isolated_mux(wrappers)
 
 
-def drives_instance(word, args):
-    """Whether afterglow ctl, afterglow run or aglow run connects to a running Afterglow. Their help does not."""
-    if word == 'afterglow' and args[:1] == ['ctl']:
-        return args[1:2] not in ([], ['-h'], ['--help'], ['--session'])
-    if word in ('afterglow', 'aglow') and args[:1] == ['run']:
-        return not any(a in ('-h', '--help') for a in args[1:2])
+def mux_directories():
+    """The socket directories of the user's own mux daemon: each name of MUX_DAEMONS in each of user_bases()."""
+    return {os.path.join(base, name) for base in user_bases() for name in MUX_DAEMONS}
+
+
+# Known limits of the mux rules. The guard reads one command line as text, so it cannot see:
+# - a path behind a shell variable that the same line sets (D=~/.local/state; rm -rf $D), or behind a command
+#   substitution (rm -rf "$(echo ~/.local/state)"): an expansion counts only when its text names a daemon;
+# - a stop of the unit over D-Bus (busctl or dbus-send with StopUnit, KillUnit or the unit's own object);
+# - loginctl terminate-user or kill-user, which ends every process of the user, the Afterglow of this session too;
+# - a program that removes files itself (python3 -c "shutil.rmtree(...)");
+# - the program that find -exec {} runs, which is a file that find found (find build -name aglow-mux -exec {} +);
+# - a copy that replaces a socket or a lock file: cp -f, cp --remove-destination, install, tar or another archiver
+#   that extracts over the files (cp -f /tmp/x ~/.local/state/aglow-mux/ID.sock);
+# - the paths that xargs or parallel reads from a file or a pipe whose contents name them, when the line itself
+#   names no path there or above (cat list | xargs rm);
+# - the commands that parallel reads from its input (echo 'rm -rf ~/.local/state' | parallel).
+
+# The commands that take away each path that they name (shred overwrites it), and gio's subcommands that do
+REMOVES = {'rm', 'unlink', 'rmdir', 'mv', 'shred', 'trash', 'trash-put'}
+GIO_REMOVES = {'trash', 'remove', 'rm', 'move', 'mv'}
+# rsync's options that delete files of the destination, by their exact names: --del is an option of its own, and
+# --delay-updates, which starts the same, removes nothing
+RSYNC_DELETES = {'--del', '--delete', '--delete-before', '--delete-during', '--delete-delay', '--delete-after',
+                 '--delete-excluded', '--delete-missing-args'}
+
+
+def touches_mux(written, places, above=True):
+    """Whether the path WRITTEN, read from any of PLACES, is in one of mux_directories(), is that directory, or, with
+    ABOVE, is a directory above it (rm -r ~/.local/state). The shell expands $VAR and ~ from this environment and
+    globs from the file system. A path that still holds an expansion counts when it names a daemon of MUX_DAEMONS."""
+    protected = mux_directories()
+    path = os.path.expanduser(os.path.expandvars(written))
+    if '$' in path or '`' in path:
+        return any(name in path for name in MUX_DAEMONS)
+    bases = ['/'] if path.startswith('/') else [p for p in places if p is not UNKNOWN]
+    for base in bases:
+        joined = os.path.join(base, path)
+        for found in (glob.glob(joined) if glob.has_magic(joined) else []) or [joined]:
+            # rm takes the link, not its target, and rm -r link/ follows it: check both
+            parent, name = os.path.split(os.path.normpath(found))
+            for real in (os.path.join(os.path.realpath(parent), name), os.path.realpath(found)):
+                if any(real == d or real.startswith(d + '/') or (above and d.startswith(real.rstrip('/') + '/'))
+                       for d in protected):
+                    return True
     return False
 
 
@@ -672,7 +716,7 @@ SYSTEMCTL_ENDS = set('stop kill restart try-restart reload-or-restart try-reload
 # The units whose end ends the daemon: its own, the slice that systemd-run --user puts it in, and the root slice.
 # basic.target and default.target count too: the rule stays cautious for the targets that the units of the user
 # manager start after or for.
-MUX_UNITS = ('afterglow-mux.service', 'app.slice', '-.slice', 'basic.target', 'default.target')
+MUX_UNITS = ('aglow-mux.service', 'afterglow-mux.service', 'app.slice', '-.slice', 'basic.target', 'default.target')
 # The systemctl commands that end every unit of the manager
 SYSTEMCTL_ENDS_ALL = {'isolate', 'exit', 'halt', 'poweroff', 'reboot', 'kexec', 'soft-reboot', 'switch-root'}
 # The systemctl commands that start a unit, and the targets whose start ends the daemon: a service conflicts with
@@ -762,16 +806,274 @@ SYSTEMCTL_ENDS = {'stop', 'kill', 'restart', 'try-restart', 'reload-or-restart',
 MUX_UNITS = tuple(f'{name}.service' for name in MUX_DAEMONS) + ('app.slice',)
 
 
-def stops_mux_unit(args):
-    """Whether systemctl ARGS stops, restarts or masks the unit of the user's mux daemon, or app.slice, which
-    holds it."""
-    words = [a for a in args if not a.startswith('-')]
-    if not SYSTEMCTL_ENDS & set(words):
+def parallel_scripts(args):
+    """The shell commands that parallel ARGS runs: its command after its options, up to the first of PARALLEL_LISTS,
+    as one line (parallel joins the words and gives them to a shell, so 'rm -f {}' is rm), or without a command, each
+    word of its ::: lists. A command that parallel reads from its input is not known here."""
+    k = 0
+    while k < len(args) and args[k].startswith('-'):
+        if args[k] == '--':
+            k += 1
+            break
+        k = option_value('parallel', args, k)[3]
+    end = next((j for j in range(k, len(args)) if args[j] in PARALLEL_LISTS), len(args))
+    if k < end:
+        return [' '.join(args[k:end])]
+    return [a for a in args[end:] if a not in PARALLEL_LISTS]
+
+
+def argument_commands(wrappers, word, args):
+    """(wrappers, command word, arguments) for each command that may run from the arguments of WORD: the command of
+    each find -exec, -execdir, -ok and -okdir, the commands of parallel, then gdb --args, systemd-run, a debugger or
+    a tracer the guard does not list. In those, only afterglow, aglow, a wrapper, a shell, eval, watch, gdb or
+    VAR=value starts one, so that an argument such as -name stays an argument, and cmake --target aglow-mux
+    names a target. A command of TEXT_COMMANDS runs none: find -exec grep -l aglow-mux {} + runs grep, and
+    parallel echo ::: systemctl runs echo. parallel adds the words of its input, or of its ::: lists, after its
+    commands."""
+    if word in TEXT_COMMANDS:
+        return
+    outer = wrappers if word in INHERITS else wrappers + ['inherit:?']
+    if word in ('find', 'parallel'):
+        if word == 'find':
+            nested = [split_wrappers(action) for action in find_actions(args)]
+        else:
+            nested = [c for script in parallel_scripts(args) for c in simple_commands(script)]
+            outer = outer + ['append']
+        for inner, name, rest in nested:
+            yield outer + inner, name, rest
+            yield from argument_commands(outer + inner, name, rest)
+        return
+    k = 0
+    while k < len(args):
+        name = os.path.basename(args[k])
+        if (name in WRAPPERS or name in SHELLS or name in ('afterglow', 'aglow', 'eval', 'watch', 'gdb')
+                or '=' in args[k]):
+            inner, name, rest = split_wrappers(args[k:])
+            yield outer + inner, name, rest
+            # Go on after the command word: its env and VAR=value words belong to it
+            k = len(args) - len(rest)
+        else:
+            k += 1
+
+
+def service_directory(user):
+    """The working directory of a service that systemd-run starts without one: the home directory of the user's
+    account in the user's service manager, / in the system's. None when the account has no entry."""
+    if not user:
+        return '/'
+    try:
+        return pwd.getpwuid(os.getuid()).pw_dir
+    except KeyError:
+        return None
+
+
+def launched_commands(wrappers, word, args):
+    """(wrappers, command word, arguments) of the command that WORD starts from its arguments: the one after the
+    options and operands of a command in LAUNCHERS, with the environment it gets, or each command of find -exec.
+    A command that starts in an environment that the guard cannot see also starts in another directory: a
+    systemd-run service in the working directory of its service manager (the home directory of the user for --user,
+    else /), unless --same-dir (-d, and --shell, -S) or --working-directory names one, and a command of
+    flatpak-spawn in one that the guard does not know ('cwd:?')."""
+    if word == 'find':
+        yield from argument_commands(wrappers, word, args)
+        return
+    if word not in LAUNCHERS:
+        return
+    before, inherits = LAUNCHERS[word]
+    sets, k, same_dir, directory = [], 0, False, None
+    while k < len(args) and args[k].startswith('-') and args[k] != '-':
+        if args[k] == '--':
+            k += 1
+            break
+        a = args[k]
+        flag, letters, value, after = option_value(word, args, k)
+        if word == 'systemd-run' and a == '--scope':
+            inherits = True
+        elif word == 'systemd-run' and (a in ('--same-dir', '--shell') or 'd' in letters or 'S' in letters):
+            same_dir = True
+        elif word == 'systemd-run' and flag == '--working-directory':
+            directory = value
+        elif word == 'systemd-run' and flag in ('-E', '--setenv'):
+            # -E NAME passes systemd-run's own value
+            sets.append('set:' + value if '=' in value else
+                        ('set:%s=%s' % (value, os.environ[value]) if value in os.environ else 'unset:' + value))
+        elif word == 'flatpak-spawn' and a.startswith('--env='):
+            sets.append('set:' + a[len('--env='):])
+        elif word == 'flatpak-spawn' and a == '--clear-env':
+            sets.insert(0, 'clear')
+        elif word == 'taskset' and ('p' in letters or a == '--pid'):
+            return  # taskset -p changes a running process
+        k = after
+    k += before
+    if k < len(args):
+        inner, name, rest = split_wrappers(args[k:])
+        if directory is None and not inherits and not same_dir and word == 'systemd-run':
+            directory = service_directory('--user' in args[:k])
+        here = (['chdir:' + directory] if directory is not None else
+                [] if inherits or same_dir else ['cwd:?'])
+        yield (wrappers if inherits else wrappers + ['inherit:?']) + sets + here + inner, name, rest
+
+
+def gdb_inferior(args):
+    """(program, its arguments, the gdb commands, whether a command file runs) for gdb ARGS. The program is the
+    word after --args, else the first operand."""
+    program, arguments, commands, files, k = None, [], [], False, 0
+    while k < len(args):
+        a = args[k]
+        if a in ('--args', '-args'):
+            program, arguments = (args[k + 1], args[k + 2 :]) if k + 1 < len(args) else (None, [])
+            break
+        name, eq, value = a.lstrip('-').partition('=')
+        if a.startswith('-') and name in GDB_VALUES:
+            if not eq:
+                k += 1
+                value = args[k] if k < len(args) else ''
+            if name in ('ex', 'eval-command', 'iex', 'init-eval-command'):
+                commands.append(value)
+            elif name in ('x', 'command', 'ix', 'init-command'):
+                files = True
+        elif not a.startswith('-') and program is None:
+            program = a
+        k += 1
+    return program, arguments, commands, files
+
+
+def gdb_program(args):
+    """(the program of gdb ARGS without its directory, its arguments, the wrappers that its environment adds, whether
+    gdb runs it, whether a command file runs). A gdb command (-ex 'run ctl list', set args) gives the program its
+    arguments, and set environment changes its environment. A command file can do any of these."""
+    program, arguments, commands, files = gdb_inferior(args)
+    extra, runs = [], files
+    for words in map(split_words, commands):
+        if words[:1] in (['r'], ['run'], ['start'], ['starti']):
+            runs = True
+            if len(words) > 1:
+                arguments = words[1:]
+        elif words[:2] == ['set', 'args']:
+            arguments = words[2:]
+        elif words[:1] in (['set'], ['unset']) and words[1:2] and words[1].startswith('env'):
+            extra = ['inherit:?']
+    if files:
+        extra = ['inherit:?']
+    return (os.path.basename(program) if program else None), arguments, extra, runs, files
+
+
+def gdb_drives(wrappers, args):
+    """Whether gdb ARGS runs an afterglow ctl, afterglow run or aglow run that reaches the user's socket."""
+    program, arguments, extra, _, files = gdb_program(args)
+    if program not in ('afterglow', 'aglow'):
         return False
-    for unit in words:
-        if '.' not in unit and not any(c in unit for c in '*?['):
-            unit += '.service'
-        if any(fnmatch.fnmatchcase(name, unit) for name in MUX_UNITS):
+    return (drives_instance(['run'] if files else arguments, program, appends(wrappers))
+            and not isolated_client(wrappers + extra))
+
+
+def gdb_launches(wrappers, args):
+    """Whether gdb ARGS runs afterglow as the terminal on the user's display. Reading a core (gdb afterglow core)
+    runs nothing."""
+    program, arguments, extra, runs, files = gdb_program(args)
+    return (program == 'afterglow' and runs and launches_window([] if files else arguments)
+            and not isolated_launch(wrappers + extra))
+
+
+def gdb_mux(wrappers, args):
+    """Whether gdb ARGS runs afterglow mux or a daemon of MUX_DAEMONS against the user's mux daemon. A command file can give
+    afterglow any arguments."""
+    program, arguments, extra, runs, files = gdb_program(args)
+    if program not in ('afterglow', *MUX_DAEMONS) or not runs:
+        return False
+    return reaches_mux(wrappers + extra, program, ['mux', ''] if files and program == 'afterglow' else arguments)
+
+
+def appends(wrappers):
+    """Whether xargs or parallel starts the command, and so adds words of its input after its arguments."""
+    return 'xargs' in wrappers or 'append' in wrappers
+
+
+def drives(wrappers, word, args):
+    if word in ('afterglow', 'aglow'):
+        return drives_instance(args, word, appends(wrappers)) and not isolated_client(wrappers)
+    if '$' in word or '`' in word:  # the shell finds the program ($(which afterglow) ctl): it can be either
+        return drives_instance(args, appended=appends(wrappers)) and not isolated_client(wrappers)
+    return word == 'gdb' and gdb_drives(wrappers, args)
+
+
+def opens_window(wrappers, word, args):
+    return word == 'afterglow' and launches_window(args) and not isolated_launch(wrappers)
+
+
+def ssh_command(args):
+    """The command that ssh ARGS runs on the other computer, or None: the words after the destination."""
+    k = 0
+    while k < len(args):
+        a = args[k]
+        if a == '--':
+            k += 1
+            break
+        if not a.startswith('-') or a == '-':
+            break
+        letter = next((ch for ch in a[1:] if ch in SSH_VALUES), None)
+        k += 2 if letter and a.endswith(letter) else 1
+    return ' '.join(args[k + 1 :]) if k + 1 < len(args) else None
+
+
+def shell_scripts(word, args):
+    """The scripts that a nested shell, eval, watch, script -c, tmux, ssh, parallel or a gdb shell command runs.
+    Every word after a shell's -c is checked: bash takes options after -c, and fish takes several -c and -C scripts.
+    Each word of tmux can be a shell command (new-session, send-keys, run-shell). flock -c runs its command with
+    sh -c, and parallel runs its command with a shell (parallel_scripts())."""
+    if word in SHELLS:
+        for k, a in enumerate(args):
+            if a in ('-c', '--command', '-C', '--init-command') or 'c' in short_flags(a) or 'C' in short_flags(a):
+                return args[k + 1 :]
+            if a.startswith(('--command=', '--init-command=')):
+                return [a.split('=', 1)[1]] + args[k + 1 :]
+        return []
+    if word == 'eval' and args:
+        return [' '.join(args)]
+    if word == 'watch':  # watch runs its words with sh -c
+        k = 0
+        while k < len(args) and args[k].startswith('-'):
+            k = option_value('watch', args, k)[3]
+        return [' '.join(args[k:])] if k < len(args) else []
+    if word == 'script':  # script -c CMD, as -qc CMD or --command CMD
+        for k, a in enumerate(args):
+            if a.startswith('--command='):
+                return [a.split('=', 1)[1]]
+            if a == '--command' or (a.startswith('-') and not a.startswith('--')):
+                letters = a[1:] if a != '--command' else 'c'
+                for j, letter in enumerate(letters):
+                    if letter == 'c':
+                        rest = letters[j + 1 :]
+                        return [rest] if rest else args[k + 1 : k + 2]
+                    if letter in SCRIPT_VALUES:
+                        break
+        return []
+    if word == 'flock':
+        return [args[k + 1] for k, a in enumerate(args[:-1]) if a in ('-c', '--command')]
+    if word == 'parallel':
+        return parallel_scripts(args)
+    if word == 'tmux':
+        return list(args)
+    if word == 'ssh' or (word == 'afterglow' and args[:1] == ['ssh']):
+        remote = ssh_command(args if word == 'ssh' else args[1:])
+        return [remote] if remote else []
+    if word == 'gdb':
+        return [m.group(1) for c in gdb_inferior(args)[2] if (m := re.match(r'\s*(?:shell\b|!)(.*)', c, re.S))]
+    return []
+
+
+def reads_stdin(word, args):
+    """Whether shell WORD ARGS reads its script from standard input: no -c script and no script file (bash, bash -s,
+    sh -)."""
+    if word not in SHELLS or shell_scripts(word, args):
+        return False
+    k = 0
+    while k < len(args):
+        a = args[k]
+        if redirect := re.match(r'^\d*(<<<|<<-?|<>?|>>?|&>>?|[<>]&)', a):  # a redirection and its target
+            k += 1 if len(a) > redirect.end() else 2
+            continue
+        if a in ('-', '--') or 's' in short_flags(a):
             return True
     return False
 
