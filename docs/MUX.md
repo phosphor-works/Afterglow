@@ -88,9 +88,9 @@ A signal that the daemon gets as ignored stays ignored. Thus `nohup afterglow mu
 | --- | --- |
 | `afterglow mux new` | Creates a session and shows it in a window. Options: `--name NAME`, `--cwd DIR`, `--detach`, `-- COMMAND...`. |
 | `afterglow mux attach [NAME]` | Shows a session in a window. Option: `--no-takeover`. |
-| `afterglow mux detach [NAME]` | Closes the window of the session. The session keeps running. |
-| `afterglow mux ls` | Lists the sessions, with the columns `NAME`, `STATE` and `PANES` |
-| `afterglow mux kill NAME` | Ends a session and its programs. Option: `--force`. |
+| `afterglow mux detach [NAME]` | Closes the window of the session. The session keeps running. Option: `--ssh DESTINATION`. |
+| `afterglow mux ls` | Lists the sessions, with the columns `NAME`, `STATE` and `PANES`. Option: `--ssh DESTINATION`. |
+| `afterglow mux kill NAME` | Ends a session and its programs. Options: `--force`, `--ssh DESTINATION`. |
 | `afterglow mux server` | Runs `afterglow-mux` in the foreground |
 | `afterglow mux --help` | Prints the usage |
 
@@ -296,7 +296,13 @@ A session pane differs from a pane outside a session in these ways:
   - A pane outside a session shows a compressed BMP (run-length encoding) and a GIF whose screen has an empty side. A session pane does not show them.
   - A session pane shows a BMP with a header of 52 or 56 bytes, or with its masks after the header (compression 6). A pane outside a session does not show it.
   - Where the first frame of a GIF does not draw, a session pane shows nothing, as Kitty and browsers do. A pane outside a session can show the background color of the GIF there.
-- The session keeps the terminal settings and the colors of the `afterglow mux new` that started it (see [settings of a session pane](#settings-of-a-session-pane)).
+- The session keeps the terminal settings and the colors of the `afterglow mux new` that started it (see [environment](#environment)).
+
+These commands and options are not available. Each stops with exit status 1 and writes this message on standard error:
+
+| Command | Message |
+| --- | --- |
+| `--ssh` of `afterglow mux new` and `attach` | `afterglow mux COMMAND: sessions on other hosts are not available yet` |
 
 ### Exit status
 
@@ -353,12 +359,30 @@ Then the daemon writes the reason on standard error and uses the other socket.
 When the daemon has no socket, it exits with status 1.
 When the daemon exits, it removes its sockets and its lock files.
 
-For each window that shows a session, the daemon makes one more socket, `attach-` and 16 hexadecimal digits, then `.sock`.
-It is in the directory of the first socket that the daemon still listens on.
-Only the process that asked for it can connect, and the daemon removes it when that process connects, or after 5 seconds.
-A daemon that starts removes the attach sockets that a daemon before it left in `$XDG_RUNTIME_DIR/afterglow-mux`.
-It leaves the state directory as it is, because other computers can share it.
-Thus an attach socket that a killed daemon left there stays until you remove it.
+A window that shows a session gets the state of the session on the connection of its attach call.
+The daemon uses no other socket for it.
+
+## Sessions on another host
+
+`--ssh DESTINATION` acts on the daemon of another host, through ssh.
+`afterglow mux ls`, `detach` and `kill` take it. `NAME` is the name of a session on that host.
+
+The command runs `afterglow-mux proxy` on the host, over the connection that `afterglow ssh` shares with it (see [SSH](INPUT.md#ssh)).
+The proxy connects to the daemon there, and carries that connection on its standard input and output.
+You authenticate once for the shared connection. ssh needs no port forward.
+
+The host needs `afterglow-mux` on the `PATH` of your login there, for example from a package of Afterglow.
+The daemon of the host must speak the protocol of this Afterglow.
+
+| Result | Message |
+| --- | --- |
+| No daemon runs on the host | `afterglow mux ls` reports no sessions. `detach` and `kill` report `no sessions`. No daemon starts. |
+| The host has no `afterglow-mux` | `DESTINATION has no afterglow-mux (afterglow-mux): install it there` |
+| The daemon speaks another protocol | `afterglow-mux speaks protocol N and this afterglow speaks M: ...` |
+| ssh fails | What ssh wrote on its standard error |
+| ssh cannot read the destination | `ssh cannot read the destination 'DESTINATION' (ssh -G)` |
+
+`afterglow-mux proxy --start` starts the daemon of the host when none runs, as `afterglow mux new` does on this computer.
 
 ## Environment
 
@@ -518,11 +542,10 @@ A pane can move to a new session while a request of its program waits for the wi
 | Lines that do not parse, one after the other | 16 | Each line gets `MALFORMED_REQUEST`. The daemon closes the connection after its answer to the 17th line. |
 | Waiting output to one client | 32 MiB | The daemon closes the connection to a client that does not read its answers |
 | Environment, arguments and directory of a session | UTF-8 text | `afterglow mux new` changes each byte that is not UTF-8 to U+FFFD |
-| Wait for a window to connect to its attach socket | 5 seconds | The daemon removes the socket, and `afterglow mux attach` stops with exit status 1 |
-| Input of a window that a program does not read | 32 MiB in the queue of the PTY of the pane. Then the daemon holds the input of the pane, up to 4 MiB for all the panes of the window. Then 32 MiB for each pane in the window. | While the daemon holds less than 4 MiB, the other panes still get their input. At 4 MiB, the daemon stops reading the input of the window. The window sends which panes you can see, and its reads of the screen and the history of a pane, apart from its input. Input that waits does not stop them. At 32 MiB for one pane, the window refuses more input for that pane and shows a notice, as for a pane of its own. Closing the window with `Mux.onClose` kill still ends the session. |
-| Frames to a window | About 2 MiB of state in each frame, and at most 4 MiB, the largest frame of the stream | Larger state goes in more frames, so a slow window gets fewer frames. It never holds a queue of old ones. A pane that you cannot see gets frames without its screen. |
-| History rows to a window | `Terminal.scrollback` of the window when it attaches, in rows | The daemon sends no older rows |
-| Wait for the screen and the history of a pane that you cannot see, or that shows again before its screen came, before a read of its text or a screenshot | 5 seconds | The read gets the text that the window has, which can be older. The window does not draw or take input while it waits. |
+| Wait for a window to start its stream after the answer to its attach call | 5 seconds | The session is free for another window, and the window does not show it |
+| Input of a window that the program does not read | 32 MiB in the queue of the PTY, 4 MiB in the daemon, then 32 MiB in the window | The window refuses more input and shows a notice, as for a pane of its own. Closing the window with `Mux.onClose` kill still ends the session. |
+| Frames to a window | About 2 MiB of state in each frame, and at most 4 MiB, the largest frame of the stream | Larger state goes in more frames, so a slow window gets fewer frames. It never holds a queue of old ones. |
+| History rows to a window | `Terminal.scrollback` of the window, in rows | The daemon sends no older rows |
 | Image file that the daemon decodes | The limits of a pane outside a session (see [COMPATIBILITY.md](COMPATIBILITY.md)): 320 MiB of Kitty data, and 96 MiB of iTerm2 base64 | The error of a pane outside a session: `EFBIG` for data in the command, `EBADF` for a file or shared memory. An iTerm2 image does not show. |
 | Image that the daemon decodes | 10,000 pixels on a side, and 320 MiB of pixels | A Kitty command gets an `EBADPNG` error. An iTerm2 image does not show. |
 | Time to decode an image | 30 seconds, and a CPU time of 5 seconds and 1 second more for each 16 MiB of pixels | The decoder process ends. The image does not show, as above. The daemon writes a line on its standard error, at most once a minute. |
