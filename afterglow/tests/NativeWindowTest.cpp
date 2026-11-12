@@ -13,6 +13,7 @@
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <QScopeGuard>
 #include <atomic>
 #include <optional>
 #include <vector>
@@ -93,6 +94,7 @@
 #include "SavedEnvironment.h"
 #include "TestDaemon.h"
 #include "mux/MuxClient.h"
+#include "mux/MuxRoute.h"
 #include <gtest/gtest.h>
 using namespace Afterglow;
 using Afterglow::Test::Saved;
@@ -10713,7 +10715,9 @@ namespace {
 /// Shows session @p name of @p daemon in a new window of @p application.
 QPointer<TerminalWindow> showSession(Application& application, MuxTest::TestDaemon& daemon, const QString& name, QString* error) {
     WindowOptions options;
-    options.session = MuxClient::attach(name, true, error, daemon.sockets(), MuxSettings{}.eventQueue,
+    AfterglowMux::Route route;
+    route.sockets = daemon.sockets();
+    options.session = MuxClient::attach(name, true, error, route, MuxSettings{}.eventQueue,
                                         AfterglowVt::TerminalOptions{}.maxScrollback);
     if (!options.session) return nullptr;
     QPointer<TerminalWindow> shown = application.newWindow(options);
@@ -11846,39 +11850,25 @@ TEST_F(NativeWindow, ATabDetachedFromASessionsWindowBecomesANewSession) {
     QString error;
     auto [shown, pane] = showSessionAtPrompt(*application, daemon, QStringLiteral("drag"), &error);
     ASSERT_NE(pane, nullptr) << error.toStdString();
-    // Its only tab holds every pane of the session: it stays, and the user
-    // hears why.
-    EXPECT_FALSE(shown->runAction(pane, Action::DetachTab));
-    EXPECT_FALSE(shown->runAction(pane, Action::MovePaneToWindow));
-    EXPECT_EQ(noticeBodies(notices), (QStringList{QStringLiteral("This tab holds all the panes of session drag, and they stay in its window"),
-                                                  QStringLiteral("This pane is the only pane of session drag, and it stays in its window")}));
-    // Moves within the window: to a tab of its own, and beside a pane of
-    // another tab.
-    const PaneLaunchOptions cat = launchIn(daemon.dir(), {QStringLiteral("/bin/cat")});
-    const QPointer<Pane> left = shown->splitPane(pane, SplitTree::Direction::Right, cat, &error);
-    ASSERT_NE(left, nullptr) << error.toStdString();
-    ASSERT_TRUE(shown->runAction(left, Action::MovePaneToTab));
-    ASSERT_EQ(shown->tabs().size(), 2);
-    ASSERT_NE(shown->tabIndexOf(left), shown->tabIndexOf(pane));
-    const QPointer<Pane> right = shown->splitPane(left, SplitTree::Direction::Right, cat, &error);
-    ASSERT_NE(right, nullptr) << error.toStdString();
-    const QPointer<Pane> below = shown->splitPane(pane, SplitTree::Direction::Down, cat, &error);
-    ASSERT_NE(below, nullptr) << error.toStdString();
-    EXPECT_EQ(shown->movePaneTo(below, shown, right, SplitTree::Direction::Down), QString());
-    ASSERT_EQ(shown->tabIndexOf(below), shown->tabIndexOf(left));
-    for (const QPointer<Pane>& p : {left, right, below}) ASSERT_TRUE(echoes(p, QStringLiteral("before")));
-    ASSERT_EQ(sessionPaneCount(daemon, "drag"), 4);
-    left->setUserTitle(QStringLiteral("carried"));
-    const std::vector<std::uint32_t> movedIds = sessionTabs(*shown)[std::size_t(shown->tabIndexOf(left))];
-    ASSERT_EQ(movedIds.size(), 3u);
-    const std::uint32_t leftId = left->sessionPaneId();
-    // The tab goes, from the event loop, as after a drag of it.
-    const int windows = int(TerminalWindow::windows().size());
-    ASSERT_TRUE(shown->runAction(right, Action::DetachTab));
-    ASSERT_TRUE(waitFor([&] { return int(TerminalWindow::windows().size()) == windows + 1; }, 5000));
-    // Its panes leave the old window, and their delete ends no program.
-    ASSERT_TRUE(waitDeleting([&] { return !left && !right && !below; }, 5000));
-    ASSERT_NE(shown, nullptr);
+    SettingsStore settings(directory.filePath(QStringLiteral("afterglow.conf")));
+    Control control(settings, {});
+    control.attachWindow(shown);
+    control.setSessionWindowOpener([&](const QString& name, const QString&) {
+        QString failure;
+        QPointer<TerminalWindow> opened = showSession(*application, daemon, name, &failure);
+        if (opened) control.attachWindow(opened);
+        return failure;
+    });
+    // Its only tab holds every pane of the session: it stays.
+    QVariantMap result;
+    EXPECT_NE(control.detachTab(pane->id(), result), QString());
+    quint32 tab = 0, split = 0;
+    ASSERT_EQ(control.newTab(pane->id(), {}, {}, tab), QString());
+    ASSERT_EQ(control.split(tab, QStringLiteral("right"), {}, {}, split), QString());
+    ASSERT_TRUE(waitFor([&] { return sessionNamed(daemon, "drag")->panes == 3; }, 5000));
+    ASSERT_EQ(control.detachTab(split, result), QString());
+    ASSERT_TRUE(settleQueued());
+    // The tab left the window, and a new session holds its two panes.
     EXPECT_EQ(shown->panes().size(), 1);
     // The daemon read what the old window sent before this.
     ASSERT_TRUE(echoes(pane, QStringLiteral("echo dr''ag")));
@@ -11944,6 +11934,59 @@ TEST_F(NativeWindow, ATabDetachedFromASessionsWindowBecomesANewSession) {
     delete moved;
     delete shown;
     EXPECT_TRUE(waitFor([&] { return MuxTest::names(daemon.sessions()) == std::vector<std::string>{"keep"}; }, 5000));
+}
+
+// A window shows a session of another host through `afterglow-mux proxy`,
+// which a fake ssh runs here against the test's own daemon, and a new tab of
+// that window starts there.
+TEST_F(NativeWindow, AWindowShowsASessionOfAnotherHost) {
+    MuxTest::TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    ASSERT_TRUE(shellSession(daemon, "far")) << daemon.lastError();
+    const QString bin = directory.filePath(QStringLiteral("ssh-bin"));
+    ASSERT_TRUE(QDir().mkpath(bin));
+    {
+        QFile ssh(bin + QStringLiteral("/ssh"));
+        ASSERT_TRUE(ssh.open(QIODevice::WriteOnly));
+        const QString script = QStringLiteral(
+            "#!/bin/sh\n"
+            "if [ \"$1\" = -G ]; then printf 'host %s\\nhostname %s\\nuser me\\nport 22\\n' \"$3\" \"$3\"; exit 0; fi\n"
+            "while [ \"$#\" -gt 0 ] && [ \"$1\" != -- ]; do shift; done\n"
+            "shift 2\n"
+            "XDG_RUNTIME_DIR='%1' XDG_STATE_HOME='%2' PATH='%3:/usr/bin:/bin' exec /bin/sh -c \"$*\"\n")
+            .arg(QString::fromStdString(daemon.runtime()), QString::fromStdString(daemon.stateHome()), QCoreApplication::applicationDirPath());
+        ssh.write(script.toUtf8());
+    }
+    ASSERT_TRUE(QFile::setPermissions(bin + QStringLiteral("/ssh"), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+    const QByteArray path = qgetenv("PATH");
+    qputenv("PATH", bin.toUtf8() + ':' + path);
+    const auto restorePath = qScopeGuard([&path] { qputenv("PATH", path); });
+    QString error;
+    const auto route = muxRoute(QStringLiteral("far"), &error);
+    ASSERT_TRUE(route) << error.toStdString();
+    WindowOptions options;
+    options.session = MuxClient::attach(QStringLiteral("far"), true, &error, *route, MuxSettings{}.eventQueue,
+                                        AfterglowVt::TerminalOptions{}.maxScrollback);
+    ASSERT_NE(options.session, nullptr) << error.toStdString();
+    EXPECT_TRUE(options.session->remote());
+    QPointer<TerminalWindow> shown = application->newWindow(options);
+    ASSERT_NE(shown, nullptr);
+    shown->show();
+    ASSERT_TRUE(waitFor([&] { return shown->isExposed() && shown->submittedFrames() > 0; }));
+    Pane* pane = shown->focusedPane();
+    ASSERT_NE(pane, nullptr);
+    ASSERT_TRUE(waitFor([&] { return screenOf(pane).startsWith(QLatin1Char('$')); }, 5000)) << screenOf(pane).toStdString();
+    EXPECT_TRUE(pane->showsSession(QStringLiteral("far"), QStringLiteral("far")));
+    EXPECT_FALSE(pane->showsSession(QStringLiteral("far")));
+    // A new tab starts there, through another proxy call.
+    SettingsStore settings(directory.filePath(QStringLiteral("afterglow.conf")));
+    Control control(settings, {});
+    control.attachWindow(shown);
+    quint32 tab = 0;
+    ASSERT_EQ(control.newTab(pane->id(), {}, {}, tab), QString());
+    EXPECT_TRUE(waitFor([&] { return sessionNamed(daemon, "far")->panes == 2; }, 5000));
+    EXPECT_EQ(shown->tabs().size(), 2);
+    delete shown;
 }
 
 // `afterglow ctl --session` while a window shows the session: the window

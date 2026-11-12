@@ -9,6 +9,7 @@
 #include "../app/WindowStart.h"
 #include "../config/Keybinds.h"
 #include "../config/Settings.h"
+#include "../mux/MuxClient.h"
 #include "../scripting/ScriptHost.h"
 
 #include <QDir>
@@ -919,23 +920,18 @@ QString Control::breakOut(TerminalWindow* source, Pane* pane, bool tab, QVariant
 {
     if (!m_openSessionWindow) return QStringLiteral("cannot open a window");
     const std::uint32_t daemonPane = pane->sessionPaneId();
+    // The new session is on the host of the one that the panes leave.
+    const QString host = pane->session() ? pane->session()->host() : QString();
     QString session;
-    std::shared_ptr<const TerminalWindow::BreakOut> kept;
-    if (const QString error = source->breakOutOfSession(pane, tab, &session, &kept); !error.isEmpty()) return error;
-    if (const QString error = m_openSessionWindow(session); !error.isEmpty()) {
-        // The daemon moved them already: what is left is to show them.
-        return (tab ? QStringLiteral("the tab went to session %1, but no window can show it (%2)")
-                    : QStringLiteral("the pane went to session %1, but no window can show it (%2)"))
-            .arg(session, error);
+    if (const QString error = source->breakOutOfSession(pane, tab, &session); !error.isEmpty()) return error;
+    if (const QString error = m_openSessionWindow(session, host); !error.isEmpty()) {
+        return QStringLiteral("the panes run on in session %1, which no window shows: %2").arg(session, error);
     }
     // The window that shows the new session, and in it the pane that shows
     // the same program.
     for (TerminalWindow* window : TerminalWindow::windows()) {
-        const QList<Pane*> shown = window->panes();
-        if (std::none_of(shown.cbegin(), shown.cend(), [&session](const Pane* p) { return p->showsSession(session); })) continue;
-        window->adoptBreakOut(kept);
-        for (Pane* p : shown) {
-            if (p->sessionPaneId() == daemonPane) {
+        for (Pane* p : window->panes()) {
+            if (p->showsSession(session, host) && p->sessionPaneId() == daemonPane) {
                 if (const auto info = paneInfo(p->id())) result = paneMap(*info);
             }
         }
