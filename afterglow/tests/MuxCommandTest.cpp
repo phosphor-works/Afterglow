@@ -186,8 +186,23 @@ protected:
     /// @p binary is the afterglow to run, by default the one of the build.
     Result mux(const std::vector<std::string>& args, const std::string& binary = AFTERGLOW_BINARY) const
     {
-        std::vector<std::string> argv{binary, "mux"};
-        argv.insert(argv.end(), args.begin(), args.end());
+        std::vector<std::string> words{"mux"};
+        words.insert(words.end(), args.begin(), args.end());
+        return run(words, binary);
+    }
+
+    /// `afterglow ctl ARGS` in the test's environment.
+    Result ctl(const std::vector<std::string>& args) const
+    {
+        std::vector<std::string> words{"ctl"};
+        words.insert(words.end(), args.begin(), args.end());
+        return run(words, AFTERGLOW_BINARY);
+    }
+
+    Result run(const std::vector<std::string>& words, const std::string& binary) const
+    {
+        std::vector<std::string> argv{binary};
+        argv.insert(argv.end(), words.begin(), words.end());
         std::vector<char*> argp;
         for (const auto& a : argv) argp.push_back(const_cast<char*>(a.c_str()));
         argp.push_back(nullptr);
@@ -473,51 +488,53 @@ TEST_F(MuxCommandTest, DetachInASessionPaneFindsTheSessionOfThePane)
     EXPECT_EQ(bad.err, "afterglow mux detach: AFTERGLOW_PANE_ID names no pane of the mux daemon\n");
 }
 
-// detach ends the window of a session: of the session that it names, else in
-// a session pane of the session that holds the pane. A connection of the test
-// plays the window. A name goes before the pane, and a pane ID without the
-// name of its session is no session pane.
-TEST_F(MuxCommandTest, DetachEndsTheWindowOfTheNamedSessionOrOfThePane)
+// `afterglow ctl --session` acts on a session that no window shows, with the
+// daemon's pane IDs; so does `afterglow ctl` in a pane of the session.
+TEST_F(MuxCommandTest, CtlActsOnASessionWithoutAWindow)
 {
-    for (const char* name : {"now", "other"}) {
-        std::vector<std::string> args{"new", "--detach", "--name", name};
-        for (const std::string& arg : waitsForTheTest()) args.push_back(arg);
-        const Result created = mux(args);
-        ASSERT_EQ(created.status, 0) << created.err;
+    ASSERT_EQ(::mkdir((m_dir + "/config/afterglow").c_str(), 0700), 0);
+    {
+        std::ofstream config(m_dir + "/config/afterglow/config.json");
+        config << R"({"Control": {"allowReadText": true}, "Terminal": {"shell": "/bin/sh"}})";
     }
-    int window = attachWindow("now");
-    ASSERT_GE(window, 0);
-    EXPECT_TRUE(waitFor([this] { return stateOf("now") == "attached"; }));
-    // In the first pane of the daemon (ID 1), which session "now" holds.
-    m_environment.push_back("AFTERGLOW_SESSION=now");
-    m_environment.push_back("AFTERGLOW_PANE_ID=1");
-    const Result named = mux({"detach", "other"});
-    EXPECT_EQ(named.status, 1);
-    EXPECT_EQ(named.err, "afterglow mux detach: no window shows session 'other'\n");
-    EXPECT_EQ(stateOf("now"), "attached");
-    const Result ofPane = mux({"detach"});
-    EXPECT_EQ(ofPane.status, 0) << ofPane.err;
-    EXPECT_TRUE(ofPane.err.empty()) << ofPane.err;
-    EXPECT_EQ(stateOf("now"), "detached");
-    const Result again = mux({"detach"});
-    EXPECT_EQ(again.status, 1);
-    EXPECT_EQ(again.err, "afterglow mux detach: no window shows session 'now'\n");
-    ::close(window);
-    // The pane ID alone.
-    m_environment.erase(m_environment.end() - 2);
-    const Result usage = mux({"detach"});
-    EXPECT_EQ(usage.status, 2);
-    // The usage text follows the message.
-    EXPECT_TRUE(usage.err.starts_with("afterglow mux: detach takes the name of a session, outside a session pane\n\nUsage:")) << usage.err;
-    // By name, outside a session pane.
-    m_environment.pop_back();
-    window = attachWindow("now");
-    ASSERT_GE(window, 0);
-    EXPECT_TRUE(waitFor([this] { return stateOf("now") == "attached"; }));
-    const Result byName = mux({"detach", "now"});
-    EXPECT_EQ(byName.status, 0) << byName.err;
-    EXPECT_EQ(stateOf("now"), "detached");
-    ::close(window);
+    std::vector<std::string> args{"new", "--detach", "--name", "work", "--", "sh", "-c",
+                                  "echo hel''lo; while kill -0 " + std::to_string(::getpid()) + " 2>/dev/null; do sleep 0.2; done"};
+    ASSERT_EQ(mux(args).status, 0);
+
+    const Result listed = ctl({"--session", "work", "ls"});
+    EXPECT_EQ(listed.status, 0) << listed.err;
+    // The first pane of the daemon, focused.
+    EXPECT_NE(listed.out.find("\n1*"), std::string::npos) << listed.out;
+    EXPECT_TRUE(waitFor([&] { return ctl({"--session", "work", "get-text"}).out.find("hello") != std::string::npos; }));
+    const Result split = ctl({"--session", "work", "split", "--down"});
+    EXPECT_EQ(split.status, 0) << split.err;
+    EXPECT_EQ(split.out, "2\n");
+    const Result json = ctl({"--session", "work", "ls", "--json"});
+    EXPECT_NE(json.out.find("\"id\": 2"), std::string::npos) << json.out;
+    EXPECT_NE(json.out.find("\"focused\": true"), std::string::npos) << json.out;
+
+    // What only a window does, a session without one refuses.
+    const Result titled = ctl({"--session", "work", "set-title", "t"});
+    EXPECT_EQ(titled.status, 1);
+    EXPECT_EQ(titled.err, "afterglow ctl: no window shows session 'work', and only a window can do setTitle\n");
+    const Result none = ctl({"--session", "nope", "ls"});
+    EXPECT_EQ(none.status, 1);
+    EXPECT_EQ(none.err, "afterglow ctl: no session named 'nope'\n");
+    EXPECT_EQ(ctl({"--session", "bad name", "ls"}).status, 2);
+
+    // In a pane of the session: its AFTERGLOW_SOCKET names the daemon, and a
+    // stale AFTERGLOW_SESSION changes nothing.
+    m_environment.push_back("AFTERGLOW_SOCKET=" + runtime() + "/afterglow-mux/socket");
+    m_environment.push_back("AFTERGLOW_SESSION=before");
+    m_environment.push_back("AFTERGLOW_PANE_ID=2");
+    const Result inPane = ctl({"ls", "--json"});
+    EXPECT_EQ(inPane.status, 0) << inPane.err;
+    EXPECT_NE(inPane.out.find("\"id\": 1"), std::string::npos) << inPane.out;
+    EXPECT_NE(inPane.out.find("\"id\": 2"), std::string::npos) << inPane.out;
+    const Result closed = ctl({"close"});
+    EXPECT_EQ(closed.status, 0) << closed.err;
+    const Result one = ctl({"--session", "work", "ls", "--json"});
+    EXPECT_EQ(one.out.find("\"id\": 2"), std::string::npos) << one.out;
 }
 
 // A platform other than Wayland, which afterglow would refuse after the

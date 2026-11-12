@@ -278,20 +278,16 @@ public:
     struct BreakOut;
     /// Moves @p pane, or its whole tab with @p wholeTab, out of the session
     /// to a new session of the daemon, where its programs run on, and closes
-    /// it here: a drag, a key, the menu, a script or afterglow ctl moves it
-    /// to a new window. @p session gets the name of the new session, which a
-    /// new window then shows, and @p kept what this window kept for the
-    /// panes. Empty, else why not.
-    QString breakOutOfSession(Pane* pane, bool wholeTab, QString* session, std::shared_ptr<const BreakOut>* kept);
-    /// Why breakOutOfSession refuses @p pane, or its tab with @p wholeTab,
-    /// before it asks the daemon: they are all the panes of the session.
-    /// Empty when they may go, and in a window that shows no session.
-    QString breakOutError(const Pane* pane, bool wholeTab) const;
-    /// The panes of this window that show what broke out of another
-    /// window's session get what that window kept for them: their split
-    /// titles, notify on finish, clipboard grants, the looks that scripts
-    /// gave them, their pointer shapes and the keys held over them.
-    void adoptBreakOut(const std::shared_ptr<const BreakOut>& kept);
+    /// it here: a drag out of the window. @p session gets the name of the
+    /// new session, which a new window then shows. Empty, else why not.
+    QString breakOutOfSession(Pane* pane, bool wholeTab, QString* session);
+    /// Shows pane @p id of the session, which the daemon started for
+    /// `afterglow ctl split` or `new-tab`: on @p side of @p beside, else in a
+    /// tab after its tab. A split without room becomes a tab. Then the window
+    /// sends its layout.
+    Pane* placeSessionPane(std::uint32_t id, Pane* beside, std::optional<SplitTree::Direction> side);
+    /// The session pane of this window that shows pane @p id of the daemon.
+    Pane* sessionPane(std::uint32_t id) const;
     bool swapPane(Pane* pane, SplitTree::Neighbour direction);
     bool rotatePanes(bool clockwise);
     /// The pane overview: every tab's panes as live cards, drawn by Shaders.overview.
@@ -1415,10 +1411,11 @@ private:
     /// Panes close because they went to another session: their programs
     /// run on (breakOutOfSession).
     bool m_breakingOut = false;
-    /// The window's close ends nothing of its session: Afterglow quits
-    /// (keepSessionOnClose).
-    bool m_keepSession = false;
-    bool m_closing = false; ///< closing()
+    /// The pane that the daemon started, which the next createPane shows
+    /// (placeSessionPane).
+    std::optional<std::uint32_t> m_placingPane;
+    /// What the window's close ends of its session, when not Mux.onClose.
+    std::optional<MuxRelease> m_windowRelease;
     bool m_pointerHidden = false; ///< hidden while typing
     QElapsedTimer m_lastBellSound;
     std::optional<SplitTree::Divider> m_dividerDrag;

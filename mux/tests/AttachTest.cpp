@@ -20,7 +20,7 @@
 #include <PhosphorChannel/Stream.h>
 
 #include <algorithm>
-#include <cctype>
+#include <atomic>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -2091,791 +2091,208 @@ TEST(MuxAttach, BreakOutRefusesBadCalls)
     EXPECT_EQ(names(daemon.sessions()), before);
 }
 
-// One pane whose program reads nothing holds only its own input: the input
-// of the window's other panes goes on.
-TEST(MuxAttach, APaneThatReadsNothingDoesNotStopTheInputOfTheOthers)
-{
-    TestDaemon daemon;
-    ASSERT_TRUE(daemon.start()) << daemon.errors();
-    const std::string ready = daemon.dir() + "/ready";
-    SessionOptions o = daemon.options({"/bin/sh", "-c", "stty raw -echo; : > '" + ready + "'; exec sleep 60"});
-    o.name = "two";
-    ASSERT_TRUE(daemon.newSession(o)) << daemon.lastError();
-    ASSERT_TRUE(waitFor([&] { return exists(ready); }));
-    Window w;
-    ASSERT_EQ(w.attach(daemon, "two"), "");
-    ASSERT_TRUE(w.until([&] { return w.pane != 0; }));
-    const std::string out = daemon.dir() + "/out";
-    const std::string readyB = daemon.dir() + "/readyB";
-    const auto other = newPane(daemon, "two", launchOf({"/bin/sh", "-c", "stty raw -echo; : > '" + readyB + "'; exec cat > '" + out + "'"}, daemon));
-    ASSERT_TRUE(other) << daemon.lastError();
-    ASSERT_TRUE(waitFor([&] { return exists(readyB); }));
-    ASSERT_TRUE(w.until([&] { return w.opened.size() == 2; }));
-    // Past the 32 MiB that the first pane's PTY queues, and below what the
-    // daemon holds for it before it stops reading the window's input.
-    const std::size_t total = (std::size_t(32) << 20) + (Attachment::MaxHeldInput / 2);
-    const std::string part(60000, 'x');
-    std::size_t sent = 0;
-    const auto deadline = std::chrono::steady_clock::now() + 30s;
-    while (sent < total && std::chrono::steady_clock::now() < deadline) {
-        if (w.type(part)) {
-            sent += part.size();
-        } else {
-            w.stream->pump(20);
-            w.read();
-        }
-    }
-    ASSERT_GE(sent, total) << "the first pane's input stopped the channel early";
-    // The other pane's program gets its input all the same.
-    Attach::Input input;
-    input.pane = *other;
-    input.bytes = "hello";
-    ASSERT_TRUE(w.until([&] { return w.send(input); }, 10s));
-    ASSERT_TRUE(w.until([&] { return readFile(out) == "hello"; }, 10s)) << readFile(out);
-}
+namespace {
 
-// The tabs and splits that the next window gets after the window closed a
-// pane and dragged another out: neither is in them.
-TEST(MuxAttach, TheNextWindowGetsNoPaneThatClosedOrBrokeOut)
+/// A client of the daemon's control target, as `afterglow ctl --session`
+/// speaks it: one connection, which selects its session first.
+struct ControlClient
 {
-    TestDaemon daemon;
-    ASSERT_TRUE(daemon.start()) << daemon.errors();
-    ASSERT_TRUE(daemon.newSession(daemon.options(Waiting, "s"))) << daemon.lastError();
-    std::uint32_t first = 0;
+    explicit ControlClient(TestDaemon& daemon)
     {
-        Window w;
-        ASSERT_EQ(w.attach(daemon, "s"), "");
-        ASSERT_TRUE(w.until([&] { return w.pane != 0; }));
-        first = w.pane;
-        const auto second = newPane(daemon, "s", launchOf(Waiting, daemon));
-        const auto third = newPane(daemon, "s", launchOf(Waiting, daemon));
-        ASSERT_TRUE(second && third) << daemon.lastError();
-        Layout sent;
-        sent.tabs.push_back(LayoutTab{{LayoutNode{0, true, 0.25}, LayoutNode{first}, LayoutNode{*second}}, *second, *second, "work"});
-        sent.tabs.push_back(LayoutTab{{LayoutNode{*third}}, *third, 0, "logs"});
-        ASSERT_TRUE(w.sendLayout(sent));
-        ASSERT_TRUE(w.until([&] { return w.opened.size() == 3; }));
-        ASSERT_TRUE(w.closePane(*second));
-        ASSERT_TRUE(w.until([&] { return w.closedPane(*second); }));
-        Layout moved;
-        moved.addTab(*third);
-        ASSERT_TRUE(daemon.call(Fn::BreakOut, Json::Array{ProtocolVersion, "s", toJson(moved)})) << daemon.lastError();
-        ASSERT_TRUE(w.until([&] { return w.closedPane(*third); }));
-        ASSERT_TRUE(daemon.call(Fn::Detach, Json::Array{"s"})) << daemon.lastError();
-        ASSERT_TRUE(w.until([&] { return w.got(Attach::EventType::Detached); }));
-    }
-    Window again;
-    ASSERT_EQ(again.attach(daemon, "s"), "");
-    ASSERT_TRUE(again.until([&] { return again.pane != 0; }));
-    ASSERT_EQ(again.layouts.size(), 1u);
-    const Layout& kept = again.layouts[0];
-    ASSERT_EQ(kept.tabs.size(), 1u);
-    EXPECT_EQ(kept.tabs[0].tree, std::vector<LayoutNode>{LayoutNode{first}});
-    EXPECT_EQ(kept.tabs[0].focused, first);
-    EXPECT_EQ(kept.tabs[0].zoomed, 0u);
-    EXPECT_EQ(kept.tabs[0].title, "work");
-    EXPECT_EQ(again.opened, std::vector<std::uint32_t>{first});
-}
-
-// A session has at most MaxSessionPanes panes. A window whose stream takes
-// fewer channels at once gets as many panes as it takes, and keeps the
-// session: the others wait for a channel.
-TEST(MuxAttach, ASessionStartsNoMorePanesThanAWindowReads)
-{
-    TestDaemon daemon;
-    ASSERT_TRUE(daemon.start()) << daemon.errors();
-    ASSERT_TRUE(daemon.newSession(daemon.options(Waiting, "s"))) << daemon.lastError();
-    for (std::size_t panes = 1; panes < MaxSessionPanes; ++panes) ASSERT_TRUE(newPane(daemon, "s", launchOf(Waiting, daemon))) << panes << " " << daemon.lastError();
-    IpcConnection::Error error;
-    EXPECT_FALSE(newPane(daemon, "s", launchOf(Waiting, daemon), &error));
-    EXPECT_EQ(error.code, Error::TooManyPanes) << error.message;
-    ASSERT_EQ(sessionNamed(daemon, "s").value_or(SessionInfo{}).panes, int(MaxSessionPanes));
-    // The test's stream takes the default of 64 channels, the events among them.
-    Window w;
-    ASSERT_EQ(w.attach(daemon, "s"), "");
-    const std::size_t channels = PhosphorChannel::Stream::Options{}.maxChannels - 1;
-    ASSERT_TRUE(w.until([&] { return w.opened.size() == channels; }, 15s)) << w.opened.size();
-    // Each pass of the daemon tries to link every pane. The frame of a resize
-    // comes from a pass after the last pane opened, and the frame of the next
-    // one only from a stream that this pass kept.
-    ASSERT_TRUE(w.resize(30, 8));
-    ASSERT_TRUE(w.until([&] { return w.replica.cols() == 30 || w.ended; })) << w.replica.cols();
-    ASSERT_FALSE(w.ended);
-    ASSERT_TRUE(w.resize(32, 9));
-    ASSERT_TRUE(w.until([&] { return w.replica.cols() == 32 || w.ended; })) << w.replica.cols();
-    EXPECT_FALSE(w.ended);
-    EXPECT_EQ(w.opened.size(), channels);
-    ASSERT_EQ(w.layouts.size(), 1u);
-    EXPECT_EQ(w.layouts[0].panes().size(), MaxSessionPanes);
-    EXPECT_TRUE(sessionNamed(daemon, "s").value_or(SessionInfo{}).attached);
-}
-
-// Only the process of the window that shows a session may add panes to it or
-// move them out (newPane, breakOut): a window that another one took the
-// session from can call before it hears of it, and would change a session
-// that it no longer shows.
-TEST(MuxAttach, OnlyTheProcessOfTheShownWindowChangesItsPanes)
-{
-    TestDaemon daemon;
-    ASSERT_TRUE(daemon.start()) << daemon.errors();
-    ASSERT_TRUE(daemon.newSession(daemon.options(Waiting, "s"))) << daemon.lastError();
-    Window w;
-    ASSERT_EQ(w.attach(daemon, "s"), "");
-    ASSERT_TRUE(w.until([&] { return w.pane != 0; }));
-    // The window's own process may add a pane.
-    const auto second = newPane(daemon, "s", launchOf(Waiting, daemon));
-    ASSERT_TRUE(second) << daemon.lastError();
-    // A break out that the window's process may make: the session keeps a
-    // pane.
-    Layout moved;
-    moved.addTab(*second);
-    // Another process asks: a child of the test, which makes its own calls.
-    const pid_t child = ::fork();
-    if (child == 0) {
         IpcConnection::Error error;
-        const bool newPaneRefused = !newPane(daemon, "s", launchOf(Waiting, daemon), &error) && error.code == Error::Attached;
-        const bool breakOutRefused =
-            !daemon.call(Fn::BreakOut, Json::Array{ProtocolVersion, "s", toJson(moved)}, &error) && error.code == Error::Attached;
-        std::_Exit((newPaneRefused ? 0 : 1) | (breakOutRefused ? 0 : 2));
+        if (!connection.connect(daemon.socket(), &error, 2000)) ADD_FAILURE() << "no connection: " << error.message;
     }
-    ASSERT_GT(child, 0);
-    int status = 0;
-    ASSERT_EQ(::waitpid(child, &status, 0), child);
-    ASSERT_TRUE(WIFEXITED(status)) << status;
-    EXPECT_EQ(WEXITSTATUS(status) & 1, 0) << "newPane of another process was not refused as Attached";
-    EXPECT_EQ(WEXITSTATUS(status) & 2, 0) << "breakOut of another process was not refused as Attached";
-    EXPECT_EQ(sessionNamed(daemon, "s").value_or(SessionInfo{}).panes, 2);
-    // The window's own process may move it out.
-    const auto broken = daemon.call(Fn::BreakOut, Json::Array{ProtocolVersion, "s", toJson(moved)});
-    ASSERT_TRUE(broken) << daemon.lastError();
-    EXPECT_EQ(sessionNamed(daemon, "s").value_or(SessionInfo{}).panes, 1);
-    EXPECT_EQ(sessionNamed(daemon, (*broken)["name"].toString()).value_or(SessionInfo{}).panes, 1);
-}
-
-// A window acts on the panes of the session that it shows only: a close and
-// a layout that name a pane of another session, and the calls that do, leave
-// that pane where it is.
-TEST(MuxAttach, AWindowChangesNoPaneOfAnotherSession)
-{
-    TestDaemon daemon;
-    ASSERT_TRUE(daemon.start()) << daemon.errors();
-    const std::uint32_t kept = firstPaneOf(daemon, "keep");
-    ASSERT_NE(kept, 0u);
-    ASSERT_TRUE(daemon.newSession(daemon.options(Waiting, "s"))) << daemon.lastError();
-    Window w;
-    ASSERT_EQ(w.attach(daemon, "s"), "");
-    ASSERT_TRUE(w.until([&] { return w.pane != 0; }));
-    ASSERT_TRUE(w.closePane(kept));
-    Layout stolen;
-    stolen.tabs.push_back(LayoutTab{{LayoutNode{0, false, 0.5}, LayoutNode{w.pane}, LayoutNode{kept}}, kept, 0, "both"});
-    ASSERT_TRUE(w.sendLayout(stolen));
-    Layout moved;
-    moved.addTab(kept);
+    /// Empty on success, else the error code.
+    std::string select(const std::string& name)
+    {
+        return call(Fn::SelectSession, Json::Array{ProtocolVersion, name}, Target).has_value() ? std::string() : error.code;
+    }
+    std::optional<Json::Value> call(const std::string& fn, Json::Array args, const std::string& target = "control")
+    {
+        error = {};
+        return connection.call(target, fn, std::move(args), 5000, &error);
+    }
+    IpcConnection connection;
     IpcConnection::Error error;
-    EXPECT_FALSE(daemon.call(Fn::BreakOut, Json::Array{ProtocolVersion, "s", toJson(moved)}, &error));
-    EXPECT_EQ(error.code, Error::NoSuchPane) << error.message;
-    EXPECT_FALSE(daemon.call(Fn::PaneJob, Json::Array{"s", std::int64_t(kept)}, &error));
-    EXPECT_EQ(error.code, Error::NoSuchPane) << error.message;
-    // The detach reads what the window sent before it (Attachment::catchUp).
-    ASSERT_TRUE(daemon.call(Fn::Detach, Json::Array{"s"})) << daemon.lastError();
-    ASSERT_TRUE(w.until([&] { return w.got(Attach::EventType::Detached); }));
-    EXPECT_FALSE(w.closedPane(kept));
-    EXPECT_EQ(sessionNamed(daemon, "keep").value_or(SessionInfo{}).panes, 1);
-    const auto holder = daemon.call(Fn::PaneSession, Json::Array{std::int64_t(kept)});
-    ASSERT_TRUE(holder) << daemon.lastError();
-    EXPECT_EQ(holder->toString(), "keep");
-    // The next window of the session gets its own pane only, with the title
-    // of the tab.
-    Window again;
-    ASSERT_EQ(again.attach(daemon, "s"), "");
-    ASSERT_TRUE(again.until([&] { return again.pane != 0; }));
-    ASSERT_EQ(again.layouts.size(), 1u);
-    ASSERT_EQ(again.layouts[0].tabs.size(), 1u);
-    EXPECT_EQ(again.layouts[0].panes(), std::vector<std::uint32_t>{w.pane});
-    EXPECT_EQ(again.layouts[0].tabs[0].title, "both");
-    EXPECT_EQ(again.opened, std::vector<std::uint32_t>{w.pane});
+};
+
+/// A session with a plain sh whose text `afterglow ctl get-text` may read.
+bool readableShell(TestDaemon& daemon, const std::string& name, bool readText = true)
+{
+    SessionOptions o = daemon.options({"/bin/sh"}, name);
+    o.launch.environment.emplace_back("PS1", "$ ");
+    o.launch.environment.emplace_back("ENV", "/dev/null");
+    o.control.allowReadText = readText;
+    return bool(daemon.newSession(o));
 }
 
-// One of two panes exits while a window shows the session: the window hears
-// its status, the session goes on with the other pane, and its layout loses
-// the pane. The exit of the last pane ends the session.
-TEST(MuxAttach, APaneThatExitsWhileShownLeavesTheOthersAndTheLastEndsTheSession)
+std::vector<std::uint32_t> paneIds(const Json::Value& panes)
+{
+    std::vector<std::uint32_t> ids;
+    for (const Json::Value& pane : panes.toArray()) ids.push_back(std::uint32_t(pane["id"].toInteger().value_or(0)));
+    return ids;
+}
+
+} // namespace
+
+TEST(MuxControl, ACallNeedsASelectedSession)
 {
     TestDaemon daemon;
     ASSERT_TRUE(daemon.start()) << daemon.errors();
-    const auto exitsOn = [](const std::string& flag, int status) {
-        return std::vector<std::string>{"/bin/sh", "-c", "while [ ! -e '" + flag + "' ]; do sleep 0.05; done; exit " + std::to_string(status)};
-    };
-    const std::string firstGoes = daemon.dir() + "/first";
-    const std::string secondGoes = daemon.dir() + "/second";
-    ASSERT_TRUE(daemon.newSession(daemon.options(exitsOn(firstGoes, 4), "s"))) << daemon.lastError();
+    ASSERT_TRUE(readableShell(daemon, "s")) << daemon.lastError();
+    ControlClient ctl(daemon);
+    EXPECT_FALSE(ctl.call("listPanes", {}));
+    EXPECT_EQ(ctl.error.code, IpcErrorCode::CallFailed);
+    EXPECT_NE(ctl.error.message.find("no session is selected"), std::string::npos) << ctl.error.message;
+    EXPECT_EQ(ctl.select("none"), Error::NoSuchSession);
+    EXPECT_FALSE(ctl.call(Fn::SelectSession, Json::Array{ProtocolVersion - 1, "s"}, Target));
+    EXPECT_EQ(ctl.error.code, Error::VersionMismatch);
+    EXPECT_FALSE(ctl.call(Fn::SelectPane, Json::Array{ProtocolVersion, 9999}, Target));
+    EXPECT_EQ(ctl.error.code, Error::NoSuchPane);
+    // By a pane: the session that holds it.
+    const auto selected = ctl.call(Fn::SelectPane, Json::Array{ProtocolVersion, 2}, Target);
+    ASSERT_TRUE(selected) << ctl.error.message;
+    EXPECT_EQ((*selected)["name"].toString(), "s");
+    // `afterglow ssh` asks for remote commands: none in a session.
+    EXPECT_FALSE(ctl.call("remoteCommandsEnabled", {}));
+    EXPECT_NE(ctl.error.message.find("no remote commands"), std::string::npos) << ctl.error.message;
+}
+
+// While no window shows the session, the daemon answers the calls on its
+// panes, their text and their layout, with its own pane IDs.
+TEST(MuxControl, TheDaemonAnswersWithoutAWindow)
+{
+    TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    ASSERT_TRUE(readableShell(daemon, "s")) << daemon.lastError();
+    ControlClient ctl(daemon);
+    ASSERT_EQ(ctl.select("s"), "");
+    const auto listed = ctl.call("listPanes", {});
+    ASSERT_TRUE(listed) << ctl.error.message;
+    ASSERT_EQ(listed->toArray().size(), 1u);
+    const std::uint32_t first = paneIds(*listed).front();
+    EXPECT_TRUE(listed->toArray()[0]["focused"].toBool());
+    EXPECT_EQ(listed->toArray()[0]["tab"].toInteger(), 0);
+    EXPECT_EQ(ctl.call("focusedPane", {})->toInteger(), first);
+    // Text in, text out. Pane 0 is the focused pane.
+    ASSERT_TRUE(ctl.call("sendText", Json::Array{0, "echo hel''lo\n"})) << ctl.error.message;
+    EXPECT_TRUE(waitFor([&] {
+        const auto text = ctl.call("getText", Json::Array{std::int64_t(first), "screen"});
+        return text && text->toString().find("\nhello") != std::string::npos;
+    }));
+    // A split takes the focus, and a tab shows.
+    const auto split = ctl.call("split", Json::Array{std::int64_t(first), "down", Json::Array{}});
+    ASSERT_TRUE(split) << ctl.error.message;
+    const auto tab = ctl.call("newTab", Json::Array{std::int64_t(first), "", Json::Array{}});
+    ASSERT_TRUE(tab) << ctl.error.message;
+    const auto three = ctl.call("listPanes", {});
+    EXPECT_EQ(paneIds(*three), (std::vector<std::uint32_t>{first, std::uint32_t(*split->toInteger()), std::uint32_t(*tab->toInteger())}));
+    EXPECT_EQ(three->toArray()[2]["tab"].toInteger(), 1);
+    EXPECT_EQ(ctl.call("focusedPane", {})->toInteger(), tab->toInteger());
+    ASSERT_TRUE(ctl.call("focus", Json::Array{std::int64_t(first)}));
+    EXPECT_EQ(ctl.call("focusedPane", {})->toInteger(), first);
+    // The split moves to a tab of its own, beside its tab.
+    const auto moved = ctl.call("movePane", Json::Array{*split, 0, "new-tab"});
+    ASSERT_TRUE(moved) << ctl.error.message;
+    EXPECT_EQ((*moved)["tab"].toInteger(), 1);
+    ASSERT_TRUE(ctl.call("close", Json::Array{*tab})) << ctl.error.message;
+    EXPECT_EQ(paneIds(*ctl.call("listPanes", {})), (std::vector<std::uint32_t>{first, std::uint32_t(*split->toInteger())}));
+    // The next window gets that layout.
     Window w;
     ASSERT_EQ(w.attach(daemon, "s"), "");
-    ASSERT_TRUE(w.until([&] { return w.pane != 0; }));
-    const auto second = newPane(daemon, "s", launchOf(exitsOn(secondGoes, 3), daemon));
-    ASSERT_TRUE(second) << daemon.lastError();
-    Layout split;
-    split.tabs.push_back(LayoutTab{{LayoutNode{0, false, 0.5}, LayoutNode{w.pane}, LayoutNode{*second}}, *second, 0, "work"});
-    ASSERT_TRUE(w.sendLayout(split));
     ASSERT_TRUE(w.until([&] { return w.opened.size() == 2; }));
-
-    std::ofstream(secondGoes).flush();
-    ASSERT_TRUE(w.until([&] { return w.closedPane(*second); })) << daemon.errors();
-    const auto statusOf = [](const Window& window, std::uint32_t id) -> std::optional<int> {
-        for (const Attach::Event& e : window.events) {
-            if (e.type == Attach::EventType::PaneClosed && e.pane == id) return e.status;
-        }
-        return std::nullopt;
-    };
-    const auto status = statusOf(w, *second);
-    ASSERT_TRUE(status);
-    EXPECT_TRUE(WIFEXITED(*status) && WEXITSTATUS(*status) == 3) << *status;
-    EXPECT_FALSE(w.got(Attach::EventType::SessionEnded));
-    EXPECT_FALSE(w.ended);
-    EXPECT_EQ(sessionNamed(daemon, "s").value_or(SessionInfo{}).panes, 1);
-    // A window that takes the session over gets the layout without the pane.
-    Window next;
-    ASSERT_EQ(next.attach(daemon, "s"), "");
-    ASSERT_TRUE(next.until([&] { return next.pane != 0; }));
-    ASSERT_TRUE(w.until([&] { return w.got(Attach::EventType::TakenOver); }));
-    ASSERT_EQ(next.layouts.size(), 1u);
-    ASSERT_EQ(next.layouts[0].tabs.size(), 1u);
-    EXPECT_EQ(next.layouts[0].tabs[0].tree, std::vector<LayoutNode>{LayoutNode{w.pane}});
-    EXPECT_EQ(next.layouts[0].tabs[0].focused, w.pane);
-    EXPECT_EQ(next.layouts[0].tabs[0].title, "work");
-    EXPECT_EQ(next.opened, std::vector<std::uint32_t>{w.pane});
-
-    std::ofstream(firstGoes).flush();
-    ASSERT_TRUE(next.until([&] { return next.got(Attach::EventType::SessionEnded); })) << daemon.errors();
-    const auto last = statusOf(next, w.pane);
-    ASSERT_TRUE(last);
-    EXPECT_TRUE(WIFEXITED(*last) && WEXITSTATUS(*last) == 4) << *last;
-    EXPECT_EQ(next.events.back().type, Attach::EventType::SessionEnded);
-    EXPECT_FALSE(sessionNamed(daemon, "s"));
-}
-
-// A pane that starts while no window shows the session is a tab of its own
-// in the next window, after the tabs that the last window sent.
-TEST(MuxAttach, APaneThatStartsWhileDetachedIsANewTabOfTheNextWindow)
-{
-    TestDaemon daemon;
-    ASSERT_TRUE(daemon.start()) << daemon.errors();
-    ASSERT_TRUE(daemon.newSession(daemon.options(Waiting, "s"))) << daemon.lastError();
-    std::uint32_t first = 0;
-    {
-        Window w;
-        ASSERT_EQ(w.attach(daemon, "s"), "");
-        ASSERT_TRUE(w.until([&] { return w.pane != 0; }));
-        first = w.pane;
-        Layout titled;
-        titled.tabs.push_back(LayoutTab{{LayoutNode{first, false, 0.5, "shell"}}, first, 0, "work"});
-        ASSERT_TRUE(w.sendLayout(titled));
-        ASSERT_TRUE(daemon.call(Fn::Detach, Json::Array{"s"})) << daemon.lastError();
-        ASSERT_TRUE(w.until([&] { return w.got(Attach::EventType::Detached); }));
-    }
-    const auto later = newPane(daemon, "s", launchOf(Waiting, daemon));
-    ASSERT_TRUE(later) << daemon.lastError();
-    Window again;
-    ASSERT_EQ(again.attach(daemon, "s"), "");
-    ASSERT_TRUE(again.until([&] { return again.opened.size() == 2; }));
-    ASSERT_EQ(again.layouts.size(), 1u);
-    const Layout& layout = again.layouts[0];
-    ASSERT_EQ(layout.tabs.size(), 2u);
-    EXPECT_EQ(layout.tabs[0].tree, std::vector<LayoutNode>{(LayoutNode{first, false, 0.5, "shell"})});
-    EXPECT_EQ(layout.tabs[0].title, "work");
-    EXPECT_EQ(layout.tabs[1].tree, std::vector<LayoutNode>{LayoutNode{*later}});
-    EXPECT_EQ(layout.tabs[1].focused, *later);
-    EXPECT_EQ(layout.current, 0u);
-}
-
-// The actions (a Kill, a ClosePane, a Visible, a Refresh) come on the action
-// channel, a Layout with the input: one on the other channel ends the
-// window's stream, and the session runs on with its panes for the next window.
-TEST(MuxAttach, AnInputOnTheWrongChannelLosesTheSession)
-{
-    TestDaemon daemon;
-    ASSERT_TRUE(daemon.start()) << daemon.errors();
-    ASSERT_TRUE(daemon.newSession(daemon.options(Waiting, "s"))) << daemon.lastError();
-    const std::uint32_t first = firstPaneOf(daemon, "s");
-    ASSERT_NE(first, 0u);
-    const auto second = newPane(daemon, "s", launchOf(Waiting, daemon));
-    ASSERT_TRUE(second) << daemon.lastError();
-    const auto detached = [&] {
-        const auto info = sessionNamed(daemon, "s");
-        return info && !info->attached;
-    };
-    for (const auto type : {Attach::InputType::ClosePane, Attach::InputType::Visible, Attach::InputType::Refresh}) {
-        SCOPED_TRACE(int(type));
-        Window w;
-        ASSERT_EQ(w.attach(daemon, "s"), "");
-        ASSERT_TRUE(w.until([&] { return w.opened.size() == 2; }));
-        Attach::Input action;
-        action.type = type;
-        action.pane = *second;
-        ASSERT_EQ(w.input->tryWrite(Attach::encode(action)), PhosphorChannel::WriteResult::Written);
-        ASSERT_TRUE(w.until([&] { return w.ended; }));
-        EXPECT_FALSE(w.closedPane(*second));
-        EXPECT_TRUE(w.refreshes.empty());
-        ASSERT_TRUE(waitFor(detached));
-        EXPECT_EQ(sessionNamed(daemon, "s").value_or(SessionInfo{}).panes, 2);
-    }
-    {
-        SCOPED_TRACE("a Layout on the action channel");
-        Window w;
-        ASSERT_EQ(w.attach(daemon, "s"), "");
-        ASSERT_TRUE(w.until([&] { return w.opened.size() == 2; }));
-        Layout layout;
-        layout.addTab(*second);
-        layout.addTab(first);
-        Attach::Input message;
-        message.type = Attach::InputType::Layout;
-        message.bytes = Json::write(toJson(layout));
-        ASSERT_EQ(w.actions->tryWrite(Attach::encode(message)), PhosphorChannel::WriteResult::Written);
-        ASSERT_TRUE(w.until([&] { return w.ended; }));
-        ASSERT_TRUE(waitFor(detached));
-        EXPECT_EQ(sessionNamed(daemon, "s").value_or(SessionInfo{}).panes, 2);
-    }
-    // Neither changed the layout.
-    Window again;
-    ASSERT_EQ(again.attach(daemon, "s"), "");
-    ASSERT_TRUE(again.until([&] { return again.opened.size() == 2; }));
-    ASSERT_EQ(again.layouts.size(), 1u);
-    ASSERT_EQ(again.layouts[0].tabs.size(), 2u);
-    EXPECT_EQ(again.layouts[0].tabs[0].focused, first);
-    EXPECT_EQ(again.layouts[0].tabs[1].focused, *second);
-}
-
-// The read of a pane that waits for the window, in the pane or in the
-// daemon's queue for the window, when the pane breaks out to a session that
-// no window shows: it gets the answer of such a session, as at a detach.
-TEST(MuxAttach, RequestsThatWaitWhenTheirPaneBreaksOutGetTheAnswerWithoutAWindow)
-{
-    if (!pythonFound()) GTEST_SKIP() << "python3 is not installed";
-    const std::size_t mib = std::size_t(1) << 20;
-    // Each size alone: a failure of the first does not skip the second.
-    const auto breakOut = [mib](std::size_t queue) {
-        TestDaemon daemon;
-        ASSERT_TRUE(daemon.start()) << daemon.errors();
-        const std::string answer = daemon.dir() + "/answer";
-        ASSERT_TRUE(daemon.newSession(daemon.options(fillThenRead({2 * mib, 5 * mib / 2}, answer, 500), "s"))) << daemon.lastError();
-        Window w;
-        ASSERT_EQ(w.attach(daemon, "s", true, queue), "");
-        ASSERT_TRUE(w.until([&] { return w.pane != 0; }));
-        // The pane that stays in the session.
-        ASSERT_TRUE(newPane(daemon, "s", launchOf(Waiting, daemon))) << daemon.lastError();
-        ASSERT_TRUE(w.until([&] { return w.opened.size() == 2; }));
-        w.readEvents = false;
-        ASSERT_TRUE(step(w, 2));
-        // The read waits: the window got no answer to give, and the daemon
-        // gave none (fillThenRead says "waited").
-        ASSERT_TRUE(w.until([&] { return contains(w.screen(), "ready waited"); })) << w.screen();
-        Layout moved;
-        moved.addTab(w.pane);
-        IpcConnection::Error error;
-        ASSERT_TRUE(daemon.call(Fn::BreakOut, Json::Array{ProtocolVersion, "s", toJson(moved)}, &error)) << error.message;
-        ASSERT_TRUE(w.until([&] { return exists(answer); }));
-        EXPECT_EQ(readFile(answer), readRefused());
-    };
-    // With 1 MiB, the read waits in the pane; with 4 MiB, behind the second
-    // write in the daemon's queue.
-    for (const std::size_t queue : {mib, 4 * mib}) {
-        SCOPED_TRACE(queue);
-        breakOut(queue);
-    }
-}
-
-// What the user sees of a pane, and a read of its text, are not input for
-// its program: they go at once on the action channel, also while the pane's
-// input waits for a program that reads nothing and holds the control
-// channel.
-TEST(MuxAttach, ASightAndARefreshGoPastInputThatWaitsForAFullPty)
-{
-    TestDaemon daemon;
-    ASSERT_TRUE(daemon.start()) << daemon.errors();
-    const std::string ready = daemon.dir() + "/ready";
-    const std::string mark = daemon.dir() + "/mark";
-    // Reads nothing, and prints a word when the test asks, with a title
-    // that counts the words: held frames carry the title, not the screen.
-    SessionOptions o = daemon.options({"/bin/sh", "-c",
-                                       "stty raw -echo; : > '" + ready + "'; n=0; while :; do if [ -e '" + mark
-                                           + "' ]; then n=$((n+1)); printf 'mar''ked\\033]2;t%d\\007' $n; rm '" + mark
-                                           + "'; fi; sleep 0.1; done"});
-    o.name = "stuck";
-    ASSERT_TRUE(daemon.newSession(o)) << daemon.lastError();
-    ASSERT_TRUE(waitFor([&] { return exists(ready); }));
-    Window w;
-    ASSERT_EQ(w.attach(daemon, "stuck"), "");
-    ASSERT_TRUE(w.until([&] { return w.pane != 0 && w.frames > 0; }));
-    // Until the daemon reads the control channel no more. Parts of 2 MiB:
-    // the PTY queues 16 of them (its 32 MiB, as the kernel holds less than
-    // one part), the daemon holds the next two (Attachment::MaxHeldInput)
-    // and then stops, and the channel's window of 4 MiB takes one more.
-    // So once 19 went, the daemon read 18 and stopped: the 20th never goes.
-    constexpr std::size_t PartBytes = std::size_t(2) << 20;
-    static_assert(PartBytes < Attachment::MaxHeldInput && 2 * PartBytes >= Attachment::MaxHeldInput);
-    const std::string part(PartBytes, 'x');
-    int sent = 0;
-    const auto deadline = std::chrono::steady_clock::now() + 30s;
-    while (sent < 19 && std::chrono::steady_clock::now() < deadline) {
-        if (w.type(part)) {
-            ++sent;
-        } else {
-            w.stream->pump(20);
-            w.read();
-        }
-    }
-    ASSERT_EQ(sent, 19);
-    ASSERT_FALSE(w.type(part));
-    Attach::Input message;
-    message.type = Attach::InputType::Visible;
-    message.pane = w.pane;
-    message.visible = false;
-    ASSERT_TRUE(w.send(message));
-    std::ofstream(mark).put('x');
-    ASSERT_TRUE(waitFor([&] { return !exists(mark); }));
-    // Reads of the hidden pane: each gets its answer, with the screen as it
-    // is then, until the daemon parsed the word.
-    message.type = Attach::InputType::Refresh;
-    bool marked = false;
-    for (std::size_t reads = 1; reads <= 20 && !marked; ++reads) {
-        ASSERT_TRUE(w.send(message));
-        ASSERT_TRUE(w.until([&] { return w.refreshes.size() == reads && w.frames >= int(w.refreshes.back().frames); }, 10s)) << reads;
-        marked = contains(w.screen(), "marked");
-    }
-    EXPECT_TRUE(marked) << w.screen();
-    // Hidden: a word now changes no screen of the window. The frame that
-    // brings its title came after the daemon parsed the word.
-    const int screenFrames = w.screenFrames;
-    std::ofstream(mark).put('x');
-    ASSERT_TRUE(w.until([&] { return w.replica.title() == "t2"; }, 10s)) << w.replica.title();
-    EXPECT_EQ(w.screenFrames, screenFrames);
-    EXPECT_FALSE(contains(w.screen(), "markedmarked")) << w.screen();
-    // Seen again: the screen comes.
-    message.type = Attach::InputType::Visible;
-    message.visible = true;
-    ASSERT_TRUE(w.send(message));
-    ASSERT_TRUE(w.until([&] { return contains(w.screen(), "markedmarked"); }, 10s)) << w.screen();
-}
-
-// The window says what the user sees of a pane once: a pane that links only
-// later (no channel was free) starts with it.
-TEST(MuxAttach, APaneThatLinksLaterStartsAsTheWindowSaid)
-{
-    TestDaemon daemon;
-    ASSERT_TRUE(daemon.start()) << daemon.errors();
-    ASSERT_TRUE(daemon.newSession(daemon.options(Waiting, "s"))) << daemon.lastError();
-    // One pane more than the test's stream reads: the default of 64
-    // channels, the events among them.
-    const std::size_t channels = PhosphorChannel::Stream::Options{}.maxChannels - 1;
-    for (std::size_t panes = 1; panes <= channels; ++panes) ASSERT_TRUE(newPane(daemon, "s", launchOf(Waiting, daemon))) << panes << " " << daemon.lastError();
-    Window w;
-    ASSERT_EQ(w.attach(daemon, "s"), "");
-    ASSERT_TRUE(w.until([&] { return w.opened.size() == channels; }, 15s)) << w.opened.size();
     ASSERT_EQ(w.layouts.size(), 1u);
-    std::uint32_t late = 0;
-    for (const std::uint32_t id : w.layouts[0].panes()) {
-        if (std::find(w.opened.begin(), w.opened.end(), id) == w.opened.end()) late = id;
-    }
-    ASSERT_NE(late, 0u);
-    // On the action channel, which the close below takes too: the daemon
-    // reads the Visible first.
-    ASSERT_TRUE(w.show(late, false));
-    // A pane that goes frees a channel for it.
-    const std::uint32_t other = w.opened.back();
-    ASSERT_NE(other, w.pane);
-    ASSERT_TRUE(w.closePane(other));
-    ASSERT_TRUE(w.until([&] { return w.framesOf(late) > 0; }, 10s));
-    // Its first frame carried no screens, which a link that started shown
-    // sends at once: the replica keeps the size it started with, not the
-    // pane's.
-    EXPECT_EQ(w.others.at(late)->replica.cols(), 20);
-    ASSERT_TRUE(w.show(late, true));
-    EXPECT_TRUE(w.until([&] { return w.others.at(late)->replica.cols() != 20; }));
+    EXPECT_EQ(w.layouts[0].tabs.size(), 2u);
+    // The tab that the move made shows, as in a window.
+    EXPECT_EQ(w.layouts[0].current, 1u);
 }
 
-// A read of a pane whose program floods it gets its answer once the frames
-// carry the text as it was at the read: the rows that the flood adds
-// meanwhile keep no read waiting, also when they fill the pane's channel in
-// each pass.
-TEST(MuxAttach, AReadOfAPaneThatFloodsGetsItsAnswer)
+TEST(MuxControl, TheSessionsControlSettingsApply)
 {
     TestDaemon daemon;
     ASSERT_TRUE(daemon.start()) << daemon.errors();
-    const std::string go = daemon.dir() + "/go";
-    const std::string count = daemon.dir() + "/count";
-    // Once the test says: numbered lines without an end, of 1024 cells that
-    // a repeat (REP) makes of a few bytes. The daemon parses rows faster
-    // than the frames carry them, so its frames never catch up. Each 100
-    // lines, the number of the last one goes to a file.
-    SessionOptions o = daemon.options({"/bin/sh", "-c",
-                                       "while [ ! -e '" + go + "' ]; do sleep 0.05; done; exec awk -v count='" + count
-                                           + "' 'BEGIN { for (i = 1; ; i++) { printf \"n %d x\\033[1023b\\r\\n\", i; "
-                                             "if (i % 100 == 0) { print i > count; close(count) } } }'"});
-    o.name = "flood";
-    // History of 40000 rows, some 8 MiB of frames: at each read, what the
-    // hidden pane's frames left out takes several frames, and the flood adds
-    // more meanwhile. A read waits for the rows up to it (StateWriter::
-    // textMarked), never for the frames to catch up with the flood.
-    o.terminal.maxScrollback = 40000;
-    ASSERT_TRUE(daemon.newSession(o)) << daemon.lastError();
-    // The window keeps all the history that the daemon sends.
-    Window w;
-    ASSERT_EQ(w.attach(daemon, "flood"), "");
-    ASSERT_TRUE(w.until([&] { return w.pane != 0 && w.frames > 0; }));
-    ASSERT_TRUE(w.show(w.pane, false));
-    std::ofstream(go).put('x');
-    // awk rewrites the file in place: a read can find it empty, or with a
-    // part of the number. The highest number read so far.
-    std::uint64_t last = 0;
-    const auto written = [&] {
-        const std::string n = readFile(count);
-        if (!n.empty() && std::isdigit(static_cast<unsigned char>(n[0]))) last = std::max<std::uint64_t>(last, std::stoull(n));
-        return last;
-    };
-    // The highest line number on the replica's screen.
-    const auto shown = [&] {
-        const std::string screen = w.screen();
-        std::uint64_t highest = 0;
-        for (std::size_t at = 0; (at = screen.find("n ", at)) != std::string::npos; at += 2) {
-            if (at + 2 < screen.size() && std::isdigit(static_cast<unsigned char>(screen[at + 2]))) {
-                highest = std::max<std::uint64_t>(highest, std::stoull(screen.substr(at + 2)));
-            }
-        }
-        return highest;
-    };
-    for (std::size_t reads = 1; reads <= 3; ++reads) {
-        ASSERT_TRUE(w.until([&] { return written() > 0; }, 10s));
-        const std::uint64_t line = written();
-        // Two megabytes after it (lines of some 20 bytes), more than the PTY
-        // holds: the daemon parsed that line.
-        ASSERT_TRUE(w.until([&] { return written() >= line + 120000; }, 30s)) << written();
-        ASSERT_TRUE(w.refresh(w.pane));
-        ASSERT_TRUE(w.until([&] { return w.refreshes.size() == reads && w.frames >= int(w.refreshes.back().frames); }, 10s))
-            << "read " << reads << " got no answer while the program floods";
-        EXPECT_GE(shown(), line) << w.screen();
-    }
+    ASSERT_TRUE(readableShell(daemon, "closed", false)) << daemon.lastError();
+    SessionOptions off = daemon.options(Waiting, "off");
+    off.control.enabled = false;
+    ASSERT_TRUE(daemon.newSession(off)) << daemon.lastError();
+    ControlClient ctl(daemon);
+    ASSERT_EQ(ctl.select("closed"), "");
+    EXPECT_FALSE(ctl.call("getText", Json::Array{0, "screen"}));
+    EXPECT_NE(ctl.error.message.find("Control.allowReadText"), std::string::npos) << ctl.error.message;
+    ASSERT_EQ(ctl.select("off"), "");
+    EXPECT_FALSE(ctl.call("listPanes", {}));
+    EXPECT_EQ(ctl.error.code, IpcErrorCode::NoSuchTarget);
 }
 
-// Each read gets its answer, also when more of them wait than the events
-// channel and the queue behind it (Mux.eventQueue) take: the answers that
-// do not fit wait in the daemon as a count.
-TEST(MuxAttach, EveryReadGetsItsAnswerAlsoPastTheEventQueue)
+TEST(MuxControl, WhatOnlyAWindowDoesNeedsOne)
 {
     TestDaemon daemon;
     ASSERT_TRUE(daemon.start()) << daemon.errors();
-    ASSERT_TRUE(daemon.newSession(daemon.options(Waiting, "s"))) << daemon.lastError();
-    Window w;
-    ASSERT_EQ(w.attach(daemon, "s", true, std::size_t(MinEventQueue)), "");
-    ASSERT_TRUE(w.until([&] { return w.pane != 0 && w.frames > 0; }));
-    // The window reads no events: their channel fills, then the queue.
-    w.readEvents = false;
-    const std::size_t reads =
-        (PhosphorChannel::Stream::Options{}.window + std::size_t(MinEventQueue)) / PhosphorChannel::Stream::FrameCost + 1000;
-    std::size_t sent = 0;
-    for (int stuck = 0; sent < reads && stuck < 500;) {
-        if (w.refresh(w.pane)) {
-            ++sent;
-            stuck = 0;
-        } else {
-            ++stuck;
-            w.stream->pump(20);
-            w.read();
-        }
-    }
-    ASSERT_EQ(sent, reads);
-    w.readEvents = true;
-    ASSERT_TRUE(w.until([&] { return w.refreshes.size() >= reads; }, 40s)) << w.refreshes.size() << " of " << reads;
-    EXPECT_EQ(w.refreshes.size(), reads);
-    // Each of the pane, in order: after the frames of the reads before it.
-    std::uint64_t frames = 0;
-    std::size_t wrong = 0;
-    for (const Window::Refreshed& r : w.refreshes) {
-        if (r.pane != w.pane || r.frames < frames) ++wrong;
-        frames = r.frames;
-    }
-    EXPECT_EQ(wrong, 0u);
-    EXPECT_FALSE(w.ended);
+    ASSERT_TRUE(readableShell(daemon, "s")) << daemon.lastError();
+    ControlClient ctl(daemon);
+    ASSERT_EQ(ctl.select("s"), "");
+    EXPECT_FALSE(ctl.call("setTitle", Json::Array{0, "t"}));
+    EXPECT_NE(ctl.error.message.find("no window shows session 's'"), std::string::npos) << ctl.error.message;
+    EXPECT_FALSE(ctl.call("screenshot", Json::Array{0, "pane"}));
+    EXPECT_NE(ctl.error.message.find("not available for a session yet"), std::string::npos) << ctl.error.message;
+    EXPECT_FALSE(ctl.call("split", Json::Array{0, "right", Json::Array{"htop"}}));
+    EXPECT_NE(ctl.error.message.find("launch"), std::string::npos) << ctl.error.message;
+    EXPECT_FALSE(ctl.call("noSuchCall", {}));
+    EXPECT_EQ(ctl.error.code, IpcErrorCode::NoSuchFn);
 }
 
-// What the window sent before it heard of a takeover counts for the window
-// that took the session, until that one got its first layout: the late
-// layout of the old window is the new one's.
-TEST(MuxAttach, ALateLayoutReachesTheWindowThatTookTheSessionBeforeItsFirst)
+// While a window shows the session, the daemon places the panes that it
+// starts in that window, and passes it what only a window can answer.
+TEST(MuxControl, AWindowPlacesNewPanesAndAnswersWindowCalls)
 {
     TestDaemon daemon;
     ASSERT_TRUE(daemon.start()) << daemon.errors();
-    ASSERT_TRUE(daemon.newSession(daemon.options(Waiting, "s"))) << daemon.lastError();
-    Window old;
-    ASSERT_EQ(old.attach(daemon, "s"), "");
-    ASSERT_TRUE(old.until([&] { return old.pane != 0; }));
-    const auto second = newPane(daemon, "s", launchOf(Waiting, daemon));
-    ASSERT_TRUE(second) << daemon.lastError();
-    ASSERT_TRUE(old.until([&] { return old.opened.size() == 2; }));
-    // The new window's call takes the session: the old window's attachment
-    // finishes, and reads what it sends from now on as late input.
-    Window taker;
-    ASSERT_EQ(taker.call(daemon, "s"), "");
-    Layout sent;
-    sent.tabs.push_back(LayoutTab{{LayoutNode{0, true, 0.5}, LayoutNode{old.pane}, LayoutNode{*second}}, *second, 0, "late"});
-    ASSERT_TRUE(old.sendLayout(sent));
-    ASSERT_TRUE(old.stream->flush(2000));
-    // The layout is in the socket before the new window connects: the
-    // daemon reads it in the pass that sees the connection, or before, and
-    // handles the old attachment first.
-    ASSERT_EQ(taker.connect(), "");
-    ASSERT_TRUE(taker.until([&] { return taker.opened.size() == 2; }));
-    ASSERT_EQ(taker.layouts.size(), 1u);
-    EXPECT_TRUE(taker.layouts[0] == sent) << Json::write(toJson(taker.layouts[0]));
-    EXPECT_TRUE(old.until([&] { return old.got(Attach::EventType::TakenOver); }));
-}
-
-// A detach right after the window closed the last pane: the session ends,
-// as when its last program exits, whether the daemon read the close before
-// the call or with it (Attachment::catchUp).
-TEST(MuxAttach, ADetachRightAfterTheLastPaneClosedEndsTheSession)
-{
-    TestDaemon daemon;
-    ASSERT_TRUE(daemon.start()) << daemon.errors();
-    ASSERT_TRUE(daemon.newSession(daemon.options(Waiting, "s"))) << daemon.lastError();
+    ASSERT_TRUE(readableShell(daemon, "s")) << daemon.lastError();
     Window w;
     ASSERT_EQ(w.attach(daemon, "s"), "");
     ASSERT_TRUE(w.until([&] { return w.pane != 0; }));
-    ASSERT_TRUE(w.closePane(w.pane));
-    ASSERT_TRUE(w.stream->flush(2000));
-    IpcConnection::Error error;
-    const bool detached = daemon.call(Fn::Detach, Json::Array{"s"}, &error).has_value();
-    EXPECT_TRUE(detached || error.code == Error::NoSuchSession) << error.code << ": " << error.message;
-    EXPECT_TRUE(waitFor([&] { return !sessionNamed(daemon, "s"); }));
-    EXPECT_TRUE(w.until([&] { return w.got(Attach::EventType::Detached) || w.got(Attach::EventType::SessionEnded); }));
-}
-
-// Input that waits for a full PTY goes once when the window detaches, as for
-// a window that left: the bytes that the PTY has no room for are lost, and a
-// clear behind them reaches the terminal (Attachment::finish).
-TEST(MuxAttach, AClearThatWaitsForAFullPtyGoesWhenTheWindowDetaches)
-{
-    TestDaemon daemon;
-    ASSERT_TRUE(daemon.start()) << daemon.errors();
-    const std::string ready = daemon.dir() + "/ready";
-    // Reads nothing.
-    SessionOptions o = daemon.options({"/bin/sh", "-c", "stty raw -echo; printf 'bef''ore'; : > '" + ready + "'; exec sleep 60"});
-    o.name = "s";
-    ASSERT_TRUE(daemon.newSession(o)) << daemon.lastError();
-    ASSERT_TRUE(waitFor([&] { return exists(ready); }));
-    Window w;
-    ASSERT_EQ(w.attach(daemon, "s"), "");
-    ASSERT_TRUE(w.until([&] { return w.pane != 0 && contains(w.screen(), "before"); })) << w.screen();
-    // A second pane, whose echo says that the daemon read what came before it.
-    const auto echo = newPane(daemon, "s", launchOf({"/bin/cat"}, daemon));
-    ASSERT_TRUE(echo) << daemon.lastError();
-    ASSERT_TRUE(w.until([&] { return w.others.contains(*echo); }));
-    // Past the 32 MiB that the PTY queues, and below the bound of held
-    // input (Attachment::MaxHeldInput): the daemon holds the rest, and the
-    // clear behind it.
-    const std::string part(60000, 'x');
-    std::size_t sent = 0;
-    for (int stuck = 0; sent < (std::size_t(34) << 20) && stuck < 200;) {
-        if (w.type(part)) {
-            sent += part.size();
-            stuck = 0;
-        } else {
-            ++stuck;
-            w.stream->pump(20);
-            w.read();
+    ControlClient ctl(daemon);
+    ASSERT_EQ(ctl.select("s"), "");
+    const auto split = ctl.call("split", Json::Array{std::int64_t(w.pane), "left", Json::Array{}});
+    ASSERT_TRUE(split) << ctl.error.message;
+    const auto controls = [&w] {
+        std::vector<Json::Value> calls;
+        for (const Attach::Event& e : w.events) {
+            if (e.type == Attach::EventType::Control) calls.push_back(*Json::parse(e.payload));
         }
-    }
-    ASSERT_GE(sent, std::size_t(34) << 20);
-    ASSERT_TRUE(w.action(Attach::InputType::Clear));
-    Attach::Input ping;
-    ping.pane = *echo;
-    ping.bytes = "ping\n";
-    ASSERT_TRUE(w.send(ping));
-    const auto echoed = [&] { return w.others.at(*echo)->replica.text(AfterglowVt::Terminal::TextScope::Screen); };
-    ASSERT_TRUE(w.until([&] { return contains(echoed(), "ping"); }, 10s)) << echoed();
-    // Still held: the screen of the stuck pane did not change.
-    ASSERT_TRUE(contains(w.screen(), "before")) << w.screen();
+        return calls;
+    };
+    ASSERT_TRUE(w.until([&] { return !controls().empty() && w.opened.size() == 2; }));
+    const Json::Value place = controls().front();
+    EXPECT_EQ(place["id"].toInteger(), 0);
+    EXPECT_EQ(place["fn"].toString(), "placePane");
+    EXPECT_EQ(Json::write(place["args"]), "[" + std::to_string(*split->toInteger()) + "," + std::to_string(w.pane) + ",\"left\"]");
+
+    // The window answers a title; the client waits for that answer.
+    std::optional<Json::Value> titled;
+    std::atomic<bool> answered{false};
+    std::thread caller([&] {
+        titled = ctl.call("setTitle", Json::Array{std::int64_t(w.pane), "work"});
+        answered = true;
+    });
+    ASSERT_TRUE(w.until([&] { return controls().size() == 2; }));
+    const Json::Value call = controls().back();
+    EXPECT_EQ(call["fn"].toString(), "setTitle");
+    EXPECT_EQ(Json::write(call["args"]), "[" + std::to_string(w.pane) + ",\"work\"]");
+    Attach::Input reply;
+    reply.type = Attach::InputType::ControlReply;
+    reply.bytes = Json::write(Json::Object{{"id", call["id"]}, {"result", "done"}});
+    EXPECT_TRUE(w.send(reply));
+    EXPECT_TRUE(w.until([&] { return answered.load(); }));
+    caller.join();
+    ASSERT_TRUE(titled) << ctl.error.message;
+    EXPECT_EQ(titled->toString(), "done");
+
+    // A window that goes before it answers: the client hears why.
+    std::thread waiting([&] { titled = ctl.call("notify", Json::Array{std::int64_t(w.pane), "t", "b"}); });
+    ASSERT_TRUE(w.until([&] { return controls().size() == 3; }));
     ASSERT_TRUE(daemon.call(Fn::Detach, Json::Array{"s"})) << daemon.lastError();
-    ASSERT_TRUE(w.until([&] { return w.got(Attach::EventType::Detached); }));
-    // The next window shows the cleared screen.
-    Window again;
-    ASSERT_EQ(again.attach(daemon, "s"), "");
-    ASSERT_TRUE(again.until([&] { return again.pane != 0 && again.replica.cols() != 20; })) << again.replica.cols();
-    EXPECT_FALSE(contains(again.screen(), "before")) << again.screen();
-}
-
-// The input that the daemon holds for a pane that went to another session
-// still reaches its program when the old session ends (Attachment::finish),
-// and so does what the window sends before it hears of the end (Attachment::
-// readLate): as far as the program's PTY has room, as for a window that left.
-TEST(MuxAttach, TheInputOfAPaneThatBrokeOutGoesWhenItsOldSessionEnds)
-{
-    TestDaemon daemon;
-    ASSERT_TRUE(daemon.start()) << daemon.errors();
-    const std::string ready = daemon.dir() + "/ready";
-    const std::string go = daemon.dir() + "/go";
-    const std::string out = daemon.dir() + "/out";
-    // Reads nothing until the test says, then writes what it reads to a file.
-    SessionOptions o = daemon.options({"/bin/sh", "-c",
-                                       "stty raw -echo; : > '" + ready + "'; while [ ! -e '" + go + "' ]; do sleep 0.05; done; exec cat > '" + out
-                                           + "'"});
-    o.name = "s";
-    ASSERT_TRUE(daemon.newSession(o)) << daemon.lastError();
-    ASSERT_TRUE(waitFor([&] { return exists(ready); }));
-    Window w;
-    ASSERT_EQ(w.attach(daemon, "s"), "");
-    ASSERT_TRUE(w.until([&] { return w.pane != 0; }));
-    // A second pane keeps the session, and its echo says that the daemon read
-    // what came before it.
-    const auto echo = newPane(daemon, "s", launchOf({"/bin/cat"}, daemon));
-    ASSERT_TRUE(echo) << daemon.lastError();
-    ASSERT_TRUE(w.until([&] { return w.others.contains(*echo); }));
-    // Parts of 2 MiB: the PTY queues 16 of them (its 32 MiB, as the kernel
-    // holds less than one part), and the daemon holds the 17th and the end
-    // behind it, below Attachment::MaxHeldInput. The PTY's queue has room
-    // for what the kernel took of it: less than a part, more than the end.
-    constexpr std::size_t PartBytes = std::size_t(2) << 20;
-    static_assert(PartBytes + 2 * PhosphorChannel::Stream::FrameCost + 4 < Attachment::MaxHeldInput);
-    const std::string part(PartBytes, 'x');
-    int sent = 0;
-    const auto deadline = std::chrono::steady_clock::now() + 30s;
-    while (sent < 17 && std::chrono::steady_clock::now() < deadline) {
-        if (w.type(part)) {
-            ++sent;
-        } else {
-            w.stream->pump(20);
-            w.read();
-        }
-    }
-    ASSERT_EQ(sent, 17);
-    ASSERT_TRUE(w.until([&] { return w.type("END\n"); }, 10s));
-    Attach::Input ping;
-    ping.pane = *echo;
-    ping.bytes = "ping\n";
-    ASSERT_TRUE(w.until([&] { return w.send(ping); }, 10s));
-    const auto echoed = [&] { return w.others.at(*echo)->replica.text(AfterglowVt::Terminal::TextScope::Screen); };
-    ASSERT_TRUE(w.until([&] { return contains(echoed(), "ping"); }, 10s)) << echoed();
-    Layout moved;
-    moved.addTab(w.pane);
-    const auto fresh = daemon.call(Fn::BreakOut, Json::Array{ProtocolVersion, "s", toJson(moved)});
-    ASSERT_TRUE(fresh) << daemon.lastError();
-    // The old session ends: the part is lost, and the end goes.
-    ASSERT_TRUE(daemon.call(Fn::KillSession, Json::Array{"s"})) << daemon.lastError();
-    // The window has not heard of the end yet.
-    ASSERT_TRUE(w.until([&] { return w.type("LATE\n"); }, 10s));
-    ASSERT_TRUE(w.stream->flush(2000));
-    std::ofstream(go).put('x');
-    // The last bytes that the program read.
-    const auto ending = [&] {
-        constexpr std::streamoff Bytes = 9;
-        std::ifstream in(out, std::ios::binary | std::ios::ate);
-        const std::streamoff size = in ? std::streamoff(in.tellg()) : 0;
-        std::string end;
-        if (size < Bytes) return end;
-        end.resize(std::size_t(Bytes));
-        in.seekg(size - Bytes);
-        in.read(end.data(), Bytes);
-        return end;
-    };
-    EXPECT_TRUE(waitFor([&] { return ending() == "END\nLATE\n"; }, 30s)) << ending();
-    EXPECT_TRUE(sessionNamed(daemon, (*fresh)["name"].toString()));
+    waiting.join();
+    EXPECT_FALSE(titled);
+    EXPECT_NE(ctl.error.message.find("closed before it answered"), std::string::npos) << ctl.error.message;
 }

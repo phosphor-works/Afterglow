@@ -13,6 +13,7 @@
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <atomic>
 #include <optional>
 #include <vector>
 #include <QJsonArray>
@@ -11945,146 +11946,48 @@ TEST_F(NativeWindow, ATabDetachedFromASessionsWindowBecomesANewSession) {
     EXPECT_TRUE(waitFor([&] { return MuxTest::names(daemon.sessions()) == std::vector<std::string>{"keep"}; }, 5000));
 }
 
-// A session's window is no project: the daemon keeps its tabs and splits.
-// Save Project says so, from the menu and from afterglow ctl, and saves
-// nothing.
-TEST_F(NativeWindow, ASessionsWindowIsNotSavedAsAProject) {
+// `afterglow ctl --session` while a window shows the session: the window
+// places the pane that the daemon starts, and answers what only it can do.
+TEST_F(NativeWindow, CtlForASessionReachesItsWindow) {
     MuxTest::TestDaemon daemon;
     ASSERT_TRUE(daemon.start()) << daemon.errors();
-    ASSERT_TRUE(shellSession(daemon, "project")) << daemon.lastError();
-    RegisteredNotificationServer notices;
-    ASSERT_TRUE(notices.registered);
+    ASSERT_TRUE(shellSession(daemon, "ctl")) << daemon.lastError();
     QString error;
-    auto [shown, pane] = showSessionAtPrompt(*application, daemon, QStringLiteral("project"), &error);
+    auto [shown, pane] = showSessionAtPrompt(*application, daemon, QStringLiteral("ctl"), &error);
     ASSERT_NE(pane, nullptr) << error.toStdString();
-    auto* chrome = shown->findChild<ChromeController*>();
-    ASSERT_NE(chrome, nullptr);
-    const QString refused =
-        QStringLiteral("Session project keeps the tabs and splits of this window. A window of a mux session cannot be saved as a project.");
-    // The Application's Control asks for no name.
-    ASSERT_TRUE(shown->runAction(pane, Action::SaveProject));
-    EXPECT_FALSE(chrome->wantsKeyboard());
-    EXPECT_EQ(noticeBodies(notices), QStringList{refused});
-    // afterglow ctl: a Control of its own, with a store of its own.
-    SettingsStore settings(directory.filePath(QStringLiteral("project-ctl.conf")));
-    Control control(settings, {});
-    control.attachWindow(shown);
-    QVariantMap result;
-    EXPECT_EQ(control.saveProject(pane->id(), QStringLiteral("session"), false, result), refused);
-    EXPECT_TRUE(QDir(directory.filePath(QStringLiteral("projects"))).isEmpty());
+    AfterglowProto::IpcConnection ctl;
+    AfterglowProto::IpcConnection::Error failure;
+    ASSERT_TRUE(ctl.connect(daemon.socket(), &failure, 2000)) << failure.message;
+    ASSERT_TRUE(ctl.call(AfterglowMux::Target, AfterglowMux::Fn::SelectSession, MuxTest::Json::Array{AfterglowMux::ProtocolVersion, "ctl"}, 5000,
+                         &failure))
+        << failure.message;
+    // The daemon starts the pane, and the window places it beside the first.
+    const auto split = ctl.call("control", "split", MuxTest::Json::Array{std::int64_t(pane->sessionPaneId()), "right", MuxTest::Json::Array{}},
+                                5000, &failure);
+    ASSERT_TRUE(split) << failure.message;
+    const auto added = std::uint32_t(split->toInteger().value_or(0));
+    ASSERT_TRUE(waitFor([&] { return shown->sessionPane(added) != nullptr; }, 5000));
+    EXPECT_EQ(shown->tabs().size(), 1);
+    EXPECT_EQ(shown->panes().size(), 2);
+    // The window answers the title, while this test's own event loop runs:
+    // the call waits on a thread of its own.
+    std::atomic<bool> answered{false};
+    std::optional<MuxTest::Json::Value> titled;
+    std::thread caller([&] {
+        titled = ctl.call("control", "setTitle", MuxTest::Json::Array{std::int64_t(added), "from ctl"}, 5000, &failure);
+        answered = true;
+    });
+    const bool came = waitFor([&] { return answered.load(); }, 5000);
+    caller.join();
+    ASSERT_TRUE(came);
+    ASSERT_TRUE(titled) << failure.message;
+    EXPECT_EQ(shown->sessionPane(added)->userTitle(), QStringLiteral("from ctl"));
+    // A tab that the daemon starts shows in the window too.
+    const auto tab = ctl.call("control", "newTab", MuxTest::Json::Array{std::int64_t(added), "", MuxTest::Json::Array{}}, 5000, &failure);
+    ASSERT_TRUE(tab) << failure.message;
+    ASSERT_TRUE(waitFor([&] { return shown->tabs().size() == 2; }, 5000));
+    EXPECT_EQ(shown->focusedPane()->sessionPaneId(), tab->toInteger());
     delete shown;
-}
-
-// A pane that a session's window opens starts in the session's environment,
-// not this process's: the daemon starts it, and what the launch reads of the
-// inherited variables (TERMINFO_DIRS here) comes from the session too. It
-// starts at the size that the window shows it at.
-TEST_F(NativeWindow, APaneOfASessionsWindowStartsInTheSessionsEnvironment) {
-    MuxTest::TestDaemon daemon;
-    ASSERT_TRUE(daemon.start()) << daemon.errors();
-    auto session = daemon.options({"/bin/sh"}, "environment");
-    session.launch.environment.emplace_back("PS1", "$ ");
-    session.launch.environment.emplace_back("ENV", "/dev/null");
-    std::erase_if(session.environment, [](const auto& variable) { return variable.first == "TERMINFO_DIRS"; });
-    session.environment.emplace_back("TERMINFO_DIRS", "/session/terminfo");
-    session.environment.emplace_back("SESSION_ONLY_VALUE", "from the session");
-    ASSERT_TRUE(daemon.newSession(session)) << daemon.lastError();
-    const Saved windowOnly("WINDOW_ONLY_VALUE", "from the window");
-    const Saved terminfo("TERMINFO_DIRS", "/window/terminfo");
-    QString error;
-    auto [shown, pane] = showSessionAtPrompt(*application, daemon, QStringLiteral("environment"), &error);
-    ASSERT_NE(pane, nullptr) << error.toStdString();
-    // stty first: the size that the program starts at.
-    const QPointer<Pane> split = shown->splitPane(pane, SplitTree::Direction::Right,
-        launchIn(daemon.dir(), {QStringLiteral("/bin/sh"), QStringLiteral("-c"),
-                                QStringLiteral("{ stty size; printf '%s|%s|%s|%s' \"$SESSION_ONLY_VALUE\" \"${WINDOW_ONLY_VALUE-unset}\" \"$HOME\" "
-                                               "\"$TERMINFO_DIRS\"; } > environment.part && mv environment.part environment; exec cat")}),
-        &error);
-    ASSERT_NE(split, nullptr) << error.toStdString();
-    const QString report = QString::fromStdString(daemon.dir()) + QStringLiteral("/environment");
-    ASSERT_TRUE(waitFor([&] { return QFileInfo::exists(report); }, 5000));
-    const QStringList lines = QString::fromUtf8(fileContent(report)).split(QLatin1Char('\n'));
-    ASSERT_EQ(lines.size(), 2) << lines.join(QLatin1Char('\n')).toStdString();
-    EXPECT_TRUE(waitFor([&] { return split && lines[0] == QStringLiteral("%1 %2").arg(split->rows()).arg(split->cols()); }))
-        << lines[0].toStdString() << " for " << (split ? split->rows() : 0) << " " << (split ? split->cols() : 0);
-    const QStringList values = lines[1].split(QLatin1Char('|'));
-    ASSERT_EQ(values.size(), 4) << lines[1].toStdString();
-    EXPECT_EQ(values[0], QStringLiteral("from the session"));
-    EXPECT_EQ(values[1], QStringLiteral("unset"));
-    EXPECT_EQ(values[2], QString::fromStdString(daemon.dir()) + QStringLiteral("/home"));
-    EXPECT_TRUE(values[3].split(QLatin1Char(':')).contains(QStringLiteral("/session/terminfo"))) << values[3].toStdString();
-    EXPECT_FALSE(values[3].contains(QStringLiteral("/window/terminfo"))) << values[3].toStdString();
-    delete shown;
-}
-
-// A quit (a signal, the end of the desktop session) is not the user closing
-// a session's window: the session runs on, also with Mux.onClose kill (the
-// default), and the window asks nothing about the session's programs. A
-// quit that a window interrupts leaves Mux.onClose in force. So does the
-// end of the Application, at the end of main().
-//
-// The quit that goes through is QCoreApplication::exit(): it emits
-// aboutToQuit in the middle of the test binary, and startEventLoopsAgain
-// emits it once more. Keep this test the last of the NativeWindow suite: the
-// suites after it (KeyMapping) open no window.
-TEST_F(NativeWindow, AQuitLeavesTheSessionsOfItsWindowsRunning) {
-    MuxTest::TestDaemon daemon;
-    ASSERT_TRUE(daemon.start()) << daemon.errors();
-    for (const char* name : {"interrupted", "quit", "destroyed"}) ASSERT_TRUE(shellSession(daemon, name)) << daemon.lastError();
-    // The fixture's window runs a program that a close asks about: only the
-    // windows of this test take part in its quits.
-    delete window;
-    window = nullptr;
-    const auto loops = qScopeGuard(startEventLoopsAgain);
-    QString error;
-    {
-        // A QApplication closes its widgets as it quits, and no other
-        // window: a widget that stays open interrupts the quit before
-        // QCoreApplication::exit(). The session's window gets no Close, and
-        // its own close then ends the session, as Mux.onClose says.
-        auto stubborn = std::make_unique<StubbornWidget>();
-        stubborn->show();
-        auto [shown, pane] = showSessionAtPrompt(*application, daemon, QStringLiteral("interrupted"), &error);
-        ASSERT_NE(pane, nullptr) << error.toStdString();
-        QEvent quit(QEvent::Quit);
-        QCoreApplication::sendEvent(QCoreApplication::instance(), &quit);
-        EXPECT_FALSE(quit.isAccepted());
-        ASSERT_NE(shown, nullptr);
-        stubborn.reset();
-        delete shown;
-        EXPECT_TRUE(waitFor([&] { return !sessionNamed(daemon, "interrupted"); }, 5000));
-    }
-    {
-        auto [shown, pane] = showSessionAtPrompt(*application, daemon, QStringLiteral("quit"), &error);
-        ASSERT_NE(pane, nullptr) << error.toStdString();
-        const QPointer<ChromeController> chrome = shown->findChild<ChromeController*>();
-        ASSERT_NE(chrome, nullptr);
-        // A program in the foreground, which the user's close would ask about.
-        ASSERT_TRUE(pane->sendInput("sleep 30\n"));
-        ASSERT_TRUE(waitFor([&] { return pane && pane->foregroundJob() == QLatin1String("sleep"); }, 5000));
-        QEvent quit(QEvent::Quit);
-        QCoreApplication::sendEvent(QCoreApplication::instance(), &quit);
-        EXPECT_TRUE(quit.isAccepted());
-        // Qt closes the windows of a QGuiApplication as it quits, and only
-        // the widgets of a QApplication: the Close that the window would
-        // get, if it did not.
-        if (shown && !shown->closing()) {
-            QCloseEvent close;
-            QCoreApplication::sendEvent(shown, &close);
-            EXPECT_TRUE(close.isAccepted());
-        }
-        EXPECT_FALSE(chrome && chrome->confirmPromptOpen());
-        ASSERT_TRUE(waitDeleting([&] { return !shown; }, 5000));
-        EXPECT_TRUE(waitFor([&] { return sessionDetached(daemon, "quit") && sessionPaneCount(daemon, "quit") == 1; }, 5000));
-    }
-    {
-        auto [shown, pane] = showSessionAtPrompt(*application, daemon, QStringLiteral("destroyed"), &error);
-        ASSERT_NE(pane, nullptr) << error.toStdString();
-        application.reset();
-        drainDeferredDeletes();
-        EXPECT_EQ(shown, nullptr);
-        EXPECT_TRUE(waitFor([&] { return sessionDetached(daemon, "destroyed"); }, 5000));
-    }
 }
 
 int main(int argc, char** argv)

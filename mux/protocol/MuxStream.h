@@ -61,9 +61,10 @@ enum class EventType : std::uint8_t {
     Detached = 5, ///< `afterglow mux detach`: the window closes, the session runs on
     Host = 6, ///< a call of a pane's terminal to its host, or a part of one, in `payload` (MuxHost.h)
     Layout = 7, ///< the session's tabs and splits, as JSON in `payload` (MuxLayout.h): the first event
-    /// the answer to a Refresh of the pane, one for each: its screens and
-    /// history are whole in its first `frames` frames
-    Refreshed = 8,
+    /// A call of the control target that the window answers (`afterglow ctl`
+    /// for the session): {"id", "fn", "args"} as JSON in `payload`, with the
+    /// daemon's pane IDs. The window answers with ControlReply.
+    Control = 8,
 };
 
 /// The status of a Host event that holds a part of a call, not its end.
@@ -90,7 +91,8 @@ struct Event
     /// frames that hold the screens that the Refresh asked for.
     std::uint64_t frames = 0;
     /// Host: the call, encoded, or its next part. A call larger than one
-    /// frame comes in parts of at most HostPartBytes. Layout: its JSON.
+    /// frame comes in parts of at most HostPartBytes. Layout and Control:
+    /// their JSON.
     std::string payload;
 };
 
@@ -108,17 +110,16 @@ enum class InputType : std::uint8_t {
     Visible = 6, ///< whether the user can see the pane (mode 2033), in `visible` (ActionChannel only)
     Layout = 7, ///< the window's tabs and splits, as JSON in `bytes` (MuxLayout.h), after each change; pane 0
     ClosePane = 8, ///< the user closed the pane and the window stays: its program ends (ActionChannel only)
-    /// the window reads the pane's text, or draws it for a capture: the
-    /// daemon sends its screens and history as they are now, also while the
-    /// pane does not show, and then a Refreshed event (ActionChannel only)
-    Refresh = 9,
+    /// The answer to a Control event: {"id", "result"} or {"id", "error"} as
+    /// JSON in `bytes`, with the daemon's pane IDs.
+    ControlReply = 9,
 };
 
 struct Input
 {
     InputType type = InputType::Bytes;
     std::uint32_t pane = 0;
-    std::string bytes; ///< Bytes: for the program. Layout: its JSON.
+    std::string bytes; ///< Bytes: for the program. Layout and ControlReply: their JSON.
     PaneSize size;
     bool visible = false;
 };

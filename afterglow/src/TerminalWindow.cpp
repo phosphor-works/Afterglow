@@ -828,6 +828,8 @@ Pane* TerminalWindow::createSessionPane(const std::shared_ptr<MuxClient>& sessio
 Pane* TerminalWindow::createSessionLaunchPane(const QString& workingDirectory, const QRect& area, const QStringList& command,
                                               QString* failure, const QVariantMap& environment)
 {
+    // Its program started already, in the daemon.
+    if (const auto placing = std::exchange(m_placingPane, std::nullopt)) return createSessionPane(m_session, *placing);
     // The program starts as a pane of the window would, with this window's
     // settings, but in the session's environment: the daemon applies what
     // the launch sets and unsets to it, so what the launch reads of the
@@ -975,24 +977,30 @@ AfterglowMux::LayoutTab TerminalWindow::sessionTab(const Tab& tab, const Pane* f
     return out;
 }
 
-struct TerminalWindow::BreakOut
+Pane* TerminalWindow::sessionPane(std::uint32_t id) const
 {
-    /// What the window kept for one pane, by its ID in the daemon.
-    struct Kept
-    {
-        QString userTitle;
-        bool notifyOnFinish = false;
-        QHash<QByteArray, ClipboardGrant> grants;
-        std::vector<ScriptAppearance> appearance;
-        QString pointerShape;
-    };
-    std::map<std::uint32_t, Kept> panes;
-    /// The keys held over the panes, by physical key, with the pane's ID in
-    /// the daemon: their releases go to the pane in its new window.
-    std::vector<std::tuple<quint32, std::uint32_t, SentKey>> keys;
-};
+    for (Pane* pane : panes()) {
+        if (pane->sessionPaneId() == id) return pane;
+    }
+    return nullptr;
+}
 
-QString TerminalWindow::breakOutError(const Pane* pane, bool wholeTab) const
+Pane* TerminalWindow::placeSessionPane(std::uint32_t id, Pane* beside, std::optional<SplitTree::Direction> side)
+{
+    if (!m_session || sessionPane(id)) return nullptr;
+    // Through the paths of a split and a tab, with their room and their
+    // effects: createPane takes the pane that the daemon started.
+    m_placingPane = id;
+    QString error;
+    Pane* placed = side && beside ? splitPane(beside, *side, {}, &error) : nullptr;
+    if (!placed && m_placingPane) placed = openTab({}, &error, beside && tabOf(beside) >= 0 ? beside : nullptr);
+    if (!placed && m_placingPane) placed = addTab(createSessionPane(m_session, id), -1);
+    m_placingPane.reset();
+    sendSessionLayout();
+    return placed;
+}
+
+QString TerminalWindow::breakOutOfSession(Pane* pane, bool wholeTab, QString* session)
 {
     const int index = tabOf(pane);
     if (!m_session || index < 0) return {};

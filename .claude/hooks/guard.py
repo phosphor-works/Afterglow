@@ -126,14 +126,23 @@ MSG_CTL = (
     'drive their instance.'
 )
 MSG_MUX = (
-    "`afterglow mux`, `afterglow ctl --session`, `aglow-mux` (`afterglow-mux` in an older build) and "
-    "`afterglow --mux-attach` reach the user's mux daemon, which holds the user's terminal sessions. Its sockets "
-    'are in $XDG_RUNTIME_DIR/aglow-mux and $XDG_STATE_HOME/aglow-mux (else ~/.local/state/aglow-mux), so '
-    'WAYLAND_DISPLAY does not isolate it. Name a private runtime directory and a private state directory under /tmp '
-    'on the command (XDG_RUNTIME_DIR=/tmp/... XDG_STATE_HOME=/tmp/...), and kill the sessions that you made with the '
-    'same variables. Never stop, kill, restart or mask aglow-mux.service, and never remove the files in the two '
-    "socket directories of the user: that ends or strands the user's sessions. `afterglow mux` alone and its "
-    '--help connect to nothing.'
+    "`afterglow mux`, `afterglow ctl --session`, `afterglow-mux` and `afterglow --mux-attach` reach the user's mux "
+    "daemon, which holds the user's "
+    'terminal sessions. The daemon listens in $XDG_RUNTIME_DIR/afterglow-mux and in $XDG_STATE_HOME/afterglow-mux '
+    '(else ~/.local/state/afterglow-mux), and with the runtime directory /run/user/UID it starts in the systemd user '
+    'unit afterglow-mux.service. These sockets do not depend on the display, so WAYLAND_DISPLAY does not isolate them. '
+    'A window of a session ends the session when it closes. Name a '
+    'private runtime directory and a private state directory under /tmp on the command '
+    '(XDG_RUNTIME_DIR=/tmp/... XDG_STATE_HOME=/tmp/...), and kill the sessions that you made with the same '
+    'variables. Do not run systemctl stop, kill, restart, try-restart, reload-or-restart, try-reload-or-restart, '
+    'condrestart, force-reload, reset-failed, disable, mask, clean or freeze on the unit, on app.slice, which holds '
+    'it, on -.slice, basic.target or default.target. Do not start shutdown.target or exit.target, and do not run '
+    'systemctl isolate, exit, halt, poweroff, reboot, kexec, soft-reboot or switch-root. Do not kill the MainPID of '
+    'the unit. Do not remove, move, trash, shred or link over the files in those two directories of the user, or a '
+    'directory above them (rm, unlink, rmdir, mv, shred, trash, gio, ln, find -delete or -exec, rsync --delete or '
+    '--remove-source-files, and a removal under xargs or parallel on a line that names such a path): that ends or '
+    'strands the sessions. `afterglow mux` alone, `afterglow mux --help` (-h, help), `afterglow mux server --help` '
+    '(-h) and `afterglow-mux --help` (-h, --version) connect to nothing.'
 )
 MSG_LAUNCH = (
     "This starts Afterglow on the user's own Wayland display: it opens a window on the user's desktop, or hands the "
@@ -495,15 +504,28 @@ def isolated_mux(env):
     return state.startswith('/') and os.path.realpath(state) not in users
 
 
-def reaches_mux(word, args):
-    """Whether afterglow ARGS or a daemon of MUX_DAEMONS reaches a mux daemon: afterglow mux (but not its help),
-    afterglow ctl --session, afterglow --mux-attach, and the daemon itself (but not its --help or --version)."""
-    if word == 'afterglow':
-        if args[:2] == ['ctl', '--session']:
-            return True
-        if any(a == '--mux-attach' or a.startswith('--mux-attach=') for a in args):
-            return True
-        if args[:1] != ['mux'] or len(args) == 1 or args[1] in ('-h', '--help', 'help'):
+# The words after afterglow mux that print the usage and connect to nothing (runMux in afterglow/src/control/Mux.cpp)
+MUX_HELP = {'-h', '--help', 'help'}
+# The one argument with which afterglow-mux prints and exits before it listens (main in mux/src/main.cpp).
+# --decode-images is left out on purpose: it is the daemon's own image decoder, which no session runs by hand.
+MUX_DAEMON_PRINTS = {'--version', '--help', '-h'}
+
+
+def reaches_mux(wrappers, word, args):
+    """Whether WORD ARGS runs afterglow mux or afterglow-mux against the user's mux daemon. afterglow mux alone
+    prints the usage, and so do afterglow mux server --help and afterglow-mux with one of MUX_DAEMON_PRINTS, unless
+    xargs or parallel adds the words of its input. Any other afterglow-mux counts, and so does afterglow
+    --mux-attach, the hidden option of afterglow mux new and attach: its window attaches to the user's daemon
+    whatever display it opens on, and afterglow ctl --session, which acts on a session through the daemon whatever
+    AFTERGLOW_SOCKET names."""
+    appended = appends(wrappers)
+    if (word == 'afterglow' or '$' in word or '`' in word) and args[:1] == ['ctl'] and args[1:2] == ['--session']:
+        return not isolated_mux(wrappers)
+    if (word == 'afterglow' or '$' in word or '`' in word) and any(
+            a == '--mux-attach' or a.startswith('--mux-attach=') for a in args):
+        return not isolated_mux(wrappers)
+    if word == 'afterglow' or '$' in word or '`' in word:
+        if args[:1] != ['mux'] or args[1:2] and args[1] in MUX_HELP:
             return False
         return args[1:] not in (['server', '--help'], ['server', '-h'])
     return word in MUX_DAEMONS and args[:1] not in (['--help'], ['-h'], ['--version'])
@@ -518,7 +540,192 @@ def drives_instance(word, args):
     return False
 
 
-# afterglow's options that take a value, and the ones that end the process before a window (main.cpp)
+def removes_from_input(word, args):
+    """Whether WORD ARGS takes away the paths that xargs or parallel adds after ARGS: a command of REMOVES, ln, gio
+    with one of GIO_REMOVES or with no subcommand yet, and rsync with one of RSYNC_DELETES or
+    --remove-source-files."""
+    if word in REMOVES or word == 'ln':
+        return True
+    if word == 'gio':
+        words = operands(args)[0]
+        return not words or words[0] in GIO_REMOVES
+    return word == 'rsync' and bool((RSYNC_DELETES | {'--remove-source-files'}) & set(args))
+
+
+def names_mux(text, places):
+    """A word of the command line TEXT that touches_mux() finds, a directory above the protected ones included, or
+    None. The input of xargs or parallel comes from another command of the line (find ~/.local/state | xargs rm),
+    or from a file that the line names (xargs -a FILE): every word counts, the values of wrapper options too."""
+    return next((t for t in tokens(text) if not all(ch in SEPARATORS for ch in t) and touches_mux(t, places)), None)
+
+
+def find_starts(args):
+    """The start paths of find ARGS: the words before the first expression (an option such as -name, '(' or '!'),
+    after find's own -H, -L, -P, -D and -O. Without one, find starts in '.'."""
+    k = 0
+    while k < len(args) and (args[k] in ('-H', '-L', '-P') or args[k].startswith(('-D', '-O'))):
+        k += 2 if args[k] in ('-D', '-O') else 1
+    starts = []
+    while k < len(args) and not args[k].startswith('-') and args[k] not in ('(', '!', ','):
+        starts.append(args[k])
+        k += 1
+    return starts or ['.']
+
+
+def removes_input(word, args):
+    """Whether WORD ARGS takes away paths that come from outside its own words: removes_from_input() for the command,
+    or for a command of a script that it runs (xargs sh -c 'rm "$@"' sh), whose arguments ("$@", "{}") are the
+    paths."""
+    if removes_from_input(word, args):
+        return True
+    return any(removes_input(name, rest) for script in shell_scripts(word, args)
+               for _, name, rest in simple_commands(script))
+
+
+FIND_ACTIONS = ('-exec', '-execdir', '-ok', '-okdir')
+
+
+def find_action_list(args):
+    """(the action, its command) for each -exec, -execdir, -ok and -okdir in find ARGS: the words up to its ';', or
+    up to a '+' right after a {} (any other '+' is an argument)."""
+    actions, k = [], 0
+    while k < len(args):
+        if args[k] not in FIND_ACTIONS:
+            k += 1
+            continue
+        end = k + 1
+        while end < len(args) and args[end] != ';' and not (args[end] == '+' and args[end - 1] == '{}'):
+            end += 1
+        actions.append((args[k], args[k + 1 : end]))
+        k = end + 1
+    return actions
+
+
+def find_actions(args):
+    """The command of each action in find ARGS (find_action_list())."""
+    return [words for _, words in find_action_list(args)]
+
+
+def taken_paths(word, args):
+    """(the paths that WORD ARGS takes away, whether a directory above a protected one counts): the operands of a
+    command of REMOVES, the paths after gio's subcommand of GIO_REMOVES, the link that ln makes or replaces (not a
+    directory above), and the destination of rsync with one of RSYNC_DELETES, or each of its paths with
+    --remove-source-files."""
+    words, _ = operands(args)
+    if word == 'gio':
+        return (words[1:] if words[:1] and words[0] in GIO_REMOVES else []), True
+    if word in REMOVES:
+        return words, True
+    if word == 'ln':
+        # The last operand, into -t DIR, or the target's name in this directory
+        links = [a.split('=', 1)[1] for a in args if a.startswith('--target-directory=')]
+        links += [args[k + 1] for k, a in enumerate(args[:-1]) if re.fullmatch(r'-[A-Za-z]*t', a)]
+        if not links and words:
+            links = [words[-1]] if len(words) > 1 else [os.path.basename(words[0].rstrip('/'))]
+        return links, False
+    if word == 'rsync' and (RSYNC_DELETES | {'--remove-source-files'}) & set(args):
+        return (words if '--remove-source-files' in args else words[-1:]), True
+    return [], True
+
+
+def removes_mux_files(word, args, places):
+    """The path that WORD ARGS takes away from a socket directory of the user's mux daemon, or None: one of
+    taken_paths() that touches_mux() finds; or find from a start path there or above it, with -delete, or with an
+    -exec, -execdir, -ok or -okdir whose command takes away the file that find found ({} among its taken_paths(),
+    or {} given to a script with a command of removes_input()). mv counts for its destination as well as for its
+    sources, and so for a directory above (mv /tmp/x ~/.local/state/ is blocked though it removes nothing): a
+    destination inside a protected directory can replace a socket, and a directory above it can be a link to it.
+    The rule stays that cautious. A path in the arguments of find -exec (find . -exec rm PATH ;) is the removal's
+    own, which argument_commands() yields."""
+    if word != 'find':
+        paths, above = taken_paths(word, args)
+        return next((w for w in paths if touches_mux(w, places, above)), None)
+
+    def takes_found(action):
+        _, name, rest = split_wrappers(action)
+        if any('{}' in w for w in taken_paths(name, rest)[0]):
+            return True
+        return any('{}' in a for a in rest) and any(removes_input(n, r) for script in shell_scripts(name, rest)
+                                                    for _, n, r in simple_commands(script))
+
+    if '-delete' in args or any(takes_found(action) for action in find_actions(args)):
+        return next((w for w in find_starts(args) if touches_mux(w, places)), None)
+    return None
+
+
+# The systemctl commands that end, restart or take away the unit of the user's mux daemon
+SYSTEMCTL_ENDS = set('stop kill restart try-restart reload-or-restart try-reload-or-restart condrestart force-reload '
+                     'reset-failed disable mask clean freeze'.split())
+
+
+# The units whose end ends the daemon: its own, the slice that systemd-run --user puts it in, and the root slice.
+# basic.target and default.target count too: the rule stays cautious for the targets that the units of the user
+# manager start after or for.
+MUX_UNITS = ('afterglow-mux.service', 'app.slice', '-.slice', 'basic.target', 'default.target')
+# The systemctl commands that end every unit of the manager
+SYSTEMCTL_ENDS_ALL = {'isolate', 'exit', 'halt', 'poweroff', 'reboot', 'kexec', 'soft-reboot', 'switch-root'}
+# The systemctl commands that start a unit, and the targets whose start ends the daemon: a service conflicts with
+# shutdown.target, and exit.target ends the manager
+SYSTEMCTL_STARTS = {'start', 'restart', 'try-restart', 'reload-or-restart', 'try-reload-or-restart', 'condrestart',
+                    'force-reload'}
+ENDING_TARGETS = ('shutdown.target', 'exit.target')
+
+
+def stops_mux_unit(wrappers, word, args):
+    """Whether WORD ARGS is a systemctl command of SYSTEMCTL_ENDS on one of MUX_UNITS, one of SYSTEMCTL_STARTS on
+    one of ENDING_TARGETS, or one that ends every unit (SYSTEMCTL_ENDS_ALL). A unit without a type is a service, and
+    a pattern counts when it matches the unit. A unit that the shell expands counts, because it can be the
+    daemon's. Every word that is not an option is read as a unit, so the value of an option such as -s KILL is too:
+    it never names one of the units. Through xargs or parallel, the words of the input come after ARGS: an ending
+    or starting command, or one with no command word yet, counts."""
+    if word != 'systemctl':
+        return False
+    words = operands(args)[0]
+    if SYSTEMCTL_ENDS_ALL & set(words):
+        return True
+    ends = SYSTEMCTL_ENDS & set(words)
+    starts = SYSTEMCTL_STARTS & set(words)
+    if appends(wrappers) and (ends or starts or not words):
+        return True
+    units = (MUX_UNITS if ends else ()) + (ENDING_TARGETS if starts else ())
+    if not units:
+        return False
+    for unit in words:
+        if '$' in unit or '`' in unit:
+            return True
+        # systemctl adds .service to a name without a type, but not to a glob pattern, which it matches against
+        # the loaded units as it is.
+        typed = re.search(r'\.(service|socket|target|scope|slice|timer|path|mount|automount|swap|device)$', unit)
+        if not typed and not any(c in unit for c in '*?['):
+            unit += '.service'
+        if any(fnmatch.fnmatchcase(name, unit) for name in units):
+            return True
+    return False
+
+
+def drives_instance(args, program='afterglow', appended=False):
+    """Whether PROGRAM ARGS connects to a running Afterglow: afterglow ctl, afterglow run and aglow run do, also
+    run --complete. Their help, as afterglow/src/control/Ctl.cpp and libs/afterglow-proto/src/Run.cpp read it,
+    prints the usage and connects to nothing: ctl's as its first word, and run's among the options before the
+    script. So does afterglow ctl with no command, unless APPENDED: xargs and parallel add the words of their input
+    after ARGS (echo list | xargs afterglow ctl), and those words come after any help option."""
+    if args[:1] not in ((['ctl'], ['run']) if program == 'afterglow' else (['run'],)):
+        return False
+    if args[:1] == ['ctl']:
+        # --session goes to the mux daemon, whatever AFTERGLOW_SOCKET names: reaches_mux decides.
+        if args[1:2] == ['--session']:
+            return False
+        return args[1:2] not in (['-h'], ['--help']) and (len(args) > 1 or appended)
+    k = 1
+    while k < len(args) and args[k].startswith('-') and args[k] != '--':
+        if args[k] in ('-h', '--help'):
+            return False
+        k += 2 if args[k] == '--pane' else 1
+    return True
+
+
+# afterglow's options (main.cpp): the ones that take a value, and the ones that end the process before a window,
+# with the help and the version of QCommandLineParser
 LAUNCH_VALUES = {'-d', '--working-directory', '--title', '--config', '-o', '--override', '--class', '--mux-attach'}
 NO_WINDOW = {'-h', '--help', '-?', '--help-all', '-v', '--version', '--config-reference'}
 # The words after afterglow that run something else than the terminal

@@ -246,7 +246,15 @@ void Attachment::paneClosed(std::unique_ptr<MuxPane> pane)
     if (!m_failed) m_closedUnlinked.push_back(std::move(pane));
 }
 
-void Attachment::panesRemoved(const std::vector<std::pair<std::uint32_t, MuxPane*>>& panes)
+void Attachment::sendControl(std::string json)
+{
+    Attach::Event control;
+    control.type = Attach::EventType::Control;
+    control.payload = std::move(json);
+    sendEvent(control);
+}
+
+void Attachment::paneRemoved(std::uint32_t id, MuxPane* moved)
 {
     std::map<std::uint32_t, MuxPane*> moved;
     for (const auto& [id, pane] : panes) {
@@ -467,6 +475,10 @@ void Attachment::readInput(Session& session)
             m_failed = true;
             return;
         }
+        if (message->type == Attach::InputType::ControlReply) {
+            m_controlReplies.push_back(std::move(message->bytes));
+            continue;
+        }
         if (message->type == Attach::InputType::Layout) {
             std::string error;
             const auto json = AfterglowProto::Json::parse(message->bytes, &error);
@@ -500,10 +512,26 @@ void Attachment::readLate(Session* session)
                 m_failed = true;
                 return;
             }
-            // A window that no longer shows the session cannot end it, and
-            // the daemon closes the pane for the window that shows it now.
-            // The sight and the reads of a window that went are nothing.
-            if (action->type == Attach::InputType::ClosePane) m_late.closedPanes.push_back(action->pane);
+            break;
+        case Attach::InputType::Resize:
+            pane->resize(message->size);
+            break;
+        case Attach::InputType::Reset:
+            pane->reset();
+            break;
+        case Attach::InputType::Clear:
+            pane->clear();
+            break;
+        case Attach::InputType::Visible:
+            // Only while this window is the pane's: one that went, or failed,
+            // says nothing about what the user sees now.
+            pane->setVisible(message->visible, m_serial);
+            break;
+        case Attach::InputType::Kill:
+        case Attach::InputType::ClosePane:
+        case Attach::InputType::Layout:
+        case Attach::InputType::ControlReply:
+            break; // taken above
         }
     }
     PhosphorChannel::StreamReader* input = m_stream->reader(Attach::ControlChannel);
