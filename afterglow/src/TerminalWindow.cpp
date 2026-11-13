@@ -185,7 +185,36 @@ int mouseButtonCode(Qt::MouseButton b)
 
 namespace {
 quint32 s_nextWindowId = 1;
+
+/// Adds what a project saves of session pane @p pane to @p layout, for the
+/// daemon to keep, within MaxLayoutValueBytes: past them, a command saves
+/// as the shell, and a title as the program's. @p commands: false for a
+/// session of another host, whose commands a project would run here.
+void addSessionValues(AfterglowMux::Layout& layout, const Pane& pane, bool commands, std::size_t& used)
+{
+    AfterglowMux::PaneValues values;
+    // At a character's end: the daemon takes no longer title.
+    QString title = pane.userTitle();
+    while (std::size_t(title.toUtf8().size()) > AfterglowMux::MaxPaneTitle) title.chop(1);
+    values.title = title.toStdString();
+    if (commands) values.command = sessionCommand(pane.launchCommand());
+    if (used + values.bytes() > AfterglowMux::MaxLayoutValueBytes) values.command.clear();
+    if (used + values.bytes() > AfterglowMux::MaxLayoutValueBytes) values.title.clear();
+    if (values.empty()) return;
+    used += values.bytes();
+    layout.values.emplace(pane.sessionPaneId(), std::move(values));
 }
+
+/// Gives session pane @p pane the @p values that the daemon kept, with its
+/// command for a session of this computer (@p commands).
+void applySessionValues(Pane& pane, const AfterglowMux::PaneValues& values, bool commands)
+{
+    QStringList command;
+    if (commands) for (const std::string& word : values.command) command << QString::fromStdString(word);
+    pane.setLaunchCommand(command);
+    pane.setUserTitle(QString::fromStdString(values.title));
+}
+} // namespace
 
 TerminalWindow::TerminalWindow(Services& services, const WindowOptions& options)
     : m_device(services.device)
@@ -606,6 +635,8 @@ void TerminalWindow::bindPane(Pane* pane)
         if (host == shown && m_tabs[std::size_t(index)]->title.isEmpty()) Q_EMIT tabsChanged();
         if (paneDrawn(pane)) scheduleRender();
     });
+    // A project saves the title: the daemon keeps it for the next window.
+    connect(pane, &Pane::userTitleChanged, this, &TerminalWindow::scheduleSessionLayout);
     connect(pane, &Pane::closed, this, [this, guard = QPointer<Pane>(pane)] {
         // An overlay's program ending ends the overlay (PaneOverlay), not a pane.
         if (guard && !guard->overlayHost()) {
@@ -870,6 +901,7 @@ Pane* TerminalWindow::createSessionLaunchPane(const QString& workingDirectory, c
     launch.environment = std::move(opts.environment);
     launch.unset = std::move(opts.unsetEnvironment);
     launch.launchedProgram = launchedProgramName(command).toStdString();
+    launch.command = sessionCommand(command);
     const auto& m = m_renderer->fonts().fonts->metrics();
     const QRect content = contentRect(area);
     const AfterglowMux::PaneSize size{std::max(2, content.width() / m.cellWidth), std::max(1, content.height() / m.cellHeight), m.cellWidth,
@@ -899,32 +931,15 @@ void TerminalWindow::restoreSession()
         auto tab = std::make_unique<Tab>();
         tab->title = QString::fromStdString(saved.title);
         Pane* zoomed = nullptr;
-        std::vector<SplitTree::PreorderNode> nodes;
-        nodes.reserve(saved.tree.size());
-        for (const AfterglowMux::LayoutNode& node : saved.tree) {
-            if (node.pane == 0) {
-                nodes.push_back({nullptr, node.down, node.ratio});
-                continue;
-            }
-            Pane* pane = createSessionPane(m_session, node.pane);
-            if (!node.title.empty()) pane->setUserTitle(QString::fromStdString(node.title));
-            if (node.pane == saved.focused) tab->focused = pane;
-            if (node.pane == saved.zoomed) zoomed = pane;
-            nodes.push_back({pane, false, 0.5});
-        }
-        // The client read each tree whole (MuxLayout.cpp): one that is not
-        // would be a bug, and its panes end nothing as they go. Nobody heard
-        // of them: the constructor runs this before Control has the window.
-        tab->splits = SplitTree::fromPreorder(nodes);
-        if (!tab->splits) {
-            qCCritical(lcWindow) << "session" << m_session->session() << "sent a split tree that is not whole";
-            for (const SplitTree::PreorderNode& node : nodes) {
-                if (!node.pane) continue;
-                node.pane->setSessionRelease(MuxRelease::Nothing);
-                node.pane->deleteLater();
-            }
-            continue;
-        }
+        tab->splits = SplitTree::restore(nested(), [&](const QJsonObject& data) {
+            const auto id = std::uint32_t(data.value(QStringLiteral("id")).toInteger());
+            Pane* pane = createSessionPane(m_session, id);
+            if (const auto values = layout.values.find(id); pane && values != layout.values.end())
+                applySessionValues(*pane, values->second, !m_session->remote());
+            if (id == saved.focused) tab->focused = pane;
+            if (id == saved.zoomed) zoomed = pane;
+            return pane;
+        });
         if (zoomed) tab->splits->setZoomedPane(zoomed);
         m_tabs.push_back(std::move(tab));
     }
@@ -969,6 +984,11 @@ AfterglowMux::Layout TerminalWindow::sessionLayout() const
         layout.tabs.push_back(sessionTab(tab, int(i) == m_currentTab ? m_focused.data() : tab.focused.data()));
     }
     layout.current = std::size_t(std::clamp(m_currentTab, 0, std::max(0, int(layout.tabs.size()) - 1)));
+    // The panes of the tabs: each is in the layout.
+    std::size_t used = 0;
+    for (Pane* pane : panes()) {
+        if (pane->sessionPaneId() != 0) addSessionValues(layout, *pane, m_session && !m_session->remote(), used);
+    }
     return layout;
 }
 
@@ -1008,7 +1028,7 @@ Pane* TerminalWindow::sessionPane(std::uint32_t id) const
     return nullptr;
 }
 
-Pane* TerminalWindow::placeSessionPane(std::uint32_t id, Pane* beside, std::optional<SplitTree::Direction> side)
+Pane* TerminalWindow::placeSessionPane(std::uint32_t id, Pane* beside, std::optional<SplitTree::Direction> side, const QStringList& command)
 {
     if (!m_session || sessionPane(id)) return nullptr;
     // Through the paths of a split and a tab, with their room and their
@@ -1019,6 +1039,7 @@ Pane* TerminalWindow::placeSessionPane(std::uint32_t id, Pane* beside, std::opti
     if (!placed && m_placingPane) placed = openTab({}, &error, beside && tabOf(beside) >= 0 ? beside : nullptr);
     if (!placed && m_placingPane) placed = addTab(createSessionPane(m_session, id), -1);
     m_placingPane.reset();
+    if (placed && !m_session->remote()) placed->setLaunchCommand(command);
     sendSessionLayout();
     return placed;
 }
@@ -1055,6 +1076,11 @@ QString TerminalWindow::breakOutOfSession(Pane* pane, bool wholeTab, QString* se
     QList<Pane*> leaving;
     if (wholeTab) tab.splits->forEachPane([&leaving](Pane* p, const QRect&) { leaving.append(p); });
     else leaving.append(pane);
+    // Their titles and commands go with them, for the windows of the new session.
+    std::size_t used = 0;
+    for (const Pane* p : std::as_const(leaving)) addSessionValues(moved, *p, !m_session->remote(), used);
+    // The daemon refuses it too: the session would only get another name.
+    if (leaving.size() >= panes().size()) return QStringLiteral("These are all the panes of session %1: they stay in its window").arg(m_session->session());
     QString error;
     const auto name = m_session->breakOut(moved, &error);
     if (!name) return error;

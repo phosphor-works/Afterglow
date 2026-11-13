@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -28,16 +29,24 @@
 
 namespace AfterglowMux {
 
-/// The most panes of a session: the daemon starts no more (Fn::NewPane), and
-/// takes no layout with more. A window's stream reads the state channels of
-/// that many panes and the channel of the events at once.
-inline constexpr std::size_t MaxSessionPanes = 256;
-/// The longest tab title, in bytes. A layout of MaxSessionPanes tabs with
-/// such titles and panes with such titles still fits one frame of the attach
-/// stream (MuxLayoutTest).
-inline constexpr std::size_t MaxTabTitle = 1024;
+/// The most panes in a layout: a window's stream reads no more state channels
+/// (Attach::MaxChannelId).
+inline constexpr std::size_t MaxLayoutPanes = 4096;
+/// The longest tab title, in bytes.
+inline constexpr std::size_t MaxTabTitle = 4096;
 /// The longest title that the user gives a pane, in bytes.
-inline constexpr std::size_t MaxPaneTitle = 1024;
+inline constexpr std::size_t MaxPaneTitle = 4096;
+/// The most arguments of a pane's command, and the longest one, in bytes:
+/// a project keeps 64 of at most 4096 characters, so it keeps each command
+/// that fits.
+inline constexpr std::size_t MaxPaneCommandArgs = 64;
+inline constexpr std::size_t MaxPaneCommandArg = 4096;
+/// The bytes of the titles and commands of all the panes of a layout
+/// (Layout::valueBytes). With JSON's escapes, 6 bytes for a control
+/// character, the layout stays well under the largest frame of a channel's
+/// default window (4 MiB), as one pane's command in a placePane call does.
+inline constexpr std::size_t MaxLayoutValueBytes = std::size_t(256) << 10;
+static_assert(MaxPaneCommandArgs * MaxPaneCommandArg <= MaxLayoutValueBytes);
 
 /// A node of a split tree.
 struct LayoutNode
@@ -71,6 +80,25 @@ struct LayoutTab
     bool operator==(const LayoutTab&) const = default;
 };
 
+/// What a project saves of a pane that only a window, or the client that
+/// started the pane, knows: the title that the user gave it, and the command
+/// that it was asked to run. The daemon keeps them for the next window.
+struct PaneValues
+{
+    /// Empty: the program's title.
+    std::string title;
+    /// Empty: the shell.
+    std::vector<std::string> command;
+    bool operator==(const PaneValues&) const = default;
+    bool empty() const { return title.empty() && command.empty(); }
+    /// The bytes of the title and the arguments.
+    std::size_t bytes() const;
+};
+
+/// Whether @p command fits in a layout (MaxPaneCommandArgs,
+/// MaxPaneCommandArg), with a program name first.
+bool validPaneCommand(const std::vector<std::string>& command);
+
 /// Where a pane goes beside another one (`afterglow ctl split` and
 /// `move-pane`).
 enum class Side : std::uint8_t { Right, Down, Left, Up };
@@ -80,6 +108,11 @@ struct Layout
     std::vector<LayoutTab> tabs;
     /// The tab that shows: below tabs.size() unless there is no tab.
     std::size_t current = 0;
+    /// The values of the panes that have any, each a pane of the tabs, at
+    /// most MaxLayoutValueBytes in all.
+    std::map<std::uint32_t, PaneValues> values;
+    /// The bytes of the values.
+    std::size_t valueBytes() const;
 
     bool operator==(const Layout&) const = default;
 
@@ -89,11 +122,9 @@ struct Layout
     bool contains(std::uint32_t pane) const;
     /// Adds a tab with @p pane alone, after the last tab. Nothing for 0.
     void addTab(std::uint32_t pane);
-    /// Removes @p pane: the other side of its split takes its place, and a
-    /// tab without panes goes. When the pane had the focus of its tab, the
-    /// tab's first pane gets it. When the tab showed the pane alone, the
-    /// zoom ends. False when the layout has no such pane. Allocates nothing:
-    /// a pane that leaves a session (Session::take) is never lost on the way.
+    /// Removes @p pane, with its values: the other side of its split takes
+    /// its place, and a tab without panes goes. The tab's focus goes to its
+    /// first pane. False when the layout has no such pane.
     bool remove(std::uint32_t pane);
     /// Keeps only the panes of @p live, and adds each pane of @p live that it
     /// lacks as a tab of its own: a window's layout that a pane's exit
@@ -121,14 +152,9 @@ std::optional<std::uint32_t> paneIdFrom(const AfterglowProto::Json::Value& value
 
 AfterglowProto::Json::Value toJson(const Layout& layout);
 /// nullopt for a value that is not a valid layout: @p error says why. A
-/// valid layout is an object with only the keys "tabs" and "current": at
-/// least one tab, and the index of one of them. Each tab has only "tree",
-/// "focused", "zoomed" and "title". Its tree is a whole split tree in
-/// preorder (each split ["right" or "down", a ratio above 0 and below 1],
-/// each pane its ID, or [ID, title] with a title that is not empty and of
-/// at most MaxPaneTitle bytes). The focus is a pane of the tab's tree, the
-/// zoom one too or 0, and the title a string of at most MaxTabTitle bytes.
-/// The layout names each pane once, and at most MaxSessionPanes panes.
+/// valid layout names each pane once, has a tab for each tree, names panes
+/// of their own tab as the focus and the zoom, and gives values only to its
+/// panes, within their limits.
 std::optional<Layout> layoutFrom(const AfterglowProto::Json::Value& value, std::string* error);
 
 } // namespace AfterglowMux

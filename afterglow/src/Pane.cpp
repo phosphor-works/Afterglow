@@ -795,6 +795,11 @@ void Pane::setUserTitle(const QString& title)
     if (changed) Q_EMIT userTitleChanged();
 }
 
+pid_t Pane::programPid() const
+{
+    return m_pty ? m_pty->pid() : 0;
+}
+
 void Pane::announceTitle()
 {
     QString shown;
