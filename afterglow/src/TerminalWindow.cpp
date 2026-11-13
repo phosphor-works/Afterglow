@@ -955,7 +955,9 @@ void TerminalWindow::setClosingRelease(const QList<Pane*>& closing)
 
 MuxRelease TerminalWindow::windowCloseRelease() const
 {
-    if (m_keepSession) return MuxRelease::Nothing;
+    if (m_windowRelease) return *m_windowRelease;
+    // The session of a project keeps running for its next open.
+    if (!m_projectName.isEmpty()) return MuxRelease::Nothing;
     return m_settings.settings().mux.onClose == MuxSettings::Close::Kill ? MuxRelease::Session : MuxRelease::Nothing;
 }
 
@@ -1092,42 +1094,9 @@ QString TerminalWindow::breakOutOfSession(Pane* pane, bool wholeTab, QString* se
     return {};
 }
 
-void TerminalWindow::adoptBreakOut(const std::shared_ptr<const BreakOut>& kept)
+QString TerminalWindow::sessionName() const
 {
-    if (!kept) return;
-    std::map<std::uint32_t, Pane*> shown;
-    for (Pane* p : panes()) shown.emplace(p->sessionPaneId(), p);
-    for (const auto& [id, k] : kept->panes) {
-        const auto it = shown.find(id);
-        if (it == shown.end()) continue;
-        Pane* const p = it->second;
-        if (!k.userTitle.isEmpty()) p->setUserTitle(k.userTitle);
-        if (k.notifyOnFinish) m_notifyOnFinish.insert(p);
-        if (!k.grants.isEmpty()) m_clipboardGrants[p] = k.grants;
-        // After the looks this window gave already, in their old order.
-        const quint64 base = m_scriptAppearanceOrder;
-        for (ScriptAppearance look : k.appearance) {
-            look.pane = p;
-            look.order += base;
-            m_scriptAppearanceOrder = std::max(m_scriptAppearanceOrder, look.order);
-            m_scriptAppearance.push_back(std::move(look));
-        }
-        if (!k.pointerShape.isEmpty()) motion(p).pointerShape = k.pointerShape;
-    }
-    // In the order they were pressed, after the presses of this window.
-    auto keys = kept->keys;
-    std::sort(keys.begin(), keys.end(), [](const auto& a, const auto& b) { return std::get<2>(a).order < std::get<2>(b).order; });
-    for (auto& [physical, id, key] : keys) {
-        const auto it = shown.find(id);
-        if (it == shown.end() || m_sentKeys.contains(physical)) continue;
-        key.pane = it->second;
-        key.order = ++m_sentKeyOrder;
-        m_sentKeys.insert(physical, key);
-    }
-    applyPointerShape();
-    updateTitle();
-    Q_EMIT tabsChanged();
-    scheduleRender();
+    return m_session ? m_session->session() : QString();
 }
 
 void TerminalWindow::scheduleSessionLayout()

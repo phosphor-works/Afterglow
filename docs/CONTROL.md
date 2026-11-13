@@ -259,8 +259,8 @@ Another number fails with `CALL_FAILED`.
 | `detachTab` | pane | An object: the pane in its new window. For a tab of a mux session, it has the new pane ID in the new session. |
 | `openDirectory` | directory, layout | An object: the window and its pane |
 | `projects` | None | The saved project names |
-| `saveProject` | pane, name, overwrite | An object: the name and the window. The call fails for the window of a mux session (see [MUX.md](MUX.md#tabs-and-splits)). |
-| `openProject` | name, new instance | An object: the window and its panes |
+| `saveProject` | pane, name, overwrite | An object: the name and the window |
+| `openProject` | name, new instance, mode | An object: the window and its panes. The mode is `session`, `window`, or empty for what the project says. Into a session, the object also has `session`, its name. |
 | `scriptDiagnostics` | None | Script and package diagnostics |
 | `overlay` | pane, argv, options | An object: `exit_code`, `stdout` and `truncated`. See [overlays](#overlays). |
 | `screenshot` | pane, scope | An object: `png` (the PNG image in base64), `width` and `height` in device pixels. See [screenshots](#screenshots). |

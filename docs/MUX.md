@@ -147,9 +147,9 @@ The Reset and Clear actions of a pane reset or clear the terminal of that pane i
 | Event | Result |
 | --- | --- |
 | You close a pane or a tab, and the window has other panes | The programs of the pane or the tab end, as in a window outside a session. The session keeps running. |
-| You close the window, or its last pane or tab | `Mux.onClose`: `kill` (the default) ends the session and its programs, as in a window outside a session. `detach` keeps the session running, with its tabs and splits. |
-| You quit Afterglow | The session keeps running, whatever `Mux.onClose` says. When a window stops the quit with a question, `Mux.onClose` applies again to the windows that stay open. At your last logout, the daemon can end too (see [start](#start)). |
-| `afterglow mux detach NAME` | The window closes. The session keeps running. In a session pane, `NAME` defaults to the session that holds that pane (see [detach in a session pane](#detach-in-a-session-pane)). |
+| You close the window, or its last pane or tab | `Mux.onClose`: `kill` (the default) ends the session and its programs, as in a window outside a session. `detach` keeps the session running, with its tabs and splits. The window of a [project's session](PROJECTS.md#projects-and-mux-sessions) always keeps it. |
+| You quit Afterglow | The session keeps running, whatever `Mux.onClose` says. At your last logout, the daemon can end too (see [start](#start)). |
+| `afterglow mux detach NAME` | The window closes. The session keeps running. In a session pane, `NAME` defaults to the session that holds that pane. |
 | Another window shows the session (`afterglow mux attach`) | The window closes, with a notice. The session keeps running. |
 | The window crashes, or its connection to the daemon breaks | The session keeps running. A window that still runs closes, with a notice. |
 | The program of a pane exits | The pane shows the last output of the program, then closes as a pane does in a window outside a session. After the last program of the session, the session ends. |
@@ -206,6 +206,8 @@ The shell of that pane reports its directory with OSC 7, OSC 9;9, OSC 633 or iTe
 When it reports no directory that exists on this computer, the window asks the daemon.
 The daemon gives the directory of the program in the foreground.
 When the daemon gives none, the new programs start in your home directory.
+A [project](PROJECTS.md#projects-and-mux-sessions) can open into a session with the name of the project, and show it again after its window closed.
+The window of a project's session leaves the session running when it closes, whatever `Mux.onClose` says.
 
 The `cwd` that scripts and `afterglow ctl` read is the directory that the shell reported, when it exists on this computer.
 For it, the window does not ask the daemon, because scripts read every pane often.

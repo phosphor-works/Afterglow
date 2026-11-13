@@ -254,7 +254,10 @@ public:
     PaneOrigin paneOrigin(const Pane* pane) const { return m_paneOrigin.value(pane); }
 
     QJsonObject projectLayout() const;
-    QVariantMap restoreProject(const QJsonObject& document);
+    /// Lays out @p document in this empty window. With @p first, the window
+    /// of a new session that shows only @p first, its pane: that pane is
+    /// the project's first, and the session starts the others.
+    QVariantMap restoreProject(const QJsonObject& document, Pane* first = nullptr);
     QString projectDirectory() const { return m_projectDirectory; }
     void setProjectDirectory(const QString& path) { m_projectDirectory = path; }
     QString projectName() const { return m_projectName; }
@@ -263,19 +266,11 @@ public:
     QString detachTabTo(Pane* pane, TerminalWindow* destination);
     /// The window shows a mux session: all of its panes are the session's.
     bool showsSession() const { return m_session != nullptr; }
-    /// The name of the mux session that the window shows, else empty.
+    /// The name of the session that the window shows, empty for none.
     QString sessionName() const;
-    /// The window closed, and waits for its delete: it shows its session
-    /// until then, but must not show again, nor be the window that a new
-    /// attach reveals. Its delete releases the session as Mux.onClose says.
-    bool closing() const { return m_closing; }
-    /// With @p keep, the session keeps running when the window closes,
-    /// whatever Mux.onClose says: Afterglow quits. Without, Mux.onClose
-    /// decides again: the quit did not happen.
-    void keepSessionOnClose(bool keep = true);
-    /// What a window kept for the panes that broke out of its session, for
-    /// the window that shows them next (adoptBreakOut).
-    struct BreakOut;
+    /// The session keeps running when the window closes, whatever Mux.onClose
+    /// says: Afterglow quits.
+    void keepSessionOnClose();
     /// Moves @p pane, or its whole tab with @p wholeTab, out of the session
     /// to a new session of the daemon, where its programs run on, and closes
     /// it here: a drag out of the window. @p session gets the name of the
@@ -373,8 +368,8 @@ private:
     /// session keep the release that they have.
     void setClosingRelease(const QList<Pane*>& closing);
     /// What closing session panes ends when the window closes with them:
-    /// the session with Mux.onClose kill, else nothing; nothing when
-    /// Afterglow quits (keepSessionOnClose).
+    /// the session with Mux.onClose kill, else nothing; nothing for the
+    /// session of a project, and when Afterglow quits (keepSessionOnClose).
     MuxRelease windowCloseRelease() const;
     /// The tabs and splits of the window, for the daemon of its session.
     AfterglowMux::Layout sessionLayout() const;
