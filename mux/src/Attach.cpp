@@ -454,24 +454,33 @@ void Attachment::readInput(Session& session)
             session.setLayout(std::move(*layout));
             continue;
         }
-        // Behind the input that waits for the pane, in order. The input of
-        // the other panes goes meanwhile.
-        if (m_heldInput.contains(message->pane) || !deliver(&session, *message, windowLeft)) hold(std::move(*message));
-    }
-}
-
-void Attachment::readLate(Session* session)
-{
-    std::string frame;
-    if (PhosphorChannel::StreamReader* actions = m_stream->reader(Attach::ActionChannel)) {
-        if (actions->codec() != Attach::ActionCodec) {
-            m_failed = true;
-            return;
-        }
-        while (actions->read(frame) == PhosphorChannel::ReadResult::Frame) {
-            const auto action = Attach::decodeInput(frame);
-            if (!action || !Attach::isAction(action->type)) {
+        if (message->type == Attach::InputType::Settings) {
+            std::string error;
+            const auto json = AfterglowProto::Json::parse(message->bytes, &error);
+            auto settings = json ? sessionSettings(*json, &error) : std::nullopt;
+            if (!settings) {
+                std::fprintf(stderr, "aglow-mux: the window of session %s sent settings that are not valid: %s\n", m_session.c_str(),
+                             error.c_str());
                 m_failed = true;
+                return;
+            }
+            session.applySettings(*settings);
+            // The window keeps as much history as its new scrollback.
+            m_replicaHistory = settings->terminal.maxScrollback;
+            for (auto& [id, link] : m_panes) link.state.setReplicaHistory(m_replicaHistory);
+            continue;
+        }
+        MuxPane* pane = session.pane(message->pane);
+        // A pane that exited since the window wrote: its input is lost, as
+        // a window's input to a program that ended.
+        if (!pane) continue;
+        switch (message->type) {
+        case Attach::InputType::Bytes:
+            // The program reads slowly, or the pane's input that waits
+            // behind a decode reached its bound: the input waits for room,
+            // and the window's input waits behind it in the channel.
+            if (pane->input(message->bytes) == MuxPane::Input::Full && !windowLeft) {
+                m_heldInput = std::move(message);
                 return;
             }
             break;
@@ -493,6 +502,7 @@ void Attachment::readLate(Session* session)
         case Attach::InputType::ClosePane:
         case Attach::InputType::Layout:
         case Attach::InputType::ControlReply:
+        case Attach::InputType::Settings:
             break; // taken above
         }
     }
