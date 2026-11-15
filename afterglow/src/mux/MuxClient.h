@@ -294,10 +294,16 @@ private:
     /// Makes the calls of pane @p id whose frames the window read, in their
     /// order.
     void releaseHostCalls(std::uint32_t id);
-    /// @p counted: the frame counts against MaxWaitingInput, as input of
-    /// the panes does. The parts of an answer to the daemon do not: a
-    /// screenshot must not refuse the keys that come after it.
-    void queueInput(std::string frame, bool resize, bool counted = true);
+    /// Pane @p id is no longer the window's: its frames are read and dropped
+    /// until its channel closes, and its calls go nowhere.
+    void letGo(std::uint32_t id);
+    /// Queues @p frame after the input that waits: pane @p id's input, or for
+    /// 0 a frame of the window's own, which counts against no pane: its
+    /// layout with @p layout, and its answers to the daemon.
+    void queueInput(std::string frame, std::uint32_t id, bool layout = false);
+    /// Adds @p bytes to (or with @p remove takes them from) the input of
+    /// pane @p id that waits.
+    void countWaiting(std::uint32_t id, std::size_t bytes, bool remove);
     /// Queues @p input for pane @p id after the input that waits, while the
     /// session shows.
     void sendPaneInput(std::uint32_t id, AfterglowMux::Attach::Input& input);
@@ -394,8 +400,9 @@ private:
     std::set<std::uint32_t> m_closedChannels; ///< the pane's last frame was read
     struct WaitingFrame
     {
-        std::string bytes;
-        bool counted = true; ///< in m_waitingBytes
+        std::string frame;
+        std::uint32_t pane = 0; ///< whose input it is: 0 for the window's own
+        bool layout = false; ///< the layout, which a newer one replaces
     };
     std::deque<WaitingFrame> m_waitingInput;
     std::deque<std::string> m_waitingActions; ///< ClosePane frames that wait for the action channel

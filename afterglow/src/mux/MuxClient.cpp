@@ -374,7 +374,7 @@ void MuxClient::release(std::uint32_t id, MuxRelease release)
     }
     // The layout goes first: the next window shows the tabs and splits of
     // this one, and the input that a slow program holds back can be lost.
-    const auto layout = std::find_if(m_waitingInput.begin(), m_waitingInput.end(), [](const WaitingInput& w) { return w.pane == 0; });
+    const auto layout = std::find_if(m_waitingInput.begin(), m_waitingInput.end(), [](const WaitingInput& w) { return w.layout; });
     if (layout != m_waitingInput.end()) std::rotate(m_waitingInput.begin(), layout, std::next(layout));
     // The input that waits goes before the window lets the session go, for a
     // short time: the GUI thread waits here. What a slow program or daemon
@@ -498,8 +498,8 @@ void MuxClient::sendLayout(const AfterglowMux::Layout& layout)
     // In order with the input, and not part of it: the daemon reads it as
     // it reads the input that came before it. A layout that still waits is
     // old: the daemon keeps only the newest.
-    std::erase_if(m_waitingInput, [](const WaitingInput& w) { return w.pane == 0; });
-    queueInput(Attach::encode(input), 0);
+    std::erase_if(m_waitingInput, [](const WaitingInput& w) { return w.layout; });
+    queueInput(Attach::encode(input), 0, true);
     sendWaitingInput();
 }
 
@@ -524,11 +524,28 @@ bool MuxClient::sendInput(std::uint32_t id, std::string_view bytes)
     return true;
 }
 
-void MuxClient::queueInput(std::string frame, bool resize, bool counted)
+void MuxClient::queueInput(std::string frame, std::uint32_t id, bool layout)
 {
-    if (counted) m_waitingBytes.fetch_add(frame.size(), std::memory_order_relaxed);
-    m_waitingInput.push_back({std::move(frame), counted});
-    if (!resize) m_waitingResizeOf.reset();
+    countWaiting(id, frame.size(), false);
+    m_waitingInput.push_back(WaitingInput{std::move(frame), id, layout});
+    m_waitingResizeOf.reset();
+}
+
+void MuxClient::countWaiting(std::uint32_t id, std::size_t bytes, bool remove)
+{
+    // The window's own frames count against no pane.
+    if (id == 0) return;
+    std::lock_guard lock(m_waitingMutex);
+    std::size_t& waiting = m_waitingBytes[id];
+    waiting = remove ? waiting - std::min(waiting, bytes) : waiting + bytes;
+    if (waiting == 0) m_waitingBytes.erase(id);
+}
+
+std::size_t MuxClient::pendingInput(std::uint32_t id) const
+{
+    std::lock_guard lock(m_waitingMutex);
+    const auto it = m_waitingBytes.find(id);
+    return it == m_waitingBytes.end() ? 0 : it->second;
 }
 
 void MuxClient::sendResize(std::uint32_t id, const AfterglowMux::PaneSize& size)
@@ -602,11 +619,20 @@ void MuxClient::answerControlCalls()
     while (!m_controlCalls.empty()) {
         const ControlCall call = std::move(m_controlCalls.front());
         m_controlCalls.pop_front();
-        ControlReply reply = [self = QPointer<MuxClient>(this), id = call.id](const ControlAnswer& answer) {
-            if (self) self->sendControlReply(id, answer);
-        };
-        if (m_controlHandler) m_controlHandler(call.fn, call.args, call.client, std::move(reply));
-        else reply({{}, QStringLiteral("this window answers no control calls")});
+        ControlAnswer answer;
+        if (m_controlHandler) answer = m_controlHandler(call.fn, call.args);
+        else answer.error = QStringLiteral("this window answers no control calls");
+        // The answer goes after the layout that the call changed: the daemon
+        // reads the input in its order.
+        if (call.id == 0 || !showing()) continue;
+        QJsonObject reply{{QStringLiteral("id"), call.id}};
+        if (answer.error.isEmpty()) reply.insert(QStringLiteral("result"), answer.result);
+        else reply.insert(QStringLiteral("error"), QJsonObject{{QStringLiteral("code"), QStringLiteral("CALL_FAILED")}, {QStringLiteral("message"), answer.error}});
+        Attach::Input input;
+        input.type = Attach::InputType::ControlReply;
+        input.bytes = QJsonDocument(reply).toJson(QJsonDocument::Compact).toStdString();
+        queueInput(Attach::encode(input), 0);
+        sendWaitingInput();
     }
 }
 
@@ -656,8 +682,15 @@ void MuxClient::sendWaitingInput()
         m_waitingActions.pop_front();
     }
     while (m_stream && m_input && !m_waitingInput.empty()) {
-        if (m_input->tryWrite(m_waitingInput.front().bytes) != WriteResult::Written) break;
-        if (m_waitingInput.front().counted) m_waitingBytes.fetch_sub(m_waitingInput.front().bytes.size(), std::memory_order_relaxed);
+        WaitingInput& next = m_waitingInput.front();
+        const WriteResult result = m_input->tryWrite(next.frame);
+        if (result == WriteResult::TooLarge) {
+            qCWarning(lcMux) << "session" << m_session << "takes no input frame of" << next.frame.size() << "bytes"
+                             << (next.layout ? "(a layout)" : "");
+        } else if (result != WriteResult::Written) {
+            break;
+        }
+        countWaiting(next.pane, next.frame.size(), true);
         m_waitingInput.pop_front();
     }
     if (m_waitingInput.empty()) m_waitingResizeOf.reset();
