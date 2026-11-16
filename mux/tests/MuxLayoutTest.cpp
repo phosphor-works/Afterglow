@@ -73,16 +73,12 @@ TEST(MuxLayout, RoundTripsThroughText)
     EXPECT_EQ(back->panes(), (std::vector<std::uint32_t>{1, 2, 3, 4}));
     // A split is [direction, ratio], and a pane is its ID.
     EXPECT_EQ(Json::write(toJson(layout)["tabs"].toArray()[0]["tree"]), R"([["right",0.3],1,["down",0.6],2,3])");
-    // A pane with a title that the user gave it is [ID, title].
-    layout.tabs[0].tree[3].title = "logs";
-    EXPECT_EQ(Json::write(toJson(layout)["tabs"].toArray()[0]["tree"]), R"([["right",0.3],1,["down",0.6],[2,"logs"],3])");
-    const auto titled = throughText(layout, &error);
-    ASSERT_TRUE(titled) << error;
-    EXPECT_TRUE(*titled == layout);
-    EXPECT_EQ(titled->tabs[0].tree[3].title, "logs");
+    // The title that the user gave a pane is in the values, not in the tree.
+    layout.values[2] = {"logs", {}};
+    EXPECT_EQ(Json::write(toJson(layout)["tabs"].toArray()[0]["tree"]), R"([["right",0.3],1,["down",0.6],2,3])");
     // It keeps its title when another pane closes.
     ASSERT_TRUE(layout.remove(3));
-    EXPECT_EQ(layout.tabs[0].tree.back().title, "logs");
+    EXPECT_EQ(layout.values.at(2).title, "logs");
 }
 
 TEST(MuxLayout, AClosedPaneLeavesItsPlaceToTheOtherSide)
@@ -211,15 +207,18 @@ TEST(MuxLayout, ADeepTreeNeedsNoDeepJson)
 // The largest layout that the daemon takes fits one frame of the attach
 // stream, as an event and as input: MaxSessionPanes tabs whose titles, and
 // those of their panes, are the longest, of bytes that JSON writes as six
-// each, with the largest IDs.
+// each, with the largest IDs. The titles of the panes take all the bytes of
+// the values (MaxLayoutValueBytes).
 TEST(MuxLayout, TheLargestLayoutFitsOneFrame)
 {
     Layout layout;
     for (std::size_t i = 0; i < MaxSessionPanes; ++i) {
         const std::uint32_t id = 0xffffffffu - std::uint32_t(i);
-        layout.tabs.push_back(LayoutTab{{LayoutNode{id, false, 0.5, std::string(MaxPaneTitle, '\x01')}}, id, id, std::string(MaxTabTitle, '\x01')});
+        layout.tabs.push_back(LayoutTab{{LayoutNode{id, false, 0.5}}, id, id, std::string(MaxTabTitle, '\x01')});
+        layout.values[id] = {std::string(MaxPaneTitle, '\x01'), {}};
     }
     layout.current = layout.tabs.size() - 1;
+    ASSERT_EQ(layout.valueBytes(), MaxLayoutValueBytes);
     const std::string json = Json::write(toJson(layout));
     ASSERT_GT(json.size(), MaxSessionPanes * (MaxTabTitle + MaxPaneTitle) * 6);
     std::string error;
@@ -395,7 +394,6 @@ TEST(MuxLayout, RefusesWhatIsNotALayout)
     EXPECT_NE(error.find("more than once"), std::string::npos) << error;
     // The good ones: a zoom of 0 is none, and a title at the limit.
     EXPECT_TRUE(layoutFrom(withTab(tab({1}, 1, 0, std::string(MaxTabTitle, 't'))), &error)) << error;
-    EXPECT_TRUE(layoutFrom(withTab(tab({Json::Array{"down", 0.5}, Json::Array{1, std::string(MaxPaneTitle, 't')}, 2}, 1)), &error)) << error;
     EXPECT_TRUE(layoutFrom(withTab(tab({Json::Array{"down", 0.25}, 1, 2}, 2, 1)), &error)) << error;
     const auto moved = layoutFrom(withMoved(Json::Array{1}), &error);
     ASSERT_TRUE(moved) << error;

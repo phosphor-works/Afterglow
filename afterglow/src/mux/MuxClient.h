@@ -91,8 +91,9 @@ enum class MuxLoss : std::uint8_t {
     Detached, ///< `afterglow mux detach`
     TakenOver, ///< another window shows the session now
     Broken, ///< the daemon ended or failed, or sent a frame that does not apply
-    /// the pane went to a session of its own (MuxClient::breakOutLater), but the
-    /// answer of the daemon did not come in time
+    /// the pane went to a session of its own (MuxClient::breakOutLater) or to
+    /// another session (joinLater), but the answer of the daemon did not come
+    /// in time; or `afterglow ctl --session` moved it to another session
     MovedOut,
 };
 
@@ -157,9 +158,6 @@ public:
     /// opened a project into it, or for a session that a break out made, the
     /// one of the session that the panes left. Not this process's.
     const std::vector<std::pair<std::string, std::string>>& environment() const { return m_environment; }
-    /// Terminal.ambiguousWide of the session's terminals, which parse what
-    /// the programs write: the replicas of its panes measure as they do.
-    bool ambiguousWide() const { return m_ambiguousWide; }
     /// The session's tabs and splits when the window attached: the daemon
     /// sends them first.
     const AfterglowMux::Layout& layout() const { return m_layout; }
@@ -261,6 +259,17 @@ public:
     /// order: the daemon answers those that did not leave it at once, so
     /// those answers can come first.
     QString breakOutLater(const AfterglowMux::Layout& layout, BrokenOut done);
+    /// Moves session pane @p id to the session of pane @p beside, another
+    /// session of the same daemon (Fn::JoinPane), with its program running:
+    /// on @p placement of that pane ("left", "right", "up" or "down"), or
+    /// with "new-tab" in a tab after its tab. As breakOutLater() for one
+    /// pane: @p done gets the name of the session that holds the pane now.
+    /// The window that shows that session places the pane. When it was the
+    /// last pane of this session, the session ends.
+    QString joinLater(std::uint32_t id, std::uint32_t beside, const QString& placement, BrokenOut done);
+    /// The session of @p other runs under the daemon of this one: a pane can
+    /// join it (joinLater). Pane IDs are those of one daemon.
+    bool sameDaemon(const MuxClient& other) const;
 
     /// False when the link ended, or the input of pane @p id that waits
     /// would pass MaxWaitingInput.
@@ -399,6 +408,9 @@ private:
     /// Pane @p id is no longer the window's: its frames are read and dropped
     /// until its channel closes, and its calls go nowhere.
     void letGo(std::uint32_t id);
+    /// Pane @p id is gone from every table of the window: when it went to
+    /// another session, the daemon hears that it may come back.
+    void forgotten(std::uint32_t id);
     /// Queues @p frame after the input that waits: pane @p id's input, or for
     /// 0 a frame of the window's own, which counts against no pane: its
     /// layout with @p layout, its settings and its answers to the daemon
@@ -460,6 +472,9 @@ private:
     /// What a breakOutLater() of @p layout makes of @p answer: the name of
     /// the new session, or nothing with @p error.
     std::optional<QString> brokeOut(const AfterglowMux::Layout& layout, const DaemonAnswer& answer, QString* error);
+    /// breakOutLater() and joinLater(): the call @p fn with @p args, which
+    /// moves the panes of @p layout out of the session.
+    QString leaveLater(const AfterglowMux::Layout& layout, const char* fn, AfterglowProto::Json::Array args, BrokenOut done);
     /// The panes of m_unclaimed end: no newPaneLater() waits any more, so
     /// none of them is the window's.
     void releaseUnclaimed();
@@ -505,21 +520,24 @@ private:
     std::uint64_t m_window = 0;
     std::unique_ptr<PhosphorChannel::Stream> m_stream;
     PhosphorChannel::StreamWriter* m_input = nullptr;
-    PhosphorChannel::StreamWriter* m_actions = nullptr; ///< Attach::ActionChannel: the kill
+    /// Attach::ActionChannel: the kill, the panes that the user closed, what
+    /// the user sees of each pane (Visible) and the reads of a pane's text
+    /// (Refresh)
+    PhosphorChannel::StreamWriter* m_actions = nullptr;
     /// The command clients of the session's panes, on Attach::CommandsChannel.
     std::unique_ptr<MuxCommands> m_commands;
     QSocketNotifier* m_readNotifier = nullptr;
     QSocketNotifier* m_writeNotifier = nullptr;
     std::vector<std::pair<std::string, std::string>> m_environment; ///< environment()
-    bool m_ambiguousWide = false; ///< ambiguousWide()
     AfterglowMux::Layout m_layout;
     bool m_layoutCame = false;
-    std::string m_sentLayout; ///< the JSON of the last layout that went
+    std::string m_sentLayout; ///< the JSON of the last layout that went, or that came
     std::string m_sentSettings; ///< the JSON of the last settings that went
     std::map<std::uint32_t, std::uint32_t> m_channels; ///< the state channel of each pane
     std::map<std::uint32_t, QPointer<Pane>> m_panes;
     /// The panes that the window binds next: those of the layout that came,
-    /// and those that newPane started. A pane that the daemon opens and that
+    /// those that newPane started, and those that the daemon places for
+    /// `afterglow ctl` (placePane). A pane that the daemon opens and that
     /// is none of these, nor bound, nor released, is nobody's.
     std::set<std::uint32_t> m_unbound;
     /// The panes that the window let go while the session runs: their frames
@@ -573,16 +591,21 @@ private:
     /// their way, which the windows of the channels bound.
     static constexpr std::size_t MaxWaitingHostCalls = std::size_t(AfterglowMux::MaxEventQueue) * 2 + AfterglowMux::Host::MaxCall;
     std::map<std::uint32_t, std::string> m_hostParts; ///< the parts of a call that came, by pane
-    std::set<std::uint32_t> m_closedChannels; ///< the pane's last frame was read
-    struct WaitingFrame
+    /// The pane's channel was read to Closed: its ID may be the channel of
+    /// another pane now, so it is never read again. A bound pane whose exit
+    /// came whole stays here until the window lets it go.
+    std::set<std::uint32_t> m_closedChannels;
+    struct WaitingInput
     {
         std::string frame;
         std::uint32_t pane = 0; ///< whose input it is: 0 for the window's own
         bool layout = false; ///< the layout, which a newer one replaces
         bool reply = false; ///< a part of an answer to a control call (m_waitingReplyBytes)
     };
-    std::deque<WaitingFrame> m_waitingInput;
-    std::deque<std::string> m_waitingActions; ///< ClosePane frames that wait for the action channel
+    /// One queue for the control channel: the daemon reads it in order. At
+    /// most one layout waits, the newest.
+    std::deque<WaitingInput> m_waitingInput;
+    std::deque<std::string> m_waitingActions; ///< the frames of actions that wait for the action channel
     struct ControlCall
     {
         qint64 id = 0; ///< 0: the daemon wants no answer
@@ -601,8 +624,16 @@ private:
     /// leaves as MuxLoss::MovedOut, not as an exit of its program.
     std::set<std::uint32_t> m_maybeMovedOut;
     bool m_movedOutShown = false; ///< a pane of m_maybeMovedOut said why it left
-    /// The panes of a breakOutLater() whose answer did not come yet: their
-    /// exit waits for it (paneExited), as they may have moved.
+    /// The panes that `afterglow ctl --session` moved to another session
+    /// (the daemon's paneLeft): their PaneClosed of -1 is no exit of their
+    /// programs, and they close with no word.
+    std::set<std::uint32_t> m_joinedAway;
+    /// The panes that went to another session (PaneClosed of -1) and that
+    /// the window still knows: once it forgets one, it tells the daemon,
+    /// which may then bring the pane back (InputType::PaneForgotten).
+    std::set<std::uint32_t> m_leftSession;
+    /// The panes of a breakOutLater() or a joinLater() whose answer did not
+    /// come yet: their exit waits for it (paneExited), as they may have moved.
     std::multiset<std::uint32_t> m_leaving;
     /// The newPaneLater() calls whose answer did not come yet.
     int m_newPanesWaiting = 0;

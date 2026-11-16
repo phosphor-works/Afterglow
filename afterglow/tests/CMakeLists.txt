@@ -100,8 +100,8 @@ gtest_discover_tests(afterglow_pane_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFOR
 qt_add_executable(afterglow_mux_client_tests MuxClientTest.cpp)
 target_link_libraries(afterglow_mux_client_tests PRIVATE afterglow_app GTest::gtest)
 target_include_directories(afterglow_mux_client_tests PRIVATE ${PROJECT_SOURCE_DIR}/mux/tests)
-target_compile_definitions(afterglow_mux_client_tests PRIVATE AFTERGLOW_MUX="$<TARGET_FILE:afterglow-mux>")
-add_dependencies(afterglow_mux_client_tests afterglow-mux)
+target_compile_definitions(afterglow_mux_client_tests PRIVATE AFTERGLOW_MUX="$<TARGET_FILE:aglow-mux>")
+add_dependencies(afterglow_mux_client_tests aglow-mux)
 gtest_discover_tests(afterglow_mux_client_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
 
 # A popup as the window's settings make it look, rendered offscreen.

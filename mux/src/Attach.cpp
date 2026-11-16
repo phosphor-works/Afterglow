@@ -5,6 +5,7 @@
 
 #include "Session.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <iterator>
@@ -216,7 +217,7 @@ void Attachment::sendRelay(const Attach::RelayFrame& frame)
     sendEvent(commands);
 }
 
-void Attachment::paneRemoved(std::uint32_t id, MuxPane* moved)
+void Attachment::panesRemoved(const std::vector<std::pair<std::uint32_t, MuxPane*>>& panes)
 {
     std::map<std::uint32_t, MuxPane*> moved;
     for (const auto& [id, pane] : panes) {
@@ -265,6 +266,8 @@ void Attachment::paneRemoved(std::uint32_t id, MuxPane* moved)
         }
         const auto it = m_panes.find(id);
         if (it == m_panes.end()) continue;
+        // The window knows its ID until it says that it let it go.
+        if (pane) m_leftPanes.insert(id);
         it->second.writer->close();
         m_panes.erase(it);
         Attach::Event closed;
@@ -372,7 +375,11 @@ bool Attachment::deliver(Session* session, const Attach::Input& message, bool wi
         break;
     case Attach::InputType::Kill:
     case Attach::InputType::ClosePane:
+    case Attach::InputType::PaneForgotten:
     case Attach::InputType::Layout:
+    case Attach::InputType::ControlReply:
+    case Attach::InputType::ControlReplyPart:
+    case Attach::InputType::Settings:
         break; // not a pane's
     }
     return true;
@@ -436,6 +443,10 @@ void Attachment::readInput(Session& session)
                 m_kill = true;
                 continue;
             }
+            if (action->type == Attach::InputType::PaneForgotten) {
+                m_leftPanes.erase(action->pane);
+                continue;
+            }
             if (action->type != Attach::InputType::ClosePane) {
                 deliver(&session, *action, windowLeft);
                 continue;
@@ -448,21 +459,7 @@ void Attachment::readInput(Session& session)
     }
     // Apart from the input, which waits while a PTY is full: the client of a
     // run can be what keeps it full, and waits for its output.
-    if (PhosphorChannel::StreamReader* commands = m_stream->reader(Attach::CommandsChannel)) {
-        if (commands->codec() != Attach::CommandsCodec) {
-            m_failed = true;
-            return;
-        }
-        while (commands->read(frame) == PhosphorChannel::ReadResult::Frame) {
-            auto relay = Attach::decodeRelay(frame);
-            // Only the daemon opens a relay.
-            if (!relay || relay->part == Attach::RelayPart::Open) {
-                m_failed = true;
-                return;
-            }
-            m_relayFrames.push_back(std::move(*relay));
-        }
-    }
+    if (!readCommands()) return;
     PhosphorChannel::StreamReader* input = m_stream->reader(Attach::ControlChannel);
     if (!input) return;
     if (input->codec() != Attach::InputCodec) {
@@ -523,43 +520,56 @@ void Attachment::readInput(Session& session)
             for (auto& [id, link] : m_panes) link.state.setReplicaHistory(m_replicaHistory);
             continue;
         }
-        MuxPane* pane = session.pane(message->pane);
-        // A pane that exited since the window wrote: its input is lost, as
-        // a window's input to a program that ended.
-        if (!pane) continue;
-        switch (message->type) {
-        case Attach::InputType::Bytes:
-            // The program reads slowly, or the pane's input that waits
-            // behind a decode reached its bound: the input waits for room,
-            // and the window's input waits behind it in the channel.
-            if (pane->input(message->bytes) == MuxPane::Input::Full && !windowLeft) {
-                m_heldInput = std::move(message);
+        // Behind the input that waits for the pane, in order. The input of
+        // the other panes goes meanwhile.
+        if (m_heldInput.contains(message->pane) || !deliver(&session, *message, windowLeft)) hold(std::move(*message));
+    }
+}
+
+bool Attachment::readCommands()
+{
+    PhosphorChannel::StreamReader* commands = m_stream->reader(Attach::CommandsChannel);
+    if (!commands) return true;
+    if (commands->codec() != Attach::CommandsCodec) {
+        m_failed = true;
+        return false;
+    }
+    std::string frame;
+    while (commands->read(frame) == PhosphorChannel::ReadResult::Frame) {
+        auto relay = Attach::decodeRelay(frame);
+        // Only the daemon opens a relay.
+        if (!relay || relay->part == Attach::RelayPart::Open) {
+            m_failed = true;
+            return false;
+        }
+        m_relayFrames.push_back(std::move(*relay));
+    }
+    return true;
+}
+
+void Attachment::readLate(Session* session)
+{
+    std::string frame;
+    if (PhosphorChannel::StreamReader* actions = m_stream->reader(Attach::ActionChannel)) {
+        if (actions->codec() != Attach::ActionCodec) {
+            m_failed = true;
+            return;
+        }
+        while (actions->read(frame) == PhosphorChannel::ReadResult::Frame) {
+            const auto action = Attach::decodeInput(frame);
+            if (!action || !Attach::isAction(action->type)) {
+                m_failed = true;
                 return;
             }
-            break;
-        case Attach::InputType::Resize:
-            pane->resize(message->size);
-            break;
-        case Attach::InputType::Reset:
-            pane->reset();
-            break;
-        case Attach::InputType::Clear:
-            pane->clear();
-            break;
-        case Attach::InputType::Visible:
-            // Only while this window is the pane's: one that went, or failed,
-            // says nothing about what the user sees now.
-            pane->setVisible(message->visible, m_serial);
-            break;
-        case Attach::InputType::Kill:
-        case Attach::InputType::ClosePane:
-        case Attach::InputType::Layout:
-        case Attach::InputType::ControlReply:
-        case Attach::InputType::ControlReplyPart:
-        case Attach::InputType::Settings:
-            break; // taken above
+            // A window that no longer shows the session cannot end it, and
+            // the daemon closes the pane for the window that shows it now.
+            // The sight and the reads of a window that went are nothing.
+            if (action->type == Attach::InputType::ClosePane) m_late.closedPanes.push_back(action->pane);
         }
     }
+    // What the window sent its command clients before it heard, the end of
+    // a run, still reaches them (Daemon::deliverRelayFrames).
+    if (!readCommands()) return;
     PhosphorChannel::StreamReader* input = m_stream->reader(Attach::ControlChannel);
     if (!input) return;
     if (input->codec() != Attach::InputCodec) {
@@ -592,7 +602,14 @@ void Attachment::readInput(Session& session)
         case Attach::InputType::Refresh:
         case Attach::InputType::Kill:
         case Attach::InputType::ClosePane:
-            break; // the size of a window that went, and the actions (refused above)
+        case Attach::InputType::PaneForgotten:
+        case Attach::InputType::ControlReply:
+        case Attach::InputType::ControlReplyPart:
+        case Attach::InputType::Settings:
+            // The size of a window that went, the actions (refused above), its
+            // answers (answerForwarded failed their calls when it went) and its
+            // settings: those of the window that shows the session count.
+            break;
         }
     }
 }

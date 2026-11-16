@@ -12,6 +12,7 @@
 #include <QVariantMap>
 
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace Afterglow {

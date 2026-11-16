@@ -698,12 +698,15 @@ void TerminalWindow::bindPane(Pane* pane)
             ringBell(guard);
         }
     });
-    connect(pane, &Pane::notificationRequested, this, [this, guard = QPointer<Pane>(pane)](const QString& title, const QString& body) {
-        // Only when the user is not looking at that pane (or the overlay on it) already.
-        if (guard && takesInput(guard) && m_settings.settings().notifications && (!isActive() || hostOf(guard) != m_focused)) {
-            NotificationCenter::instance().showSimple(guard, title.isEmpty() ? guard->title() : title, body);
-        }
-    });
+    connect(pane, &Pane::notificationRequested, this,
+            [this, guard = QPointer<Pane>(pane)](const QString& title, const QString& body, bool missed) {
+                // Only when the user is not looking at that pane (or the overlay on it) already. No user
+                // saw a session pane when its program sent a missed one, whatever has the focus now.
+                if (guard && takesInput(guard) && m_settings.settings().notifications
+                    && (missed || !isActive() || hostOf(guard) != m_focused)) {
+                    NotificationCenter::instance().showSimple(guard, title.isEmpty() ? guard->title() : title, body);
+                }
+            });
     connect(pane, &Pane::clipboardRequested, this,
             [this, guard = QPointer<Pane>(pane)](const AfterglowVt::ClipboardRequest& request) {
                 if (!guard) return;
@@ -718,7 +721,7 @@ void TerminalWindow::bindPane(Pane* pane)
                 if (!guard->closeEndsProgram()) guard->sendReply(request.refusal("EPERM"));
             });
     connect(pane, &Pane::desktopNotificationRequested, this,
-            [this, guard = QPointer<Pane>(pane)](const AfterglowVt::NotificationRequest& request) {
+            [this, guard = QPointer<Pane>(pane)](const AfterglowVt::NotificationRequest& request, bool missed) {
                 if (!guard) {
                     return;
                 }
@@ -732,12 +735,14 @@ void TerminalWindow::bindPane(Pane* pane)
                         return;
                     }
                     // The program's occasion: when the user is not on the pane, or cannot see it.
-                    // An overlay's program is on its host, which shows it.
+                    // An overlay's program is on its host, which shows it. A missed one met it: no
+                    // window showed the session then.
                     Pane* const place = hostOf(guard);
                     const bool focused = isActive() && place == m_focused;
                     const bool visible = paneSeen(place, overviewCards());
-                    if ((request.occasion == Occasion::Unfocused && focused)
-                        || (request.occasion == Occasion::Invisible && visible)) {
+                    if (!missed
+                        && ((request.occasion == Occasion::Unfocused && focused)
+                            || (request.occasion == Occasion::Invisible && visible))) {
                         return;
                     }
                 }
@@ -871,13 +876,9 @@ Pane* TerminalWindow::createSessionPane(const std::shared_ptr<MuxClient>& sessio
     // The program runs under the daemon, which holds nothing open: --hold is
     // for a program of the window, and must not go to the next pane.
     m_holdNextPane = false;
-    // The replica keeps the history that the attach asked for, which the
-    // daemon sends, not a Terminal.scrollback that a reload changed since.
-    AfterglowVt::TerminalOptions options = m_settings.settings().terminal;
-    options.maxScrollback = session->history();
-    // The daemon parses with the session's width of ambiguous characters:
-    // the replica lays its rows out alike.
-    options.ambiguousWide = session->ambiguousWide();
+    // The window's settings, which the session follows (sendSettings): the
+    // daemon sends as much history as Terminal.scrollback keeps.
+    const AfterglowVt::TerminalOptions& options = m_settings.settings().terminal;
     auto* pane = new Pane(options, this);
     bindPane(pane);
     applySearchColors(pane);
@@ -963,15 +964,33 @@ void TerminalWindow::restoreSession()
         auto tab = std::make_unique<Tab>();
         tab->title = layoutTitleText(saved.title);
         Pane* zoomed = nullptr;
-        tab->splits = SplitTree::restore(nested(), [&](const QJsonObject& data) {
-            const auto id = std::uint32_t(data.value(QStringLiteral("id")).toInteger());
-            Pane* pane = createSessionPane(m_session, id);
-            if (const auto values = layout.values.find(id); pane && values != layout.values.end())
+        std::vector<SplitTree::PreorderNode> nodes;
+        nodes.reserve(saved.tree.size());
+        for (const AfterglowMux::LayoutNode& node : saved.tree) {
+            if (node.pane == 0) {
+                nodes.push_back({nullptr, node.down, node.ratio});
+                continue;
+            }
+            Pane* pane = createSessionPane(m_session, node.pane);
+            if (const auto values = layout.values.find(node.pane); values != layout.values.end())
                 applySessionValues(*pane, values->second, !m_session->remote());
-            if (id == saved.focused) tab->focused = pane;
-            if (id == saved.zoomed) zoomed = pane;
-            return pane;
-        });
+            if (node.pane == saved.focused) tab->focused = pane;
+            if (node.pane == saved.zoomed) zoomed = pane;
+            nodes.push_back({pane, false, 0.5});
+        }
+        // The client read each tree whole (MuxLayout.cpp): one that is not
+        // would be a bug, and its panes end nothing as they go. Nobody heard
+        // of them: the constructor runs this before Control has the window.
+        tab->splits = SplitTree::fromPreorder(nodes);
+        if (!tab->splits) {
+            qCCritical(lcWindow) << "session" << m_session->session() << "sent a split tree that is not whole";
+            for (const SplitTree::PreorderNode& node : nodes) {
+                if (!node.pane) continue;
+                node.pane->setSessionRelease(MuxRelease::Nothing);
+                node.pane->deleteLater();
+            }
+            continue;
+        }
         if (zoomed) tab->splits->setZoomedPane(zoomed);
         m_tabs.push_back(std::move(tab));
     }
@@ -1033,7 +1052,7 @@ AfterglowMux::LayoutTab TerminalWindow::sessionTab(const Tab& tab, const Pane* f
             out.tree.push_back({0, node.vertical, node.ratio});
             continue;
         }
-        out.tree.push_back({node.pane->sessionPaneId(), false, 0.5, layoutTitle(*node.pane)});
+        out.tree.push_back({node.pane->sessionPaneId(), false, 0.5});
     }
     out.focused = focused && tab.splits->contains(focused) ? focused->sessionPaneId() : 0;
     for (const AfterglowMux::LayoutNode& node : out.tree) {
@@ -1206,7 +1225,6 @@ QString TerminalWindow::breakOutOfSession(Pane* pane, bool wholeTab, BrokeOut do
         moved.tabs.push_back(sessionTab(tab, index == m_currentTab ? m_focused.data() : tab.focused.data()));
     } else {
         moved.addTab(pane->sessionPaneId());
-        moved.tabs.back().tree.front().title = layoutTitle(*pane);
     }
     QList<Pane*> leaving;
     if (wholeTab) tab.splits->forEachPane([&leaving](Pane* p, const QRect&) { leaving.append(p); });
@@ -1225,6 +1243,45 @@ QString TerminalWindow::breakOutOfSession(Pane* pane, bool wholeTab, BrokeOut do
             // The panes run on in the new session, which a new window can
             // show also when this one closed meanwhile.
             done({}, *name, window ? window->finishBreakOut(watched, wholeTab) : nullptr);
+        });
+    if (!refused.isEmpty()) return refused;
+    m_leavingPanes.append(watched);
+    return {};
+}
+
+QString TerminalWindow::joinSession(Pane* pane, TerminalWindow* destination, Pane* beside, std::optional<SplitTree::Direction> side,
+                                    BrokeOut done)
+{
+    if (!m_session || tabOf(pane) < 0 || !destination || destination == this || !beside || destination->tabOf(beside) < 0)
+        return QStringLiteral("Invalid pane destination");
+    if (const QString refused = sessionMoveError(destination); !refused.isEmpty()) return refused;
+    if (m_closing) return closingRefusal();
+    if (destination->m_closing) return destination->closingRefusal();
+    // A window whose link to its session ended could not show the pane: the
+    // daemon would move it into a session that no window here shows.
+    if (!destination->m_session->showing()) {
+        return QStringLiteral("The window of session %1 no longer shows it").arg(destination->m_session->session());
+    }
+    // One move at a time takes a pane: the daemon would get it twice.
+    if (m_leavingPanes.contains(pane)) return QStringLiteral("This pane is leaving session %1 already").arg(m_session->session());
+    // A pane whose channel did not open yet (it came a moment ago) would
+    // open here after it left: it moves once it arrived.
+    if (!m_session->heard(pane->sessionPaneId()).opened) {
+        return QStringLiteral("This pane is still arriving in session %1").arg(m_session->session());
+    }
+    static constexpr std::array<const char*, 4> SideNames{"right", "down", "left", "up"};
+    const QString placement = side ? QString::fromLatin1(SideNames[std::size_t(*side)]) : QStringLiteral("new-tab");
+    const QList<QPointer<Pane>> watched{pane};
+    const QString refused = m_session->joinLater(
+        pane->sessionPaneId(), beside->sessionPaneId(), placement,
+        [window = QPointer<TerminalWindow>(this), watched, done](std::optional<QString> name, const QString& error) {
+            if (window) {
+                window->m_leavingPanes.removeIf([&watched](const QPointer<Pane>& p) { return !p || watched.contains(p); });
+            }
+            if (!name) return done(error, {}, nullptr);
+            // What this window kept for the pane goes to the window that
+            // shows it now, as for a break out.
+            done({}, *name, window ? window->finishBreakOut(watched, false) : nullptr);
         });
     if (!refused.isEmpty()) return refused;
     m_leavingPanes.append(watched);
@@ -1279,9 +1336,42 @@ std::shared_ptr<const TerminalWindow::BreakOut> TerminalWindow::finishBreakOut(c
     return carried;
 }
 
-QString TerminalWindow::sessionName() const
+void TerminalWindow::adoptBreakOut(const std::shared_ptr<const BreakOut>& kept)
 {
-    return m_session ? m_session->session() : QString();
+    if (!kept) return;
+    std::map<std::uint32_t, Pane*> shown;
+    for (Pane* p : panes()) shown.emplace(p->sessionPaneId(), p);
+    for (const auto& [id, k] : kept->panes) {
+        const auto it = shown.find(id);
+        if (it == shown.end()) continue;
+        Pane* const p = it->second;
+        if (!k.userTitle.isEmpty()) p->setUserTitle(k.userTitle);
+        if (k.notifyOnFinish) m_notifyOnFinish.insert(p);
+        if (!k.grants.isEmpty()) m_clipboardGrants[p] = k.grants;
+        // After the looks this window gave already, in their old order.
+        const quint64 base = m_scriptAppearanceOrder;
+        for (ScriptAppearance look : k.appearance) {
+            look.pane = p;
+            look.order += base;
+            m_scriptAppearanceOrder = std::max(m_scriptAppearanceOrder, look.order);
+            m_scriptAppearance.push_back(std::move(look));
+        }
+        if (!k.pointerShape.isEmpty()) motion(p).pointerShape = k.pointerShape;
+    }
+    // In the order they were pressed, after the presses of this window.
+    auto keys = kept->keys;
+    std::sort(keys.begin(), keys.end(), [](const auto& a, const auto& b) { return std::get<2>(a).order < std::get<2>(b).order; });
+    for (auto& [physical, id, key] : keys) {
+        const auto it = shown.find(id);
+        if (it == shown.end() || m_sentKeys.contains(physical)) continue;
+        key.pane = it->second;
+        key.order = ++m_sentKeyOrder;
+        m_sentKeys.insert(physical, key);
+    }
+    applyPointerShape();
+    updateTitle();
+    Q_EMIT tabsChanged();
+    scheduleRender();
 }
 
 QString TerminalWindow::sessionHost() const
@@ -1307,6 +1397,7 @@ void TerminalWindow::sendSessionLayout()
             return;
         }
     }
+    AfterglowMux::Layout layout = sessionLayout();
     // The moves of panes that are still in the layout, in their order.
     for (const std::uint32_t id : std::exchange(m_movedSessionPanes, {})) {
         if (layout.contains(id)) layout.moved.push_back(id);

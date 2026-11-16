@@ -50,14 +50,14 @@ A color in `Colors` has one of the forms of [color values](APPEARANCE.md#color-v
 
 | Key | Default | Range or choices | Meaning |
 | --- | --- | --- | --- |
-| `background` | `"#1c1c1c"` |  | Default background color. An empty value uses the default. A mux session keeps the color that it started with. |
+| `background` | `"#1c1c1c"` |  | Default background color. An empty value uses the default. |
 | `boldIsBright` | `false` |  | Use bright colors 8–15 for bold text with colors 0–7. |
-| `cursor` | `""` |  | Cursor color. An empty value uses the foreground. A mux session keeps the color that it started with. |
-| `cursorText` | `""` |  | Text color under a block cursor. An empty value uses the background. A mux session keeps the color that it started with. |
+| `cursor` | `""` |  | Cursor color. An empty value uses the foreground. |
+| `cursorText` | `""` |  | Text color under a block cursor. An empty value uses the background. |
 | `divider` | `""` |  | Color of the dividers between panes. An empty value uses the color a fifth of the way from the background color to the text color. A theme replaces it. A theme without a divider color gets the color a fifth of the way from its background color to its text color. |
-| `foreground` | `"#d8d8d8"` |  | Default text color. An empty value uses the default. A mux session keeps the color that it started with. |
+| `foreground` | `"#d8d8d8"` |  | Default text color. An empty value uses the default. |
 | `minimumContrast` | `1` | 1–21 | Minimum contrast ratio between text and its background. Afterglow changes the color of text with less contrast. A value of 1 keeps every color. A value of 4.5 is the WCAG AA level for normal text. |
-| `palette` | `["#1c1c1c", "#cc5555", "#55cc55", "#cdcd55", "#5455cb", "#cc55cc", "#7acaca", "#cccccc", "#555555", "#ff5555", "#55ff55", "#ffff55", "#5555ff", "#ff55ff", "#55ffff", "#ffffff"]` |  | The 16 ANSI colors, from black to bright white. With fewer than 16, the others use the default. With more, Afterglow uses the first 16. An entry that is not a color uses the default. A mux session keeps the colors that it started with. |
+| `palette` | `["#1c1c1c", "#cc5555", "#55cc55", "#cdcd55", "#5455cb", "#cc55cc", "#7acaca", "#cccccc", "#555555", "#ff5555", "#55ff55", "#ffff55", "#5555ff", "#ff55ff", "#55ffff", "#ffffff"]` |  | The 16 ANSI colors, from black to bright white. With fewer than 16, the others use the default. With more, Afterglow uses the first 16. An entry that is not a color uses the default. |
 | `popupBorder` | `""` |  | Color of the border around a popup overlay. An empty value uses the color halfway from the background color to the text color. A theme replaces it. A theme without a popup border color gets the color halfway from its background color to its text color. |
 | `popupDim` | `0.35` | 0–1 | Opacity of a black layer over the pane around a popup overlay. The popup and its border stay as they are. A value of 0 turns the darkening off. |
 | `searchCurrentMatch` | `"#ff8c42"` |  | Background color of the current search match. An empty value uses the default. |
@@ -106,7 +106,7 @@ A color in `Colors` has one of the forms of [color values](APPEARANCE.md#color-v
 
 | Key | Default | Range or choices | Meaning |
 | --- | --- | --- | --- |
-| `quota` | `320` | 16–4096 | Mebibytes of images (Kitty graphics, sixel and iTerm2) that each screen of a pane keeps, at 4 bytes for each pixel. A pane has a main and an alternate screen. When a screen is full, images without a placement go first: those sent with the transient hint (N=1), then the oldest. A mux session keeps the value that it started with. |
+| `quota` | `320` | 16–4096 | Mebibytes of images (Kitty graphics, sixel and iTerm2) that each screen of a pane keeps, at 4 bytes for each pixel. A pane has a main and an alternate screen. When a screen is full, images without a placement go first: those sent with the transient hint (N=1), then the oldest. |
 
 ## Hints
 
@@ -152,6 +152,7 @@ A color in `Colors` has one of the forms of [color values](APPEARANCE.md#color-v
 | Key | Default | Range or choices | Meaning |
 | --- | --- | --- | --- |
 | `eventQueue` | `4` | 1–64 | Most mebibytes of requests, such as bells, notifications and clipboard requests, that wait while the window of a session is slow. The session keeps one queue of this size, and each pane keeps another. A request that does not fit gets the answer of a session that no window shows. A request that finds the queue of its pane empty always fits. A change applies when Afterglow next attaches to a session. |
+| `keptNotifications` | `8` | 0–100 | The largest number of notifications that each pane of a mux session keeps while no window shows the session. The next window that shows the session shows them, oldest first. Notifications.enabled and Notifications.rateLimit apply to them, so a value above the rate limit only drops the newest. When a pane has more, the oldest goes. The notifications of a pane take at most 256 KiB, and a larger one keeps no icon. A pane also keeps a bell and a flash, whatever this value. The session does not keep clipboard writes. The value 0 keeps no notifications. A change applies at once to a session that a window shows. |
 | `onClose` | `"kill"` | `"kill"`, `"detach"` | What closing the window of a mux session, or its last tab or pane, does. With kill, the session and its programs end, as in a window outside a session. With detach, the session keeps running with its tabs and splits, and afterglow mux attach shows it again. Closing another tab or pane of the window ends only the programs of that tab or pane. With either value, the session keeps running after afterglow mux detach or a takeover by another window. It also keeps running after a quit of Afterglow, a crash or a lost connection. The window of a project that opens into a session always keeps its session. |
 | `remoteCommand` | `"aglow-mux"` |  | Command that ssh runs on another host for the mux sessions of that host, such as those of afterglow mux new --ssh. Your login shell there reads it as a command line, with the arguments of the proxy after it. Use a name that that shell finds, or a path there. An empty value uses the default. |
 | `signInTimeout` | `120` | 5–600 | Seconds that the afterglow mux commands wait for the first answer of the mux daemon of another host. In that time, ssh can ask for a password or a passphrase. The window of a session of another host waits 5 seconds, and ssh asks for nothing there. |
@@ -209,8 +210,8 @@ A color in `Colors` has one of the forms of [color values](APPEARANCE.md#color-v
 
 | Key | Default | Range or choices | Meaning |
 | --- | --- | --- | --- |
-| `allowScreenReadback` | `false` |  | Answer DECRQCRA checksum requests. These let any program in the pane read the screen back. A mux session keeps the value that it started with. |
-| `ambiguousWide` | `false` |  | Use two cells for East Asian Ambiguous characters, including Greek, Cyrillic and some symbols. A mux session keeps the value that it started with. |
+| `allowScreenReadback` | `false` |  | Answer DECRQCRA checksum requests. These let any program in the pane read the screen back. |
+| `ambiguousWide` | `false` |  | Use two cells for East Asian Ambiguous characters, including Greek, Cyrillic and some symbols. |
 | `bell` | `"attention"` | `"none"`, `"attention"`, `"visual"`, `"both"` | Response to the bell. The none value does nothing. The attention value marks the window urgent while it is not active. The visual value flashes the pane. The both value does both. Each value but none also plays Terminal.bellSound. |
 | `bellSound` | `""` |  | Bell sound. An empty value turns the bell sound off, and so does Terminal.bell none. The value "default" plays the bell of the desktop sound theme with canberra-gtk-play. Any other value is a sound file that pw-play plays, or paplay when pw-play is missing. Give an absolute path or a path that starts with ~/. |
 | `bellSoundInterval` | `250` | 0–10000 | Shortest time in milliseconds between two bell sounds. Bells in between make no sound. A value of 0 plays every bell. |
@@ -220,15 +221,15 @@ A color in `Colors` has one of the forms of [color values](APPEARANCE.md#color-v
 | `confirmClose` | `true` |  | Ask before closing a pane, tab or window where a program is running. The command afterglow mux kill asks too, before it ends a session where a program is running. Without a terminal on its input, it refuses until you give --force. With Mux.onClose detach, a window of a mux session keeps the session when it closes. The window of a project that opens into a session keeps it too. Closing such a window, or its last tab or pane, asks nothing about the programs of the session. They keep running. |
 | `confirmUnsafePaste` | `true` |  | Ask before pasting or dropping text that holds a line break, unless the program uses bracketed paste. A line break could run a command. |
 | `copyOnSelect` | `"primary"` | `"primary"`, `"clipboard"`, `"off"` | Where Afterglow copies a new selection. The primary value copies it to the primary selection. The clipboard value copies it to the clipboard too. The off value does not copy it. |
-| `cursorBlink` | `true` |  | Make the cursor blink. A mux session keeps the value that it started with. |
+| `cursorBlink` | `true` |  | Make the cursor blink. |
 | `cursorBlinkInterval` | `530` | 100–5000 | Duration in milliseconds for each visible and hidden cursor phase. |
-| `cursorShape` | `"block"` | `"block"`, `"underline"`, `"bar"` | Shape of the cursor until a program sets another one with DECSCUSR. A mux session keeps the value that it started with. |
+| `cursorShape` | `"block"` | `"block"`, `"underline"`, `"bar"` | Shape of the cursor until a program sets another one with DECSCUSR. |
 | `dragAnswerWait` | `100` | 0–1000 | Milliseconds that Afterglow waits for the answer of a program that uses Kitty drag and drop. It waits when a drag over the pane shows the program new types. The window does not draw while it waits. A value of 0 does not wait. |
 | `dragTreeLifetime` | `10` | 1–1440 | Minutes that Afterglow keeps the files of a Kitty drag from another host after the drop. A drop target such as a file manager can copy them after the drag ends. A change applies to the drops that come after it. |
 | `env` | `{}` |  | Variables that Afterglow adds to the environment of the shell, such as { "EDITOR": "nvim" }. Each value must be a string. A variable here replaces the value that Afterglow gives, such as COLORTERM. Afterglow ignores TERM, AFTERGLOW_SSH_HELPER and AFTERGLOW_SSH_TERMINFO here. Terminal.term, Terminal.sshIntegration and Terminal.sshTerminfo set them. Afterglow also ignores the other names that start with AFTERGLOW_, such as AFTERGLOW_PANE_ID and AFTERGLOW_SOCKET, which it sets or removes for each pane. AFTERGLOW_SHELL_INTEGRATION is not ignored: set it to 0 to turn off shell integration. New panes and new mux sessions use this value. A session of another host does not use it. |
 | `fileTransferDeltaLimit` | `64` | 0–1048576 | Gibibytes that a Kitty delta or compressed file transfer can write when the program does not give the file size. A larger file fails with EFBIG. A value of 0 sets no limit. |
 | `fileTransferPassword` | `""` |  | Shared secret for Kitty file-transfer approval. An empty value always asks for approval. |
-| `graphicsFileTransfer` | `"allow"` | `"allow"`, `"deny"` | Images that programs send with the Kitty graphics protocol as a file, a temporary file or shared memory. Images sent inline always work. A mux session keeps the value that it started with. |
+| `graphicsFileTransfer` | `"allow"` | `"allow"`, `"deny"` | Images that programs send with the Kitty graphics protocol as a file, a temporary file or shared memory. Images sent inline always work. |
 | `hideMouseWhileTyping` | `false` |  | Hide the pointer while typing. Pointer movement shows it again. |
 | `lastOutputLimit` | `1024` | 1–65536 | Kibibytes of the last command output that the pager gets. For longer output, the pager gets the start and a note. |
 | `pager` | `"less -R"` |  | Command for viewing the last command output. Afterglow splits it into words and runs it without a shell. An empty value turns the pager off. |

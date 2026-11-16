@@ -84,6 +84,7 @@ bool Session::addPane(std::uint32_t id, const Launch& launch, const PaneSize& si
     AfterglowPty::unsetVariable(spawn, "AFTERGLOW_OVERLAY");
     auto pane = std::make_unique<MuxPane>(id, m_options.terminal, size, m_options.notificationCapabilities, m_images, std::move(wake));
     pane->setTemporaryDirectory(temporaryDirectory);
+    pane->setKeptNotifications(std::size_t(m_options.keptNotifications));
     // Before the program runs: a bell or a clipboard request that it makes
     // at once waits for the window that asked for the pane.
     pane->setWindow(window, windowQueue);
@@ -97,7 +98,6 @@ bool Session::addPane(std::uint32_t id, const Launch& launch, const PaneSize& si
     if (!pane->start(std::move(spawn), launch.launchedProgram, error)) return false;
     m_layout.addTab(id);
     m_panes.push_back(std::move(pane));
-    m_layout.addTab(id);
     // The next window saves the command in a project, as the client that
     // started the pane would: while the layout has room for it.
     std::size_t bytes = 0;
@@ -162,10 +162,23 @@ void Session::setWatched(bool watched)
     for (const auto& pane : m_panes) pane->setWatched(watched);
 }
 
-void Session::adopt(std::unique_ptr<MuxPane> pane)
+void Session::adopt(std::vector<std::unique_ptr<MuxPane>> panes, Layout layout) noexcept
 {
+    m_panes = std::move(panes);
+    m_layout = std::move(layout);
+    // The new session's watch: `afterglow ctl watch` of the old one hears
+    // nothing more of them.
+    for (const auto& pane : m_panes) pane->setWatched(m_watched);
+}
+
+void Session::join(std::unique_ptr<MuxPane> pane) noexcept
+{
+    // This session's watch, as for adopt(), and its bound of kept
+    // notifications. The calls that the old window did not get yet are kept
+    // when the daemon gives the pane this session's window
+    // (MuxPane::setWindow), which then gets them, or the next one does.
     pane->setWatched(m_watched);
-    m_layout.addTab(pane->id());
+    pane->setKeptNotifications(std::size_t(m_options.keptNotifications));
     m_panes.push_back(std::move(pane));
 }
 
@@ -178,6 +191,10 @@ void Session::kill()
 void Session::applySettings(const SessionSettings& settings)
 {
     m_options.control = settings.control;
+    if (m_options.keptNotifications != settings.keptNotifications) {
+        m_options.keptNotifications = settings.keptNotifications;
+        for (const auto& pane : m_panes) pane->setKeptNotifications(std::size_t(settings.keptNotifications));
+    }
     for (const auto& [name, value] : settings.environment) {
         std::erase_if(m_options.environment, [&name](const auto& variable) { return variable.first == name; });
         if (value) m_options.environment.emplace_back(name, *value);
@@ -189,7 +206,7 @@ void Session::applySettings(const SessionSettings& settings)
 
 void Session::noteMoved(std::uint32_t pane)
 {
-    if (m_watched && m_moved.size() < MaxLayoutPanes) m_moved.push_back(pane);
+    if (m_watched && m_moved.size() < MaxSessionPanes) m_moved.push_back(pane);
 }
 
 void Session::setLayout(Layout layout)

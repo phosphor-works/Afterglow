@@ -31,13 +31,16 @@
 
 namespace AfterglowMux {
 
-/// The most panes in a layout: a window's stream reads no more state channels
-/// (Attach::MaxChannelId).
-inline constexpr std::size_t MaxLayoutPanes = 4096;
-/// The longest tab title, in bytes.
-inline constexpr std::size_t MaxTabTitle = 4096;
+/// The most panes of a session: the daemon starts no more (Fn::NewPane), and
+/// takes no layout with more. A window's stream reads the state channels of
+/// that many panes and the channel of the events at once.
+inline constexpr std::size_t MaxSessionPanes = 256;
+/// The longest tab title, in bytes. A layout of MaxSessionPanes tabs with
+/// such titles and with the most values (MaxLayoutValueBytes) still fits
+/// one frame of the attach stream (MuxLayoutTest).
+inline constexpr std::size_t MaxTabTitle = 1024;
 /// The longest title that the user gives a pane, in bytes.
-inline constexpr std::size_t MaxPaneTitle = 4096;
+inline constexpr std::size_t MaxPaneTitle = 1024;
 /// The most arguments of a pane's command, and the longest one, in bytes:
 /// a project keeps 64 of at most 4096 characters, so it keeps each command
 /// that fits.
@@ -53,6 +56,7 @@ inline constexpr std::size_t MaxPaneCommandArg = 4096;
 /// full of control characters can be refused there.
 inline constexpr std::size_t MaxLayoutValueBytes = std::size_t(256) << 10;
 static_assert(MaxPaneCommandArgs * MaxPaneCommandArg <= MaxLayoutValueBytes);
+static_assert(MaxSessionPanes * MaxPaneTitle <= MaxLayoutValueBytes);
 
 /// A node of a split tree.
 struct LayoutNode
@@ -63,10 +67,6 @@ struct LayoutNode
     bool down = false;
     /// A split: the share of the first side, above 0 and below 1.
     double ratio = 0.5;
-    /// A pane: the title that the user gave it, else empty. Empty for a
-    /// split. An initializer of its own, so that {pane, down, ratio} names
-    /// all that it must.
-    std::string title = {};
 
     bool operator==(const LayoutNode&) const = default;
 };
@@ -114,6 +114,19 @@ bool validPaneCommand(const std::vector<std::string>& command);
 /// Where a pane goes beside another one (`afterglow ctl split` and
 /// `move-pane`).
 enum class Side : std::uint8_t { Right, Down, Left, Up };
+
+/// The name of @p side, as the placements of the daemon's calls and a
+/// window's placePane say it.
+inline const char* sideName(Side side)
+{
+    switch (side) {
+    case Side::Right: return "right";
+    case Side::Down: return "down";
+    case Side::Left: return "left";
+    case Side::Up: return "up";
+    }
+    return "right";
+}
 
 struct Layout
 {

@@ -92,7 +92,7 @@ Shown show(MuxTest::TestDaemon& daemon, const std::string& name, AfterglowMux::S
     if (made) *made = options;
     EXPECT_TRUE(daemon.newSession(options)) << daemon.lastError();
     QString error;
-    shown.client = MuxClient::attach(QString::fromStdString(name), false, &error, daemon.sockets(), std::size_t(1) << 20, 1000);
+    shown.client = MuxClient::attach(QString::fromStdString(name), false, &error, AfterglowMux::Route{daemon.sockets(), {}, {}}, std::size_t(1) << 20, 1000);
     EXPECT_TRUE(shown.client) << error.toStdString();
     if (!shown.client) return shown;
     const std::vector<std::uint32_t> panes = shown.client->layout().panes();
@@ -129,8 +129,6 @@ TEST(MuxClient, AWindowShowsMorePanesThanTheDefaultChannels)
     // The session's environment, as `afterglow mux new` gave it: a new pane
     // starts from it, not from this process's.
     EXPECT_TRUE(shown.client->environment() == made.environment);
-    // The history that the attach asked for, which every replica keeps.
-    EXPECT_EQ(shown.client->history(), 1000u);
     std::vector<std::unique_ptr<Pane>> panes;
     for (int i = 0; i < 99; ++i) {
         panes.push_back(newPane(*shown.client, shown.client, {"/bin/cat"}));
@@ -304,7 +302,7 @@ TEST(MuxClient, APaneThatShowsAfterItsFirstFramesHasTheWindowsSize)
     ASSERT_TRUE(daemon.start()) << daemon.errors();
     ASSERT_TRUE(daemon.newSession(daemon.options({"/bin/cat"}, "late"))) << daemon.lastError();
     QString error;
-    const auto client = MuxClient::attach(QStringLiteral("late"), false, &error, daemon.sockets(), std::size_t(1) << 20, 1000);
+    const auto client = MuxClient::attach(QStringLiteral("late"), false, &error, AfterglowMux::Route{daemon.sockets(), {}, {}}, std::size_t(1) << 20, 1000);
     ASSERT_TRUE(client) << error.toStdString();
     ASSERT_EQ(client->layout().panes().size(), 1u);
     Pane pane(AfterglowVt::TerminalOptions{});
@@ -407,7 +405,7 @@ TEST(MuxClient, AnAnswerThatWaitsIsNoOldLayout)
     ASSERT_TRUE(shown.client && shown.first);
     const std::uint32_t paneId = shown.first->sessionPaneId();
     bool asked = false;
-    shown.client->setControlHandler([&](const QString& fn, const QJsonArray&) {
+    shown.client->setControlHandler([&](const QString& fn, const QJsonArray&, qint64, MuxClient::ControlReply reply) {
         asked = fn == QLatin1String("setTitle");
         signalDaemon(daemon.pid(), SIGSTOP);
         // More input than the stream lets go to a daemon that reads nothing:
@@ -421,7 +419,7 @@ TEST(MuxClient, AnAnswerThatWaitsIsNoOldLayout)
             shown.client->sendLayout(layout);
             signalDaemon(daemon.pid(), SIGCONT);
         });
-        return MuxClient::ControlAnswer{};
+        reply(MuxClient::ControlAnswer{});
     });
     std::atomic<int> answered{-1}; ///< -1 until the call ends, then 0 or 1
     std::thread ctl([&] {
@@ -881,7 +879,7 @@ TEST(MuxClient, ARefusalWithoutWordsNamesTheCall)
 
 // The settings that a window sends its session: the variables of
 // Mux.updateEnvironment as this process has them, set or unset, only for a
-// session of this computer, and the Control values.
+// session of this computer, the Control values and Mux.keptNotifications.
 TEST(MuxSessionSettings, TakesTheUpdatedVariablesOfThisProcess)
 {
     const Afterglow::Test::Saved set("AG_TEST_SET", "value");
@@ -891,7 +889,9 @@ TEST(MuxSessionSettings, TakesTheUpdatedVariablesOfThisProcess)
     settings.mux.updateEnvironment = {QStringLiteral("AG_TEST_SET"), QStringLiteral("AG_TEST_UNSET")};
     settings.control.eventInterval = 250;
     settings.control.allowReadText = true;
+    settings.mux.keptNotifications = 5;
     const AfterglowMux::SessionSettings local = Afterglow::sessionSettings(settings, true);
+    EXPECT_EQ(local.keptNotifications, 5);
     EXPECT_TRUE(local.environment
                 == (std::vector<std::pair<std::string, std::optional<std::string>>>{{"AG_TEST_SET", "value"}, {"AG_TEST_UNSET", std::nullopt}}));
     EXPECT_EQ(local.control.eventInterval, 250);

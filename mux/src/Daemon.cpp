@@ -387,16 +387,17 @@ bool Daemon::read(IpcServerConnection& connection)
     // want the windows pumped.
     if (m_relayOf.contains(&connection)) {
         readRelay(connection);
-        return;
+        return true;
     }
     ucred peer{};
     socklen_t size = sizeof peer;
     const pid_t caller = ::getsockopt(connection.fd(), SOL_SOCKET, SO_PEERCRED, &peer, &size) == 0 ? peer.pid : 0;
     IpcRequest request;
     std::string line;
+    bool answered = false;
     for (int lines = 0; lines < MaxLinesPerRead; ++lines) {
         const IpcServerConnection::Read next = connection.nextRequest(request, &line);
-        if (next == IpcServerConnection::Read::None) return;
+        if (next == IpcServerConnection::Read::None) return answered;
         if (next == IpcServerConnection::Read::Skipped) continue;
         answered = true;
         std::string reply;
@@ -417,7 +418,7 @@ bool Daemon::read(IpcServerConnection& connection)
         // they are.
         if (m_relayOf.contains(&connection)) {
             readRelay(connection);
-            return;
+            return true;
         }
         if (m_attaching) {
             // The attach call made this connection the window's stream: it
@@ -438,7 +439,7 @@ bool Daemon::read(IpcServerConnection& connection)
                                  attachment->session().c_str());
                 }
                 connection.close();
-                return;
+                return true;
             }
             // Only a window whose connection becomes its stream takes the
             // session from the window that shows it: one whose connection
@@ -452,7 +453,7 @@ bool Daemon::read(IpcServerConnection& connection)
             }
             if (Attachment* previous = shown(attachment->session())) takeOver(*previous);
             m_attachments.push_back(std::move(attachment));
-            return;
+            return true;
         }
     }
     return answered;
@@ -477,9 +478,10 @@ std::string Daemon::answer(const IpcRequest& request, pid_t caller, IpcServerCon
     if (request.fn == Fn::Attach) return attach(request);
     if (request.fn == Fn::Detach) return detach(request);
     if (request.fn == Fn::PaneDirectory) return paneDirectory(request);
-    if (request.fn == Fn::NewPane) return newPane(request, caller);
+    if (request.fn == Fn::NewPane) return newPane(request);
     if (request.fn == Fn::PaneJob) return paneJob(request, caller);
-    if (request.fn == Fn::BreakOut) return breakOut(request, caller);
+    if (request.fn == Fn::BreakOut) return breakOut(request);
+    if (request.fn == Fn::JoinPane) return joinPane(request);
     if (request.fn == Fn::PaneSession) return paneSession(request);
     if (request.fn == Fn::SelectSession || request.fn == Fn::SelectPane) return select(request, connection);
     return ipcError(request.id, IpcErrorCode::NoSuchFn, "no function '" + request.fn + "' on target '" + request.target + "'");
@@ -634,9 +636,10 @@ std::string Daemon::attach(const IpcRequest& request)
     m_attachments.reserve(m_attachments.size() + 1);
     attachment->setEventQueue(eventQueue);
     attachment->setReplicaHistory(history);
+    attachment->setPaneFinder([this](std::uint32_t id) { return findPane(id); });
     // read() gives it this connection once the answer went.
     m_attaching = std::move(attachment);
-    return ipcReply(request.id.value_or(0), Json::Object{{"name", name}});
+    return reply;
 }
 
 std::string Daemon::detach(const IpcRequest& request)
@@ -707,7 +710,7 @@ std::string Daemon::paneDirectory(const IpcRequest& request)
     return pane ? ipcReply(request.id.value_or(0), pane->directory()) : refusal;
 }
 
-std::string Daemon::callerRefusal(const IpcRequest& request, const std::string& name, pid_t caller) const
+std::string Daemon::windowRefusal(const IpcRequest& request, const std::string& name, std::size_t windowArg) const
 {
     // A call that names a window is that window's only while it shows the
     // session. A window that another took the session from may call before
@@ -728,10 +731,10 @@ std::string Daemon::callerRefusal(const IpcRequest& request, const std::string& 
     return ipcError(request.id, Error::Attached, "another window shows session '" + name + "'");
 }
 
-std::string Daemon::newPane(const IpcRequest& request, pid_t caller)
+std::string Daemon::newPane(const IpcRequest& request)
 {
-    if (request.args.size() != 4 || !request.args[1].isString()) {
-        return ipcError(request.id, IpcErrorCode::InvalidArg, "newPane takes (protocol, name, launch, size)");
+    if (request.args.size() < 4 || request.args.size() > 5 || !request.args[1].isString()) {
+        return ipcError(request.id, IpcErrorCode::InvalidArg, "newPane takes (protocol, name, launch, size[, window])");
     }
     if (auto error = versionError(request)) return *error;
     const std::string& name = request.args[1].toString();
@@ -763,28 +766,24 @@ std::string Daemon::paneJob(const IpcRequest& request, pid_t caller)
     return pane ? ipcReply(request.id.value_or(0), pane->foregroundJob(caller)) : refusal;
 }
 
-std::string Daemon::breakOut(const IpcRequest& request, pid_t caller)
+std::string Daemon::breakOut(const IpcRequest& request)
 {
-    if (request.args.size() != 3 || !request.args[1].isString()) {
-        return ipcError(request.id, IpcErrorCode::InvalidArg, "breakOut takes (protocol, name, layout)");
+    if (request.args.size() < 3 || request.args.size() > 4 || !request.args[1].isString()) {
+        return ipcError(request.id, IpcErrorCode::InvalidArg, "breakOut takes (protocol, name, layout[, window])");
     }
     if (auto error = versionError(request)) return *error;
-    // Each allocation before the first pane leaves its session: a failure
-    // then leaves every pane where it was, and no pane between two
-    // sessions, where its program would end. This one first, as it moves
-    // the sessions.
-    m_sessions.reserve(m_sessions.size() + 1);
     const std::string& name = request.args[1].toString();
     const auto from = find(name);
     if (from == m_sessions.end()) return ipcError(request.id, Error::NoSuchSession, "no session named '" + name + "'");
-    if (std::string refusal = callerRefusal(request, name, caller); !refusal.empty()) return refusal;
+    if (std::string refusal = windowRefusal(request, name, 3); !refusal.empty()) return refusal;
     std::string error;
     auto layout = layoutFrom(request.args[2], &error);
     if (!layout) return ipcError(request.id, IpcErrorCode::InvalidArg, error);
-    const std::vector<std::uint32_t> ids = layout->panes();
-    for (const std::uint32_t id : ids) {
+    for (const std::uint32_t id : layout->panes()) {
         if (!(*from)->pane(id)) return ipcError(request.id, Error::NoSuchPane, "session '" + name + "' has no pane " + std::to_string(id));
     }
+    // breakOutPanes moves the sessions: the session stays where it is, its
+    // iterator does not.
     const auto fresh = breakOutPanes(**from, std::move(*layout), &error);
     if (!fresh) return ipcError(request.id, IpcErrorCode::InvalidArg, error);
     return ipcReply(request.id.value_or(0), Json::Object{{"name", *fresh}});
@@ -794,7 +793,7 @@ std::optional<std::string> Daemon::breakOutPanes(Session& from, Layout layout, s
 {
     const std::vector<std::uint32_t> ids = layout.panes();
     if (ids.size() >= from.panes().size()) {
-        if (error) *error = "these are all the panes of session '" + from.name() + "': a new session would only give them another name";
+        if (error) *error = "these are all the panes of session '" + from.name() + "', and a new session would only give them another name";
         return std::nullopt;
     }
     // Each allocation before the first pane leaves its session: a failure
@@ -815,18 +814,24 @@ std::optional<std::string> Daemon::breakOutPanes(Session& from, Layout layout, s
     options.size = {};
     auto session = std::make_unique<Session>(*fresh, std::move(options), m_fileLimit, m_images);
     session->setSerial(++m_lastSessionSerial);
-    Attachment* const attachment = shown(from.name());
+    std::vector<std::unique_ptr<MuxPane>> panes;
+    panes.reserve(ids.size());
+    std::vector<std::pair<std::uint32_t, MuxPane*>> removed;
+    removed.reserve(ids.size());
+    // From here nothing allocates but the window (guarded).
     for (const std::uint32_t id : ids) {
-        std::unique_ptr<MuxPane> pane = from.take(id);
-        if (attachment) {
-            guarded(*attachment, [&] {
-                attachment->paneRemoved(id, pane.get());
-                return true;
-            });
-        }
-        session->adopt(std::move(pane));
+        panes.push_back(from.take(id));
+        removed.emplace_back(id, panes.back().get());
     }
-    session->setLayout(std::move(layout));
+    if (Attachment* attachment = shown(from.name())) {
+        guarded(*attachment, [&] {
+            attachment->panesRemoved(removed);
+            return true;
+        });
+    }
+    // The layout names these panes, each once, and no other: the session
+    // takes it as it is.
+    session->adopt(std::move(panes), std::move(layout));
     m_sessions.push_back(std::move(session));
     return fresh;
 }

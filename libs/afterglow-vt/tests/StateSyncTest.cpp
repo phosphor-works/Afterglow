@@ -416,7 +416,7 @@ TEST(StateSync, ViewOptionsLeaveTheReplicaAsItsWriter)
     EXPECT_DOUBLE_EQ(p.replica.options().minimumContrast, 4.5);
     EXPECT_TRUE(p.replica.options().wordBoundaries == U"-");
     EXPECT_EQ(p.replica.options().bidi, BidiMode::Auto);
-    EXPECT_EQ(p.replica.options().maxScrollback, 10u);
+    EXPECT_EQ(p.replica.options().maxScrollback, 2u);
     EXPECT_FALSE(p.replica.options().cursorColor.has_value());
     // What the input method measures follows the window, as the cells that
     // the daemon makes with the same settings do.

@@ -62,15 +62,7 @@ bool readTab(const Json::Value& value, LayoutTab& tab, std::set<std::uint32_t>& 
     for (const Json::Value& item : tree->toArray()) {
         if (need == 0) return fail(error, "a tree goes on after its last pane");
         LayoutNode node;
-        // A pane with its title: [ID, title].
-        const bool titled = item.isArray() && !item.toArray().empty() && item.toArray()[0].isNumber();
-        if (titled) {
-            const Json::Array& pane = item.toArray();
-            if (pane.size() != 2 || !pane[1].isString() || pane[1].toString().empty()) return fail(error, "a pane with a title is not [ID, title]");
-            if (pane[1].toString().size() > MaxPaneTitle) return fail(error, "a pane's title is longer than " + std::to_string(MaxPaneTitle) + " bytes");
-            node.title = pane[1].toString();
-        }
-        if (item.isArray() && !titled) {
+        if (item.isArray()) {
             const Json::Array& split = item.toArray();
             if (split.size() != 2 || !split[0].isString() || (split[0].toString() != "right" && split[0].toString() != "down")
                 || !split[1].isNumber()) {
@@ -81,7 +73,7 @@ bool readTab(const Json::Value& value, LayoutTab& tab, std::set<std::uint32_t>& 
             if (!std::isfinite(node.ratio) || node.ratio <= 0 || node.ratio >= 1) return fail(error, "a split's ratio is not between 0 and 1");
             need += 1;
         } else {
-            const auto id = paneIdFrom(titled ? item.toArray()[0] : item);
+            const auto id = paneIdFrom(item);
             if (!id) return fail(error, "a pane of a tree is not a pane ID");
             if (!seen.insert(*id).second) return fail(error, "pane " + std::to_string(*id) + " is in the layout more than once");
             if (seen.size() > MaxSessionPanes) return fail(error, "the layout has more than " + std::to_string(MaxSessionPanes) + " panes");
@@ -124,10 +116,10 @@ bool readValues(const Json::Value& value, Layout& layout, const std::set<std::ui
     for (const Json::Value& item : value.toArray()) {
         if (!item.isObject()) return fail(error, "the values of a pane are not an object");
         for (const auto& [key, field] : item.toObject()) {
-            if (key != "id" && key != "title" && key != "command") return fail(error, "'" + key + "' is not a value of a pane");
+            if (key != "id" && key != "title" && key != "command") return fail(error, keyText(key) + " is not a value of a pane");
         }
         const Json::Value* id = item.find("id");
-        const auto pane = id ? paneId(*id) : std::nullopt;
+        const auto pane = id ? paneIdFrom(*id) : std::nullopt;
         if (!pane || !panes.contains(*pane)) return fail(error, "values name a pane that is not in the layout");
         if (!named.insert(*pane).second) return fail(error, "pane " + std::to_string(*pane) + " has values more than once");
         PaneValues values;
@@ -182,6 +174,13 @@ bool validPaneCommand(const std::vector<std::string>& command)
 {
     return !command.empty() && !command.front().empty() && command.size() <= MaxPaneCommandArgs
         && std::none_of(command.begin(), command.end(), [](const std::string& arg) { return arg.size() > MaxPaneCommandArg; });
+}
+
+std::optional<std::uint32_t> paneIdFrom(const Json::Value& value)
+{
+    const auto id = value.toInteger();
+    if (!id || *id <= 0 || *id > 0xffffffffLL) return std::nullopt;
+    return std::uint32_t(*id);
 }
 
 std::vector<std::uint32_t> Layout::panes() const
@@ -420,8 +419,7 @@ Json::Value toJson(const Layout& layout)
     for (const LayoutTab& tab : layout.tabs) {
         Json::Array tree;
         for (const LayoutNode& node : tab.tree) {
-            if (node.pane != 0 && node.title.empty()) tree.push_back(std::int64_t(node.pane));
-            else if (node.pane != 0) tree.push_back(Json::Array{std::int64_t(node.pane), node.title});
+            if (node.pane != 0) tree.push_back(std::int64_t(node.pane));
             else tree.push_back(Json::Array{node.down ? "down" : "right", node.ratio});
         }
         tabs.push_back(Json::Object{{"tree", std::move(tree)},
@@ -453,7 +451,7 @@ std::optional<Layout> layoutFrom(const Json::Value& value, std::string* error)
     }
     for (const auto& [key, item] : value.toObject()) {
         if (key != "tabs" && key != "current" && key != "values" && key != "moved") {
-            fail(error, "'" + key + "' is not a key of a layout");
+            fail(error, keyText(key) + " is not a key of a layout");
             return std::nullopt;
         }
     }
@@ -487,12 +485,12 @@ std::optional<Layout> layoutFrom(const Json::Value& value, std::string* error)
     // A layout of panes without values has none.
     if (const Json::Value* values = value.find("values"); values && !readValues(*values, layout, seen, error)) return std::nullopt;
     if (const Json::Value* moved = value.find("moved")) {
-        if (!moved->isArray() || moved->toArray().size() > MaxLayoutPanes) {
+        if (!moved->isArray() || moved->toArray().size() > MaxSessionPanes) {
             fail(error, "the moved panes are not a list of the layout's panes");
             return std::nullopt;
         }
         for (const Json::Value& item : moved->toArray()) {
-            const auto pane = paneId(item);
+            const auto pane = paneIdFrom(item);
             if (!pane || !seen.contains(*pane)) {
                 fail(error, "the moved panes are not a list of the layout's panes");
                 return std::nullopt;

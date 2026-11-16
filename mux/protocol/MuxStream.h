@@ -63,22 +63,30 @@ enum class EventType : std::uint8_t {
     PaneOpened = 1, ///< a pane exists, and its state comes on `channel`
     /// the program of a pane exited, with its status; or the pane left the
     /// window, with -1: the window closed it (ClosePane), or it went to
-    /// another session (Fn::BreakOut)
+    /// another session (Fn::BreakOut, Fn::JoinPane, or the movePane of the
+    /// control target, after a paneLeft call)
     PaneClosed = 2,
     SessionEnded = 3, ///< the last program ended, or `afterglow mux kill` ended it
     TakenOver = 4, ///< another window attached: this one detaches
     Detached = 5, ///< `afterglow mux detach`: the window closes, the session runs on
     Host = 6, ///< a call of a pane's terminal to its host, or a part of one, in `payload` (MuxHost.h)
     Layout = 7, ///< the session's tabs and splits, as JSON in `payload` (MuxLayout.h): the first event
+    /// the answer to a Refresh of the pane, one for each: its screens and
+    /// history are whole in its first `frames` frames
+    Refreshed = 8,
     /// A call of the control target that the window answers (`afterglow ctl`
     /// for the session): {"id", "fn", "args", "client"} as JSON in
     /// `payload`, with the daemon's pane IDs. "client" numbers the
     /// connection of the call, the same for its calls. The window answers
-    /// with ControlReply.
+    /// with ControlReply. Calls with the ID 0 are the daemon's own, and get
+    /// no answer: focus (pane), placePane (pane, beside pane, right, down,
+    /// left, up or tab, command, title) for a pane that the daemon started or
+    /// moved into the session, and paneLeft (pane, session) before the
+    /// PaneClosed of a pane that `afterglow ctl` moved to another session.
     Control = 9,
     /// A part of a command connection that the window serves: an encoded
     /// RelayFrame in `payload`.
-    Commands = 9,
+    Commands = 10,
 };
 
 /// The status of a Host event that holds a part of a call, not its end.
@@ -124,15 +132,24 @@ enum class InputType : std::uint8_t {
     Visible = 6, ///< whether the user can see the pane (mode 2033), in `visible` (ActionChannel only)
     Layout = 7, ///< the window's tabs and splits, as JSON in `bytes` (MuxLayout.h), after each change; pane 0
     ClosePane = 8, ///< the user closed the pane and the window stays: its program ends (ActionChannel only)
+    /// the window reads the pane's text, or draws it for a capture: the
+    /// daemon sends its screens and history as they are now, also while the
+    /// pane does not show, and then a Refreshed event (ActionChannel only)
+    Refresh = 9,
     /// The answer to a Control event: {"id", "result"} or {"id", "error"} as
     /// JSON in `bytes`, with the daemon's pane IDs.
-    ControlReply = 9,
+    ControlReply = 10,
     /// The window's settings (SessionSettings), as JSON in `bytes`, after
     /// the attach and after each change of them.
-    Settings = 10,
+    Settings = 11,
     /// A part of a ControlReply larger than one frame, such as a screenshot:
     /// the parts, then the ControlReply with the rest, make its JSON.
-    ControlReplyPart = 11,
+    ControlReplyPart = 12,
+    /// The window let go of a pane that left the session (PaneClosed after
+    /// a move to another session): its ID may come into the stream again.
+    /// Until then the daemon moves that pane back into this session for no
+    /// one (ActionChannel only).
+    PaneForgotten = 13,
 };
 
 /// The bytes of a ControlReply in each ControlReplyPart, when the reply does
@@ -157,7 +174,8 @@ struct Input
 /// The inputs that come on ActionChannel, and never on the control channel.
 constexpr bool isAction(InputType type)
 {
-    return type == InputType::Kill || type == InputType::ClosePane || type == InputType::Visible || type == InputType::Refresh;
+    return type == InputType::Kill || type == InputType::ClosePane || type == InputType::Visible || type == InputType::Refresh
+        || type == InputType::PaneForgotten;
 }
 
 std::string encode(const Input& input);
