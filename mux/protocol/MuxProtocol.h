@@ -68,12 +68,13 @@ inline constexpr const char* Detach = "detach";
 /// shell reported no directory that exists on its machine (OSC 7, 9;9, 633,
 /// 1337).
 inline constexpr const char* PaneDirectory = "paneDirectory";
-/// (protocol, name, launch, size) -> {pane}: starts a pane in the session, for
-/// a new tab or split of the window that shows it. The pane is a tab of its
-/// own in the session's layout until the window sends its layout. While a
-/// window shows the session, only its process may call it: a window that
-/// another one took the session from gets Error::Attached. A session of
-/// MaxSessionPanes panes gets Error::TooManyPanes.
+/// (protocol, name, launch, size[, window]) -> {pane}: starts a pane in the
+/// session, for a new tab or split of the window that shows it. The pane is
+/// a tab of its own in the session's layout until the window sends its
+/// layout. A window gives the window of its attach answer: a window that
+/// another one took the session from gets Error::Attached, and one that no
+/// longer shows the session, while none does, gets Error::NotAttached. A
+/// session of MaxSessionPanes panes gets Error::TooManyPanes.
 inline constexpr const char* NewPane = "newPane";
 /// (name, pane) -> string: the program in the foreground of the pane, for
 /// the question before a close (MuxPane::foregroundJob). Empty when none runs.
