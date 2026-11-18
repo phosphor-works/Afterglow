@@ -42,7 +42,15 @@
 include_guard(GLOBAL)
 
 # ─── Pins ────────────────────────────────────────────────────────────────────
-set(AFTERGLOW_DEPS zlib-ng xxhash libpng libjpeg-turbo libwebp lcms2)
+set(AFTERGLOW_DEPS phosphor-libs zlib-ng xxhash libpng libjpeg-turbo libwebp lcms2)
+
+# The phosphor-libs commit (LGPL-2.1-or-later, phosphor-works/phosphor-libs)
+# that the Phosphor libraries are built from (cmake/AfterglowPhosphor.cmake).
+# A commit, not a release, so VERSION is the commit hash.
+set(AFTERGLOW_DEP_phosphor-libs_VERSION "c5d6ee8a24f803607b403f90b8625b94b8a25110")
+set(AFTERGLOW_DEP_phosphor-libs_URL "https://github.com/phosphor-works/phosphor-libs/archive/c5d6ee8a24f803607b403f90b8625b94b8a25110.tar.gz")
+set(AFTERGLOW_DEP_phosphor-libs_FILE "phosphor-libs-c5d6ee8a24f803607b403f90b8625b94b8a25110.tar.gz")
+set(AFTERGLOW_DEP_phosphor-libs_SHA256 "f072437c31f9b96e5ed43c32e55bc0e6e8c7ac7323262dbeaf871008c670e8e6")
 
 # zlib-ng (Zlib license), in its zlib-compatible build: o=z images, file
 # transfer compression, and the inflate of the bundled libpng. The hash
@@ -91,7 +99,8 @@ set(AFTERGLOW_DEP_lcms2_URL "https://github.com/mm2/Little-CMS/releases/download
 set(AFTERGLOW_DEP_lcms2_FILE "lcms2-2.20.tar.gz")
 set(AFTERGLOW_DEP_lcms2_SHA256 "18ff5504fa9cc8a2b1f3591180d90ead16c8a2ea78e530523b46eab70e1ca6b9")
 
-# CPM.cmake itself, the same release that PlasmaZones pins.
+# CPM.cmake itself, the same release that phosphor-libs pins, so that the
+# phosphor-libs module uses this copy.
 set(AFTERGLOW_CPM_VERSION "0.43.2")
 set(AFTERGLOW_CPM_SHA256 "49a3bef91ceb65bb66d57255e12d1ffd22abc2f6408fa9fe4534c544a2f232aa")
 
@@ -304,9 +313,9 @@ endfunction()
 #
 # Installs into <directory> the notices of the third-party code and data that
 # the binaries hold: zlib-ng and xxHash (libs/afterglow-proto), the image
-# codecs and Little CMS (AFTERGLOW_IMAGE_NOTICES of libs/afterglow-image), and the license of
-# the Unicode Character Database, from which libs/afterglow-vt has its
-# generated tables (UnicodeTables.inc). Its callers are the license
+# codecs and Little CMS (AFTERGLOW_IMAGE_NOTICES of libs/afterglow-image), and
+# the license of the Unicode Character Database, from which libs/afterglow-vt
+# has its generated tables (UnicodeTables.inc). Its callers are the license
 # directory of the application in a whole build (afterglow/CMakeLists.txt),
 # and those of aglow (tools/aglow/CMakeLists.txt) and aglow-mux
 # (mux/CMakeLists.txt) in a build of the two alone. aglow holds no Unicode
