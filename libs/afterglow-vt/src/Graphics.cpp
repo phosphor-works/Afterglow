@@ -957,9 +957,13 @@ bool GraphicsStore::loadPayload(const Command& cmd, std::string& data, std::size
             return fail();
         // Pin the parent directory and validate the actual opened file.
         const int parent = open(canonical.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-        if (parent < 0) return fail();
+        if (parent < 0)
+            return fail();
         const auto actualParent = openedPath(parent, ec);
-        if (ec || forbiddenFile(actualParent)) { close(parent); return fail(); }
+        if (ec || forbiddenFile(actualParent)) {
+            close(parent);
+            return fail();
+        }
         const auto name = canonical.filename();
         // The type is checked before the open, which has effects of its own:
         // opening a FIFO lets its writer go on. It is checked again on what
@@ -1002,7 +1006,8 @@ bool GraphicsStore::loadPayload(const Command& cmd, std::string& data, std::size
 #else
         const int fd = shm_open(name.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK, 0);
 #endif
-        if (fd < 0) return fail();
+        if (fd < 0)
+            return fail();
         // pread is safe if the sender truncates the object concurrently; mmap
         // would instead deliver SIGBUS to the terminal process.
         const ReadResult result = readPayload(fd, cmd.offset, cmd.size, readLimit, cut, data, charge);
@@ -1049,9 +1054,11 @@ bool GraphicsStore::releaseMedium(const Command& cmd, const std::string& data) c
     if (ec)
         return false;
     const int parent = open(canonical.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (parent < 0) return false;
+    if (parent < 0)
+        return false;
     const auto actualParent = openedPath(parent, ec);
-    const bool released = !ec && deleteTemporaryFile(parent, actualParent, canonical.filename(), nullptr, m_temporaryDirectory);
+    const bool released =
+        !ec && deleteTemporaryFile(parent, actualParent, canonical.filename(), nullptr, m_temporaryDirectory);
     close(parent);
     return released;
 }

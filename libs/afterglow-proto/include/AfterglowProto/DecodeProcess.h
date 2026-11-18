@@ -51,7 +51,8 @@ namespace AfterglowProto {
     int deathSignal = SIGKILL;
     ::procctl(P_PID, 0, PROC_PDEATHSIG_CTL, &deathSignal);
 #endif
-    if (::getppid() != parent) return false;
+    if (::getppid() != parent)
+        return false;
 
     // A parent may block signals (the daemon those of its signal
     // descriptor): the signals of the limits must arrive here.

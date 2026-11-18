@@ -54,7 +54,8 @@ inline constexpr const char* CursorScopeError = "cursor is for the screen, scrol
 
 namespace Fn {
 inline constexpr const char* Version = "version"; ///< () -> {version, protocol}
-inline constexpr const char* NewSession = "newSession"; ///< (protocol, options) -> {name, pane}: pane is its first pane's ID
+inline constexpr const char* NewSession =
+    "newSession"; ///< (protocol, options) -> {name, pane}: pane is its first pane's ID
 /// (protocol, environment) -> null: the environment of the caller
 /// (environmentJson()), which a session that a later newSession call on
 /// this connection starts with SessionOptions::callerEnvironment takes.

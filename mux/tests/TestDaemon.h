@@ -359,7 +359,8 @@ public:
             int deathSignal = SIGKILL;
             ::procctl(P_PID, 0, PROC_PDEATHSIG_CTL, &deathSignal);
 #endif
-            if (::getppid() != parent) ::_exit(127);
+            if (::getppid() != parent)
+                ::_exit(127);
             // The report goes to 3 first, from above 10: the files opened
             // below then never take 3, and the report is never one of them.
             if (report >= 0) {
@@ -709,7 +710,8 @@ struct TempDir
 inline bool processDirectoriesShown()
 {
     const pid_t child = ::fork();
-    if (child < 0) return true;
+    if (child < 0)
+        return true;
     if (child == 0) {
         ::pause();
         ::_exit(0);
@@ -748,14 +750,17 @@ inline std::set<pid_t> processesOf(pid_t parent)
     std::set<pid_t> found;
     int name[] = {CTL_KERN, KERN_PROC, KERN_PROC_PROC, 0};
     std::size_t size = 0;
-    if (::sysctl(name, 4, nullptr, &size, nullptr, 0) != 0) return found;
+    if (::sysctl(name, 4, nullptr, &size, nullptr, 0) != 0)
+        return found;
     // Room for processes that start between the two calls.
     std::vector<kinfo_proc> table(size / sizeof(kinfo_proc) + 16);
     size = table.size() * sizeof(kinfo_proc);
-    if (::sysctl(name, 4, table.data(), &size, nullptr, 0) != 0) return found;
+    if (::sysctl(name, 4, table.data(), &size, nullptr, 0) != 0)
+        return found;
     table.resize(size / sizeof(kinfo_proc));
     for (const kinfo_proc& p : table) {
-        if (p.ki_ppid == parent) found.insert(p.ki_pid);
+        if (p.ki_ppid == parent)
+            found.insert(p.ki_pid);
     }
     return found;
 }
@@ -767,7 +772,8 @@ inline std::string argumentsOf(pid_t pid)
     int name[] = {CTL_KERN, KERN_PROC, KERN_PROC_ARGS, int(pid)};
     std::string bytes(4096, '\0');
     std::size_t size = bytes.size();
-    if (::sysctl(name, 4, bytes.data(), &size, nullptr, 0) != 0) return {};
+    if (::sysctl(name, 4, bytes.data(), &size, nullptr, 0) != 0)
+        return {};
     bytes.resize(size);
     return bytes;
 }

@@ -204,7 +204,8 @@ bool decodeRuns()
     for (int fd = 0, end = ::getdtablesize(); fd < end; ++fd) {
         kinfo_file file{};
         file.kf_structsize = sizeof file;
-        if (::fcntl(fd, F_KINFO, &file) == 0 && file.kf_type == KF_TYPE_SHM) return true;
+        if (::fcntl(fd, F_KINFO, &file) == 0 && file.kf_type == KF_TYPE_SHM)
+            return true;
     }
     return false;
 #else
@@ -704,7 +705,8 @@ TEST(MuxImageDecoder, ADecodingProcessHasItsLimitsAndItsFilter)
                 kinfo_proc info{};
                 std::size_t size = sizeof info;
                 // Not the zombie of the first decode, which the server has not reaped yet.
-                if (::sysctl(name, 4, &info, &size, nullptr, 0) != 0 || info.ki_stat == SZOMB || !(info.ki_cr_flags & KI_CRF_CAPABILITY_MODE))
+                if (::sysctl(name, 4, &info, &size, nullptr, 0) != 0 || info.ki_stat == SZOMB
+                    || !(info.ki_cr_flags & KI_CRF_CAPABILITY_MODE))
                     continue;
                 // Read once it is in capability mode: the limits are set before it.
                 sandboxed = true;
@@ -733,6 +735,17 @@ TEST(MuxImageDecoder, ADecodingProcessHasItsLimitsAndItsFilter)
     EXPECT_NE(limit[1].rlim_cur, RLIM_INFINITY);
     EXPECT_EQ(limit[2].rlim_cur, rlim_t(0));
 #else
+    // A process inherits the filters of its parent (a Nix build runs under
+    // one), so a filter alone does not tell the decoding process's own: it
+    // has one filter more than the server. A kernel before 5.9 counts no
+    // filters: then the server must have none.
+    const auto filters = [](pid_t process) {
+        const std::string line = procLines(process, "status", "Seccomp_filters:");
+        return line.empty() ? -1 : std::atoi(line.c_str() + std::strlen("Seccomp_filters:"));
+    };
+    const int inherited = filters(server);
+    if (inherited < 0 && procLines(server, "status", "Seccomp:").find("Seccomp:\t0") == std::string::npos)
+        GTEST_SKIP() << "the server runs under a filter, and the kernel counts no filters to tell the decoder's own";
     std::string status;
     std::string limits;
     std::thread watch([&] {

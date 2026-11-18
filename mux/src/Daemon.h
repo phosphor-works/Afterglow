@@ -268,8 +268,10 @@ private:
     Attachment* attachment(std::uint64_t serial) const;
     /// A session with callerEnvironment takes the environment that
     /// callerEnvironment() kept for @p connection.
-    std::string newSession(const AfterglowProto::IpcRequest& request, const AfterglowProto::IpcServerConnection& connection);
-    std::string callerEnvironment(const AfterglowProto::IpcRequest& request, const AfterglowProto::IpcServerConnection& connection);
+    std::string newSession(const AfterglowProto::IpcRequest& request,
+                           const AfterglowProto::IpcServerConnection& connection);
+    std::string callerEnvironment(const AfterglowProto::IpcRequest& request,
+                                  const AfterglowProto::IpcServerConnection& connection);
     std::string killSession(const AfterglowProto::IpcRequest& request);
     /// The connection of the call becomes the window's stream once the
     /// answer went (m_attaching).
@@ -456,7 +458,8 @@ private:
     };
     std::map<const AfterglowProto::IpcServerConnection*, Selected> m_selected;
     /// The environment that each connection's caller sent (callerEnvironment()).
-    std::map<const AfterglowProto::IpcServerConnection*, std::vector<std::pair<std::string, std::string>>> m_callerEnvironments;
+    std::map<const AfterglowProto::IpcServerConnection*, std::vector<std::pair<std::string, std::string>>>
+        m_callerEnvironments;
     /// The control calls that wait for the answer of a window, by the ID of
     /// their Control event.
     struct Forward

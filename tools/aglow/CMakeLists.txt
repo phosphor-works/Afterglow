@@ -49,7 +49,7 @@ if(NOT AGLOW_SANITIZED)
     # untrusted images. Else a static program at a fixed address. Clang for
     # a target without static PIE (FreeBSD) only warns that the option is
     # unused: that fails the check too.
-    set(CMAKE_REQUIRED_LINK_OPTIONS -static-pie)
+    set(CMAKE_REQUIRED_LINK_OPTIONS -static-pie ${AGLOW_STATIC_DIRS})
     set(CMAKE_REQUIRED_FLAGS -fPIE)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         string(APPEND CMAKE_REQUIRED_FLAGS " -Werror=unused-command-line-argument")

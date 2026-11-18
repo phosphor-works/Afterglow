@@ -113,7 +113,8 @@ void setNonBlocking(int fd)
 #elif defined(__FreeBSD__)
     int deathSignal = SIGKILL;
     ::procctl(P_PID, 0, PROC_PDEATHSIG_CTL, &deathSignal);
-    if (::getppid() != parent) ::_exit(127);
+    if (::getppid() != parent)
+        ::_exit(127);
     int noNewPrivileges = PROC_NO_NEW_PRIVS_ENABLE;
     ::procctl(P_PID, 0, PROC_NO_NEW_PRIVS_CTL, &noNewPrivileges);
 #endif

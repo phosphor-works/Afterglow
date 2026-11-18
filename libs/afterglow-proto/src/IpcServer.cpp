@@ -498,8 +498,10 @@ bool IpcServerConnection::flush()
             m_outOffset += std::size_t(n);
             continue;
         }
-        if (n < 0 && errno == EINTR) continue;
-        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return true;
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+            return true;
         if (n < 0 && (errno == EPIPE || errno == ECONNRESET)) {
             // A client that closed with answers to come: as in fill(), the
             // complete lines that came still count, and no answer can go

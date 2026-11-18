@@ -89,7 +89,8 @@ std::optional<kinfo_proc> processInfo(pid_t pid)
     int name[] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, int(pid)};
     kinfo_proc info{};
     std::size_t size = sizeof info;
-    if (::sysctl(name, 4, &info, &size, nullptr, 0) != 0 || size != sizeof info) return std::nullopt;
+    if (::sysctl(name, 4, &info, &size, nullptr, 0) != 0 || size != sizeof info)
+        return std::nullopt;
     return info;
 }
 
@@ -98,9 +99,11 @@ std::string processBytes(int what, pid_t pid, std::size_t max)
 {
     int name[] = {CTL_KERN, KERN_PROC, what, int(pid)};
     std::size_t size = 0;
-    if (::sysctl(name, 4, nullptr, &size, nullptr, 0) != 0 || size == 0) return {};
+    if (::sysctl(name, 4, nullptr, &size, nullptr, 0) != 0 || size == 0)
+        return {};
     std::string bytes(size, '\0');
-    if (::sysctl(name, 4, bytes.data(), &size, nullptr, 0) != 0) return {};
+    if (::sysctl(name, 4, bytes.data(), &size, nullptr, 0) != 0)
+        return {};
     bytes.resize(std::min(size, max));
     return bytes;
 }
@@ -110,14 +113,23 @@ std::string processBytes(int what, pid_t pid, std::size_t max)
 std::optional<ProcessStat> processStat(pid_t pid)
 {
     const auto info = processInfo(pid);
-    if (!info) return std::nullopt;
+    if (!info)
+        return std::nullopt;
     ProcessStat stat;
     // The letters of Linux: only 'Z' is read.
     switch (info->ki_stat) {
-    case SRUN: stat.state = 'R'; break;
-    case SSTOP: stat.state = 'T'; break;
-    case SZOMB: stat.state = 'Z'; break;
-    default: stat.state = 'S'; break;
+    case SRUN:
+        stat.state = 'R';
+        break;
+    case SSTOP:
+        stat.state = 'T';
+        break;
+    case SZOMB:
+        stat.state = 'Z';
+        break;
+    default:
+        stat.state = 'S';
+        break;
     }
     stat.parent = info->ki_ppid;
     stat.group = info->ki_pgid;
@@ -319,7 +331,8 @@ std::optional<std::string> directoryOf(pid_t pid)
     int name[] = {CTL_KERN, KERN_PROC, KERN_PROC_CWD, int(pid)};
     kinfo_file file{};
     std::size_t size = sizeof file;
-    if (::sysctl(name, 4, &file, &size, nullptr, 0) != 0 || size == 0 || file.kf_path[0] != '/') return std::nullopt;
+    if (::sysctl(name, 4, &file, &size, nullptr, 0) != 0 || size == 0 || file.kf_path[0] != '/')
+        return std::nullopt;
     return std::string(file.kf_path);
 }
 
@@ -329,11 +342,13 @@ bool groupInSession(pid_t group, pid_t session)
 {
     int name[] = {CTL_KERN, KERN_PROC, KERN_PROC_PGRP, int(group)};
     std::size_t size = 0;
-    if (::sysctl(name, 4, nullptr, &size, nullptr, 0) != 0 || size == 0) return false;
+    if (::sysctl(name, 4, nullptr, &size, nullptr, 0) != 0 || size == 0)
+        return false;
     // Room for members that start between the two calls.
     std::vector<kinfo_proc> members(size / sizeof(kinfo_proc) + 4);
     size = members.size() * sizeof(kinfo_proc);
-    if (::sysctl(name, 4, members.data(), &size, nullptr, 0) != 0 || size < sizeof(kinfo_proc)) return false;
+    if (::sysctl(name, 4, members.data(), &size, nullptr, 0) != 0 || size < sizeof(kinfo_proc))
+        return false;
     return members.front().ki_sid == session;
 }
 #else
@@ -574,10 +589,15 @@ std::unique_ptr<Pty> Pty::spawn(SpawnOptions options, IPtyListener& listener, st
             // (32 and 33), so a launcher that ignores them would pass that on.
             // The kernel takes an all-zero sigaction as SIG_DFL with no flags,
             // in the layout of every architecture.
+            // FreeBSD's libc refuses no signal that the kernel takes.
+#ifdef SYS_rt_sigaction
             if (sigaction(sig, &fallback, nullptr) != 0 && errno == EINVAL) {
                 const unsigned long none[8] = {};
                 ::syscall(SYS_rt_sigaction, sig, none, nullptr, NSIG / 8);
             }
+#else
+            sigaction(sig, &fallback, nullptr);
+#endif
         }
         sigset_t all;
         sigemptyset(&all);
@@ -877,9 +897,9 @@ std::optional<int> signalNumber(std::string_view name)
 #ifdef SIGSTKFLT
         {"STKFLT", SIGSTKFLT},
 #endif
-        {"CHLD", SIGCHLD}, {"CLD", SIGCHLD},    {"CONT", SIGCONT}, {"STOP", SIGSTOP}, {"TSTP", SIGTSTP}, {"TTIN", SIGTTIN},
-        {"TTOU", SIGTTOU}, {"URG", SIGURG},     {"XCPU", SIGXCPU}, {"XFSZ", SIGXFSZ}, {"VTALRM", SIGVTALRM}, {"PROF", SIGPROF},
-        {"WINCH", SIGWINCH}, {"IO", SIGIO},     {"SYS", SIGSYS},
+        {"CHLD", SIGCHLD},     {"CLD", SIGCHLD},  {"CONT", SIGCONT},   {"STOP", SIGSTOP}, {"TSTP", SIGTSTP},
+        {"TTIN", SIGTTIN},     {"TTOU", SIGTTOU}, {"URG", SIGURG},     {"XCPU", SIGXCPU}, {"XFSZ", SIGXFSZ},
+        {"VTALRM", SIGVTALRM}, {"PROF", SIGPROF}, {"WINCH", SIGWINCH}, {"IO", SIGIO},     {"SYS", SIGSYS},
 #ifdef SIGPOLL
         {"POLL", SIGPOLL},
 #else

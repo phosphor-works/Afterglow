@@ -88,7 +88,8 @@ Daemon::Daemon(long fileLimit)
     // inherit the mask and the signals arrive only through the signalfd.
     ::pthread_sigmask(SIG_BLOCK, &signals, nullptr);
     m_signalFd = openSignalFd(signals);
-    if (m_signalFd < 0 && m_setupError.empty()) m_setupError = std::string("cannot watch for signals: ") + std::strerror(errno);
+    if (m_signalFd < 0 && m_setupError.empty())
+        m_setupError = std::string("cannot watch for signals: ") + std::strerror(errno);
     std::signal(SIGPIPE, SIG_IGN);
 }
 
@@ -246,7 +247,8 @@ Daemon::Exit Daemon::run()
             attached.emplace_back(m_attachments[i].get(), fds[firstAttachment + i].revents);
         }
         if (fds[signalIndex].revents & POLLIN) {
-            if (const int signal = takeSignals(m_signalFd); signal != 0) return {128 + signal, signal};
+            if (const int signal = takeSignals(m_signalFd); signal != 0)
+                return {128 + signal, signal};
         }
         if (fds[wakeIndex].revents & POLLIN) {
             std::uint64_t count = 0;
@@ -506,20 +508,34 @@ std::string Daemon::answer(const IpcRequest& request, pid_t caller, IpcServerCon
         return ipcReply(request.id.value_or(0),
                         Json::Object{{"version", AFTERGLOW_VERSION}, {"protocol", ProtocolVersion}});
     }
-    if (request.fn == Fn::NewSession) return newSession(request, connection);
-    if (request.fn == Fn::CallerEnvironment) return callerEnvironment(request, connection);
-    if (request.fn == Fn::ListSessions) return listSessions(request, caller);
-    if (request.fn == Fn::KillSession) return killSession(request);
-    if (request.fn == Fn::Attach) return attach(request);
-    if (request.fn == Fn::Detach) return detach(request);
-    if (request.fn == Fn::PaneDirectory) return paneDirectory(request);
-    if (request.fn == Fn::NewPane) return newPane(request);
-    if (request.fn == Fn::PaneJob) return paneJob(request, caller);
-    if (request.fn == Fn::BreakOut) return breakOut(request);
-    if (request.fn == Fn::JoinPane) return joinPane(request);
-    if (request.fn == Fn::PaneSession) return paneSession(request);
-    if (request.fn == Fn::SelectSession || request.fn == Fn::SelectPane) return select(request, connection);
-    return ipcError(request.id, IpcErrorCode::NoSuchFn, "no function '" + request.fn + "' on target '" + request.target + "'");
+    if (request.fn == Fn::NewSession)
+        return newSession(request, connection);
+    if (request.fn == Fn::CallerEnvironment)
+        return callerEnvironment(request, connection);
+    if (request.fn == Fn::ListSessions)
+        return listSessions(request, caller);
+    if (request.fn == Fn::KillSession)
+        return killSession(request);
+    if (request.fn == Fn::Attach)
+        return attach(request);
+    if (request.fn == Fn::Detach)
+        return detach(request);
+    if (request.fn == Fn::PaneDirectory)
+        return paneDirectory(request);
+    if (request.fn == Fn::NewPane)
+        return newPane(request);
+    if (request.fn == Fn::PaneJob)
+        return paneJob(request, caller);
+    if (request.fn == Fn::BreakOut)
+        return breakOut(request);
+    if (request.fn == Fn::JoinPane)
+        return joinPane(request);
+    if (request.fn == Fn::PaneSession)
+        return paneSession(request);
+    if (request.fn == Fn::SelectSession || request.fn == Fn::SelectPane)
+        return select(request, connection);
+    return ipcError(request.id, IpcErrorCode::NoSuchFn,
+                    "no function '" + request.fn + "' on target '" + request.target + "'");
 }
 
 std::optional<std::string> Daemon::versionError(const IpcRequest& request)
@@ -534,11 +550,14 @@ std::optional<std::string> Daemon::versionError(const IpcRequest& request)
 
 std::string Daemon::callerEnvironment(const IpcRequest& request, const IpcServerConnection& connection)
 {
-    if (request.args.size() != 2) return ipcError(request.id, IpcErrorCode::InvalidArg, "callerEnvironment takes (protocol, environment)");
-    if (auto error = versionError(request)) return *error;
+    if (request.args.size() != 2)
+        return ipcError(request.id, IpcErrorCode::InvalidArg, "callerEnvironment takes (protocol, environment)");
+    if (auto error = versionError(request))
+        return *error;
     std::string error;
     auto environment = environmentFrom(request.args[1], &error);
-    if (!environment) return ipcError(request.id, IpcErrorCode::InvalidArg, error);
+    if (!environment)
+        return ipcError(request.id, IpcErrorCode::InvalidArg, error);
     m_callerEnvironments[&connection] = std::move(*environment);
     return ipcReply(request.id.value_or(0), nullptr);
 }
@@ -558,7 +577,8 @@ std::string Daemon::newSession(const IpcRequest& request, const IpcServerConnect
         // client's variables over it.
         const auto sent = m_callerEnvironments.find(&connection);
         if (sent == m_callerEnvironments.end()) {
-            return ipcError(request.id, IpcErrorCode::CallFailed, "the caller sent no environment (callerEnvironment) on this connection");
+            return ipcError(request.id, IpcErrorCode::CallFailed,
+                            "the caller sent no environment (callerEnvironment) on this connection");
         }
         std::vector<std::pair<std::string, std::string>> merged = sent->second;
         // The last value of each name of the client's, in one pass over

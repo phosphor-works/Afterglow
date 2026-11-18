@@ -37,7 +37,8 @@ int pixels(int cells, int cellSize)
 std::string hostName()
 {
     std::array<char, AfterglowProto::MaxHostNameBytes + 1> here{};
-    if (::gethostname(here.data(), here.size() - 1) != 0) return {};
+    if (::gethostname(here.data(), here.size() - 1) != 0)
+        return {};
     return here.data();
 }
 

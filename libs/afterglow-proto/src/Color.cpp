@@ -222,7 +222,8 @@ bool parseValue(std::string_view token, double& value, Unit& unit)
             return false;
     }
     const auto parsed = fromChars(token.data(), token.data() + token.size(), value);
-    if (parsed.ec != std::errc{} || parsed.ptr == token.data() || !std::isfinite(value)) return false;
+    if (parsed.ec != std::errc{} || parsed.ptr == token.data() || !std::isfinite(value))
+        return false;
     const std::string_view suffix(parsed.ptr, std::size_t(token.data() + token.size() - parsed.ptr));
     unit = Unit::Number;
     if (suffix.empty())

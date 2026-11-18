@@ -21,7 +21,8 @@ namespace AfterglowPty {
 /// Closes the descriptors from @p first to @p last.
 inline void closeRange(int first, int last)
 {
-    if (first > last) return;
+    if (first > last)
+        return;
     ::close_range(unsigned(first), unsigned(last), 0);
 }
 

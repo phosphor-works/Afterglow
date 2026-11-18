@@ -193,12 +193,17 @@ struct FakeDaemon
         if (client < 0)
             return false;
         const auto request = Json::parse(lineOf(client));
-        if (!request || (*request)["fn"].toString() != Fn::Version) return false;
-        if (!sendAll(client, AfterglowProto::ipcReply((*request)["id"].toInteger().value_or(0), Json::Object{{"protocol", ProtocolVersion}})))
+        if (!request || (*request)["fn"].toString() != Fn::Version)
             return false;
-        if (!proxy) return true;
+        if (!sendAll(client,
+                     AfterglowProto::ipcReply((*request)["id"].toInteger().value_or(0),
+                                              Json::Object{{"protocol", ProtocolVersion}})))
+            return false;
+        if (!proxy)
+            return true;
         const auto sent = Json::parse(lineOf(client));
-        if (!sent || (*sent)["fn"].toString() != Fn::CallerEnvironment) return false;
+        if (!sent || (*sent)["fn"].toString() != Fn::CallerEnvironment)
+            return false;
         environment = environmentFrom((*sent)["args"].toArray().at(1), nullptr).value_or(environment);
         return sendAll(client, AfterglowProto::ipcReply((*sent)["id"].toInteger().value_or(0), nullptr));
     }

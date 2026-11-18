@@ -208,7 +208,8 @@ std::vector<std::pair<std::string, std::string>> ownEnvironment()
     for (char** e = environ; e && *e; ++e) {
         const std::string_view entry(*e);
         const std::size_t eq = entry.find('=');
-        if (eq != std::string_view::npos && eq > 0) out.emplace_back(std::string(entry.substr(0, eq)), std::string(entry.substr(eq + 1)));
+        if (eq != std::string_view::npos && eq > 0)
+            out.emplace_back(std::string(entry.substr(0, eq)), std::string(entry.substr(eq + 1)));
     }
     return out;
 }
@@ -263,7 +264,8 @@ int runProxy(bool start)
     // older build started, still running its sessions) is still carried:
     // only such a newSession fails, and says why.
     AfterglowProto::IpcConnection::Error environmentError;
-    (void)reached.connection->call(Target, Fn::CallerEnvironment, AfterglowProto::Json::Array{ProtocolVersion, environmentJson(ownEnvironment())},
+    (void)reached.connection->call(Target, Fn::CallerEnvironment,
+                                   AfterglowProto::Json::Array{ProtocolVersion, environmentJson(ownEnvironment())},
                                    CallTimeoutMs, &environmentError);
     AfterglowProto::IpcConnection::Error releaseError;
     const int socket = reached.connection->release(&releaseError);

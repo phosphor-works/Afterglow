@@ -62,7 +62,10 @@ struct TempDir
         }
         path = pattern;
     }
-    ~TempDir() { std::filesystem::remove_all(path); }
+    ~TempDir()
+    {
+        std::filesystem::remove_all(path);
+    }
     /// Whether the system lets this user make a hard link here: FreeBSD
     /// with security.bsd.hardlink_check_gid=1 refuses one to a file of a
     /// group that the user is not in, and a file in /tmp takes its group.
@@ -70,7 +73,9 @@ struct TempDir
     {
         const auto file = path / ".link-probe";
         const auto link = path / ".link-probe-2";
-        { std::ofstream(file.string()) << "x"; }
+        {
+            std::ofstream(file.string()) << "x";
+        }
         const bool allowed = ::link(file.c_str(), link.c_str()) == 0 || errno != EPERM;
         std::error_code ignored;
         std::filesystem::remove(link, ignored);
@@ -435,7 +440,8 @@ TEST(Client, SenderMapsATreeAsKittenDoes)
     dir.write("tree/a.txt", noise(5000, 4));
     dir.write("tree/sub/b", "b");
     ASSERT_EQ(::symlink("a.txt", (dir.path / "tree/link").c_str()), 0);
-    if (!dir.hardLinksAllowed()) GTEST_SKIP() << "the system refuses hard links here (security.bsd.hardlink_check_gid)";
+    if (!dir.hardLinksAllowed())
+        GTEST_SKIP() << "the system refuses hard links here (security.bsd.hardlink_check_gid)";
     ASSERT_EQ(::link((dir.path / "tree/a.txt").c_str(), (dir.path / "tree/hard").c_str()), 0);
     std::string error;
     auto sender = makeTransferSender(optionsIn(dir), {"tree", "/dest/"}, error);
@@ -1332,7 +1338,8 @@ TEST_F(Hostile, ReceivedModesFollowTheUmask)
 
 TEST_F(Hostile, ATreeArrivesWithItsMetadata)
 {
-    if (!dir.hardLinksAllowed()) GTEST_SKIP() << "the system refuses hard links here (security.bsd.hardlink_check_gid)";
+    if (!dir.hardLinksAllowed())
+        GTEST_SKIP() << "the system refuses hard links here (security.bsd.hardlink_check_gid)";
     const std::int64_t modified = 1600000000LL * 1000000000LL + 5;
     auto client = receiver({"/r/tree", (dir.path / "dest").string() + "/"});
     FakeTerminal terminal{*client, "/home/r"};

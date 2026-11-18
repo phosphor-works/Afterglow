@@ -132,7 +132,8 @@ SpawnOptions shell(const std::string& script)
 bool processDirectoriesShown()
 {
     const pid_t child = ::fork();
-    if (child < 0) return true;
+    if (child < 0)
+        return true;
     if (child == 0) {
         ::pause();
         ::_exit(0);
@@ -156,11 +157,13 @@ int openDescriptors()
 {
     int count = 0;
 #if defined(__linux__)
-    for ([[maybe_unused]] const auto& entry : std::filesystem::directory_iterator("/proc/self/fd")) ++count;
+    for ([[maybe_unused]] const auto& entry : std::filesystem::directory_iterator("/proc/self/fd"))
+        ++count;
 #else
     // No /proc: ask each descriptor that the process may have.
     for (int fd = 0, end = ::getdtablesize(); fd < end; ++fd)
-        if (::fcntl(fd, F_GETFD) != -1) ++count;
+        if (::fcntl(fd, F_GETFD) != -1)
+            ++count;
 #endif
     return count;
 }
@@ -795,9 +798,11 @@ TEST(Pty, TheDescriptorsThatProcListsCloseFromTheFirst)
         // No /proc to list them: closeFrom() is a system call there.
         closeFrom(first);
 #else
-        if (!closeListed(first)) ::_exit(12);
+        if (!closeListed(first))
+            ::_exit(12);
 #endif
-        if (::fcntl(kept, F_GETFD) < 0) ::_exit(13);
+        if (::fcntl(kept, F_GETFD) < 0)
+            ::_exit(13);
         for (int fd = first; fd <= last; ++fd) {
             if (::fcntl(fd, F_GETFD) >= 0)
                 ::_exit(14);
@@ -925,7 +930,8 @@ TEST(Pty, SignalsAForegroundGroupWhoseLeaderExited)
 TEST(Pty, PausedOutputStillWritesInput)
 {
 #if defined(__FreeBSD__)
-    GTEST_SKIP() << "FreeBSD drops the output that the master did not read about a second after the last close of the terminal: a pause over the exit loses it";
+    GTEST_SKIP() << "FreeBSD drops the output that the master did not read about a second after the last close of the "
+                    "terminal: a pause over the exit loses it";
 #endif
     std::string directory = (std::filesystem::temp_directory_path() / "afterglow-pause-XXXXXX").string();
     ASSERT_TRUE(::mkdtemp(directory.data()));

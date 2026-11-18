@@ -155,7 +155,8 @@ struct ShmName
 /// past its end grows it on Linux (a tmpfs file), not on FreeBSD.
 ssize_t writeShm(int fd, const char* bytes, std::size_t size)
 {
-    if (ftruncate(fd, off_t(size)) != 0) return -1;
+    if (ftruncate(fd, off_t(size)) != 0)
+        return -1;
     return pwrite(fd, bytes, size, 0);
 }
 
@@ -2004,7 +2005,8 @@ TEST(Graphics, ReadOverTheWorkBudgetIsBusy)
     const auto object = [](const std::string& name) {
         const int fd = shm_open(name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
         const bool written = fd >= 0 && writeShm(fd, "RGBA", 4) == 4;
-        if (fd >= 0) close(fd);
+        if (fd >= 0)
+            close(fd);
         return written;
     };
     const auto exists = [](const std::string& name) {

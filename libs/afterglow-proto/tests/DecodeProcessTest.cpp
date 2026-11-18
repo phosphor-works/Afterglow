@@ -216,15 +216,18 @@ TEST(DecodeProcess, TheProcessHoldsOnlyItsInputItsOutputAndNullAndIsNotDumpable)
 // Capsicum on FreeBSD), and still writes its standard output and ends.
 TEST(DecodeProcess, PastTheFilterNothingOpensAndTheOutputStillGoes)
 {
-    if (!DecodeFilterKnown) GTEST_SKIP() << "the filter does not know the system calls of this processor";
+    if (!DecodeFilterKnown)
+        GTEST_SKIP() << "the filter does not know the system calls of this processor";
     Pipe output;
     ASSERT_TRUE(output.reader.valid());
     const pid_t parent = ::getpid();
     const pid_t pid = ::fork();
     ASSERT_GE(pid, 0);
     if (pid == 0) {
-        if (!startDecodingProcess(parent, -1, output.writer.get(), false)) ::_exit(2);
-        if (!allowOnlyDecoding()) ::_exit(3);
+        if (!startDecodingProcess(parent, -1, output.writer.get(), false))
+            ::_exit(2);
+        if (!allowOnlyDecoding())
+            ::_exit(3);
         const char opened = ::open("/dev/null", O_RDONLY | O_CLOEXEC) >= 0 ? 'o' : 'n';
         ::_exit(::write(STDOUT_FILENO, &opened, 1) == 1 ? 0 : 4);
     }

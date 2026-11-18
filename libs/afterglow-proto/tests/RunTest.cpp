@@ -162,7 +162,8 @@ public:
             // one to the reader directly, and the write returns only once
             // the reader took all of it, also what it reads only later.
             const ssize_t n = ::write(m_in, data.data(), std::min<std::size_t>(data.size(), 4096));
-            if (n <= 0) return false;
+            if (n <= 0)
+                return false;
             data.remove_prefix(std::size_t(n));
         }
         return true;

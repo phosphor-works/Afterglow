@@ -232,24 +232,31 @@ bool reap(std::chrono::steady_clock::time_point& lastReport, pid_t pid, int opti
 {
     int status = 0;
     pid_t reaped = 0;
-    while ((reaped = ::waitpid(pid, &status, options)) < 0 && errno == EINTR) {
-    }
-    if (reaped == 0) return false;
-    if (reaped < 0) return true;
+    while ((reaped = ::waitpid(pid, &status, options)) < 0 && errno == EINTR) { }
+    if (reaped == 0)
+        return false;
+    if (reaped < 0)
+        return true;
     // SIGKILL is the daemon's own end of a process, and SIGPIPE that of
     // one whose pane closed before it wrote.
     // The frames of an animation that came before the end still show.
     if (WIFSIGNALED(status) && WTERMSIG(status) == SIGXCPU)
         report(lastReport, "an image decoder ran out of CPU time: the image, or the rest of its frames, does not show");
     else if (WIFSIGNALED(status) && WTERMSIG(status) != SIGKILL && WTERMSIG(status) != SIGPIPE)
-        report(lastReport, "an image decoder ended with signal " + std::to_string(WTERMSIG(status))
-                               + ": the image, or the rest of its frames, does not show");
-    if (!WIFEXITED(status)) return true;
+        report(lastReport,
+               "an image decoder ended with signal " + std::to_string(WTERMSIG(status))
+                   + ": the image, or the rest of its frames, does not show");
+    if (!WIFEXITED(status))
+        return true;
     const int code = WEXITSTATUS(status);
     if (code == NoFilterStatus)
-        report(lastReport, "the image decoder cannot limit its system calls (no seccomp or Capsicum, or a processor that it does not know): images do not show");
+        report(lastReport,
+               "the image decoder cannot limit its system calls (no seccomp or Capsicum, or a processor that it does "
+               "not know): images do not show");
     else if (code != 0 && code != RefusedStatus)
-        report(lastReport, "an image decoder failed with status " + std::to_string(code) + ": the image, or the rest of its frames, does not show");
+        report(lastReport,
+               "an image decoder failed with status " + std::to_string(code)
+                   + ": the image, or the rest of its frames, does not show");
     return true;
 }
 
@@ -268,7 +275,8 @@ int runImageServer(std::string_view parent, std::string_view version)
 #else
     ::setproctitle("-afterglow-image");
 #endif
-    if (std::to_string(::getppid()) != parent) return 1;
+    if (std::to_string(::getppid()) != parent)
+        return 1;
     // A client of another version would read the frames wrong: it reports
     // the status instead.
     if (version != DecodeWireVersion)
@@ -290,14 +298,16 @@ int runImageServer(std::string_view parent, std::string_view version)
     std::vector<pollfd> ready;
     for (;;) {
         ready.assign(1, {STDIN_FILENO, POLLIN, 0});
-        for (const auto& process : running) ready.push_back({process.second.get(), POLLIN, 0});
+        for (const auto& process : running)
+            ready.push_back({process.second.get(), POLLIN, 0});
         if (::poll(ready.data(), ready.size(), -1) < 0) {
             if (errno == EINTR)
                 continue;
             return 1;
         }
         for (std::size_t i = running.size(); i-- > 0;) {
-            if (ready[i + 1].revents && reap(lastReport, running[i].first)) running.erase(running.begin() + std::ptrdiff_t(i));
+            if (ready[i + 1].revents && reap(lastReport, running[i].first))
+                running.erase(running.begin() + std::ptrdiff_t(i));
         }
         if (!ready[0].revents)
             continue;
@@ -312,7 +322,8 @@ int runImageServer(std::string_view parent, std::string_view version)
         }
         int descriptor = -1;
         const pid_t pid = forkWithDescriptor(descriptor);
-        if (pid == 0) decodeProcess(input.get(), output.get(), formats, self);
+        if (pid == 0)
+            decodeProcess(input.get(), output.get(), formats, self);
         // The process is not reaped before its descriptor shows its end.
         AfterglowProto::UniqueFd process(descriptor);
         if (pid < 0) {
@@ -328,7 +339,8 @@ int runImageServer(std::string_view parent, std::string_view version)
             reap(lastReport, pid, 0);
         }
         answer(STDIN_FILENO, process.get());
-        if (process.valid()) running.emplace_back(pid, std::move(process));
+        if (process.valid())
+            running.emplace_back(pid, std::move(process));
     }
 }
 

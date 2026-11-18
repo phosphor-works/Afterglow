@@ -256,7 +256,8 @@ std::string Daemon::remoteCall(const IpcRequest& request, pid_t caller)
     session->destination = destination;
     session->host = host;
     session->pidfd = watchProcess(pid_t(*pid));
-    if (session->pidfd < 0) return failed(request, "no process " + std::to_string(*pid) + ": " + std::strerror(errno));
+    if (session->pidfd < 0)
+        return failed(request, "no process " + std::to_string(*pid) + ": " + std::strerror(errno));
     session->path = Remote::socketPath(directory, *token);
     if (*protocol != AfterglowProto::ProtocolVersion) {
         session->answer.error = Remote::Error::Version;
@@ -406,7 +407,8 @@ void Daemon::cancelForward(const SshSession& session)
     // Reaped when its pidfd says that it ended (handleSshFds). Without one
     // (no descriptor left), the loop looks every CancelLookMs: the daemon
     // never waits for ssh. One that runs past CancelWaitMs is killed.
-    m_cancels.push_back({pid, watchProcess(pid), std::chrono::steady_clock::now() + std::chrono::milliseconds(CancelWaitMs), false});
+    m_cancels.push_back(
+        {pid, watchProcess(pid), std::chrono::steady_clock::now() + std::chrono::milliseconds(CancelWaitMs), false});
 }
 
 int Daemon::sshDueMs() const

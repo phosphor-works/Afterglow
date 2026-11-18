@@ -80,9 +80,11 @@ void unlockFile(const std::string& path, int fd)
 bool lockFileHeld(const std::string& path)
 {
     struct stat file{};
-    if (::lstat(path.c_str(), &file) != 0) return false;
+    if (::lstat(path.c_str(), &file) != 0)
+        return false;
     const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-    if (fd < 0) return true;
+    if (fd < 0)
+        return true;
     struct flock query{};
     query.l_type = F_WRLCK;
     query.l_whence = SEEK_SET;
