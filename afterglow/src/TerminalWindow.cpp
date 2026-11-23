@@ -246,7 +246,8 @@ TerminalWindow::TerminalWindow(Services& services, const WindowOptions& options)
     // A path under the pointer becomes a link once its check ends.
     m_pathChecker = new PathLinks::Checker(this);
     connect(m_pathChecker, &PathLinks::Checker::checked, this, [this] {
-        if (m_pointer.x() >= 0) updateLinkHover();
+        if (m_pointer.x() >= 0)
+            updateLinkHover();
     });
     // Only the window with the keyboard has the focus to tell of: an event
     // from another would take the focus state from the one that has it.
@@ -398,11 +399,15 @@ TerminalWindow::TerminalWindow(Services& services, const WindowOptions& options)
         // gone, the pane items go with it.
         const QPointer<Pane> pane = std::exchange(m_menuPane, {});
         const bool paneAlive = pane && tabOf(pane) >= 0;
-        if (id == MenuOpenLink) {
-            openHoveredLink(m_menuLink);
-        } else if (id == MenuCopyLink) {
-            // A path as the shell takes it, not as a URL.
-            QGuiApplication::clipboard()->setText(m_menuLink.file.path.isEmpty() ? m_menuLink.url : m_menuLink.file.path);
+        // A link is the pane's too: its program may have put it there.
+        const LinkHover link = std::exchange(m_menuLink, LinkHover{});
+        if (id == MenuOpenLink || id == MenuCopyLink) {
+            if (!paneAlive)
+                return;
+            if (id == MenuOpenLink)
+                openHoveredLink(link);
+            else // a path as the shell takes it, not as a URL
+                QGuiApplication::clipboard()->setText(link.file.path.isEmpty() ? link.url : link.file.path);
         } else if (id >= TabMenuRename) {
             runTabMenuItem(id);
         } else if (id >= MenuScriptBase) {
@@ -4655,7 +4660,8 @@ void TerminalWindow::confirmOpen(const QUrl& target, std::function<void()> open)
     }
     // Other schemes start other programs: the user sees the whole target
     // first. Not over another question, whose answer this would take.
-    if (m_controller->confirmPromptOpen()) return;
+    if (m_controller->confirmPromptOpen())
+        return;
     m_pendingConfirm = std::move(open);
     m_pendingConfirmPanes.clear();
     m_controller->askConfirm(QStringLiteral("Open this link?"),
@@ -4666,7 +4672,8 @@ void TerminalWindow::confirmOpen(const QUrl& target, std::function<void()> open)
 
 void TerminalWindow::openPath(const PathLinks::Location& file, bool directory, const QString& workingDirectory)
 {
-    const PathLinks::OpenAction action = PathLinks::openAction(m_settings.settings().links.openFilesWith, file, directory);
+    const PathLinks::OpenAction action =
+        PathLinks::openAction(m_settings.settings().links.openFilesWith, file, directory);
     if (action.command.isEmpty()) {
         openLink(action.url.toString());
         return;
@@ -4690,7 +4697,7 @@ void TerminalWindow::openHoveredLink(const LinkHover& link)
     }
 }
 
-bool TerminalWindow::linkModifierHeld() const
+Qt::KeyboardModifiers TerminalWindow::modifiersAfterKey(const QKeyEvent* e) const
 {
     // A remapped event has them already, and its key is not the layout's.
     return m_physicalKeyEvent ? e->modifiers() : modifiersAfter(*e);
@@ -5010,7 +5017,7 @@ TerminalWindow::LinkHover TerminalWindow::linkAtCell(Pane* pane, const QPoint& c
     }
     if (found.url.isEmpty()) {
         // A path is a link only once a check off this thread found it.
-        if (std::optional<LinkHover> path = pathAt(pane, pos)) {
+        if (std::optional<LinkHover> path = pathAtCell(pane, cell)) {
             const PathLinks::Kind kind = m_pathChecker->lookup(path->file.path);
             if (kind == PathLinks::Kind::File || kind == PathLinks::Kind::Directory) {
                 path->directory = kind == PathLinks::Kind::Directory;
@@ -5023,18 +5030,27 @@ TerminalWindow::LinkHover TerminalWindow::linkAtCell(Pane* pane, const QPoint& c
 
 std::optional<TerminalWindow::LinkHover> TerminalWindow::pathAt(Pane* pane, const QPointF& pos) const
 {
-    if (!pane || !m_settings.settings().links.detectPaths) return std::nullopt;
-    const QPoint cell = cellAt(pane, pos);
-    const AfterglowRender::PaneSnapshot& snap = pane->snapshot();
-    if (cell.x() >= snap.cols || cell.y() >= snap.rows) return std::nullopt;
-    // OSC 8 links and URLs keep their cells.
-    if (const std::uint32_t link = snap.logicalAt(cell.x(), cell.y()).link; link != 0 && link <= snap.links.size()) {
+    if (!pane || !overCells(pane, pos))
         return std::nullopt;
-    }
+    return pathAtCell(pane, cellAt(pane, pos));
+}
+
+std::optional<TerminalWindow::LinkHover> TerminalWindow::pathAtCell(Pane* pane, const QPoint& cell) const
+{
+    if (!pane || !m_settings.settings().links.detectPaths)
+        return std::nullopt;
+    const AfterglowRender::PaneSnapshot& snap = pane->snapshot();
+    if (cell.x() >= snap.cols || cell.y() >= snap.rows)
+        return std::nullopt;
+    // OSC 8 links and URLs keep their cells.
+    if (const std::uint32_t link = snap.logicalAt(cell.x(), cell.y()).link; link != 0 && link <= snap.links.size())
+        return std::nullopt;
     const std::vector<PathSpan> paths = findPaths(snap, cell.y(), findUrls(snap, cell.y()));
-    const auto span = std::find_if(paths.begin(), paths.end(),
-                                   [&](const PathSpan& s) { return cell.x() >= s.colStart && cell.x() <= s.colEnd; });
-    if (span == paths.end()) return std::nullopt;
+    const auto span = std::find_if(paths.begin(), paths.end(), [&](const PathSpan& s) {
+        return cell.x() >= s.colStart && cell.x() <= s.colEnd;
+    });
+    if (span == paths.end())
+        return std::nullopt;
     // Paths in a pane on another machine name its files, not ours.
     const std::optional<QString> directory = pane->localPathDirectory(m_settings.settings().links.remoteClients);
     if (!directory)
@@ -5042,8 +5058,10 @@ std::optional<TerminalWindow::LinkHover> TerminalWindow::pathAt(Pane* pane, cons
     LinkHover found;
     found.file = span->location;
     found.file.path = PathLinks::resolve(span->location.path, *directory, QDir::homePath());
-    if (found.file.path.isEmpty()) return std::nullopt;
+    if (found.file.path.isEmpty())
+        return std::nullopt;
     found.pane = pane;
+    found.version = snap.version;
     found.row = cell.y();
     found.colStart = span->colStart;
     found.colEnd = span->colEnd;
@@ -5056,16 +5074,18 @@ bool TerminalWindow::openPathWhenFound(Pane* pane, const QPointF& pos)
 {
     const std::optional<LinkHover> path = pathAt(pane, pos);
     // One known to be missing is text: the click is the text's.
-    if (!path || m_pathChecker->lookup(path->file.path) == PathLinks::Kind::Missing) return false;
+    if (!path || m_pathChecker->lookup(path->file.path) == PathLinks::Kind::Missing)
+        return false;
     m_pathChecker->check(path->file.path, this, [this, link = *path](PathLinks::Kind kind) mutable {
-        if (kind != PathLinks::Kind::File && kind != PathLinks::Kind::Directory) return;
+        if (kind != PathLinks::Kind::File && kind != PathLinks::Kind::Directory)
+            return;
         link.directory = kind == PathLinks::Kind::Directory;
         openHoveredLink(link);
     });
     return true;
 }
 
-void TerminalWindow::openContextMenu(const QPointF& pos)
+void TerminalWindow::openContextMenu(const QPointF& pos, const LinkHover& link)
 {
     auto entry = [](int id, const QString& title, const char* icon, const QString& shortcut = {}, bool enabled = true) {
         return QVariant(QVariantMap{{QStringLiteral("id"), id},
@@ -5088,10 +5108,7 @@ void TerminalWindow::openContextMenu(const QPointF& pos)
     m_menuTab = 0; // a pane menu has no tab items
 
     QVariantList items;
-    // Only a link under the pointer: not one at the focused pane's edge,
-    // where a click on a divider would clamp to.
-    Pane* under = paneUnder(pos);
-    m_menuLink = under == m_focused ? linkAt(m_focused, pos) : LinkHover{};
+    m_menuLink = link;
     if (!m_menuLink.url.isEmpty()) {
         items << entry(MenuOpenLink, QStringLiteral("Open Link"), "internet-web-browser")
               << entry(MenuCopyLink, QStringLiteral("Copy Link Address"), "insert-link") << separator;
@@ -5193,19 +5210,21 @@ void TerminalWindow::openPaneMenu(Pane* pane)
     // A link under the cursor is the menu's, as one under a pointer is. The
     // cursor's cell is in the layout, not where a pack draws it.
     const QPointF cursor = cursorCellRect(shown).center();
-    openContextMenu(cursor, linkAtCell(shown, cellOf(shown, gridPixelAt(shown, cursor * devicePixelRatio()))).url);
+    openContextMenu(cursor, linkAtCell(shown, cellOf(shown, gridPixelAt(shown, cursor * devicePixelRatio()))));
 }
 
 bool TerminalWindow::updateLinkHover(std::optional<Qt::KeyboardModifiers> modifiers)
 {
-    // Not over a pane's dock, where the cell would clamp to the grid's edge.
-    Pane* under = paneUnder(m_pointer);
-    Pane* pane = linkModifierHeld() ? under : nullptr;
+    // Not over a pane's dock, where the cell would clamp to the grid's edge,
+    // and not over the overview's cards.
+    Pane* under = m_overview.open ? nullptr : pointerTarget(paneUnder(m_pointer), m_pointer);
+    Pane* pane = linkModifierHeld(modifiers) ? under : nullptr;
     const LinkHover found = linkAt(pane, m_pointer);
     // A path under the pointer is checked before the modifier goes down, so
     // that the menu and a click find it known.
     if (!pane) {
-        if (const std::optional<LinkHover> path = pathAt(under, m_pointer)) m_pathChecker->lookup(path->file.path);
+        if (const std::optional<LinkHover> path = pathAt(under, m_pointer))
+            m_pathChecker->lookup(path->file.path);
     }
     const bool changed = found.pane != m_hover.pane || found.link != m_hover.link || found.row != m_hover.row
         || found.colStart != m_hover.colStart || found.colEnd != m_hover.colEnd;
@@ -5254,9 +5273,11 @@ std::vector<TerminalWindow::PathSpan> TerminalWindow::findPaths(const AfterglowR
         const int first = columns[std::size_t(candidate.start)];
         const int last = columns[std::size_t(candidate.start + candidate.length - 1)];
         // A path in a URL or an OSC 8 link is part of that link.
-        const bool inLink = std::any_of(urls.begin(), urls.end(),
-                                        [&](const UrlSpan& s) { return first <= s.colEnd && last >= s.colStart; });
-        if (!inLink) spans.push_back({first, last, candidate.location});
+        const bool inLink = std::any_of(urls.begin(), urls.end(), [&](const UrlSpan& s) {
+            return first <= s.colEnd && last >= s.colStart;
+        });
+        if (!inLink)
+            spans.push_back({first, last, candidate.location});
     }
     return spans;
 }
@@ -5550,27 +5571,22 @@ void TerminalWindow::urlModeKey(QKeyEvent* e)
         const QStringList configuredCommand = exact->command;
         const bool copy = m_urlMode.copy;
         // The pane the hints were found in, not whichever has the focus now.
-        const QPointer<Pane> pane = m_urlMode.pane;
+        const QPointer<Pane> found = m_urlMode.pane;
         stopUrlMode();
-        if (action == QLatin1String("open")) {
-            // As a click on the path: a local pane's file that exists.
-            const std::optional<QString> directory =
-                pane ? pane->localPathDirectory(m_settings.settings().links.remoteCommands) : std::nullopt;
-            PathLinks::Location file = PathLinks::parseLocation(url);
-            file.path = directory ? PathLinks::resolve(file.path, *directory, QDir::homePath()) : QString();
-            if (file.path.isEmpty()) {
-                qCWarning(lcWindow).noquote() << "not opening" << url << "(not a path on this machine)";
+        if (action == QLatin1String("command") || action == QLatin1String("open")) {
+            const auto refuse = [&](const QString& why) {
+                NotificationCenter::instance().showNotice(found,
+                                                          action == QLatin1String("open")
+                                                              ? tr("Could not open the match")
+                                                              : tr("Could not run the hint command"),
+                                                          why);
+            };
+            // Its program names paths on the host of the session: a file of
+            // this computer at the same path is another file.
+            if (found && found->isSessionPane() && m_session && m_session->remote()) {
+                refuse(tr("The pane runs on another host, and its paths are not on this computer."));
                 return;
             }
-            m_pathChecker->check(file.path, this, [this, file, url, workingDirectory = *directory](PathLinks::Kind kind) {
-                if (kind == PathLinks::Kind::File || kind == PathLinks::Kind::Directory) {
-                    openPath(file, kind == PathLinks::Kind::Directory, workingDirectory);
-                } else {
-                    qCWarning(lcWindow).noquote() << "not opening" << url << "(no such file or directory)";
-                }
-            });
-        } else if (action == QLatin1String("command")) {
-            const QString directory = pane ? pane->workingDirectory() : QString();
             const PathLinks::Location location = PathLinks::parseLocation(url);
             if (action == QLatin1String("open")) {
                 // As a click on the path: a file of this computer that exists.
@@ -5816,10 +5832,8 @@ void TerminalWindow::applySettings(const Settings& previous)
     m_blinkTimer.setInterval(now.cursorBlinkInterval);
     m_textBlinkTimer.setInterval(now.textBlinkInterval);
     m_autoScroll.setInterval(now.mouse.autoScrollInterval);
-    if (now.links != previous.links) {
-        // Links.detectPaths or detectUrls may take the link under the pointer away.
-        updateLinkHover();
-    }
+    // A coast under way goes on with the new value.
+    m_momentum.setFriction(now.mouse.momentumScroll);
     if (now.window.backgroundOpacity != previous.window.backgroundOpacity || now.window.blur != previous.window.blur) {
         // A new setting ends what `afterglow ctl set-opacity` chose.
         if (now.window.backgroundOpacity != previous.window.backgroundOpacity)
@@ -6906,14 +6920,15 @@ void TerminalWindow::mousePressEvent(QMouseEvent* e)
     if (e->button() == Qt::LeftButton && linkModifier != Qt::NoModifier && (e->modifiers() & linkModifier)) {
         // The press holds the modifier, even where the hover did not see it
         // go down (no key event since the pointer came).
-        Pane* under = paneUnder(e->position());
+        Pane* under = pointerTarget(paneUnder(e->position()), e->position());
         const LinkHover link = m_hover.url.isEmpty() ? linkAt(under, e->position()) : m_hover;
         if (!link.url.isEmpty()) {
             openHoveredLink(link);
             return;
         }
         // A path that has no check yet opens when the check finds it.
-        if (openPathWhenFound(under, e->position())) return;
+        if (openPathWhenFound(under, e->position()))
+            return;
     }
     // Buttons another pane's program still holds (an overlay opened over it
     // meanwhile): a press here would have its release go there. No press
@@ -6973,7 +6988,7 @@ void TerminalWindow::mousePressEvent(QMouseEvent* e)
             // edge, where a click on a divider would clamp to.
             Pane* under = paneUnder(e->position());
             openContextMenu(e->position(),
-                            under == m_focused ? linkAt(inputPane(m_focused), e->position()).url : QString());
+                            under == m_focused ? linkAt(inputPane(m_focused), e->position()) : LinkHover{});
             break;
         }
         case MouseSettings::RightClick::Paste:
@@ -7193,8 +7208,10 @@ void TerminalWindow::mouseReleaseEvent(QMouseEvent* e)
             m_selectionPane->clearSelection();
             // A click ends where it began: let go elsewhere (over the tab
             // bar), it opens no link and moves no cursor.
-            const bool inside = paneUnder(e->position()) == m_selectionPane;
-            const bool plain = inside && !(e->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier));
+            const bool inside = pointerTarget(paneUnder(e->position()), e->position()) == m_selectionPane
+                && overCells(m_selectionPane, e->position());
+            const bool plain =
+                inside && !(e->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier));
             const bool linkClick = m_clickCount == 1 && plain && m_settings.settings().links.modifier == Qt::NoModifier;
             if (linkClick && !m_hover.url.isEmpty()) {
                 openHoveredLink(m_hover); // links open with a plain click

@@ -14,6 +14,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QStandardPaths>
 #include <QSysInfo>
 #include <QTemporaryDir>
 #include <QThread>
@@ -26,6 +27,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -1325,21 +1327,21 @@ TEST_F(PaneProtocol, APaneWhoseForegroundJobIsARemoteClientHasNoLocalPaths)
     // shell integration there says so.
     pane.setLaunchedProgram(QStringLiteral("ssh"));
     AfterglowPty::SpawnOptions options;
-    options.argv = { "/bin/sh", "-c", "stty -echo; exec cat" };
+    options.argv = {"/bin/sh", "-c", "stty -echo; exec cat"};
     QString error;
     ASSERT_TRUE(pane.start(options, QStringLiteral("xterm-256color"), 20, 5, 10, 20, &error)) << error.toStdString();
     feed("\x1b]7;file://localhost/srv/project\x1b\\");
     ASSERT_EQ(pane.foregroundJob(), QStringLiteral("ssh"));
-    const QStringList clients { QStringLiteral("ssh"), QStringLiteral("mosh-client") };
+    const QStringList clients{QStringLiteral("ssh"), QStringLiteral("mosh-client")};
     EXPECT_EQ(pane.localPathDirectory(clients), std::nullopt);
     // A program that is not in the list is local.
-    EXPECT_EQ(pane.localPathDirectory({ QStringLiteral("mosh-client"), QStringLiteral("telnet") }),
+    EXPECT_EQ(pane.localPathDirectory({QStringLiteral("mosh-client"), QStringLiteral("telnet")}),
               std::optional<QString>(QStringLiteral("/srv/project")));
     EXPECT_EQ(pane.localPathDirectory({}), std::optional<QString>(QStringLiteral("/srv/project")));
     // The kernel keeps 15 bytes of a process name: a longer name in the list matches them.
     pane.setLaunchedProgram(QStringLiteral("remote-client-1"));
-    EXPECT_EQ(pane.localPathDirectory({ QStringLiteral("remote-client-1234") }), std::nullopt);
-    EXPECT_EQ(pane.localPathDirectory({ QStringLiteral("remote-client") }),
+    EXPECT_EQ(pane.localPathDirectory({QStringLiteral("remote-client-1234")}), std::nullopt);
+    EXPECT_EQ(pane.localPathDirectory({QStringLiteral("remote-client")}),
               std::optional<QString>(QStringLiteral("/srv/project")));
 }
 

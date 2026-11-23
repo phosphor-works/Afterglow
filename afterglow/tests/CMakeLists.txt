@@ -40,8 +40,10 @@ target_compile_definitions(afterglow_scripting_tests PRIVATE
 gtest_discover_tests(afterglow_scripting_tests PROPERTIES TIMEOUT 60)
 
 qt_add_executable(afterglow_config_tests ConfigTest.cpp DesktopTest.cpp PathLinksTest.cpp)
-target_link_libraries(afterglow_config_tests PRIVATE afterglow_config GTest::gtest_main)
-target_compile_definitions(afterglow_config_tests PRIVATE AFTERGLOW_THEME_DIR="${PROJECT_SOURCE_DIR}/data/themes")
+# afterglow_mux_protocol: the bounds of the Mux settings are the daemon's.
+target_link_libraries(afterglow_config_tests PRIVATE afterglow_config afterglow_mux_protocol GTest::gtest_main)
+target_compile_definitions(afterglow_config_tests PRIVATE AFTERGLOW_THEME_DIR="${PROJECT_SOURCE_DIR}/data/themes"
+    AFTERGLOW_BUNDLED_SHADERS="${PROJECT_SOURCE_DIR}/data/shaders")
 gtest_discover_tests(afterglow_config_tests)
 
 qt_add_executable(afterglow_upload_tests UploadArchiveTest.cpp ../src/desktop/UploadArchive.cpp ../src/desktop/UploadArchive.h)

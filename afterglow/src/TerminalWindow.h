@@ -15,6 +15,7 @@
 #include "animation/PaneMotion.h"
 #include "app/Services.h"
 #include "config/Settings.h"
+#include "control/Capture.h"
 #include "desktop/PathLinks.h"
 #include "shaders/ShaderControls.h"
 
@@ -174,12 +175,42 @@ public:
         return m_id;
     }
     /// Developer diagnostics; collection is off unless explicitly enabled.
-    void setGpuTimingEnabled(bool enabled) { m_renderer->setGpuTimingEnabled(enabled); }
-    double completedGpuSeconds() const { return m_renderer->completedGpuSeconds(); }
-    std::uint64_t submittedFrames() const { return m_renderer->submittedFrames(); }
+    void setGpuTimingEnabled(bool enabled)
+    {
+        m_renderer->setGpuTimingEnabled(enabled);
+    }
+    double completedGpuSeconds() const
+    {
+        return m_renderer->completedGpuSeconds();
+    }
+    std::uint64_t submittedFrames() const
+    {
+        return m_renderer->submittedFrames();
+    }
+    /// The layout waits to go to the daemon of the window's session
+    /// (scheduleSessionLayout). For the tests.
+    bool sessionLayoutPending() const
+    {
+        return m_sessionLayoutTimer.isActive();
+    }
+    /// The size of the frames that the renderer draws, in device pixels:
+    /// the size of a window screenshot. For the tests.
+    QSize framePixels() const
+    {
+        return m_renderer->pixelSize();
+    }
+    /// @p pane moves to its place (a split, a resize). For the tests.
+    bool paneMoving(const Pane* pane) const
+    {
+        const auto motion = m_motion.find(pane);
+        return motion != m_motion.end() && motion->second->rect.isAnimating();
+    }
     /// The target of the link under the pointer: a URL, or a path's
-    /// file:// URL. Empty when no link is highlighted.
-    QString hoveredLink() const { return m_hover.url; }
+    /// file:// URL. Empty when no link is highlighted. For the tests.
+    QString hoveredLink() const
+    {
+        return m_hover.url;
+    }
 
     /// Every pane, tab by tab.
     QList<Pane*> panes() const;
@@ -1697,21 +1728,33 @@ private:
         int colStart = 0;
         int colEnd = -1;
         QString url; ///< for a path, its file:// URL
+        /// The version of the snapshot it was found in: output or a scroll
+        /// since moves the text under it (refreshLinkHover).
+        std::uint64_t version = 0;
         /// A path's absolute location; its path is empty for a URL.
         PathLinks::Location file;
         bool directory = false;
         QString workingDirectory; ///< the pane's, for Links.openFilesWith
     } m_hover;
+    /// Finds the link under the pointer again when @p pane's snapshot is
+    /// not the one m_hover was found in. After the pane's refreshSnapshot.
+    void refreshLinkHover(Pane* pane);
     /// The link under @p pos in @p pane, if any: an OSC 8 link, a URL in the
-    /// text, or a path in the text that a check found. A path that has no
-    /// check yet starts one, and the hover updates when it ends.
+    /// text, or a path in the text that a check found, only over its cells
+    /// (overCells()). A path that has no check yet starts one, and the hover
+    /// updates when it ends.
     LinkHover linkAt(Pane* pane, const QPointF& pos) const;
+    /// The link at @p cell of @p pane, if any, as linkAt() finds it.
+    LinkHover linkAtCell(Pane* pane, const QPoint& cell) const;
     /// The path in the text under @p pos in @p pane, resolved and not yet
-    /// checked, with its cells. None when there is none, when
-    /// Links.detectPaths is off, or when the pane's files are on another machine.
+    /// checked, with its cells, only over its cells. None when there is none,
+    /// when Links.detectPaths is off, or when the pane's files are on another
+    /// machine (Pane::localPathDirectory).
     std::optional<LinkHover> pathAt(Pane* pane, const QPointF& pos) const;
+    /// pathAt() of @p cell of @p pane.
+    std::optional<LinkHover> pathAtCell(Pane* pane, const QPoint& cell) const;
     /// Opens the path under @p pos in @p pane once a check finds it. False
-    /// when there is no path there.
+    /// when there is no path there, or one that is known to be missing.
     bool openPathWhenFound(Pane* pane, const QPointF& pos);
     /// Opens @p link: a path with Links.openFilesWith, else as a URL.
     void openHoveredLink(const LinkHover& link);
@@ -1722,12 +1765,18 @@ private:
     /// after the user agrees.
     void confirmOpen(const QUrl& target, std::function<void()> open);
     PathLinks::Checker* m_pathChecker = nullptr;
-    /// The right-click menu, at @p pos (logical pixels).
-    void openContextMenu(const QPointF& pos);
+    /// The right-click menu, at @p pos (logical pixels), with @p link, the
+    /// link it opens and copies, if any.
+    void openContextMenu(const QPointF& pos, const LinkHover& link);
     /// Opens @p url with Links.openWith, or the desktop's handler.
     void openLink(const QString& url);
-    /// The link modifier (Links.modifier) is held, or none is needed.
-    bool linkModifierHeld() const;
+    /// The link modifier (Links.modifier) is in @p modifiers, or none is
+    /// needed. Without @p modifiers, the keyboard's as Keybinds.remapModifiers
+    /// makes them.
+    bool linkModifierHeld(std::optional<Qt::KeyboardModifiers> modifiers = std::nullopt) const;
+    /// The modifiers after the key of @p e, a key event that this window
+    /// handles now, remapped or as it came (modifiersAfter()).
+    Qt::KeyboardModifiers modifiersAfterKey(const QKeyEvent* e) const;
     LinkHover m_menuLink; ///< the link the menu was opened on
     QStringList m_menuCommands; ///< the token of the command that menu id MenuScriptBase + i runs
     /// The pane the context menu was opened on: its items act on it, even
