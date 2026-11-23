@@ -5036,8 +5036,9 @@ std::optional<TerminalWindow::LinkHover> TerminalWindow::pathAt(Pane* pane, cons
                                    [&](const PathSpan& s) { return cell.x() >= s.colStart && cell.x() <= s.colEnd; });
     if (span == paths.end()) return std::nullopt;
     // Paths in a pane on another machine name its files, not ours.
-    const std::optional<QString> directory = pane->localPathDirectory(m_settings.settings().links.remoteCommands);
-    if (!directory) return std::nullopt;
+    const std::optional<QString> directory = pane->localPathDirectory(m_settings.settings().links.remoteClients);
+    if (!directory)
+        return std::nullopt;
     LinkHover found;
     found.file = span->location;
     found.file.path = PathLinks::resolve(span->location.path, *directory, QDir::homePath());
@@ -5571,13 +5572,66 @@ void TerminalWindow::urlModeKey(QKeyEvent* e)
         } else if (action == QLatin1String("command")) {
             const QString directory = pane ? pane->workingDirectory() : QString();
             const PathLinks::Location location = PathLinks::parseLocation(url);
-            const QString resolved = PathLinks::resolve(location.path, directory, QDir::homePath());
-            QStringList args = PathLinks::substitute(configuredCommand, {
-                {QStringLiteral("match"), url},
-                {QStringLiteral("path"), resolved.isEmpty() ? location.path : resolved},
-                {QStringLiteral("line"), QString::number(location.line > 0 ? location.line : 1)},
-                {QStringLiteral("column"), QString::number(location.column > 0 ? location.column : 1)}});
-            if (!args.isEmpty()) { const QString program = args.takeFirst(); QProcess::startDetached(program, args, directory); }
+            if (action == QLatin1String("open")) {
+                // As a click on the path: a file of this computer that exists.
+                std::optional<QString> directory =
+                    found ? found->localPathDirectory(m_settings.settings().links.remoteClients) : QString();
+                if (!directory) {
+                    refuse(tr("The pane shows the files of another computer."));
+                    return;
+                }
+                // A user's action: a session pane may ask its daemon.
+                if (directory->isEmpty() && found)
+                    *directory = found->workingDirectory();
+                PathLinks::Location file = location;
+                file.path = PathLinks::resolve(location.path, *directory, QDir::homePath());
+                if (file.path.isEmpty()) {
+                    refuse(tr("The match is a relative path, and the directory of the pane is not known."));
+                    return;
+                }
+                m_pathChecker->check(file.path, this,
+                                     [this, file, found, workingDirectory = *directory](PathLinks::Kind kind) {
+                                         if (kind == PathLinks::Kind::File || kind == PathLinks::Kind::Directory) {
+                                             openPath(file, kind == PathLinks::Kind::Directory, workingDirectory);
+                                         } else {
+                                             NotificationCenter::instance().showNotice(
+                                                 found, tr("Could not open the match"),
+                                                 kind == PathLinks::Kind::Missing
+                                                     ? tr("No file or directory has that path.")
+                                                     : tr("Too many paths wait for their check. Try again."));
+                                         }
+                                     });
+                return;
+            }
+            // Only the command uses it: a session pane asks its daemon.
+            const QString directory = found ? found->workingDirectory() : QString();
+            const QString path = PathLinks::resolve(location.path, directory, QDir::homePath());
+            // Not Afterglow's own directory, which is not the pane's.
+            if (path.isEmpty()) {
+                refuse(tr("The match is a relative path, and the directory of the pane is not known."));
+                return;
+            }
+            // One pass over each argument: text that a match brings in
+            // ("{line}" in a file name) is not a placeholder.
+            QStringList args = PathLinks::substitute(
+                configuredCommand,
+                {{QStringLiteral("match"), url},
+                 {QStringLiteral("path"), path},
+                 {QStringLiteral("line"), QString::number(location.line > 0 ? location.line : 1)},
+                 {QStringLiteral("column"), QString::number(location.column > 0 ? location.column : 1)}});
+            for (qsizetype i = 0; i < args.size(); ++i) {
+                // Text of the terminal must not make an option of an
+                // argument ("-x"), as openLink keeps it from its program.
+                if (!configuredCommand[i].startsWith(QLatin1Char('-')) && args[i].startsWith(QLatin1Char('-'))) {
+                    refuse(tr("The match starts with a dash, and the command would take it for an option."));
+                    return;
+                }
+            }
+            if (!args.isEmpty()) {
+                const QString program = args.takeFirst();
+                if (!QProcess::startDetached(program, args, directory))
+                    qCWarning(lcWindow).noquote() << "could not run" << program << "for a hint";
+            }
         } else if (copy || action == QLatin1String("copy")) {
             QGuiApplication::clipboard()->setText(url);
         } else {
@@ -5715,7 +5769,8 @@ void TerminalWindow::applySettings(const Settings& previous)
     }
     // A held key or the pointer over a link: the hover follows the new rules.
     if (now.modifierRemap != previous.modifierRemap || now.links.modifier != previous.links.modifier
-        || now.links.detectUrls != previous.links.detectUrls)
+        || now.links.detectUrls != previous.links.detectUrls || now.links.detectPaths != previous.links.detectPaths
+        || now.links.remoteClients != previous.links.remoteClients)
         updateLinkHover();
     if (now.terminal != previous.terminal) {
         // A session pane takes them too, for what the window reads of them

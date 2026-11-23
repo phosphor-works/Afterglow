@@ -1455,7 +1455,21 @@ QString Pane::knownDirectory() const
     return m_pty ? QFile::decodeName(QByteArray::fromStdString(m_pty->currentWorkingDirectory())) : QString();
 }
 
-std::optional<QString> Pane::localPathDirectory(const QStringList& remoteCommands) const
+QString Pane::workingDirectory() const
+{
+    const QString known = knownDirectory();
+    // A daemon on another host answers through its ssh link, and with a path
+    // there: the window asks it itself where a new pane of that session
+    // starts (TerminalWindow::createSessionLaunchPane).
+    if (!known.isEmpty() || !m_session || m_sessionGone || m_session->remote())
+        return known;
+    // A local daemon shares the machine with the window, so its path is one
+    // here, though the directory can go before the window uses it.
+    const QString asked = m_session->directory(m_sessionPane);
+    return QFileInfo(asked).isDir() ? asked : QString();
+}
+
+std::optional<QString> Pane::localPathDirectory(const QStringList& remoteClients) const
 {
     QString reported;
     {
@@ -1468,7 +1482,7 @@ std::optional<QString> Pane::localPathDirectory(const QStringList& remoteCommand
     // nothing of where its output comes from: its name does. The kernel
     // keeps the first 15 bytes of a process name.
     if (const QString job = foregroundJob(); !job.isEmpty()) {
-        const bool remote = std::any_of(remoteCommands.cbegin(), remoteCommands.cend(), [&](const QString& name) {
+        const bool remote = std::any_of(remoteClients.cbegin(), remoteClients.cend(), [&](const QString& name) {
             return job == name || job == QString::fromUtf8(name.toUtf8().left(15));
         });
         if (remote) return std::nullopt;
