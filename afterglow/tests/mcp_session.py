@@ -131,7 +131,9 @@ class Home:
         self.runtime = self.root / 'run'
         self.home = self.root / 'home'
         self.config = self.root / 'config'
-        for directory in (self.runtime, self.home, self.config / 'afterglow', self.root / 'state'):
+        # Afterglow's folder in XDG_CONFIG_HOME: the suite's folder holds it.
+        self.app = self.config / 'phosphor-works' / 'afterglow'
+        for directory in (self.runtime, self.home, self.app, self.root / 'state'):
             directory.mkdir(parents=True, mode=0o700)
         (self.home / '.bashrc').write_text(f"PS1='{PROMPT}'\nHISTFILE=/dev/null\n")
         (self.home / '.zshrc').write_text("PS1='mcp%# '\nHISTFILE=/dev/null\n")
@@ -590,9 +592,14 @@ def flood(home):
     other = s.tool('open_pane', where='tab')['pane']
     s.at_prompt(first)
     s.at_prompt(other)
+    # The flood runs until the test has its reads, so that their count does
+    # not depend on how fast the machine prints: at least 700,000 lines, and
+    # then on until the stop file appears.
+    stop = home.root / 'stop-flood'
     waiting = s.start_call('wait', pane=first, until='text', pattern='END-OF-FLOOD', timeout_ms=120000)
-    s.tool('send', pane=first, paste="yes 0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz "
-           "| head -n 700000; echo END-OF-''FLOOD", keys=['enter'])
+    s.tool('send', pane=first, paste="n=0; while [ $n -lt 35 ] || [ ! -e " + str(stop) + " ]; do yes "
+           "0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz | head -n 20000; "
+           "n=$((n+1)); done; echo END-OF-''FLOOD", keys=['enter'])
     start = time.monotonic()
     slowest = 0.0
     # The reads that the server answered while the wait was still open: one
@@ -605,10 +612,13 @@ def flood(home):
         slowest = max(slowest, time.monotonic() - asked)
         if waiting not in s.replies:
             during += 1
+        if during >= 3:
+            stop.touch()
         try:
             result = s.result(waiting, 0.3)
         except Timeout:
-            check(time.monotonic() - start < 120, 'the flood did not end')
+            check(time.monotonic() - start < 120,
+                  f'the flood did not end: {during} reads in another pane came during it')
     check(not result.get('isError') and result['structuredContent']['matched'], result)
     check(during >= 3, f'only {during} reads in another pane came during the flood')
     print(f'  flood: {time.monotonic() - start:.1f} s, {during} reads during it, slowest {slowest:.2f} s')
@@ -841,7 +851,7 @@ def zsh_paste(home):
 
 
 def write_project(home, name, document):
-    directory = home.config / 'afterglow' / 'projects'
+    directory = home.app / 'projects'
     directory.mkdir(exist_ok=True)
     (directory / f'{name}.json').write_text(json.dumps(document))
 
@@ -886,7 +896,7 @@ def projects(home):
 
     saved = s.tool('save_project', name='saved')
     path = Path(saved['path'])
-    check(path == home.config / 'afterglow' / 'projects' / 'saved.json' and saved['panes'] == 5, saved)
+    check(path == home.app / 'projects' / 'saved.json' and saved['panes'] == 5, saved)
     document = json.loads(path.read_text())
     check(document['session'] is True and len(document['tabs']) == 3, document)
     split = document['tabs'][1]['tree']
@@ -953,7 +963,7 @@ def script_command_through_a_window(home):
     for program in ('kwin_wayland', 'dbus-run-session'):
         if not shutil.which(program):
             raise Skip(f'{program} is not in PATH')
-    scripts = home.config / 'afterglow' / 'scripts'
+    scripts = home.app / 'scripts'
     scripts.mkdir(exist_ok=True)
     (scripts / 'mcptest.luau').write_text(SCRIPT)
     (home.config / 'kwinrc').write_text(KWINRC)
