@@ -180,44 +180,26 @@ The skills and agents come from Claude Code plugins in the workspace repository:
 `phosphor-works` for the shared ones and the guard. `.claude/settings.json` enables both, and `workspace/tools/setup`
 installs them. Change them in the `workspace` checkout.
 
-- `afterglow:build`: build directories, the Phosphor checkout, warnings, the test suite, generated files.
+- `phosphor-works:build`, then `afterglow:build` for Afterglow's extras: build directories, the Phosphor checkout,
+  warnings, the test suite, generated files.
 - `afterglow:verify-live`: native window tests in a headless nested KWin, and the expected skips there.
-- `afterglow:debug`: a crash or a hang in a test or a program, with gdb, `coredumpctl` and an agent pane.
+- `phosphor-works:debug`, then `afterglow:debug` for Afterglow's cautions (never the user's terminal or mux, gdb in
+  an agent pane): a crash or a hang in a test or a program.
 - `afterglow:shader-pack`: pack layout, contract changes and their C++ mirrors, previews with `afterglow_renderpng`.
 - `afterglow:add-setting`: the files that a new setting touches, and the reference regeneration.
 - `afterglow:script-api`: a new script effect, event or helper, from the prelude to the docs.
-- `phosphor-works:code-audit`: the audit and fix loop, with the `afterglow:*-reviewer` agents.
+- `phosphor-works:code-audit`: the audit and fix loop, with the reviewers below.
 - `phosphor-works:record-lesson`: where a lesson goes, so that the next session finds it.
 
-The reviewers report findings for one area each. They never build or edit: `afterglow:vt-reviewer`,
-`afterglow:platform-reviewer`, `afterglow:render-reviewer`, `afterglow:shader-reviewer`, `afterglow:window-reviewer`,
-`afterglow:scripting-reviewer`, `afterglow:config-reviewer` and `afterglow:build-reviewer`.
+The reviewers report findings for one area each. They never build or edit. Afterglow's own: `afterglow:vt-reviewer`,
+`afterglow:platform-reviewer`, `afterglow:render-reviewer` and `afterglow:window-reviewer`. The shared ones read
+Afterglow's notes for their domain (`afterglow:review-notes`): `phosphor-works:shader-reviewer`,
+`phosphor-works:luau-reviewer`, `phosphor-works:config-reviewer`, `phosphor-works:build-reviewer` and
+`phosphor-works:cpp-qt-reviewer`. `phosphor-works:crash-triage` takes a core or a hang to its mechanism.
 
 ## Lessons that cost a session
 
-- CI runs the suite as root in an Arch container and in the Nix build sandbox, where only `/bin/sh` (BusyBox ash)
-  has a fixed path and `/usr` does not exist. 59 tests failed there on `/bin/cat`, `PATH=/usr/bin:/bin`, a `$`
-  prompt that no PS1 set, and `/usr` as a directory. A test finds a program through `PATH`
-  (`MuxTest::programInPath`, `MuxTest::testPath`, `QStandardPaths::findExecutable`), and sets the PS1 that it waits
-  for. A copy of a Phosphor header in `/usr/include` also hid a library that a target did not link: only CI saw it.
-- A persistent shader buffer over the 256 MiB budget was transparent with no message, so Orrery drew nothing. Now
-  it renders smaller and logs a warning. When a pack draws nothing, check the budget log first.
-- An effect that animates only while visible must still stop scheduling frames when it has nothing to move. Pane
-  effects kept the window at full frame rate while a pane was remote, until `active` and `moving` became separate.
-- A motion that loops (the overview ring) needs a continuous position. Wrapping the target made the highlight jump
-  back, and two cards flickered at the seam.
-- `newTab` did not start the tab transition, because the code read `m_splits` before the tab had one. Check a new
-  path through every entry point (keys, menu, script, `afterglow ctl`), not only the one you tested.
-- Package shader packs are keyed by a UUID derived from their id. A lookup by id must go through `packagedRef`.
-- Per-pixel loops over every card cost 10 ms at 4K with 27 panes. Find the nearest candidates first, then shade
-  only those. Measure with `afterglow_renderpng --timings --pixels 3840x2160`.
-- The native suite segfaulted in 3 of 8 runs, in Qt, while a window built its chrome. A component from
-  `loadFromModule(..., Asynchronous)` that was ready before `create(QQmlIncubator&)` took Qt 6.12's C++-type path
-  and made no object. A window freed while its own load ran got a late completion into freed memory. Now the
-  chrome loads by URL, once for each Application. For a crash in some runs only, read the core with
-  `coredumpctl` and write a test that makes it happen every time.
-- A session runs in the cgroup of the user's Afterglow. When builds and tests filled memory and swap, systemd-oomd
-  killed that whole unit four times, and every Afterglow window of the user closed. Run heavy builds and tests in
-  `systemd-run --user --scope -p MemoryMax=6G -p MemorySwapMax=0`, with no more than one build at a time. A failed
-  `EXPECT_EQ` on two large strings makes gtest build a line diff that fills the memory: compare them with
-  `EXPECT_TRUE(a == b)`.
+The traps that cost a session are in the workspace lesson index (`workspace/plugins/phosphor-works/lessons/`), not
+here. A prompt hook adds the ones that fit each prompt, `phosphor-works:lessons` searches them, and
+`phosphor-works:record-lesson` adds one.
+
