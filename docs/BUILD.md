@@ -38,7 +38,6 @@ The notice of libjpeg-turbo covers them, and a fix of either comes with a releas
 
 | Optional software | Function | Result when it is missing |
 | --- | --- | --- |
-| `rsvg-convert` | Creates the PNG icon sizes | Only the SVG icon is installed. |
 | `tic` | Compiles the `afterglow` terminfo entry | The entry is not installed. Do not set `Terminal.term` to `afterglow`. |
 | `cava` | Supplies system audio data for shaders | Audio-reactive shaders get no audio. |
 | KF6 GlobalAccel | Registers the quick terminal shortcut with KDE global shortcuts | The desktop portal registers the shortcut. |
@@ -65,6 +64,7 @@ The first configuration downloads source archives. It needs network access one t
 | libjpeg-turbo | `cmake/AfterglowDependencies.cmake` | Decodes JPEG images in `aglow` and `aglow-mux` |
 | libwebp | `cmake/AfterglowDependencies.cmake` | Decodes WebP images and animations in `aglow` and `aglow-mux` |
 | Little CMS (lcms2) | `cmake/AfterglowDependencies.cmake` | Converts images with an ICC profile or a cICP chunk to sRGB in `aglow` and `aglow-mux` |
+| branding | `cmake/AfterglowDependencies.cmake` | Gives the icon of Afterglow in each size, for dark and light themes |
 
 CMake checks each archive against the SHA-256 hash in its pin file.
 The archives go into the CPM cache.

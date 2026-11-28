@@ -32,7 +32,5 @@ pcre2
 gtest
 # The Python tests in CTest.
 python
-# rsvg-convert renders the PNG icon sizes, which the install step checks.
-librsvg
 # The fonts of the renderer tests, for a run that has a Vulkan device.
 ttf-dejavu
