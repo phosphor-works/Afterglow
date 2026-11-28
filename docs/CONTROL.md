@@ -422,6 +422,10 @@ for a usage error. The suite's clients, such as `lambentctl`, have the same code
 `afterglow ctl run` and `afterglow ctl wait` do one step each, for a script or an agent with a shell tool.
 They do what the `run` and `wait` tools of the [MCP server](MCP.md) do, with the same code.
 They work on a pane of a window, and with `--session NAME` or in a session pane on a pane of a mux session.
+A window shows a pane of a mux session with a copy of its terminal, so it cannot check that prompt.
+For such a pane, `afterglow ctl` sends the run or the wait to the mux daemon of this computer.
+It uses the `session` and `session_pane` fields of `listPanes`, with no option.
+For a pane of a session of another host (`afterglow mux new --ssh`), the window refuses the run and says why.
 They need [shell integration](INPUT.md) in the pane, and `Control.allowReadText` for the output.
 
 | Command | Function |
@@ -686,8 +690,11 @@ Thus take screenshots on a connection without subscriptions.
 | `user_vars` | An object: the user variables that the program set with OSC 1337 `SetUserVar`, at most 256 |
 | `foreground` | The leader of the foreground process group of the pane: an object with `pid`, `cmdline` (a list of the arguments) and `cwd`. At the prompt it is the shell. `null` when it is not known, for example after the program exited. In a window, a pane of a mux session has `null`. With `afterglow ctl --session`, the daemon gives it. |
 | `neighbors` | An object with `left`, `right`, `up` and `down`. Each is the pane beside the pane on that side in its tab, as `focusNeighbor` finds it. Each is 0 at the edge. |
+| `session` | Only for a pane of a mux session in a window: the name of the session |
+| `session_host` | Only for a pane of a mux session in a window: the ssh destination of the session's daemon. Empty for a session of this computer. |
+| `session_pane` | Only for a pane of a mux session in a window: the daemon's ID of the pane, which `afterglow ctl --session` takes |
 
-`shell`, `input`, `last_exit`, `user_vars`, `foreground` and `neighbors` are only in the objects of `listPanes`.
+`shell`, `input`, `last_exit`, `user_vars`, `foreground`, `neighbors`, `session`, `session_host` and `session_pane` are only in the objects of `listPanes`.
 
 ### Shell states
 

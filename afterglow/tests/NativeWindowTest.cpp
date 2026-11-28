@@ -30,6 +30,7 @@
 #include "DockArea.h"
 #include "control/Control.h"
 #include "control/ControlSocket.h"
+#include "control/CtlRuns.h"
 #include "scripting/ScriptControl.h"
 #include "TerminalWindow.h"
 #include "config/ModifierRemap.h"
@@ -11731,6 +11732,7 @@ public:
         const QString socket = m_socketDirectory.filePath(QFileInfo(path).fileName());
         if (!m_socketDirectory.isValid() || m_instance.listen(socket) != InstanceSocket::Listen::Listening)
             return;
+        m_path = socket;
         m_socket = std::make_unique<ControlSocket>(m_control, m_settings, m_instance.router());
         client.connectToServer(socket);
         waitFor([this] {
@@ -11740,6 +11742,11 @@ public:
     bool connected() const
     {
         return m_socket && client.state() == QLocalSocket::ConnectedState;
+    }
+    // The path of the socket, for afterglow ctl --socket.
+    const QString& path() const
+    {
+        return m_path;
     }
     SettingsStore& settings()
     {
@@ -11815,6 +11822,7 @@ private:
     QTemporaryDir m_socketDirectory{QStringLiteral("/tmp/afterglow-ctl-XXXXXX")};
     InstanceSocket m_instance;
     std::unique_ptr<ControlSocket> m_socket;
+    QString m_path;
     qint64 m_id = 0;
     QHash<qint64, QString> m_events; ///< subscription ID -> event
 
@@ -17886,6 +17894,155 @@ TEST_F(NativeWindow, AWindowShowsASessionOfAnotherHost)
         },
         5000))
         << (added ? screenOf(added).toStdString() : std::string("the pane closed"));
+}
+
+namespace {
+
+/// What a run of the afterglow of the build gave.
+struct Ran
+{
+    int status = -1; ///< -1 when it did not end
+    QString out;
+    QString err;
+};
+
+/// afterglow ctl --socket @p socket with @p args, from no pane, with the
+/// directories of @p daemon: the daemon that it finds is the test's own, not
+/// the user's. The events go on while it runs, so that the window answers
+/// it.
+Ran ctlThrough(const QString& socket, MuxTest::TestDaemon& daemon, const QStringList& args)
+{
+    QProcess ctl;
+    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+    for (const char* name : {"AFTERGLOW_SOCKET", "AFTERGLOW_PANE_ID", "AFTERGLOW_SESSION", "TMUX"})
+        environment.remove(QString::fromLatin1(name));
+    environment.insert(QStringLiteral("XDG_RUNTIME_DIR"), QString::fromStdString(daemon.runtime()));
+    environment.insert(QStringLiteral("XDG_STATE_HOME"), QString::fromStdString(daemon.stateHome()));
+    ctl.setProcessEnvironment(environment);
+    ctl.start(afterglowBinary(), QStringList{QStringLiteral("ctl"), QStringLiteral("--socket"), socket} + args);
+    Ran ran;
+    if (!ctl.waitForStarted(5000))
+        return ran;
+    if (!waitFor(
+            [&ctl] {
+                return ctl.state() == QProcess::NotRunning;
+            },
+            30000)) {
+        ctl.kill();
+        ctl.waitForFinished(5000);
+        return ran;
+    }
+    ran.status = ctl.exitStatus() == QProcess::NormalExit ? ctl.exitCode() : -1;
+    ran.out = QString::fromUtf8(ctl.readAllStandardOutput());
+    ran.err = QString::fromUtf8(ctl.readAllStandardError());
+    return ran;
+}
+
+/// A session whose bash marks its prompts and commands (OSC 133), as shell
+/// integration does: afterglow ctl run needs the marks.
+bool markedShellSession(MuxTest::TestDaemon& daemon, const std::string& name)
+{
+    const std::string bash = MuxTest::programInPath("bash");
+    if (bash.empty())
+        return false;
+    auto o = daemon.options({bash, "--norc", "--noprofile", "-i"}, name);
+    o.launch.environment.emplace_back("PS1", "\\[\\e]133;A\\a\\]$ \\[\\e]133;B\\a\\]");
+    o.launch.environment.emplace_back("PS0", "\\e]133;C\\a");
+    o.launch.environment.emplace_back("PROMPT_COMMAND", "printf '\\033]133;D;%s\\007' $?");
+    o.launch.environment.emplace_back("HISTFILE", "/dev/null");
+    return bool(daemon.newSession(o));
+}
+
+/// The object of pane @p id in the listPanes answer of @p ctl.
+QJsonObject listedPane(ControlConnection& ctl, quint32 id)
+{
+    ctl.call(QStringLiteral("listPanes"), {});
+    const auto reply = ctl.next(5000);
+    if (!reply)
+        return {};
+    for (const QJsonValue& pane : reply->value(QStringLiteral("result")).toArray()) {
+        if (pane.toObject().value(QStringLiteral("id")).toInteger() == id)
+            return pane.toObject();
+    }
+    return {};
+}
+
+} // namespace
+
+// afterglow ctl run on a session pane, through the socket of the window that
+// shows it: the window has only a replica of the pane's terminal, so the
+// command goes to the daemon of the session, which checks the prompt and
+// writes the command in one step. The window's listPanes names the session
+// and the daemon's ID of the pane.
+TEST_F(NativeWindow, CtlRunOnASessionPaneOfAWindowGoesToItsDaemon)
+{
+    restartApplication(
+        QStringLiteral("session-run.conf"),
+        testSettings({{QStringLiteral("Control"),
+                       QJsonObject{{QStringLiteral("enabled"), true}, {QStringLiteral("allowReadText"), true}}}}),
+        {QStringLiteral("cat")});
+    if (HasFatalFailure())
+        return;
+    MuxTest::TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    ASSERT_TRUE(markedShellSession(daemon, "run")) << daemon.lastError();
+    QString error;
+    auto [shown, pane] = showSessionAtPrompt(*application, daemon, QStringLiteral("run"), &error);
+    ASSERT_NE(pane, nullptr) << error.toStdString();
+    ControlConnection socket(directory.filePath(QStringLiteral("run.sock")), shown,
+                             {{QStringLiteral("allowReadText"), true}});
+    ASSERT_TRUE(socket.connected());
+    const QJsonObject listed = listedPane(socket, pane->id());
+    EXPECT_EQ(listed.value(QStringLiteral("session")).toString(), QStringLiteral("run"));
+    EXPECT_EQ(listed.value(QStringLiteral("session_host")).toString(), QString());
+    EXPECT_EQ(listed.value(QStringLiteral("session_pane")).toInteger(), pane->sessionPaneId());
+    // The exit code and the output of the command.
+    const Ran ran = ctlThrough(socket.path(), daemon,
+                               {QStringLiteral("run"), QStringLiteral("--pane"), QString::number(pane->id()),
+                                QStringLiteral("echo hi; false")});
+    EXPECT_EQ(ran.status, 1) << ran.err.toStdString();
+    EXPECT_TRUE(ran.out.contains(QStringLiteral("hi\n"))) << ran.out.toStdString();
+    EXPECT_EQ(ran.err, QString());
+    // A wait on the same pane goes there too: at the prompt it answers with
+    // the last command.
+    const Ran waited = ctlThrough(socket.path(), daemon,
+                                  {QStringLiteral("wait"), QStringLiteral("--pane"), QString::number(pane->id()),
+                                   QStringLiteral("--until"), QStringLiteral("finished")});
+    EXPECT_EQ(waited.status, 1) << waited.err.toStdString();
+}
+
+// A session pane of another host stays with the window: its daemon is not on
+// this computer, and the window says why it cannot run the command.
+TEST_F(NativeWindow, CtlRunOnAPaneOfASessionOfAnotherHostSaysWhy)
+{
+    restartApplication(
+        QStringLiteral("far-run.conf"),
+        testSettings({{QStringLiteral("Control"),
+                       QJsonObject{{QStringLiteral("enabled"), true}, {QStringLiteral("allowReadText"), true}}}}),
+        {QStringLiteral("cat")});
+    if (HasFatalFailure())
+        return;
+    MuxTest::TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    ASSERT_TRUE(markedShellSession(daemon, "far")) << daemon.lastError();
+    const auto ssh = fakeSshTo(daemon, directory.filePath(QStringLiteral("ssh-bin")));
+    ASSERT_TRUE(ssh);
+    QString error;
+    auto [shown, pane] = showSessionOfHost(*application, QStringLiteral("far"), QStringLiteral("box"), &error);
+    // The window goes while the fake ssh is first on PATH.
+    const auto closeFirst = qScopeGuard([&shown] {
+        destroyWindow(shown);
+    });
+    ASSERT_NE(pane, nullptr) << error.toStdString();
+    ControlConnection socket(directory.filePath(QStringLiteral("far.sock")), shown,
+                             {{QStringLiteral("allowReadText"), true}});
+    ASSERT_TRUE(socket.connected());
+    EXPECT_EQ(listedPane(socket, pane->id()).value(QStringLiteral("session_host")).toString(), QStringLiteral("box"));
+    const Ran ran = ctlThrough(
+        socket.path(), daemon,
+        {QStringLiteral("run"), QStringLiteral("--pane"), QString::number(pane->id()), QStringLiteral("echo hi")});
+    EXPECT_EQ(ran.status, CtlRunFailed) << ran.out.toStdString();
+    EXPECT_TRUE(ran.err.contains(QStringLiteral("shows a pane of a mux session"))) << ran.err.toStdString();
 }
 
 // A launch of a session of another host (afterglow mux attach --ssh) waits
