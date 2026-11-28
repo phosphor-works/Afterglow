@@ -51,11 +51,11 @@ let
   # hashes the archive file itself. A pin that changes there changes here too.
   depsArchives = linkFarm "afterglow-deps-archives" [
     {
-      name = "phosphor-libs-85eaa34051c922b6dfe453040a6ef519bf59822b.tar.gz";
+      name = "phosphor-libs-6d99ac0393ceb544ffc574bc7c5e7e86b848b336.tar.gz";
       path = fetchurl {
-        url = "https://github.com/phosphor-works/phosphor-libs/archive/85eaa34051c922b6dfe453040a6ef519bf59822b.tar.gz";
-        # sha256 2d9895cefbcd2d41503e3ef3d6b5c09fc7fce67f172be229941daac76cd8d717
-        hash = "sha256-LZiVzvvNLUFQPj7z1rXAn8f85n8XK+IplB2qx2zY1xc=";
+        url = "https://github.com/phosphor-works/phosphor-libs/archive/6d99ac0393ceb544ffc574bc7c5e7e86b848b336.tar.gz";
+        # sha256 99241b92e3b1945f9da2c5f4ffc1fe728d757c82166e3a7c2d66aa17cc40e251
+        hash = "sha256-mSQbkuOxlF+dosX0/8H+co11fIIWbjp8LWaqF8xA4lE=";
       };
     }
     {
