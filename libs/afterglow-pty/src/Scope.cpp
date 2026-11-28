@@ -151,7 +151,8 @@ std::string startScope(pid_t pid, const std::string& unit, std::uint64_t memoryM
     if (r < 0)
         return failure("cannot build the call of the systemd user manager", r);
 
-    sd_bus_error error = SD_BUS_ERROR_NULL;
+    // Zero, as SD_BUS_ERROR_NULL, which is a compound literal of C.
+    sd_bus_error error{};
     sd_bus_message* answered = nullptr;
     r = sd_bus_call(bus.get(), call.get(), leftUsec(), &error, &answered);
     const std::unique_ptr<sd_bus_message, MessageUnref> reply(answered);
