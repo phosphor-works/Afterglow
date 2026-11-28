@@ -65,7 +65,8 @@ struct SpawnOptions
     /// starts without it, and scopeWarning() says why. Empty: no scope.
     std::string scope;
     /// The MemoryMax of that scope, in bytes, with no swap: past it, the
-    /// kernel ends programs of the scope only. 0: no limit.
+    /// kernel ends the largest program of the scope, and the others go on
+    /// (OOMPolicy=continue). 0: no limit.
     std::uint64_t scopeMemoryMax = 0;
 };
 

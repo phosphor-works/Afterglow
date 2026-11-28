@@ -35,6 +35,11 @@ AfterglowPty::SpawnOptions prepareLaunch(const Settings& settings, const QString
                                          const QStringList& command, const QVariantMap& environment,
                                          const InheritedEnvironment* inherited = nullptr);
 
+/// A systemd scope of its own for the program of a window's pane, with the
+/// MemoryMax of Terminal.paneMemoryMax, while Terminal.paneScopes is on. A
+/// session's daemon gives its panes theirs (Session.cpp).
+void preparePaneScope(const Settings& settings, AfterglowPty::SpawnOptions& options);
+
 /// TERM, and what goes with it: TERMINFO_DIRS for afterglow's own entry,
 /// COLORTERM, TERM_PROGRAM and TERM_PROGRAM_VERSION. Removes the variables
 /// that name another terminal or the shell that started this one (TMUX,

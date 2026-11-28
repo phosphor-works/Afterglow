@@ -312,6 +312,35 @@ In a mux session, the rules of the window apply when the window shows the notifi
 
 Afterglow also ignores a rule that does not parse, and reports it in the same way.
 
+## Systemd scopes of the panes
+
+Each pane runs its program in a systemd scope of its own, also a pane of a mux session.
+When a program fills the memory, systemd-oomd then ends that pane, not every window or every session.
+
+| Pane | Scope | Slice |
+| --- | --- | --- |
+| A pane of a window | `afterglow-pane-PID-N.scope`, where `PID` is the process of Afterglow | The slice of Afterglow |
+| A pane of a mux session | `aglow-mux-pane-PID-N.scope`, where `PID` is the process of the daemon | The slice of `aglow-mux.service` |
+
+The program waits before it starts until its scope holds it, so the programs that it starts at once are in the scope too.
+`systemctl --user status` shows the scope of each pane.
+
+| Setting | Function |
+| --- | --- |
+| `Terminal.paneScopes` | On by default. Off, the programs of the panes stay in the unit of Afterglow or of the daemon. |
+| `Terminal.paneMemoryMax` | The most memory of one pane in MiB, with no swap. Past it, the kernel ends the program of that pane that uses the most memory. The other programs of the pane, such as its shell, usually go on. The kernel can end them too before the memory of the first one is free. 0, the default, sets no limit. |
+
+A change of the settings applies to the panes that start after it.
+A mux session follows the settings of the window that showed it last.
+
+### Limits
+
+- A scope needs a systemd user manager and a build with libsystemd (see [BUILD.md](BUILD.md)).
+  Without them, the panes start without scopes. Afterglow then logs one warning in the category `afterglow.pty`, and the daemon writes one line on its standard error.
+- When the user manager does not put the program in its scope within 2 seconds, the program starts without one.
+- A pane of a session of another host gets a scope from the user manager of that host.
+- The program of an overlay stays in the unit of Afterglow.
+
 ## The aglow client
 
 `aglow` is a client of four Kitty protocols. These are file transfer, drag and drop, graphics and the clipboard.

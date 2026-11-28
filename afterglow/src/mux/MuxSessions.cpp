@@ -94,6 +94,8 @@ void followSettings(AfterglowMux::SessionOptions& session, const Settings& setti
     session.notificationCapabilities = followed.notificationCapabilities;
     session.control = followed.control;
     session.keptNotifications = followed.keptNotifications;
+    session.paneScopes = followed.paneScopes;
+    session.paneMemoryMax = followed.paneMemoryMax;
 }
 
 } // namespace
@@ -172,6 +174,8 @@ AfterglowMux::SessionSettings sessionSettings(const Settings& settings, bool env
                     .allowAdopt = settings.control.allowAdopt},
         .keptNotifications = settings.mux.keptNotifications,
         .notificationCapabilities = settings.notifications ? NotificationCenter::capabilities() : std::string(),
+        .paneScopes = settings.paneScopes,
+        .paneMemoryMax = settings.paneMemoryMax,
     };
     if (!environment)
         return out;

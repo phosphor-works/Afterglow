@@ -10,6 +10,8 @@
 
 #include "MuxLayout.h"
 
+#include <AfterglowPty/Scope.h>
+
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
@@ -146,6 +148,14 @@ std::optional<std::string> terminfoDirectories(const InheritedEnvironment* envir
 }
 
 } // namespace
+
+void preparePaneScope(const Settings& settings, AfterglowPty::SpawnOptions& options)
+{
+    if (!settings.paneScopes)
+        return;
+    options.scope = AfterglowPty::newScopeName("afterglow-pane");
+    options.scopeMemoryMax = std::uint64_t(settings.paneMemoryMax) << 20;
+}
 
 AfterglowPty::SpawnOptions prepareLaunch(const Settings& settings, const QString& workingDirectory,
                                          const QStringList& command, const QVariantMap& environment,

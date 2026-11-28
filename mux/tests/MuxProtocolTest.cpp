@@ -72,7 +72,9 @@ TEST(MuxProtocol, SessionNames)
 // protocol: this list and ProtocolVersion change together.
 TEST(MuxProtocol, TheKeysBelongToTheProtocolVersion)
 {
-    ASSERT_EQ(ProtocolVersion, 33) << "a new protocol version: update the key lists and the calls of this test";
+    ASSERT_EQ(ProtocolVersion, 34) << "a new protocol version: update the key lists and the calls of this test";
+    // Version 34 added Terminal.paneScopes and Terminal.paneMemoryMax to the
+    // options and the settings: the daemon puts each pane in a systemd scope.
     // Version 33 added the epoch of a text mark ({row, col, epoch}) and the
     // STALE_MARK error of getText since a mark of another epoch; the
     // keep_end option of getText; the prompt and enter options of paste,
@@ -184,12 +186,12 @@ TEST(MuxProtocol, TheKeysBelongToTheProtocolVersion)
     followed.notificationCapabilities = "p=title";
     EXPECT_EQ(keys(toJson(followed)),
               (std::vector<std::string>{"terminal", "control", "environment", "keptNotifications",
-                                        "notificationCapabilities"}));
+                                        "notificationCapabilities", "paneScopes", "paneMemoryMax"}));
     EXPECT_EQ(
         keys(toJson(followed)["control"]),
         (std::vector<std::string>{"enabled", "allowReadText", "remoteCommandsOff", "eventInterval", "allowAdopt"}));
-    [[maybe_unused]] auto& [followedTerminal, followedControl, followedEnvironment, followedKept,
-                            followedCapabilities] = followed;
+    [[maybe_unused]] auto& [followedTerminal, followedControl, followedEnvironment, followedKept, followedCapabilities,
+                            followedScopes, followedMemory] = followed;
     std::string settingsError;
     const auto settingsBack = sessionSettings(Json::parse(Json::write(toJson(followed))).value(), &settingsError);
     ASSERT_TRUE(settingsBack) << settingsError;
@@ -522,7 +524,8 @@ TEST(MuxProtocol, TheKeysBelongToTheProtocolVersion)
     // until it has its key, its place in the round trip and a new version.
     SessionOptions fields;
     [[maybe_unused]] auto& [name, sessionEnvironment, callerEnvironment, umask, launch, size, terminal,
-                            notificationCapabilities, controlOptions, keptNotifications, sessionAgent] = fields;
+                            notificationCapabilities, controlOptions, keptNotifications, paneScopes, paneMemoryMax,
+                            sessionAgent] = fields;
     [[maybe_unused]] auto& [controlEnabled, allowReadText, remoteCommandsOff, eventInterval, allowAdopt] =
         fields.control;
     [[maybe_unused]] auto& [argv, cwd, environment, unset, launchedProgram, command] = fields.launch;
@@ -535,10 +538,10 @@ TEST(MuxProtocol, TheKeysBelongToTheProtocolVersion)
     [[maybe_unused]] auto& [infoName, attached, panes, jobs, agent, bound] = info;
 
     const Json::Value options = toJson(SessionOptions{});
-    EXPECT_EQ(
-        keys(options),
-        (std::vector<std::string>{"name", "environment", "callerEnvironment", "umask", "launch", "size", "terminal",
-                                  "notificationCapabilities", "control", "keptNotifications", "agent"}));
+    EXPECT_EQ(keys(options),
+              (std::vector<std::string>{"name", "environment", "callerEnvironment", "umask", "launch", "size",
+                                        "terminal", "notificationCapabilities", "control", "keptNotifications",
+                                        "paneScopes", "paneMemoryMax", "agent"}));
     EXPECT_EQ(
         keys(options["control"]),
         (std::vector<std::string>{"enabled", "allowReadText", "remoteCommandsOff", "eventInterval", "allowAdopt"}));
@@ -816,6 +819,8 @@ TEST(MuxProtocol, SessionOptionsRoundTrip)
     o.notificationCapabilities = "a=focus:p=title";
     o.control = {false, true, "remote commands are off (Terminal.sshRemoteCommands)", 250};
     o.keptNotifications = 0;
+    o.paneScopes = false;
+    o.paneMemoryMax = 512;
     o.agent = true;
     AfterglowVt::TerminalOptions& t = o.terminal;
     t.maxScrollback = 1234;
@@ -874,6 +879,8 @@ TEST(MuxProtocol, SessionOptionsRoundTrip)
     EXPECT_EQ(back->control.eventInterval, 250);
     EXPECT_TRUE(back->control == o.control);
     EXPECT_EQ(back->keptNotifications, 0);
+    EXPECT_FALSE(back->paneScopes);
+    EXPECT_EQ(back->paneMemoryMax, 512);
     EXPECT_TRUE(back->agent);
     EXPECT_TRUE(back->terminal == o.terminal);
     // Unset colors go as null and come back unset.
@@ -910,6 +917,9 @@ TEST(MuxProtocol, SessionOptionsRefuseBadValues)
         {"keptNotifications", -1},
         {"keptNotifications", MaxKeptNotifications + 1},
         {"keptNotifications", "8"},
+        {"paneScopes", 1},
+        {"paneMemoryMax", -1},
+        {"paneMemoryMax", MaxPaneMemoryMax + 1},
         {"agent", 1},
         // A key of another version.
         {"argv", Json::Array{}},
@@ -919,8 +929,9 @@ TEST(MuxProtocol, SessionOptionsRefuseBadValues)
         EXPECT_FALSE(sessionOptions(with(good, key, value), &error)) << key << " " << Json::write(value);
         EXPECT_NE(error.find(std::string("'") + key + "'"), std::string::npos) << key << ": " << error;
     }
-    for (const char* key : {"name", "environment", "callerEnvironment", "umask", "launch", "size", "terminal",
-                            "notificationCapabilities", "control", "keptNotifications", "agent"}) {
+    for (const char* key :
+         {"name", "environment", "callerEnvironment", "umask", "launch", "size", "terminal", "notificationCapabilities",
+          "control", "keptNotifications", "paneScopes", "paneMemoryMax", "agent"}) {
         error.clear();
         EXPECT_FALSE(sessionOptions(without(good, key), &error)) << key;
         EXPECT_NE(error.find(std::string("'") + key + "'"), std::string::npos) << key << ": " << error;
