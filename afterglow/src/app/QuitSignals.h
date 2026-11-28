@@ -31,6 +31,10 @@ public:
         return m_signal;
     }
 
+Q_SIGNALS:
+    /// The first signal, before the loop quits.
+    void arrived(int signal);
+
 private:
     void deliver();
 

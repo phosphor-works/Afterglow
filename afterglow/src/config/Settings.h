@@ -100,6 +100,10 @@ struct WindowSettings
     Scrollbar scrollbar = Scrollbar::Auto;
     int scrollbarHideDelay = 1200; ///< milliseconds before an auto scrollbar fades
     int scrollbarWidth = 12; ///< the history scrollbar's width, logical pixels
+    /// Window.restoreAfterLogout: save the windows at the end of the desktop
+    /// session, and restore them at the next start (RestoreStore).
+    bool restoreAfterLogout = false;
+    int restoreScrollback = 10000; ///< history rows of each pane that the snapshot keeps
     bool operator==(const WindowSettings&) const = default;
 };
 

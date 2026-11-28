@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "RestoreStore.h"
+#include "SessionEnd.h"
 #include "../TerminalWindow.h"
 #include "../audio/AudioController.h"
 #include "../control/Control.h"
@@ -119,6 +121,12 @@ public:
     {
         return m_control;
     }
+    /// QuitSignals::arrived(): with Window.restoreAfterLogout and no session
+    /// monitor, SIGTERM and SIGHUP save the windows before they close.
+    void quitBySignal(int signal);
+    /// Saves the windows for the next start (Window.restoreAfterLogout), as
+    /// the end of the desktop session does. The native tests call it too.
+    void saveForRestore();
 
 protected:
     /// Sees the application's QEvent::Quit before Qt closes the windows.
@@ -149,6 +157,10 @@ private:
 
     void bindShortcuts();
     void quitWhenNoWindowsRemain();
+    /// Starts or stops the session monitor as Window.restoreAfterLogout says.
+    void followRestore();
+    /// The snapshot of the windows: up to @p historyRows of each pane.
+    RestoreSnapshot restoreSnapshot(int historyRows) const;
     /// The end of the attach of launch @p id, on the GUI thread.
     void sessionAttached(quint64 id, SessionAttached& attached);
     /// Shows session @p session in a new window of @p window once its attach
@@ -197,6 +209,12 @@ private:
     quint64 m_lastSessionLaunch = 0;
     /// Where those attaches answer: this object while it lives.
     std::shared_ptr<LaunchMailbox> m_mailbox;
+    /// The snapshot of this instance for Window.restoreAfterLogout, whose
+    /// lock it holds while it runs (m_restoreHeld).
+    std::unique_ptr<RestoreStore> m_restore;
+    QString m_restoreKey;
+    bool m_restoreHeld = false;
+    SessionEndWatch* m_sessionEnd = nullptr;
 };
 
 } // namespace Afterglow

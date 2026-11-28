@@ -27,6 +27,23 @@ set_target_properties(afterglow_app_tests PROPERTIES AUTOMOC OFF)
 include(GoogleTest)
 gtest_discover_tests(afterglow_app_tests)
 
+# The session monitor of the restore after a logout, against an Inhibit
+# portal that the test plays on the private session bus of dbus-run-session:
+# no call reaches the user's desktop. Without dbus-run-session, it skips.
+qt_add_executable(afterglow_session_end_tests SessionEndTest.cpp ../src/app/SessionEnd.cpp ../src/app/SessionEnd.h)
+target_include_directories(afterglow_session_end_tests PRIVATE ../src)
+target_link_libraries(afterglow_session_end_tests PRIVATE Qt6::Core Qt6::DBus GTest::gtest)
+set_target_properties(afterglow_session_end_tests PROPERTIES AUTOMOC ON)
+find_program(AFTERGLOW_DBUS_RUN_SESSION dbus-run-session)
+if(AFTERGLOW_DBUS_RUN_SESSION)
+    add_test(NAME afterglow_session_end
+             COMMAND ${AFTERGLOW_DBUS_RUN_SESSION} --config-file=${CMAKE_CURRENT_SOURCE_DIR}/session-bus.conf --
+                     $<TARGET_FILE:afterglow_session_end_tests>)
+else()
+    add_test(NAME afterglow_session_end COMMAND $<TARGET_FILE:afterglow_session_end_tests>)
+endif()
+set_tests_properties(afterglow_session_end PROPERTIES TIMEOUT 60)
+
 qt_add_executable(afterglow_scripting_tests ScriptHostTest.cpp ScriptPackageTest.cpp)
 target_link_libraries(afterglow_scripting_tests PRIVATE afterglow_scripting GTest::gtest)
 target_compile_definitions(afterglow_scripting_tests PRIVATE

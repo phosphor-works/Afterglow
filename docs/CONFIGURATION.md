@@ -292,6 +292,8 @@ A color in `Colors` and in `Mux.agentColor` has one of the forms of [color value
 | `paneTitles` | `false` |  | Show pane titles in tabs with two or more panes. |
 | `popupCorners` | `"rounded"` | `"rounded"`, `"square"` | Corners of the border around a popup overlay. The rounded value curves each corner. The square value makes each corner a right angle. |
 | `resizeStepCells` | `2` | 1–10000 | Cells that the resize actions (resize_left, resize_right, resize_up and resize_down) move a split edge by. |
+| `restoreAfterLogout` | `false` |  | Save the windows when you log out, restart or shut down, and open them again at the next start with no command and no project. Each pane gets its text and a shell in its last directory. A pane of a mux session shows that session again. Other programs do not start again. It needs the Inhibit portal, else Afterglow saves when it gets SIGTERM or SIGHUP. |
+| `restoreScrollback` | `10000` | 0–1000000 | Rows of history of each pane that Window.restoreAfterLogout saves, with the screen. 0 saves no text: the panes get only a shell. The panes of mux sessions save none, as the session keeps them. |
 | `scrollbar` | `"auto"` | `"auto"`, `"always"`, `"never"` | When the history scrollbar shows. The auto value shows the scrollbar while the view scrolls or the pointer is over it, then fades it out. |
 | `scrollbarHideDelay` | `1200` | 0–60000 | Milliseconds an auto scrollbar stays visible after the last scroll or after the pointer leaves. A value of 0 starts the fade at once. |
 | `scrollbarWidth` | `12` | 4–48 | Width of the history scrollbar, in logical pixels. |
