@@ -38,6 +38,7 @@ The notice of libjpeg-turbo covers them, and a fix of either comes with a releas
 
 | Optional software | Function | Result when it is missing |
 | --- | --- | --- |
+| libsystemd (Linux) | Puts the program of each pane in a systemd scope of its own. The CMake option `AFTERGLOW_PANE_SCOPES=OFF` turns this off. | The programs of the panes stay in the unit of Afterglow or of the mux daemon. |
 | `tic` | Compiles the `afterglow` terminfo entry | The entry is not installed. Do not set `Terminal.term` to `afterglow`. |
 | `cava` | Supplies system audio data for shaders | Audio-reactive shaders get no audio. |
 | KF6 GlobalAccel | Registers the quick terminal shortcut with KDE global shortcuts | The desktop portal registers the shortcut. |
