@@ -17,7 +17,6 @@
   ninja,
   pkg-config,
   nasm,
-  librsvg,
   ncurses,
   python3,
   qt6,
@@ -108,6 +107,14 @@ let
       };
     }
     {
+      name = "phosphor-branding-0.3.1.tar.gz";
+      path = fetchurl {
+        url = "https://github.com/phosphor-works/branding/releases/download/v0.3.1/phosphor-branding-0.3.1.tar.gz";
+        # sha256 d6ec9261d4391148f5c21dfb02be410214d42ea675f1558a826042d63f495094
+        hash = "sha256-1uySYdQ5EUj1wh37Ar5BAhTULqZ18VWKgmBC1j9JUJQ=";
+      };
+    }
+    {
       name = "luau-0.745.tar.gz";
       path = fetchurl {
         url = "https://github.com/luau-lang/luau/archive/refs/tags/0.745.tar.gz";
@@ -136,8 +143,7 @@ stdenv.mkDerivation {
     wayland-scanner
     # The SIMD code of libjpeg-turbo.
     nasm
-    # rsvg-convert renders the PNG icon sizes, tic compiles the terminfo entry.
-    librsvg
+    # tic compiles the terminfo entry.
     ncurses
     # Wraps afterglow so it finds every Qt input's plugins and QML modules, and
     # collects those directories into qtWrapperArgs, which preCheck turns into
