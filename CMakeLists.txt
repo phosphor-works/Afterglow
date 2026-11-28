@@ -120,6 +120,7 @@ set(AFTERGLOW_MUX_PRIVATE_LIBS AfterglowVt AfterglowPty)
 # installs the two programs, the completions of aglow, the private libraries
 # of aglow-mux and the license notices of both, nothing else of the
 # application.
+option(AFTERGLOW_PANE_SCOPES "Put the program of each pane in a systemd scope of its own (Linux, with libsystemd). Off, or without libsystemd, the panes start as without systemd" ON)
 option(AFTERGLOW_AGLOW_ONLY "Build only aglow and aglow-mux, with the libraries that they use: no Qt, and of the Phosphor libraries only phosphor-channel. With AFTERGLOW_BUILD_MUX off, only aglow, with no Phosphor library" OFF)
 # The whole build always builds aglow-mux, because afterglow runs it for
 # afterglow mux: the option shows only with AFTERGLOW_AGLOW_ONLY.

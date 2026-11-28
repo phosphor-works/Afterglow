@@ -3,6 +3,7 @@
 
 #include <AfterglowPty/CloseFrom.h>
 #include <AfterglowPty/Pty.h>
+#include <AfterglowPty/Scope.h>
 
 #include <gtest/gtest.h>
 
@@ -1016,4 +1017,99 @@ TEST(Pty, PausedOutputStillWritesInput)
         ASSERT_TRUE(WIFEXITED(listener.status));
         EXPECT_EQ(WEXITSTATUS(listener.status), 0);
     }
+}
+
+namespace {
+
+/// A scope name of this test run: the tests make their own units in the
+/// user's manager, and no other.
+std::string testScope(const char* what)
+{
+    return "afterglow-test-" + std::to_string(::getpid()) + "-" + what + ".scope";
+}
+
+/// The lines of the output that name @p scope as their cgroup.
+int linesInScope(const std::string& output, const std::string& scope)
+{
+    int count = 0;
+    for (std::size_t at = output.find(scope); at != std::string::npos; at = output.find(scope, at + scope.size()))
+        ++count;
+    return count;
+}
+
+} // namespace
+
+TEST(PtyScope, AProgramAndTheProgramThatItStartsAtOnceAreInTheScope)
+{
+    if (!scopesBuiltIn())
+        GTEST_SKIP() << "this build makes no systemd scopes (no libsystemd)";
+    // The shell and a child that it starts before anything else: the move
+    // comes before the exec, so the child is in the scope from its start.
+    SpawnOptions options = shell("cat /proc/self/cgroup; sh -c 'cat /proc/self/cgroup'");
+    options.captureOutput = true;
+    options.scope = testScope("start");
+    Listener listener;
+    std::string error;
+    auto pty = Pty::spawn(options, listener, &error);
+    ASSERT_TRUE(pty) << error;
+    if (!pty->scopeWarning().empty())
+        GTEST_SKIP() << "no scope here: " << pty->scopeWarning();
+    ASSERT_TRUE(listener.waitClosed());
+    std::lock_guard lock(listener.mutex);
+    EXPECT_EQ(linesInScope(listener.output, options.scope), 2) << listener.output;
+}
+
+TEST(PtyScope, AProgramPastTheMemoryLimitOfItsScopeEndsOnlyItsPane)
+{
+    if (!scopesBuiltIn())
+        GTEST_SKIP() << "this build makes no systemd scopes (no libsystemd)";
+    // tail holds a "line" with no line end: all that comes, 256 MiB, in a
+    // scope of 32 MiB. The kernel ends it in its scope. The other pane, with
+    // no limit, and this test run on.
+    SpawnOptions other = shell("sleep 30");
+    other.scope = testScope("other");
+    Listener otherListener;
+    std::string error;
+    auto stays = Pty::spawn(other, otherListener, &error);
+    ASSERT_TRUE(stays) << error;
+    if (!stays->scopeWarning().empty())
+        GTEST_SKIP() << "no scope here: " << stays->scopeWarning();
+    SpawnOptions options = shell("head -c 268435456 /dev/zero | tail -c 1 > /dev/null; exit 3");
+    options.scope = testScope("limit");
+    options.scopeMemoryMax = std::uint64_t(32) << 20;
+    Listener listener;
+    auto pty = Pty::spawn(options, listener, &error);
+    ASSERT_TRUE(pty) << error;
+    ASSERT_EQ(pty->scopeWarning(), "");
+    ASSERT_TRUE(listener.waitClosed()) << "the program past the limit did not end";
+    {
+        // The shell ran on after tail ended, or ended with the scope.
+        std::lock_guard lock(listener.mutex);
+        EXPECT_FALSE(WIFEXITED(listener.status) && WEXITSTATUS(listener.status) == 0) << listener.status;
+    }
+    EXPECT_EQ(::kill(stays->pid(), 0), 0) << "the other pane ended too";
+    std::lock_guard lock(otherListener.mutex);
+    EXPECT_FALSE(otherListener.closed);
+}
+
+TEST(PtyScope, WithNoUserManagerTheProgramStartsWithAWarning)
+{
+    // No bus to reach: the call fails at once, and the child does not wait
+    // for its own limit. A build with no scopes says so.
+    const Variable bus("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/afterglow-test-bus");
+    SpawnOptions options = shell("echo started");
+    options.captureOutput = true;
+    options.scope = testScope("none");
+    Listener listener;
+    std::string error;
+    const auto started = std::chrono::steady_clock::now();
+    auto pty = Pty::spawn(options, listener, &error);
+    ASSERT_TRUE(pty) << error;
+    EXPECT_NE(pty->scopeWarning(), "");
+    ASSERT_TRUE(listener.waitClosed());
+    EXPECT_LT(std::chrono::steady_clock::now() - started, 2s);
+    std::lock_guard lock(listener.mutex);
+    EXPECT_EQ(listener.output, "started\n");
+    ASSERT_TRUE(WIFEXITED(listener.status));
+    EXPECT_EQ(WEXITSTATUS(listener.status), 0);
 }

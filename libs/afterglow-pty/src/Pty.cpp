@@ -3,6 +3,7 @@
 
 #include <AfterglowPty/CloseFrom.h>
 #include <AfterglowPty/Pty.h>
+#include <AfterglowPty/Scope.h>
 
 #include <algorithm>
 #include <charconv>
@@ -207,6 +208,13 @@ enum ExecStage : int {
 // How long spawn() waits for exec on the caller's thread. A child stuck in
 // chdir or execve on a hung mount must not freeze the GUI.
 constexpr int ExecWaitMs = 2000;
+
+// How long spawn() waits for the systemd user manager to put the child in
+// its scope, and how long the child waits for that before it goes on
+// without the scope. Safety bounds, not settings: a manager that answers
+// late must not hold a pane back.
+constexpr int ScopeCallMs = 2000;
+constexpr int ScopeWaitMs = 3000;
 
 // Reaps the children of closed terminals off the owner's thread. A shell that
 // saves its history on SIGHUP, or one stuck on a hung mount, must not freeze
@@ -493,16 +501,23 @@ std::unique_ptr<Pty> Pty::spawn(SpawnOptions options, IPtyListener& listener, st
     // The child's stdin and stdout pipes, when it has them: -1 otherwise.
     int inputPipe[2] = {-1, -1};
     int outputPipe[2] = {-1, -1};
+    // The child waits on its read end until the parent closes the write
+    // end, once the child is in its scope or the scope failed.
+    int scopePipe[2] = {-1, -1};
+    const bool scoped = !options.scope.empty() && scopesBuiltIn();
+    std::string scopeWarning =
+        options.scope.empty() || scoped ? std::string() : std::string("this build makes no systemd scopes");
     int master = -1;
     int slave = -1;
     auto closeAll = [&] {
-        for (int fd : {execPipe[0], execPipe[1], inputPipe[0], inputPipe[1], outputPipe[0], outputPipe[1], master,
-                       slave, wakeFd})
+        for (int fd : {execPipe[0], execPipe[1], inputPipe[0], inputPipe[1], outputPipe[0], outputPipe[1], scopePipe[0],
+                       scopePipe[1], master, slave, wakeFd})
             if (fd >= 0)
                 close(fd);
     };
     if ((options.input && pipe2(inputPipe, O_CLOEXEC) != 0)
-        || (options.captureOutput && pipe2(outputPipe, O_CLOEXEC) != 0)) {
+        || (options.captureOutput && pipe2(outputPipe, O_CLOEXEC) != 0)
+        || (scoped && pipe2(scopePipe, O_CLOEXEC) != 0)) {
         const int code = errno;
         closeAll();
         if (error)
@@ -543,8 +558,8 @@ std::unique_ptr<Pty> Pty::spawn(SpawnOptions options, IPtyListener& listener, st
     // Above the standard streams, which the child points at the terminal
     // before it takes its pipes. The terminal too: dup2 onto itself would
     // keep its close-on-exec.
-    for (int* descriptor :
-         {&execPipe[0], &execPipe[1], &inputPipe[0], &inputPipe[1], &outputPipe[0], &outputPipe[1], &slave}) {
+    for (int* descriptor : {&execPipe[0], &execPipe[1], &inputPipe[0], &inputPipe[1], &outputPipe[0], &outputPipe[1],
+                            &scopePipe[0], &scopePipe[1], &slave}) {
         if (*descriptor < 0 || *descriptor >= 3)
             continue;
         const int moved = fcntl(*descriptor, F_DUPFD_CLOEXEC, 3);
@@ -602,6 +617,15 @@ std::unique_ptr<Pty> Pty::spawn(SpawnOptions options, IPtyListener& listener, st
         sigset_t all;
         sigemptyset(&all);
         sigprocmask(SIG_SETMASK, &all, nullptr);
+        // Into the scope before anything runs: the parent closes its end
+        // once the manager moved this process, or gave up. The wait has a
+        // limit of its own, also when the parent never closes it.
+        if (scopePipe[0] >= 0) {
+            close(scopePipe[1]);
+            pollfd moved{scopePipe[0], POLLIN, 0};
+            while (poll(&moved, 1, ScopeWaitMs) < 0 && errno == EINTR) { }
+            close(scopePipe[0]);
+        }
         auto failed = [&](int stage) {
             const int report[2] = {stage, errno};
             ssize_t sent;
@@ -662,6 +686,12 @@ std::unique_ptr<Pty> Pty::spawn(SpawnOptions options, IPtyListener& listener, st
     for (int fd : {inputPipe[0], outputPipe[1], slave})
         if (fd >= 0)
             close(fd);
+    if (scoped) {
+        close(scopePipe[0]);
+        scopeWarning = startScope(pid, options.scope, options.scopeMemoryMax, ScopeCallMs);
+        // The child goes on: in its scope, or as without one.
+        close(scopePipe[1]);
+    }
     int pidFd = -1;
 #ifdef SYS_pidfd_open
     pidFd = int(syscall(SYS_pidfd_open, pid, 0));
@@ -696,6 +726,7 @@ std::unique_ptr<Pty> Pty::spawn(SpawnOptions options, IPtyListener& listener, st
         execPipe[0] = -1;
     }
     auto result = std::unique_ptr<Pty>(new Pty(master, wakeFd, pidFd, pid, listener));
+    result->m_scopeWarning = std::move(scopeWarning);
     // Still in exec: the reader thread takes the report, and a failed child
     // reaches the owner as an exit with status 127.
     result->m_execFd = execPipe[0];

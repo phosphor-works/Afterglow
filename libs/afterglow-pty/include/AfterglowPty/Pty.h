@@ -6,6 +6,7 @@
 #include <AfterglowPty/afterglowpty_export.h>
 
 #include <atomic>
+#include <cstdint>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -57,6 +58,15 @@ struct SpawnOptions
     /// stays) before exec. The mux daemon raises its own soft limit, which
     /// programs that use select() must not get.
     long fileLimit = -1;
+    /// A systemd scope of the child's own (scopesBuiltIn(), Scope.h): a unit
+    /// name that ends in ".scope". The child waits before its exec until the
+    /// user manager has put it in the scope, so the programs that it starts
+    /// at once are in it too. When the scope cannot be made, the child
+    /// starts without it, and scopeWarning() says why. Empty: no scope.
+    std::string scope;
+    /// The MemoryMax of that scope, in bytes, with no swap: past it, the
+    /// kernel ends programs of the scope only. 0: no limit.
+    std::uint64_t scopeMemoryMax = 0;
 };
 
 /// Sets @p name to @p value for the child, replacing every earlier set or unset of it.
@@ -174,6 +184,12 @@ public:
     {
         return m_pid.load();
     }
+    /// Why the child is not in the scope of SpawnOptions::scope, for a
+    /// warning of the owner. Empty when it is, and when none was asked for.
+    const std::string& scopeWarning() const noexcept
+    {
+        return m_scopeWarning;
+    }
     /// Bytes queued for the child and not yet written. Thread-safe.
     std::size_t pendingInput() const;
     /// write() can still take bytes: false once the terminal's child side is
@@ -242,6 +258,7 @@ private:
     int m_outputFd = -1; ///< the read end of the child's stdout pipe, until its end
     std::atomic<pid_t> m_pid;
     IPtyListener& m_listener;
+    std::string m_scopeWarning;
 
     mutable std::mutex m_writeMutex;
     std::deque<std::string> m_pending;
