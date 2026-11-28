@@ -16197,6 +16197,28 @@ TEST_F(NativeWindow, AnAttachShowsTheSessionsStateAndNotifiesNothingOld)
     destroyWindow(shown);
 }
 
+/// Waits until @p pane, of a session window whose size no longer changes, has
+/// the same size in its replica and in the daemon that @p ctl reaches: no
+/// resize is on its way to it then. A change of width starts a new layout of
+/// the screen, which lets go of a selection made before it.
+bool settledPane(const QPointer<Pane>& pane, SessionCtl& ctl)
+{
+    return waitFor(
+        [&] {
+            if (!pane)
+                return false;
+            const auto listed = ctl.call("listPanes", MuxTest::Json::Array{});
+            if (!listed || !listed->isArray())
+                return false;
+            for (const MuxTest::Json::Value& p : listed->toArray()) {
+                if (p["id"].toInteger() == std::int64_t(pane->sessionPaneId()))
+                    return p["cols"].toInteger() == pane->cols() && p["rows"].toInteger() == pane->rows();
+            }
+            return false;
+        },
+        10000);
+}
+
 // A selection in a region that the session's program scrolls moves with its
 // text, as in a pane of the window's own: the frames carry the scrolls. The
 // extra cursors of the program show too.
@@ -16213,11 +16235,20 @@ TEST_F(NativeWindow, ASelectionInASessionPaneFollowsTheScrollsOfItsProgram)
     QString error;
     QPointer<TerminalWindow> shown = showSession(*application, daemon, QStringLiteral("scrolls"), &error);
     ASSERT_NE(shown, nullptr) << error.toStdString();
+    // A size of its own, which the compositor takes, before anything waits
+    // on the screen: a later configure, which comes late under load, would
+    // start a new layout under the selection below.
+    shown->resize(900, 600);
     ASSERT_TRUE(waitFor([&] {
-        return shown->isExposed() && shown->submittedFrames() > 0;
+        return shown->isExposed() && shown->submittedFrames() > 0 && shown->size() == QSize(900, 600);
     }));
     QPointer<Pane> pane = shown->focusedPane();
     ASSERT_NE(pane, nullptr);
+    SessionCtl ctl(daemon, "scrolls");
+    ASSERT_TRUE(ctl.ready()) << ctl.failure().message;
+    ASSERT_TRUE(settledPane(pane, ctl))
+        << "pane " << (pane ? pane->cols() : 0) << "x" << (pane ? pane->rows() : 0) << ", daemon "
+        << MuxTest::Json::write(ctl.call("listPanes", MuxTest::Json::Array{}).value_or(MuxTest::Json::Value()));
     ASSERT_TRUE(waitFor(
         [&] {
             return pane && screenOf(pane).contains(QStringLiteral("three"));
