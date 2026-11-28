@@ -143,6 +143,8 @@ QVariantMap TerminalWindow::restoreProject(const QJsonObject& document, const QL
                     // A window that shows no session: with the fallback, createPane
                     // leaves a held sh for a program that does not start, never null.
                     m_holdNextPane = !launch.configured.isEmpty();
+                    if (m_restoredTexts && m_restoredTexts->contains(savedId))
+                        m_textNextPane = m_restoredTexts->value(savedId);
                     QString failure;
                     pane = createPane(launch.cwd, paneArea(), launch.command, &failure, {}, true);
                     if (!failure.isEmpty())

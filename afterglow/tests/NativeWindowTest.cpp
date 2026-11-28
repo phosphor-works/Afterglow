@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Phosphor Works Team
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "app/Application.h"
+#include <PhosphorPaths/SuiteDirectories.h>
 #include "app/InstanceSocket.h"
 #include "app/Startup.h"
 #include "desktop/DragDrop.h"
@@ -21947,6 +21948,219 @@ TEST_F(NativeWindow, AQuitLeavesTheSessionsOfItsWindowsRunning)
             },
             5000));
     }
+}
+
+namespace {
+
+/// The snapshot folders of the restore after a logout of this test run: its
+/// XDG_STATE_HOME is private (headless_native.py).
+QStringList restoreSnapshots()
+{
+    return QDir(PhosphorPaths::appStateDir() + QStringLiteral("/restore")).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+}
+
+/// The pane of @p window whose screen holds @p text, or null.
+Pane* paneShowing(TerminalWindow* window, const QString& text)
+{
+    for (Pane* pane : window->panes()) {
+        if (screenOf(pane).contains(text))
+            return pane;
+    }
+    return nullptr;
+}
+
+/// Prints @p marker in @p pane, and waits until it shows.
+bool printIn(Pane* pane, const QString& marker)
+{
+    if (!pane || !pane->sendInput((QStringLiteral("echo ") + marker + QLatin1Char('\n')).toStdString()))
+        return false;
+    return waitFor(
+        [&] {
+            return pane && screenOf(pane).contains(QLatin1Char('\n') + marker);
+        },
+        5000);
+}
+
+/// Closes every window as a logout does: the sessions stay.
+void closeAsALogout()
+{
+    for (TerminalWindow* w : TerminalWindow::windows()) {
+        w->keepSessionOnClose();
+        destroyWindow(w);
+    }
+    drainDeferredDeletes();
+}
+
+} // namespace
+
+// Window.restoreAfterLogout: the windows that the end of the session saved
+// open again at the next start, with their tabs, their split, the text of
+// each pane, a note under it and a shell in the last directory. A pane that
+// ran another program gets a shell, and a directory that is gone gives the
+// home directory.
+TEST_F(NativeWindow, RestoreAfterALogoutOpensTheTabsTheTextAndTheDirectories)
+{
+    restartApplication(
+        QStringLiteral("restore.conf"),
+        testSettings({{QStringLiteral("Window"), QJsonObject{{QStringLiteral("restoreAfterLogout"), true}}}}),
+        {QStringLiteral("/bin/sh")});
+    if (HasFatalFailure())
+        return;
+    const QString two = directory.filePath(QStringLiteral("tab-two"));
+    const QString gone = directory.filePath(QStringLiteral("gone"));
+    ASSERT_TRUE(QDir().mkpath(two) && QDir().mkpath(gone));
+    Pane* first = window->focusedPane();
+    ASSERT_TRUE(printIn(first, QStringLiteral("MARK-ONE")));
+    Control& control = application->control();
+    quint32 tab = 0, split = 0, program = 0;
+    ASSERT_EQ(control.newTab(first->id(), two, {}, tab), QString());
+    ASSERT_EQ(control.split(tab, QStringLiteral("right"), {}, {}, split), QString());
+    ASSERT_EQ(control.newTab(
+                  first->id(), gone,
+                  {QStringLiteral("sh"), QStringLiteral("-c"), QStringLiteral("echo MARK-PROGRAM; exec cat")}, program),
+              QString());
+    Pane* inTwo = nullptr;
+    for (Pane* p : window->panes()) {
+        if (p->id() == tab)
+            inTwo = p;
+    }
+    ASSERT_TRUE(printIn(inTwo, QStringLiteral("MARK-TWO")));
+    ASSERT_TRUE(waitFor(
+        [&] {
+            return paneShowing(window, QStringLiteral("MARK-PROGRAM")) != nullptr;
+        },
+        5000));
+    application->saveForRestore();
+    ASSERT_EQ(restoreSnapshots().size(), 1);
+    // The directory goes before the next start, and the windows go as at a
+    // logout.
+    ASSERT_TRUE(QDir(gone).removeRecursively());
+    closeAsALogout();
+    window = nullptr;
+    ASSERT_TRUE(TerminalWindow::windows().isEmpty());
+
+    ASSERT_TRUE(application->restoreAfterLogout());
+    ASSERT_EQ(TerminalWindow::windows().size(), 1);
+    TerminalWindow* restored = TerminalWindow::windows().first();
+    window = restored;
+    EXPECT_EQ(restored->tabs().size(), 3);
+    EXPECT_EQ(restored->panes().size(), 4);
+    // Each pane's text, the note under it, and the shell under the note.
+    ASSERT_TRUE(waitFor(
+        [&] {
+            return paneShowing(restored, QStringLiteral("MARK-ONE"))
+                && paneShowing(restored, QStringLiteral("MARK-TWO"))
+                && paneShowing(restored, QStringLiteral("MARK-PROGRAM"));
+        },
+        5000));
+    Pane* one = paneShowing(restored, QStringLiteral("MARK-ONE"));
+    const QString screen = screenOf(one);
+    EXPECT_TRUE(screen.contains(QStringLiteral("Restored from"))) << screen.toStdString();
+    EXPECT_LT(screen.indexOf(QStringLiteral("MARK-ONE")), screen.indexOf(QStringLiteral("Restored from")));
+    EXPECT_TRUE(printIn(one, QStringLiteral("AFTER")));
+    EXPECT_GT(screenOf(one).lastIndexOf(QStringLiteral("AFTER")),
+              screenOf(one).indexOf(QStringLiteral("Restored from")));
+    // The directories: the one of the second tab, and the home directory
+    // for the one that is gone.
+    EXPECT_EQ(paneShowing(restored, QStringLiteral("MARK-TWO"))->launchDirectory(), two);
+    Pane* ran = paneShowing(restored, QStringLiteral("MARK-PROGRAM"));
+    EXPECT_EQ(ran->launchDirectory(), QDir::homePath());
+    // The program did not run again: a shell takes input there.
+    EXPECT_TRUE(ran->launchCommand().isEmpty());
+    EXPECT_TRUE(printIn(ran, QStringLiteral("SHELL-HERE")));
+    // The snapshot went: a second start opens no window from it.
+    EXPECT_TRUE(restoreSnapshots().isEmpty());
+    EXPECT_FALSE(application->restoreAfterLogout());
+}
+
+// A snapshot of another version opens nothing, fails nothing, and goes.
+TEST_F(NativeWindow, ARestoreSnapshotOfAnotherVersionRestoresNothing)
+{
+    restartApplication(
+        QStringLiteral("restore-old.conf"),
+        testSettings({{QStringLiteral("Window"), QJsonObject{{QStringLiteral("restoreAfterLogout"), true}}}}),
+        {QStringLiteral("/bin/sh")});
+    if (HasFatalFailure())
+        return;
+    application->saveForRestore();
+    const QStringList saved = restoreSnapshots();
+    ASSERT_EQ(saved.size(), 1);
+    QFile file(PhosphorPaths::appStateDir() + QStringLiteral("/restore/") + saved.first()
+               + QStringLiteral("/windows.json"));
+    ASSERT_TRUE(file.open(QIODevice::ReadWrite));
+    QJsonObject document = QJsonDocument::fromJson(file.readAll()).object();
+    document[QStringLiteral("version")] = 0;
+    file.resize(0);
+    file.write(QJsonDocument(document).toJson());
+    file.close();
+    closeAsALogout();
+    window = nullptr;
+    EXPECT_FALSE(application->restoreAfterLogout());
+    EXPECT_TRUE(TerminalWindow::windows().isEmpty());
+    EXPECT_TRUE(restoreSnapshots().isEmpty());
+}
+
+// The window of a mux session shows it again by name, with what the daemon
+// kept. The window of a session that ended shows a shell and a note.
+TEST_F(NativeWindow, RestoreAfterALogoutShowsASessionAgainOrSaysThatItEnded)
+{
+    restartApplication(
+        QStringLiteral("restore-session.conf"),
+        testSettings({{QStringLiteral("Window"), QJsonObject{{QStringLiteral("restoreAfterLogout"), true}}}}),
+        {QStringLiteral("/bin/sh")});
+    if (HasFatalFailure())
+        return;
+    MuxTest::TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    ASSERT_TRUE(shellSession(daemon, "kept")) << daemon.lastError();
+    ASSERT_TRUE(shellSession(daemon, "ended")) << daemon.lastError();
+    const DaemonLookup lookup(daemon);
+    QString error;
+    auto [kept, keptPane] = showSessionAtPrompt(*application, daemon, QStringLiteral("kept"), &error);
+    ASSERT_NE(keptPane, nullptr) << error.toStdString();
+    ASSERT_TRUE(printIn(keptPane, QStringLiteral("MARK-KEPT")));
+    auto [ended, endedPane] = showSessionAtPrompt(*application, daemon, QStringLiteral("ended"), &error);
+    ASSERT_NE(endedPane, nullptr) << error.toStdString();
+    // Only the session windows: the fixture's own goes first.
+    window->keepSessionOnClose();
+    destroyWindow(window);
+    window = nullptr;
+    application->saveForRestore();
+    closeAsALogout();
+    ASSERT_TRUE(sessionNamed(daemon, "kept"));
+    ASSERT_TRUE(daemon.call(AfterglowMux::Fn::KillSession, MuxTest::Json::Array{"ended"}));
+    ASSERT_TRUE(waitFor(
+        [&] {
+            return !sessionNamed(daemon, "ended");
+        },
+        5000));
+
+    ASSERT_TRUE(application->restoreAfterLogout());
+    // Both windows come: the attach of the session waits off the GUI thread.
+    ASSERT_TRUE(waitFor(
+        [&] {
+            return TerminalWindow::windows().size() == 2;
+        },
+        10000));
+    TerminalWindow* again = nullptr;
+    TerminalWindow* note = nullptr;
+    for (TerminalWindow* w : TerminalWindow::windows())
+        (w->sessionName() == QLatin1String("kept") ? again : note) = w;
+    ASSERT_NE(again, nullptr);
+    ASSERT_NE(note, nullptr);
+    EXPECT_TRUE(waitFor(
+        [&] {
+            return paneShowing(again, QStringLiteral("MARK-KEPT")) != nullptr;
+        },
+        5000));
+    EXPECT_TRUE(note->sessionName().isEmpty());
+    EXPECT_TRUE(waitFor(
+        [&] {
+            return paneShowing(note, QStringLiteral("The mux session ended ended")) != nullptr;
+        },
+        5000))
+        << (note->panes().isEmpty() ? std::string() : screenOf(note->panes().first()).toStdString());
+    closeAsALogout();
 }
 
 int main(int argc, char** argv)

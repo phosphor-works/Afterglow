@@ -3,6 +3,8 @@
 
 #include "Pane.h"
 
+#include "app/RestoreStore.h"
+
 #include "desktop/UploadArchive.h"
 #include "desktop/Download.h"
 #include "desktop/FileTransfer.h"
@@ -194,6 +196,26 @@ bool Pane::start(AfterglowPty::SpawnOptions opts, const QString& term, int cols,
         *error = QString::fromStdString(err);
     }
     return m_pty != nullptr;
+}
+
+bool Pane::restoreText(const QByteArray& state, const QString& note, QString* error)
+{
+    const auto lock = lockTerminal();
+    bool read = true;
+    if (!state.isEmpty() && !applyPaneState(m_terminal, state, error)) {
+        // A part that read is no text to keep: the note alone, on a clean screen.
+        m_terminal.feed("\x1b[H\x1b[2J\x1b[3J");
+        read = false;
+    }
+    // The main screen, and no mode of the program that drew the text (DECSTR
+    // keeps the text): the shell starts on the next line.
+    std::string after = "\x1b[?1049l\x1b[!p";
+    if (m_terminal.screen().cursor.x != 0)
+        after += "\r\n";
+    if (!note.isEmpty())
+        after += "\x1b[2m" + note.toStdString() + "\x1b[0m\r\n";
+    m_terminal.feed(after);
+    return read;
 }
 
 void Pane::setOptions(const AfterglowVt::TerminalOptions& options)

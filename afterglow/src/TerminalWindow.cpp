@@ -934,6 +934,11 @@ Pane* TerminalWindow::createPane(const QString& workingDirectory, const QRect& a
     // Before the program starts: a quick one may exit at once.
     pane->setHold(std::exchange(m_holdNextPane, false));
     opts.input = std::exchange(m_inputNextPane, std::nullopt);
+    // The text of a restore after a logout, under which the shell starts.
+    if (const auto text = std::exchange(m_textNextPane, std::nullopt)) {
+        if (QString error; !pane->restoreText(text->state, text->note, &error))
+            qCWarning(lcWindow) << "the saved text of a pane does not restore:" << error;
+    }
     pane->setHoldOnFailure(fallback);
     pane->setLaunchedProgram(launchedProgramName(command));
     const AfterglowMux::PaneSize size = paneSize(area);
