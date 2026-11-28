@@ -480,16 +480,10 @@ TEST(MuxImageDecoder, AServerThatEndsLaterStartsAgain)
 
 TEST(MuxImageDecoder, AServerThatDoesNotAnswerEndsAtTheDeadline)
 {
-    // A server that sleeps the first time it runs, and is the real one
-    // after: the decoder stops the stuck one at the deadline, and the next
-    // decode starts one that decodes.
+    // A server that never answers: the decode ends at its deadline.
     TempDir dir;
     ASSERT_FALSE(dir.path.empty());
-    const std::string once = (dir.path / "once").string();
-    const std::string stuck = dir.script("stuck",
-                                         "if [ ! -e " + shellQuoted(once) + " ]; then : > " + shellQuoted(once)
-                                             + "; exec " + shellQuoted(MuxTest::programInPath("sleep"))
-                                             + " 60; fi\nexec " + shellQuoted(AFTERGLOW_MUX) + " \"$@\"");
+    const std::string stuck = dir.script("stuck", "exec " + shellQuoted(MuxTest::programInPath("sleep")) + " 60");
     SKIP_WITHOUT(stuck);
     ImageDecoder decoder(stuck, 300);
     const auto start = Clock::now();
@@ -499,12 +493,27 @@ TEST(MuxImageDecoder, AServerThatDoesNotAnswerEndsAtTheDeadline)
     // would fail at once.
     EXPECT_GE(took, std::chrono::milliseconds(300));
     EXPECT_LT(took, std::chrono::seconds(10));
-    // A server that was stuck is no failed start: the next one runs. Its
-    // start counts in the deadline, which a loaded machine can pass.
-    bool decoded = false;
-    for (int attempt = 0; attempt < 5 && !decoded; ++attempt)
-        decoded = decode(decoder, Png, ImageFormats::Png).ok;
-    EXPECT_TRUE(decoded);
+}
+
+TEST(MuxImageDecoder, AServerThatWasStuckIsNoFailedStart)
+{
+    // A server that sleeps the first time it runs, and is the real one
+    // after: the decode after the stuck one starts a server that decodes.
+    // Two servers in a row that do not answer in the wait stop the starts
+    // for a minute, and the start of the second one counts in its wait. So
+    // the wait must hold the start of a process on a loaded machine, which
+    // took more than 300 ms in a full ctest run.
+    TempDir dir;
+    ASSERT_FALSE(dir.path.empty());
+    const std::string once = (dir.path / "once").string();
+    const std::string stuck = dir.script("stuck",
+                                         "if [ ! -e " + shellQuoted(once) + " ]; then : > " + shellQuoted(once)
+                                             + "; exec " + shellQuoted(MuxTest::programInPath("sleep"))
+                                             + " 60; fi\nexec " + shellQuoted(AFTERGLOW_MUX) + " \"$@\"");
+    SKIP_WITHOUT(stuck);
+    ImageDecoder decoder(stuck, MuxTest::TestWaitMs);
+    EXPECT_FALSE(decode(decoder, Png, ImageFormats::Png).ok);
+    EXPECT_TRUE(decode(decoder, Png, ImageFormats::Png).ok);
 }
 
 TEST(MuxImageDecoder, ADecodeThatWaitsForAnotherEndsWhenItsPaneCloses)
