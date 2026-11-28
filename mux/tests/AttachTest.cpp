@@ -746,14 +746,19 @@ TEST(MuxAttach, ASecondWindowTakesTheSessionOver)
     })) << second.screen();
     // The daemon ended its output to the first window (first.ended above):
     // the second window's output cannot reach it.
+    // The screen on a failure: on the Nix runner the second line once never
+    // came in 20 s, after the first one did (phosphor-works/workspace#91).
     ASSERT_TRUE(second.type("echo after\n"));
     ASSERT_TRUE(second.until([&] {
         return contains(second.screen(), "\nafter");
-    }));
+    })) << second.screen();
     ASSERT_TRUE(second.type("echo still\n"));
     ASSERT_TRUE(second.until([&] {
         return contains(second.screen(), "\nstill");
-    }));
+    })) << "session "
+        << (sessionNamed(daemon, "sh") ? "runs" : "ended") << ", daemon " << (daemon.alive() ? "runs" : "ended")
+        << ", screen:\n"
+        << second.screen();
     EXPECT_TRUE(sessionNamed(daemon, "sh"));
 }
 
