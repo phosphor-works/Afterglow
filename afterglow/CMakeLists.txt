@@ -67,6 +67,8 @@ qt_add_library(afterglow_app STATIC
     src/app/InstanceSocket.h
     src/app/QuitSignals.cpp
     src/app/QuitSignals.h
+    src/app/RestoreStore.cpp
+    src/app/RestoreStore.h
     src/app/NotificationCenter.cpp
     src/desktop/FileTransfer.cpp
     src/desktop/FileTransfer.h
