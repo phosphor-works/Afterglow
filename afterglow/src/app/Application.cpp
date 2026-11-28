@@ -7,6 +7,7 @@
 #include "NotificationCenter.h"
 #include "ScriptSettings.h"
 #include "WindowStart.h"
+#include "../ProjectStore.h"
 #include "../chrome/ChromeLayer.h"
 #include "../desktop/DragDrop.h"
 #include "../mux/MuxClient.h"
@@ -23,6 +24,9 @@
 
 #include <QDBusConnection>
 #include <QDateTime>
+#include <QDir>
+#include <QLocale>
+#include <QScopeGuard>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QGuiApplication>
@@ -46,6 +50,27 @@
 Q_LOGGING_CATEGORY(lcApp, "afterglow.app", QtInfoMsg)
 
 namespace Afterglow {
+
+namespace {
+
+/// @p tree of a project with the command of each pane taken out: the pane
+/// starts the shell.
+QJsonObject withoutCommands(QJsonObject tree)
+{
+    if (tree.contains(QLatin1String("pane"))) {
+        QJsonObject pane = tree.value(QLatin1String("pane")).toObject();
+        pane[QStringLiteral("command")] = QJsonArray();
+        tree[QStringLiteral("pane")] = pane;
+        return tree;
+    }
+    for (const QString& side : {QStringLiteral("first"), QStringLiteral("second")}) {
+        if (tree.contains(side))
+            tree[side] = withoutCommands(tree.value(side).toObject());
+    }
+    return tree;
+}
+
+} // namespace
 
 /// What came of the calls of a session window's attach that wait for the
 /// daemon: the way there and the connection that answered, or an error.
@@ -380,6 +405,118 @@ RestoreSnapshot Application::restoreSnapshot(int historyRows) const
         {QStringLiteral("windows"), windows},
     };
     return snapshot;
+}
+
+bool Application::restoreAfterLogout()
+{
+    if (!m_restoreHeld)
+        return false;
+    // A snapshot of a time when the setting was on restores nothing now.
+    if (!m_settings.settings().window.restoreAfterLogout) {
+        m_restore->discard(m_restoreKey);
+        return false;
+    }
+    QString error;
+    const auto snapshot = m_restore->claim(m_restoreKey, &error);
+    if (!error.isEmpty())
+        qCWarning(lcApp) << error;
+    if (!snapshot)
+        return false;
+    const auto release = qScopeGuard([this] {
+        m_restore->finish(m_restoreKey);
+    });
+    const QDateTime saved =
+        QDateTime::fromString(snapshot->document.value(QLatin1String("saved")).toString(), Qt::ISODate).toLocalTime();
+    const QString note = tr("Restored from %1").arg(QLocale().toString(saved, QLocale::ShortFormat));
+    int opened = 0;
+    for (const QJsonValue& value : snapshot->document.value(QLatin1String("windows")).toArray()) {
+        const QJsonObject entry = value.toObject();
+        const int width = entry.value(QLatin1String("width")).toInt();
+        const int height = entry.value(QLatin1String("height")).toInt();
+        const QString state = entry.value(QLatin1String("state")).toString();
+        // A session's window shows it again by name: the daemon kept its
+        // panes and their text. A session that ended leaves a shell and a note.
+        if (const QString session = entry.value(QLatin1String("session")).toString(); !session.isEmpty()) {
+            ++opened;
+            openLaunch(QDir::homePath(), {}, {{QStringLiteral("session"), session}},
+                       [this, session, width, height, state](const QString& error) {
+                           if (error.isEmpty())
+                               return;
+                           qCInfo(lcApp) << "the restore shows no session" << session << ":" << error;
+                           // As projectLayout() writes one pane in one tab.
+                           const QJsonObject pane{{QStringLiteral("id"), QStringLiteral("1")},
+                                                  {QStringLiteral("cwd"), QDir::homePath()},
+                                                  {QStringLiteral("title"), QString()},
+                                                  {QStringLiteral("command"), QJsonArray()}};
+                           const QJsonObject tab{{QStringLiteral("id"), QStringLiteral("1")},
+                                                 {QStringLiteral("title"), QString()},
+                                                 {QStringLiteral("active_pane"), QStringLiteral("1")},
+                                                 {QStringLiteral("tree"), QJsonObject{{QStringLiteral("pane"), pane}}}};
+                           const QJsonObject project{{QStringLiteral("version"), 1},
+                                                     {QStringLiteral("active_tab"), QStringLiteral("1")},
+                                                     {QStringLiteral("tabs"), QJsonArray{tab}}};
+                           restoreWindow(
+                               project,
+                               {{QStringLiteral("1"),
+                                 {{}, tr("The mux session %1 ended, so its window shows a shell").arg(session)}}},
+                               width, height, state);
+                       });
+            continue;
+        }
+        QJsonObject project = entry.value(QLatin1String("project")).toObject();
+        if (const QString why = ProjectStore::validate(project); !why.isEmpty()) {
+            qCWarning(lcApp) << "a saved window does not restore:" << why;
+            continue;
+        }
+        project.remove(QStringLiteral("session"));
+        // The text of each pane, by its ID in the layout, and the note.
+        const QJsonObject files = entry.value(QLatin1String("panes")).toObject();
+        QHash<QString, TerminalWindow::RestoredText> texts;
+        for (const QJsonObject& pane : ProjectStore::panes(project)) {
+            const QString id = pane.value(QLatin1String("id")).toString();
+            texts.insert(id, {snapshot->panes.value(files.value(id).toString()), note});
+        }
+        if (restoreWindow(project, texts, width, height, state))
+            ++opened;
+    }
+    return opened > 0;
+}
+
+TerminalWindow* Application::restoreWindow(const QJsonObject& saved,
+                                           const QHash<QString, TerminalWindow::RestoredText>& texts, int width,
+                                           int height, const QString& state)
+{
+    // A shell in each pane: a program ran again can do what it did again.
+    QJsonObject project = saved;
+    QJsonArray tabs;
+    for (const QJsonValue& tab : project.value(QLatin1String("tabs")).toArray()) {
+        QJsonObject t = tab.toObject();
+        t[QStringLiteral("tree")] = withoutCommands(t.value(QLatin1String("tree")).toObject());
+        tabs.append(t);
+    }
+    project[QStringLiteral("tabs")] = tabs;
+    WindowOptions options;
+    options.empty = true;
+    TerminalWindow* window = newWindow(options);
+    if (!window)
+        return nullptr;
+    window->setRestoredTexts(&texts);
+    const QVariantMap result = window->restoreProject(project);
+    window->setRestoredTexts(nullptr);
+    if (const QString error = result.value(QStringLiteral("error")).toString(); !error.isEmpty()) {
+        qCWarning(lcApp) << "a saved window does not restore:" << error;
+        window->deleteLater();
+        return nullptr;
+    }
+    if (width > 0 && height > 0)
+        window->resize(width, height);
+    if (state == QLatin1String("maximized"))
+        window->showMaximized();
+    else if (state == QLatin1String("full_screen"))
+        window->showFullScreen();
+    else
+        window->show();
+    return window;
 }
 
 Application::~Application()

@@ -440,9 +440,12 @@ int main(int argc, char** argv)
                     QCoreApplication::exit(1);
             };
             // The quick terminal is a layer surface, which takes no activation token.
+            // A start that asks for nothing opens the windows of the last
+            // logout (Window.restoreAfterLogout), else a window of its own.
+            const bool plainStart = command.isEmpty() && !cwdGiven && !parser.isSet(muxAttachOption);
             if (quick)
                 launched(application.toggleQuickTerminal());
-            else
+            else if (!plainStart || !application.restoreAfterLogout())
                 application.openLaunch(cwd, command, windowOptions, launched);
             if (!started)
                 return 1;

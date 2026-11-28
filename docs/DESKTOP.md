@@ -312,6 +312,44 @@ In a mux session, the rules of the window apply when the window shows the notifi
 
 Afterglow also ignores a rule that does not parse, and reports it in the same way.
 
+## Restore the windows after a logout
+
+With `Window.restoreAfterLogout` on, Afterglow saves its windows when you log out, restart or shut down.
+The next start opens them again, when it has no command (`-e`), no directory (`-d`) and no session to show.
+
+| Part | What comes back |
+| --- | --- |
+| A window | Its size, and whether it was maximized or full screen. The compositor places it. |
+| A tab or a split | The layout, the sizes, the focus and the titles |
+| A pane | Its screen and up to `Window.restoreScrollback` rows of history, with their styles and links. Then a line "Restored from DATE", and the shell in the last directory of the pane. |
+| A pane of a mux session | The window shows the session again, with what the daemon kept. When the session ended, the window shows a shell and a note. |
+
+What does not come back:
+
+- A program other than the shell, because to run it again can do what it did again. A pane that ran `vim` or `ssh` gets a shell under its text.
+- The quick terminal, which is a toggle, and a window of a session of another host.
+- The font size of a pane, a zoomed pane and the shader pack of a pane.
+
+| Setting | Function |
+| --- | --- |
+| `Window.restoreAfterLogout` | Off by default. On, Afterglow saves at the end of the desktop session and restores at the next start. |
+| `Window.restoreScrollback` | The rows of history of each pane, 10,000 by default. 0 saves no text: the panes get only a shell. |
+
+Afterglow hears the end of the session through the session monitor of the Inhibit portal.
+At "query end", it holds the logout until it saved the windows, then lets it go on.
+When you cancel the logout, it deletes what it saved.
+Without the portal, Afterglow saves when it gets `SIGTERM` or `SIGHUP`. It does not save at a normal quit.
+
+The windows are in `~/.local/state/phosphor-works/afterglow/restore`, in a folder for each display and configuration file.
+The folders have mode 0700, and the files mode 0600, as the text of a pane can be private.
+The next start deletes them after it restored the windows.
+
+### Limits
+
+- A start with a command, a directory or a session opens what it asks for, and keeps the saved windows for the next plain start.
+- A second Afterglow with the same display and configuration saves and restores nothing.
+- A saved window that does not read, or one of another version of Afterglow, restores nothing, and Afterglow deletes it with a warning in the log.
+
 ## Systemd scopes of the panes
 
 Each pane runs its program in a systemd scope of its own, also a pane of a mux session.

@@ -359,6 +359,20 @@ public:
     QVariantMap restoreProject(const QJsonObject& document, const QList<Pane*>& started = {},
                                const QList<ProjectStore::Launch>& launches = {},
                                const QStringList& launchWarnings = {});
+    /// The text that a restore after a logout gives a pane of a project, and
+    /// the note under it.
+    struct RestoredText
+    {
+        QByteArray state;
+        QString note;
+    };
+    /// The texts of the panes of the next restoreProject(), by the "id" of
+    /// each pane in the project: null for none. Window.restoreAfterLogout
+    /// sets them around the call.
+    void setRestoredTexts(const QHash<QString, RestoredText>* texts)
+    {
+        m_restoredTexts = texts;
+    }
     QString projectDirectory() const
     {
         return m_projectDirectory;
@@ -1808,6 +1822,9 @@ private:
     /// starts, which may exit at once: PaneLaunchOptions::hold and input.
     /// A launch clears it after, as it may fail first.
     void setNextPaneLaunch(bool hold, std::optional<std::string> input);
+    const QHash<QString, RestoredText>* m_restoredTexts = nullptr;
+    /// What createPane gives the next pane before its program starts.
+    std::optional<RestoredText> m_textNextPane;
     /// The opacity that `afterglow ctl set-opacity` chose for this window,
     /// until Window.backgroundOpacity changes (backgroundOpacity()).
     std::optional<double> m_opacityOverride;

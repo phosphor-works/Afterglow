@@ -127,6 +127,10 @@ public:
     /// Saves the windows for the next start (Window.restoreAfterLogout), as
     /// the end of the desktop session does. The native tests call it too.
     void saveForRestore();
+    /// Opens the windows that the last end of the desktop session saved, for
+    /// a start with no command, no directory and no session: true when it
+    /// opened one. The snapshot goes, whether it restored or not.
+    bool restoreAfterLogout();
 
 protected:
     /// Sees the application's QEvent::Quit before Qt closes the windows.
@@ -161,6 +165,11 @@ private:
     void followRestore();
     /// The snapshot of the windows: up to @p historyRows of each pane.
     RestoreSnapshot restoreSnapshot(int historyRows) const;
+    /// A window of a restore: @p project, with a shell in each pane and
+    /// @p texts above it, @p width by @p height in @p state. Null when its
+    /// layout does not open.
+    TerminalWindow* restoreWindow(const QJsonObject& project, const QHash<QString, TerminalWindow::RestoredText>& texts,
+                                  int width, int height, const QString& state);
     /// The end of the attach of launch @p id, on the GUI thread.
     void sessionAttached(quint64 id, SessionAttached& attached);
     /// Shows session @p session in a new window of @p window once its attach
