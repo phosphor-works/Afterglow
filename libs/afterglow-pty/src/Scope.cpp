@@ -3,6 +3,10 @@
 
 #include <AfterglowPty/Scope.h>
 
+#include <atomic>
+
+#include <unistd.h>
+
 #ifdef AFTERGLOW_PTY_SYSTEMD
 #include <chrono>
 #include <cstdlib>
@@ -11,10 +15,15 @@
 
 #include <systemd/sd-bus.h>
 #include <systemd/sd-login.h>
-#include <unistd.h>
 #endif
 
 namespace AfterglowPty {
+
+std::string newScopeName(const std::string& prefix)
+{
+    static std::atomic<unsigned long long> next{0};
+    return prefix + "-" + std::to_string(::getpid()) + "-" + std::to_string(++next) + ".scope";
+}
 
 #ifndef AFTERGLOW_PTY_SYSTEMD
 
@@ -86,6 +95,29 @@ std::string failure(const char* what, int code)
     return std::string(what) + ": " + std::strerror(-code);
 }
 
+/// A connection to the systemd user manager, as systemctl --user makes one:
+/// its own socket in XDG_RUNTIME_DIR first, then the user bus. The socket
+/// does not need the session bus, which a nested desktop may replace with a
+/// bus of its own that has no manager.
+int connectToManager(sd_bus** out)
+{
+    if (const char* runtime = std::getenv("XDG_RUNTIME_DIR"); runtime && *runtime == '/') {
+        // A D-Bus address escapes these: a path with them takes the bus.
+        const std::string path = std::string(runtime) + "/systemd/private";
+        if (path.find_first_of(",;=%") == std::string::npos && ::access(path.c_str(), F_OK) == 0) {
+            sd_bus* direct = nullptr;
+            if (sd_bus_new(&direct) >= 0) {
+                if (sd_bus_set_address(direct, ("unix:path=" + path).c_str()) >= 0 && sd_bus_start(direct) >= 0) {
+                    *out = direct;
+                    return 0;
+                }
+                sd_bus_unref(direct);
+            }
+        }
+    }
+    return sd_bus_open_user(out);
+}
+
 } // namespace
 
 std::string startScope(pid_t pid, const std::string& unit, std::uint64_t memoryMax, int timeoutMs)
@@ -98,7 +130,7 @@ std::string startScope(pid_t pid, const std::string& unit, std::uint64_t memoryM
     };
 
     sd_bus* opened = nullptr;
-    if (const int r = sd_bus_open_user(&opened); r < 0)
+    if (const int r = connectToManager(&opened); r < 0)
         return failure("no systemd user manager to reach", r);
     const std::unique_ptr<sd_bus, BusUnref> bus(opened);
 
@@ -110,6 +142,14 @@ std::string startScope(pid_t pid, const std::string& unit, std::uint64_t memoryM
         r < 0)
         return failure("cannot watch the jobs of the systemd user manager", r);
     const std::unique_ptr<sd_bus_slot, SlotUnref> slot(matched);
+    // The manager sends JobRemoved only to the clients that subscribed.
+    sd_bus_error subscribeError{};
+    const int subscribed =
+        sd_bus_call_method(bus.get(), "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+                           "org.freedesktop.systemd1.Manager", "Subscribe", &subscribeError, nullptr, "");
+    sd_bus_error_free(&subscribeError);
+    if (subscribed < 0)
+        return failure("the systemd user manager does not answer", subscribed);
 
     // The slice of this process, as VTE takes it: the programs of a terminal
     // go where the terminal is.
@@ -120,41 +160,55 @@ std::string startScope(pid_t pid, const std::string& unit, std::uint64_t memoryM
     }
     const std::string description = "Afterglow pane: process " + std::to_string(pid);
 
-    sd_bus_message* built = nullptr;
-    int r = sd_bus_message_new_method_call(bus.get(), &built, "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+    // The call, with OOMPolicy or without it: a manager older than systemd
+    // 253 does not take it for a scope.
+    const auto start = [&](bool oomPolicy, sd_bus_error* error, sd_bus_message** answered) {
+        sd_bus_message* built = nullptr;
+        int r =
+            sd_bus_message_new_method_call(bus.get(), &built, "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
                                            "org.freedesktop.systemd1.Manager", "StartTransientUnit");
-    const std::unique_ptr<sd_bus_message, MessageUnref> call(built);
-    if (r >= 0)
-        r = sd_bus_message_append(call.get(), "ss", unit.c_str(), "fail");
-    if (r >= 0)
-        r = sd_bus_message_open_container(call.get(), 'a', "(sv)");
-    if (r >= 0)
-        r = sd_bus_message_append(call.get(), "(sv)", "PIDs", "au", 1, std::uint32_t(pid));
-    if (r >= 0)
-        r = sd_bus_message_append(call.get(), "(sv)", "Slice", "s", slice.c_str());
-    if (r >= 0)
-        r = sd_bus_message_append(call.get(), "(sv)", "Description", "s", description.c_str());
-    // A scope that failed (its memory limit) goes too, not only one that
-    // ended: the names of closed panes do not pile up.
-    if (r >= 0)
-        r = sd_bus_message_append(call.get(), "(sv)", "CollectMode", "s", "inactive-or-failed");
-    // With no swap past the limit: a pane over it ends, and does not
-    // slow the computer down while it swaps.
-    if (r >= 0 && memoryMax != 0)
-        r = sd_bus_message_append(call.get(), "(sv)", "MemoryMax", "t", memoryMax);
-    if (r >= 0 && memoryMax != 0)
-        r = sd_bus_message_append(call.get(), "(sv)", "MemorySwapMax", "t", std::uint64_t(0));
-    if (r >= 0)
-        r = sd_bus_message_close_container(call.get());
-    if (r >= 0)
-        r = sd_bus_message_append(call.get(), "a(sa(sv))", 0);
-    if (r < 0)
-        return failure("cannot build the call of the systemd user manager", r);
-
+        const std::unique_ptr<sd_bus_message, MessageUnref> call(built);
+        if (r >= 0)
+            r = sd_bus_message_append(call.get(), "ss", unit.c_str(), "fail");
+        if (r >= 0)
+            r = sd_bus_message_open_container(call.get(), 'a', "(sv)");
+        if (r >= 0)
+            r = sd_bus_message_append(call.get(), "(sv)", "PIDs", "au", 1, std::uint32_t(pid));
+        if (r >= 0)
+            r = sd_bus_message_append(call.get(), "(sv)", "Slice", "s", slice.c_str());
+        if (r >= 0)
+            r = sd_bus_message_append(call.get(), "(sv)", "Description", "s", description.c_str());
+        // A scope that failed (its memory limit) goes too, not only one that
+        // ended: the names of closed panes do not pile up.
+        if (r >= 0)
+            r = sd_bus_message_append(call.get(), "(sv)", "CollectMode", "s", "inactive-or-failed");
+        // When the kernel ends a program of the pane for its memory, the
+        // other programs go on: the shell shows that the program was killed,
+        // as without a scope. systemd's default stops the whole scope.
+        if (r >= 0 && oomPolicy)
+            r = sd_bus_message_append(call.get(), "(sv)", "OOMPolicy", "s", "continue");
+        // With no swap past the limit: a pane over it ends, and does not
+        // slow the computer down while it swaps.
+        if (r >= 0 && memoryMax != 0)
+            r = sd_bus_message_append(call.get(), "(sv)", "MemoryMax", "t", memoryMax);
+        if (r >= 0 && memoryMax != 0)
+            r = sd_bus_message_append(call.get(), "(sv)", "MemorySwapMax", "t", std::uint64_t(0));
+        if (r >= 0)
+            r = sd_bus_message_close_container(call.get());
+        if (r >= 0)
+            r = sd_bus_message_append(call.get(), "a(sa(sv))", 0);
+        if (r < 0)
+            return r;
+        return sd_bus_call(bus.get(), call.get(), leftUsec(), error, answered);
+    };
     // Zero, as SD_BUS_ERROR_NULL, which is a compound literal of C.
     sd_bus_error error{};
     sd_bus_message* answered = nullptr;
-    r = sd_bus_call(bus.get(), call.get(), leftUsec(), &error, &answered);
+    int r = start(true, &error, &answered);
+    if (r < 0 && sd_bus_error_has_name(&error, SD_BUS_ERROR_INVALID_ARGS)) {
+        sd_bus_error_free(&error);
+        r = start(false, &error, &answered);
+    }
     const std::unique_ptr<sd_bus_message, MessageUnref> reply(answered);
     if (r < 0) {
         std::string why = "the systemd user manager made no scope " + unit + ": "

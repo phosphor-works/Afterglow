@@ -11,7 +11,9 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
+#include <cstdio>
 #include <cstring>
 #include <iterator>
 #include <utility>
@@ -186,6 +188,14 @@ bool MuxPane::start(AfterglowPty::SpawnOptions options, std::string launchedProg
     // writeToPty() with the answer to a query.
     options.deferStart = true;
     m_pty = AfterglowPty::Pty::spawn(std::move(options), *this, error);
+    // Once for the daemon: with no user manager, every pane would say the
+    // same. The pane starts as without a scope.
+    if (m_pty && !m_pty->scopeWarning().empty()) {
+        static std::atomic_flag warned;
+        if (!warned.test_and_set())
+            std::fprintf(stderr, "aglow-mux: the panes start with no systemd scope of their own: %s\n",
+                         m_pty->scopeWarning().c_str());
+    }
     if (m_pty && !m_pty->start(error))
         m_pty.reset();
     if (!m_pty)

@@ -421,6 +421,10 @@ struct Settings
     int sshControlPersist = 10;
     QString shell; ///< empty: the user's login shell
     QString term = QStringLiteral("xterm-256color");
+    /// Terminal.paneScopes: the program of each pane runs in a systemd
+    /// scope of its own (AfterglowPty::SpawnOptions::scope).
+    bool paneScopes = true;
+    int paneMemoryMax = 0; ///< MiB: the MemoryMax of each pane's scope, 0 for none
     /// Where a finished selection is copied: nowhere, the primary selection
     /// (middle-click paste), or the clipboard too (Ctrl+V anywhere).
     enum class CopyOnSelect {

@@ -12,6 +12,7 @@
 #include "DockArea.h" // IWYU pragma: keep (~Pane deletes the docks: unique_ptr needs the type)
 #include "ProgramImages.h"
 
+#include <atomic>
 #include <ImageDecoder.h>
 #include "PaneLaunch.h"
 #include "PaneOverlay.h"
@@ -48,6 +49,7 @@
 #include <QtConcurrentRun>
 
 Q_LOGGING_CATEGORY(lcPane, "afterglow.pane", QtInfoMsg)
+Q_LOGGING_CATEGORY(lcPty, "afterglow.pty", QtInfoMsg)
 
 namespace Afterglow {
 
@@ -176,6 +178,14 @@ bool Pane::start(AfterglowPty::SpawnOptions opts, const QString& term, int cols,
     if (m_pty)
         m_pty->stop();
     m_pty = AfterglowPty::Pty::spawn(std::move(opts), *this, &err);
+    // Once for the process: with no user manager, every pane would say the
+    // same. The pane starts as without a scope.
+    if (m_pty && !m_pty->scopeWarning().empty()) {
+        static std::atomic_flag warned;
+        if (!warned.test_and_set())
+            qCWarning(lcPty) << "the panes start with no systemd scope of their own (Terminal.paneScopes):"
+                             << QString::fromStdString(m_pty->scopeWarning());
+    }
     if (m_pty && !m_pty->start(&err)) {
         m_pty->stop();
         m_pty.reset();

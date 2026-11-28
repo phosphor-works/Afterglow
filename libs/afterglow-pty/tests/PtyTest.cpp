@@ -1059,13 +1059,37 @@ TEST(PtyScope, AProgramAndTheProgramThatItStartsAtOnceAreInTheScope)
     EXPECT_EQ(linesInScope(listener.output, options.scope), 2) << listener.output;
 }
 
+TEST(PtyScope, WithoutTheManagerSocketTheScopeComesThroughTheUserBus)
+{
+    if (!scopesBuiltIn())
+        GTEST_SKIP() << "this build makes no systemd scopes (no libsystemd)";
+    if (!std::getenv("DBUS_SESSION_BUS_ADDRESS"))
+        GTEST_SKIP() << "no DBUS_SESSION_BUS_ADDRESS, so no user bus to test";
+    // As a mux daemon of a test, whose XDG_RUNTIME_DIR is its own: the
+    // manager's socket is not there, and the user bus reaches the manager.
+    const Variable runtime("XDG_RUNTIME_DIR", "/nonexistent/afterglow-test-runtime");
+    SpawnOptions options = shell("cat /proc/self/cgroup");
+    options.captureOutput = true;
+    options.scope = testScope("bus");
+    Listener listener;
+    std::string error;
+    auto pty = Pty::spawn(options, listener, &error);
+    ASSERT_TRUE(pty) << error;
+    if (!pty->scopeWarning().empty())
+        GTEST_SKIP() << "no scope through the user bus here: " << pty->scopeWarning();
+    ASSERT_TRUE(listener.waitClosed());
+    std::lock_guard lock(listener.mutex);
+    EXPECT_EQ(linesInScope(listener.output, options.scope), 1) << listener.output;
+}
+
 TEST(PtyScope, AProgramPastTheMemoryLimitOfItsScopeEndsOnlyItsPane)
 {
     if (!scopesBuiltIn())
         GTEST_SKIP() << "this build makes no systemd scopes (no libsystemd)";
-    // tail holds a "line" with no line end: all that comes, 256 MiB, in a
-    // scope of 32 MiB. The kernel ends it in its scope. The other pane, with
-    // no limit, and this test run on.
+    // tail keeps its last lines, and zeros have no line end: it holds all
+    // that comes, 256 MiB, in a scope of 32 MiB. The kernel ends it in its
+    // scope. A tail that finished exits 0: then the limit did nothing. The
+    // other pane, with no limit, and this test run on.
     SpawnOptions other = shell("sleep 30");
     other.scope = testScope("other");
     Listener otherListener;
@@ -1074,7 +1098,7 @@ TEST(PtyScope, AProgramPastTheMemoryLimitOfItsScopeEndsOnlyItsPane)
     ASSERT_TRUE(stays) << error;
     if (!stays->scopeWarning().empty())
         GTEST_SKIP() << "no scope here: " << stays->scopeWarning();
-    SpawnOptions options = shell("head -c 268435456 /dev/zero | tail -c 1 > /dev/null; exit 3");
+    SpawnOptions options = shell("head -c 268435456 /dev/zero | tail > /dev/null && exit 0; exit 3");
     options.scope = testScope("limit");
     options.scopeMemoryMax = std::uint64_t(32) << 20;
     Listener listener;
@@ -1083,7 +1107,9 @@ TEST(PtyScope, AProgramPastTheMemoryLimitOfItsScopeEndsOnlyItsPane)
     ASSERT_EQ(pty->scopeWarning(), "");
     ASSERT_TRUE(listener.waitClosed()) << "the program past the limit did not end";
     {
-        // The shell ran on after tail ended, or ended with the scope.
+        // The kernel ended tail, and the shell ran on (OOMPolicy=continue),
+        // which gives 3. Before tail's memory is free, the kernel can end
+        // head or the shell too: a signal. A tail that finished gives 0.
         std::lock_guard lock(listener.mutex);
         EXPECT_FALSE(WIFEXITED(listener.status) && WEXITSTATUS(listener.status) == 0) << listener.status;
     }
@@ -1094,8 +1120,9 @@ TEST(PtyScope, AProgramPastTheMemoryLimitOfItsScopeEndsOnlyItsPane)
 
 TEST(PtyScope, WithNoUserManagerTheProgramStartsWithAWarning)
 {
-    // No bus to reach: the call fails at once, and the child does not wait
-    // for its own limit. A build with no scopes says so.
+    // No manager socket and no bus to reach: the call fails at once, and the
+    // child does not wait for its own limit. A build with no scopes says so.
+    const Variable runtime("XDG_RUNTIME_DIR", "/nonexistent/afterglow-test-runtime");
     const Variable bus("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/afterglow-test-bus");
     SpawnOptions options = shell("echo started");
     options.captureOutput = true;

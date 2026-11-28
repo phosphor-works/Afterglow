@@ -139,8 +139,9 @@ ctest --test-dir build -R <name>         # one test
   program that must run on across turns: a nested KWin, a server, gdb while you ask new questions over several
   turns, or a long run that `wait` watches for its first `FAILED`. Use `run` for shell commands in a pane: the
   guard checks its command, not what `send` types.
-- A pane of the agent session runs in the cgroup of the user's `aglow-mux.service`: builds and tests there keep
-  the `systemd-run --user --scope` prefix. Its `AFTERGLOW_SOCKET` and `AFTERGLOW_PANE_ID` are those of the agent
+- A pane of the agent session runs in a systemd scope of its own (`aglow-mux-pane-*.scope`, Terminal.paneScopes),
+  so systemd-oomd ends that pane, not the user's sessions. Builds and tests there keep the
+  `systemd-run --user --scope` prefix: the cap protects the pane itself. Its `AFTERGLOW_SOCKET` and `AFTERGLOW_PANE_ID` are those of the agent
   session, so `afterglow ctl` and `aglow` there act on that session. `afterglow mux`, `afterglow mcp` and a
   window of `afterglow` reach the user's daemon and display from a pane too.
 

@@ -481,6 +481,8 @@ Json::Value toJson(const SessionOptions& o)
         {"notificationCapabilities", o.notificationCapabilities},
         {"control", toJson(o.control)},
         {"keptNotifications", o.keptNotifications},
+        {"paneScopes", o.paneScopes},
+        {"paneMemoryMax", o.paneMemoryMax},
         {"agent", o.agent},
     };
 }
@@ -494,7 +496,9 @@ Json::Value toJson(const SessionSettings& s)
                         {"control", toJson(s.control)},
                         {"environment", std::move(environment)},
                         {"keptNotifications", s.keptNotifications},
-                        {"notificationCapabilities", s.notificationCapabilities}};
+                        {"notificationCapabilities", s.notificationCapabilities},
+                        {"paneScopes", s.paneScopes},
+                        {"paneMemoryMax", s.paneMemoryMax}};
 }
 
 std::optional<SessionSettings> sessionSettings(const Json::Value& value, std::string* error)
@@ -535,6 +539,9 @@ std::optional<SessionSettings> sessionSettings(const Json::Value& value, std::st
     if (const auto kept = r.integer("keptNotifications", 0, MaxKeptNotifications))
         s.keptNotifications = int(*kept);
     r.string("notificationCapabilities", s.notificationCapabilities);
+    r.boolean("paneScopes", s.paneScopes);
+    if (const auto memory = r.integer("paneMemoryMax", 0, MaxPaneMemoryMax))
+        s.paneMemoryMax = int(*memory);
     r.noOtherKeys();
     if (r.failed())
         return std::nullopt;
@@ -574,6 +581,9 @@ std::optional<SessionOptions> sessionOptions(const Json::Value& value, std::stri
         readControl(r, *control, o.control);
     if (const auto kept = r.integer("keptNotifications", 0, MaxKeptNotifications))
         o.keptNotifications = int(*kept);
+    r.boolean("paneScopes", o.paneScopes);
+    if (const auto memory = r.integer("paneMemoryMax", 0, MaxPaneMemoryMax))
+        o.paneMemoryMax = int(*memory);
     r.boolean("agent", o.agent);
     r.noOtherKeys();
     if (r.failed())
