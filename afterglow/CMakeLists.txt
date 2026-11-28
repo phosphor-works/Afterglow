@@ -358,24 +358,11 @@ if(NOT AFTERGLOW_BUILD_AGLOW)
     file(WRITE "${AFTERGLOW_METAINFO}" "${metainfo}")
 endif()
 install(FILES "${AFTERGLOW_METAINFO}" DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
-install(FILES ${PROJECT_SOURCE_DIR}/data/icons/${AFTERGLOW_APP_ID}.svg
-        DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
-# Rendered sizes too: the glow uses SVG filters that not every icon loader draws.
-find_program(RSVG_CONVERT rsvg-convert)
-if(RSVG_CONVERT)
-    set(_icon_pngs)
-    foreach(size 16 22 24 32 48 64 128 256 512)
-        set(_png ${CMAKE_BINARY_DIR}/icons/${size}x${size}/${AFTERGLOW_APP_ID}.png)
-        add_custom_command(OUTPUT ${_png}
-            COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/icons/${size}x${size}
-            COMMAND ${RSVG_CONVERT} -w ${size} -h ${size} -o ${_png} ${PROJECT_SOURCE_DIR}/data/icons/${AFTERGLOW_APP_ID}.svg
-            DEPENDS ${PROJECT_SOURCE_DIR}/data/icons/${AFTERGLOW_APP_ID}.svg
-            COMMENT "Rendering the ${size}px icon")
-        list(APPEND _icon_pngs ${_png})
-        install(FILES ${_png} DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/${size}x${size}/apps)
-    endforeach()
-    add_custom_target(afterglow_icons ALL DEPENDS ${_icon_pngs})
-endif()
+# The icon, every size for dark and light themes, from the pinned branding
+# release (cmake/AfterglowDependencies.cmake), under the application ID.
+afterglow_fetch_dependency(branding)
+include(${branding_SOURCE_DIR}/cmake/PhosphorBranding.cmake)
+phosphor_install_brand_icons(${AFTERGLOW_APP_ID} afterglow)
 
 # The afterglow terminfo entry, compiled into the build tree for development
 # runs and installed under share/terminfo.

@@ -90,7 +90,7 @@ Every change follows the
 | The libraries in `libs/` | LGPL-2.1-or-later |
 | Most bundled shader packs | LGPL-2.1-or-later |
 | Third-party themes | MIT |
-| The icon | CC-BY-SA-4.0 |
+| The icon, from the [branding release](https://github.com/phosphor-works/branding) | CC-BY-SA-4.0 |
 
 Each file, or `REUSE.toml` for a file without a header, identifies its license.
 The [LICENSES directory](LICENSES) contains the license texts of the files in this repository.

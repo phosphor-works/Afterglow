@@ -39,7 +39,7 @@ wrong, and points to the skills that hold the procedures.
 | `libs/` | `afterglow-vt`, `afterglow-proto`, `afterglow-pty`, `afterglow-image` and `afterglow-render` |
 | `mux/` | `aglow-mux`, the session daemon, and the protocol that `afterglow` shares with it |
 | `tools/` | `aglow`, and the developer tools: `render/`, `bench/`, `conformance/`, `fuzz/`, `vtdiff/`, `sanitizers/` |
-| `data/` | Shader packs, themes, shell integration, completions, terminfo, icons, the `.desktop` file and AppStream metadata |
+| `data/` | Shader packs, themes, shell integration, completions, terminfo, the `.desktop` file and AppStream metadata |
 | `examples/` | Example shader packs, scripts and packages |
 | `cmake/` | `AfterglowDependencies.cmake`, which pins phosphor-libs and the compiled-in libraries |
 | `docs/` | The user documents and the contracts for pack and script authors |

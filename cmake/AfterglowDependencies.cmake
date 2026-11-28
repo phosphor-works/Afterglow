@@ -3,7 +3,8 @@
 #
 # The sources that Afterglow builds into its own binaries: the phosphor-libs
 # commit that it builds the Phosphor libraries from, and the third-party
-# libraries. Each archive is pinned by version, URL and SHA-256. This file is
+# libraries. Also the suite's branding release, which holds the icon that it
+# installs. Each archive is pinned by version, URL and SHA-256. This file is
 # the only place a pin lives. The phosphor-libs tree pins its own archives
 # (Luau, jsoncons) in its cmake/PhosphorDependencies.cmake, which works the
 # same way.
@@ -44,7 +45,7 @@
 include_guard(GLOBAL)
 
 # ─── Pins ────────────────────────────────────────────────────────────────────
-set(AFTERGLOW_DEPS phosphor-libs zlib-ng xxhash libpng libjpeg-turbo libwebp lcms2)
+set(AFTERGLOW_DEPS phosphor-libs zlib-ng xxhash libpng libjpeg-turbo libwebp lcms2 branding)
 
 # The phosphor-libs commit (LGPL-2.1-or-later, phosphor-works/phosphor-libs)
 # that the Phosphor libraries are built from (cmake/AfterglowPhosphor.cmake).
@@ -100,6 +101,15 @@ set(AFTERGLOW_DEP_lcms2_VERSION "2.20")
 set(AFTERGLOW_DEP_lcms2_URL "https://github.com/mm2/Little-CMS/releases/download/lcms2.20/lcms2-2.20.tar.gz")
 set(AFTERGLOW_DEP_lcms2_FILE "lcms2-2.20.tar.gz")
 set(AFTERGLOW_DEP_lcms2_SHA256 "18ff5504fa9cc8a2b1f3591180d90ead16c8a2ea78e530523b46eab70e1ca6b9")
+
+# The suite's branding release (CC-BY-SA-4.0, phosphor-works/branding): the
+# icon of Afterglow, which afterglow/CMakeLists.txt installs with the
+# archive's cmake/PhosphorBranding.cmake. The hash matches the pins of
+# PlasmaZones and Lambent.
+set(AFTERGLOW_DEP_branding_VERSION "0.3.1")
+set(AFTERGLOW_DEP_branding_URL "https://github.com/phosphor-works/branding/releases/download/v0.3.1/phosphor-branding-0.3.1.tar.gz")
+set(AFTERGLOW_DEP_branding_FILE "phosphor-branding-0.3.1.tar.gz")
+set(AFTERGLOW_DEP_branding_SHA256 "d6ec9261d4391148f5c21dfb02be410214d42ea675f1558a826042d63f495094")
 
 # CPM.cmake itself, the same release that phosphor-libs pins, so that the
 # phosphor-libs module uses this copy.
