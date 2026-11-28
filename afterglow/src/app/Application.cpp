@@ -21,13 +21,20 @@
 #include <PhosphorShortcuts/IBackend.h>
 #include <PhosphorShortcuts/Registry.h>
 
+#include <QDBusConnection>
+#include <QDateTime>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QGuiApplication>
 #include <QKeySequence>
 #include <QLoggingCategory>
 #include <QQuickStyle>
 
+#include <AfterglowVt/StateSync.h>
+#include <PhosphorPaths/SuiteDirectories.h>
+
 #include <algorithm>
+#include <csignal>
 #include <functional>
 #include <initializer_list>
 #include <mutex>
@@ -247,12 +254,27 @@ Application::Application(InstanceSocket& socket, const QString& configPath, cons
                                                     qint64(m_settings.settings().notificationRateWindow) * 1000);
         NotificationCenter::instance().setFilters(m_settings.settings().notificationFilters);
         DragTrees::instance().setLifetime(std::chrono::minutes(m_settings.settings().dragTreeLifetime));
+        if (m_settings.settings().window.restoreAfterLogout != previous.window.restoreAfterLogout)
+            followRestore();
     });
 
     // Hidden windows (a tucked-away quick terminal) still count as open.
     QGuiApplication::setQuitOnLastWindowClosed(false);
     // A quit closes the windows: their sessions must know it first.
     QCoreApplication::instance()->installEventFilter(this);
+
+    // The snapshot of this instance: its display and its configuration. A
+    // second instance of both, which the lock refuses, neither saves nor
+    // restores.
+    m_restoreKey =
+        RestoreStore::instanceKey(qEnvironmentVariable("WAYLAND_DISPLAY"),
+                                  configPath.isEmpty() ? QString() : QFileInfo(configPath).absoluteFilePath());
+    m_restore = std::make_unique<RestoreStore>(PhosphorPaths::appStateDir() + QStringLiteral("/restore"));
+    QString held;
+    m_restoreHeld = m_restore->hold(m_restoreKey, &held);
+    if (!m_restoreHeld)
+        qCInfo(lcApp) << "this Afterglow saves no windows for a restore after a logout:" << held;
+    followRestore();
 
     bindShortcuts();
     // Last: from here launches that waited on the socket get their windows.
@@ -261,6 +283,103 @@ Application::Application(InstanceSocket& socket, const QString& configPath, cons
     if (!m_socket.router().registerTarget(QLatin1String(LaunchApi::Target), &m_launch)) {
         qCWarning(lcApp) << "another object holds the launch target";
     }
+}
+
+void Application::followRestore()
+{
+    const bool on = m_restoreHeld && m_settings.settings().window.restoreAfterLogout;
+    if (!on) {
+        delete std::exchange(m_sessionEnd, nullptr);
+        return;
+    }
+    if (m_sessionEnd)
+        return;
+    m_sessionEnd = new SessionEndWatch(QDBusConnection::sessionBus(), this);
+    connect(m_sessionEnd, &SessionEndWatch::sessionEnding, this, [this] {
+        saveForRestore();
+        m_sessionEnd->saved();
+    });
+    // The user stayed: the next start must not open the windows twice.
+    connect(m_sessionEnd, &SessionEndWatch::endCancelled, this, [this] {
+        m_restore->discard(m_restoreKey);
+    });
+    connect(m_sessionEnd, &SessionEndWatch::monitorFailed, this, [](const QString& why) {
+        qCInfo(lcApp) << "the windows are saved for a restore at SIGTERM or SIGHUP:" << why;
+    });
+    m_sessionEnd->start();
+}
+
+void Application::quitBySignal(int signal)
+{
+    if (!m_restoreHeld || !m_settings.settings().window.restoreAfterLogout)
+        return;
+    if (m_sessionEnd && m_sessionEnd->monitoring())
+        return;
+    if (signal == SIGTERM || signal == SIGHUP)
+        saveForRestore();
+}
+
+void Application::saveForRestore()
+{
+    if (!m_restoreHeld)
+        return;
+    const RestoreSnapshot snapshot = restoreSnapshot(m_settings.settings().window.restoreScrollback);
+    if (const QString error = m_restore->write(m_restoreKey, snapshot); !error.isEmpty())
+        qCWarning(lcApp) << error;
+    else
+        qCInfo(lcApp) << "saved the windows for the next start:"
+                      << snapshot.document.value(QLatin1String("windows")).toArray().size();
+}
+
+RestoreSnapshot Application::restoreSnapshot(int historyRows) const
+{
+    RestoreSnapshot snapshot;
+    QJsonArray windows;
+    qint64 bytes = 0;
+    for (TerminalWindow* w : TerminalWindow::windows()) {
+        // A quick terminal is a toggle, and a session of another host is
+        // there, not on this computer.
+        if (!w || w == m_quick || !w->sessionHost().isEmpty())
+            continue;
+        if (windows.size() >= RestoreStore::MaxWindows)
+            break;
+        const Qt::WindowStates states = w->windowStates();
+        QJsonObject window{{QStringLiteral("width"), w->width()},
+                           {QStringLiteral("height"), w->height()},
+                           {QStringLiteral("state"),
+                            states.testFlag(Qt::WindowFullScreen)      ? QStringLiteral("full_screen")
+                                : states.testFlag(Qt::WindowMaximized) ? QStringLiteral("maximized")
+                                                                       : QStringLiteral("normal")},
+                           {QStringLiteral("project"), w->projectLayout()}};
+        if (!w->sessionName().isEmpty())
+            window.insert(QStringLiteral("session"), w->sessionName());
+        // The text of each pane of the window by its ID in the project. The
+        // daemon keeps the text of a session pane.
+        QJsonObject files;
+        for (Pane* p : w->panes()) {
+            if (historyRows <= 0 || p->isSessionPane() || snapshot.panes.size() >= RestoreStore::MaxPanes)
+                continue;
+            const QByteArray state = p->readTerminal([historyRows](const AfterglowVt::Terminal& t) {
+                return encodePaneState(t, std::size_t(historyRows));
+            });
+            if (state.isEmpty() || bytes + state.size() > RestoreStore::MaxSnapshotBytes)
+                continue;
+            bytes += state.size();
+            const QString file = QStringLiteral("pane-%1.state").arg(snapshot.panes.size());
+            snapshot.panes.insert(file, state);
+            files.insert(QString::number(p->id()), file);
+        }
+        window.insert(QStringLiteral("panes"), files);
+        windows.append(window);
+    }
+    snapshot.document = QJsonObject{
+        {QStringLiteral("version"), RestoreStore::Version},
+        {QStringLiteral("codec"),
+         QString::fromLatin1(AfterglowVt::StateCodec.data(), qsizetype(AfterglowVt::StateCodec.size()))},
+        {QStringLiteral("saved"), QDateTime::currentDateTimeUtc().toString(Qt::ISODate)},
+        {QStringLiteral("windows"), windows},
+    };
+    return snapshot;
 }
 
 Application::~Application()

@@ -1168,6 +1168,24 @@ TEST_F(ConfigTest, ReadsThePaneScopes)
     EXPECT_EQ(store.settings().paneMemoryMax, 1048576);
 }
 
+// The restore of the windows after a logout: off by default, as in kitty,
+// and the rows of history that each pane saves.
+TEST_F(ConfigTest, ReadsTheRestoreAfterALogout)
+{
+    const Settings defaults;
+    EXPECT_FALSE(defaults.window.restoreAfterLogout);
+    EXPECT_EQ(defaults.window.restoreScrollback, 10000);
+    {
+        SettingsStore store(write(QStringLiteral("restore.json"),
+                                  R"({"Window": {"restoreAfterLogout": true, "restoreScrollback": 0}})"));
+        EXPECT_TRUE(store.settings().window.restoreAfterLogout);
+        EXPECT_EQ(store.settings().window.restoreScrollback, 0);
+        EXPECT_TRUE(store.problems().isEmpty()) << store.problems().join(QLatin1Char('\n')).toStdString();
+    }
+    SettingsStore store(write(QStringLiteral("restore.json"), R"({"Window": {"restoreScrollback": 5000000}})"));
+    EXPECT_EQ(store.settings().window.restoreScrollback, 1000000);
+}
+
 // How a session of another host is reached: the program that ssh runs there,
 // the wait for a sign-in and the life of Afterglow's own ssh master.
 TEST_F(ConfigTest, ReadsHowASessionOfAnotherHostIsReached)

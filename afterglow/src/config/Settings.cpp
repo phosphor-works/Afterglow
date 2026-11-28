@@ -863,6 +863,17 @@ PhosphorConfig::Schema buildSchema()
                    "A value of 0 starts the fade at once.")),
         intKey(QStringLiteral("scrollbarWidth"), d.window.scrollbarWidth, 4, 48,
                QStringLiteral("Width of the history scrollbar, in logical pixels.")),
+        {QStringLiteral("restoreAfterLogout"), d.window.restoreAfterLogout, QMetaType::Bool,
+         QStringLiteral(
+             "Save the windows when you log out, restart or shut down, and open them again at the next start "
+             "with no command and no project. Each pane gets its text and a shell in its last directory. A pane "
+             "of a mux session shows that session again. Other programs do not start again. It needs the Inhibit "
+             "portal, else Afterglow saves when it gets SIGTERM or SIGHUP.")},
+        intKey(QStringLiteral("restoreScrollback"), d.window.restoreScrollback, 0, 1000000,
+               QStringLiteral(
+                   "Rows of history of each pane that Window.restoreAfterLogout saves, with the screen. 0 saves no "
+                   "text: the panes get only a shell. The panes of mux sessions save none, as the session keeps "
+                   "them.")),
     };
     schema.groups[MouseGroup] = {
         enumKey(QStringLiteral("rightClick"), RightClickChoices, d.mouse.rightClick,
@@ -2388,6 +2399,8 @@ Settings SettingsStore::read()
     s.window.scrollbar = readEnum(st, Window, QStringLiteral("scrollbar"), ScrollbarChoices, s.window.scrollbar);
     s.window.scrollbarHideDelay = st.read<int>(Window, QStringLiteral("scrollbarHideDelay"));
     s.window.scrollbarWidth = st.read<int>(Window, QStringLiteral("scrollbarWidth"));
+    s.window.restoreAfterLogout = st.read<bool>(Window, QStringLiteral("restoreAfterLogout"));
+    s.window.restoreScrollback = st.read<int>(Window, QStringLiteral("restoreScrollback"));
 
     // Mouse
     s.mouse.rightClick = readEnum(st, MouseGroup, QStringLiteral("rightClick"), RightClickChoices, s.mouse.rightClick);

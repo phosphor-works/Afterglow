@@ -115,8 +115,12 @@ void QuitSignals::deliver()
     if (read(g_pipe[0], &byte, 1) != 1 || indexOf(byte) == HandledCount)
         return;
     qCInfo(lcApp) << "closing on signal" << int(byte);
-    if (m_signal == 0)
+    if (m_signal == 0) {
         m_signal = byte;
+        // Before the quit, while the windows are there: the restore after a
+        // logout saves them without a session monitor.
+        Q_EMIT arrived(m_signal);
+    }
     QCoreApplication::quit();
 }
 

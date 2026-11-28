@@ -425,6 +425,8 @@ int main(int argc, char** argv)
             // The chrome's Qt Quick scenes render on afterglow's Vulkan device.
             QQuickWindow::setGraphicsApi(QSGRendererInterface::Vulkan);
             Afterglow::Application application(socket, configPath, overrides);
+            QObject::connect(&quitSignals, &Afterglow::QuitSignals::arrived, &application,
+                             &Afterglow::Application::quitBySignal);
             // The first window, which can open once the loop runs (a mux
             // session waits for its daemon): when it cannot, afterglow ends
             // with its error, unless a later launch opened a window meanwhile.
