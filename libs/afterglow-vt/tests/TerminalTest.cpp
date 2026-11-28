@@ -69,6 +69,21 @@ TEST(Terminal, CursorMovementAndErase)
     EXPECT_EQ(screenText(t.t), "");
 }
 
+TEST(Terminal, EraseToTheCursorErasesTheCellOfTheCursor)
+{
+    // EL 1 and ED 1 erase up to the cursor, and the cursor's cell too.
+    Term line(10, 3);
+    line.feed("0123456789\x1b[1;6H\x1b[1K");
+    EXPECT_EQ(rowText(line.t, 0), "      6789");
+    EXPECT_EQ(line.t.screen().cursor.x, 5);
+
+    Term display(10, 3);
+    display.feed("0123456789\r\nabcdefghij\r\nABCDEFGHIJ\x1b[2;6H\x1b[1J");
+    EXPECT_EQ(rowText(display.t, 0), "");
+    EXPECT_EQ(rowText(display.t, 1), "      ghij");
+    EXPECT_EQ(rowText(display.t, 2), "ABCDEFGHIJ");
+}
+
 TEST(Terminal, EraseDisplay22MovesTheScreenIntoTheHistory)
 {
     // kitty's ED 22: the lines down to the last one with text go into the
