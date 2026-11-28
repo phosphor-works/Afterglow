@@ -15,9 +15,13 @@ qt_add_executable(afterglow_app_tests
     MomentumScrollTest.cpp
     ../src/animation/MomentumScroll.cpp
     ShownTextTest.cpp
+    RestoreStoreTest.cpp
+    ../src/app/RestoreStore.cpp
 )
-target_include_directories(afterglow_app_tests PRIVATE ../src)
-target_link_libraries(afterglow_app_tests PRIVATE Qt6::Core Afterglow::Vt Afterglow::Render GTest::gtest_main)
+# TestUtil.h of the terminal core: its host for the terminals of the tests.
+target_include_directories(afterglow_app_tests PRIVATE ../src ${PROJECT_SOURCE_DIR}/libs/afterglow-vt/tests)
+target_link_libraries(afterglow_app_tests PRIVATE Qt6::Core Afterglow::Vt Afterglow::Proto Afterglow::Render
+                                                  GTest::gtest_main)
 set_target_properties(afterglow_app_tests PROPERTIES AUTOMOC OFF)
 
 include(GoogleTest)
