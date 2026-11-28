@@ -3,6 +3,8 @@
 
 #include "Session.h"
 
+#include <AfterglowPty/Scope.h>
+
 #include <algorithm>
 #include <exception>
 #include <map>
@@ -76,6 +78,12 @@ bool Session::addPane(std::uint32_t id, const Launch& launch, const PaneSize& si
     }
     spawn.umask = m_options.umask;
     spawn.fileLimit = m_fileLimit;
+    // A scope of its own: a program that fills the memory ends its pane,
+    // not aglow-mux.service and every session in it.
+    if (m_options.paneScopes) {
+        spawn.scope = AfterglowPty::newScopeName("aglow-mux-pane");
+        spawn.scopeMemoryMax = std::uint64_t(m_options.paneMemoryMax) << 20;
+    }
     // The programs write kitty's temporary files in their TMPDIR, which is
     // the client's, not the daemon's: /tmp when they have none.
     std::string temporaryDirectory = "/tmp";
@@ -229,6 +237,9 @@ void Session::applySettings(const SessionSettings& settings)
         for (const auto& pane : m_panes)
             pane->setNotificationCapabilities(settings.notificationCapabilities);
     }
+    // For the panes that start later: a running program keeps its scope.
+    m_options.paneScopes = settings.paneScopes;
+    m_options.paneMemoryMax = settings.paneMemoryMax;
     if (m_options.keptNotifications != settings.keptNotifications) {
         m_options.keptNotifications = settings.keptNotifications;
         for (const auto& pane : m_panes)

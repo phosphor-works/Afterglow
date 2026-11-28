@@ -929,6 +929,7 @@ Pane* TerminalWindow::createPane(const QString& workingDirectory, const QRect& a
     applySearchColors(pane);
     pane->setLaunch(workingDirectory, command);
     AfterglowPty::SpawnOptions opts = prepareLaunch(m_settings.settings(), workingDirectory, command, environment);
+    preparePaneScope(m_settings.settings(), opts);
     pane->setScrollPolicy(m_settings.settings().scrollOnOutput, m_settings.settings().scrollOnInput);
     // Before the program starts: a quick one may exit at once.
     pane->setHold(std::exchange(m_holdNextPane, false));
@@ -949,6 +950,7 @@ Pane* TerminalWindow::createPane(const QString& workingDirectory, const QRect& a
             // helper as any pane has them.
             AfterglowPty::SpawnOptions rescue =
                 prepareLaunch(m_settings.settings(), workingDirectory, {QStringLiteral("/bin/sh")}, environment);
+            preparePaneScope(m_settings.settings(), rescue);
             pane->setLaunchedProgram({});
             pane->setHold(true);
             if (!pane->start(std::move(rescue), m_settings.settings().term, size.cols, size.rows, size.cellWidth,

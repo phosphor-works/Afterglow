@@ -50,6 +50,7 @@ The command finds the user manager through its socket, `$XDG_RUNTIME_DIR/systemd
 
 The unit of the daemon is not the unit of a window.
 When systemd-oomd stops the unit of a window, the sessions stay.
+Each pane of a session runs in a systemd scope of its own, so systemd-oomd can end one pane and leave the daemon (see [systemd scopes of the panes](DESKTOP.md#systemd-scopes-of-the-panes)).
 Without lingering, the user manager stops its units at your last logout.
 For this reason, an SSH login without lingering starts the daemon with `setsid`.
 A daemon that starts with `setsid` stays after your last logout, unless logind sets `KillUserProcesses=yes`.

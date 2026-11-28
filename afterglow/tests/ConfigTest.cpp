@@ -1145,6 +1145,29 @@ TEST_F(ConfigTest, KeepsTheVariablesOfASessionWithinTheDaemonsBound)
     EXPECT_TRUE(full.problems().isEmpty()) << full.problems().join(QLatin1Char('\n')).toStdString();
 }
 
+// The systemd scope of each pane, and its memory limit, which the sessions
+// follow too.
+TEST_F(ConfigTest, ReadsThePaneScopes)
+{
+    const Settings defaults;
+    EXPECT_TRUE(defaults.paneScopes);
+    EXPECT_EQ(defaults.paneMemoryMax, 0);
+    {
+        SettingsStore store(
+            write(QStringLiteral("scopes.json"), R"({"Terminal": {"paneScopes": false, "paneMemoryMax": 4096}})"));
+        EXPECT_FALSE(store.settings().paneScopes);
+        EXPECT_EQ(store.settings().paneMemoryMax, 4096);
+        EXPECT_TRUE(store.problems().isEmpty()) << store.problems().join(QLatin1Char('\n')).toStdString();
+    }
+    {
+        // Clamped to 0 to 1 TiB in MiB.
+        SettingsStore store(write(QStringLiteral("scopes.json"), R"({"Terminal": {"paneMemoryMax": -5}})"));
+        EXPECT_EQ(store.settings().paneMemoryMax, 0);
+    }
+    SettingsStore store(write(QStringLiteral("scopes.json"), R"({"Terminal": {"paneMemoryMax": 99999999}})"));
+    EXPECT_EQ(store.settings().paneMemoryMax, 1048576);
+}
+
 // How a session of another host is reached: the program that ssh runs there,
 // the wait for a sign-in and the life of Afterglow's own ssh master.
 TEST_F(ConfigTest, ReadsHowASessionOfAnotherHostIsReached)

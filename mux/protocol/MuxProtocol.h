@@ -31,7 +31,7 @@ namespace AfterglowMux {
 /// frames in it (AfterglowVt::StateCodec, StateSync.h) change with it.
 /// MuxProtocolTest pins the keys of the options to this number, so that a
 /// new key changes it too.
-inline constexpr int ProtocolVersion = 33;
+inline constexpr int ProtocolVersion = 34;
 
 /// The phosphor-ipc target of the daemon's calls.
 inline constexpr const char* Target = "mux";
@@ -343,6 +343,9 @@ AfterglowProto::Json::Value toJson(const PaneSize& size);
 /// stream is (Terminal::resize): the window measures any size.
 std::optional<PaneSize> paneSizeFrom(const AfterglowProto::Json::Value& value, std::string* error);
 
+/// The largest Terminal.paneMemoryMax, in MiB: 1 TiB.
+inline constexpr int MaxPaneMemoryMax = 1 << 20;
+
 struct SessionOptions
 {
     std::string name; ///< empty: the daemon's next number
@@ -380,6 +383,12 @@ struct SessionOptions
     /// Mux.keptNotifications of the client: the most notifications that
     /// each pane keeps for the next window, 0 to MaxKeptNotifications.
     int keptNotifications = int(DefaultKeptNotifications);
+    /// Terminal.paneScopes of the client: the program of each pane runs in
+    /// a systemd scope of its own (AfterglowPty::SpawnOptions::scope).
+    bool paneScopes = true;
+    /// Terminal.paneMemoryMax of the client: the MemoryMax of each pane's
+    /// scope in MiB, 0 for none, up to MaxPaneMemoryMax.
+    int paneMemoryMax = 0;
     /// An agent drives the session (`afterglow mcp`): it keeps
     /// Control.allowReadText whatever the windows send, a window that shows
     /// it marks it and takes its screenshots, and Fn::BindSession can tie
@@ -415,6 +424,10 @@ struct SessionSettings
     /// The answer to OSC 99's query, as in SessionOptions: empty while the
     /// window shows no notifications (Notifications.enabled).
     std::string notificationCapabilities{};
+    /// Terminal.paneScopes and Terminal.paneMemoryMax, as in SessionOptions:
+    /// for the panes that start later.
+    bool paneScopes = true;
+    int paneMemoryMax = 0;
     bool operator==(const SessionSettings&) const = default;
 };
 /// The most variables that the settings of a window name.

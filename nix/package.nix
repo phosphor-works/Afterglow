@@ -29,6 +29,7 @@
   fribidi,
   fontconfig,
   libxkbcommon,
+  systemd,
   pcre2,
   gtest,
   glibc,
@@ -169,7 +170,9 @@ stdenv.mkDerivation {
     fontconfig
     libxkbcommon
     pcre2
-  ];
+  ]
+  # libsystemd: the systemd scope of each pane (Terminal.paneScopes).
+  ++ lib.optionals stdenv.hostPlatform.isLinux [ systemd ];
 
   checkInputs = [ gtest ];
   # The shell integration and completion tests run bash as a user does: the

@@ -663,6 +663,18 @@ PhosphorConfig::Schema buildSchema()
             QStringLiteral("Program that new panes and new mux sessions run, as a name or a path. It gets no "
                            "arguments. An empty value starts your login shell. A session of another host runs your "
                            "login shell there.")),
+        {QStringLiteral("paneScopes"), d.paneScopes, QMetaType::Bool,
+         QStringLiteral(
+             "Run the program of each pane in a systemd scope of its own, also in a mux session. When a program "
+             "fills the memory, systemd-oomd then ends that pane, not every window or every session. It needs a "
+             "systemd user manager. Without one, the panes start as before, with a warning. A change applies to "
+             "the panes that start after it.")},
+        intKey(QStringLiteral("paneMemoryMax"), d.paneMemoryMax, 0, 1048576,
+               QStringLiteral(
+                   "Mebibytes of memory that the programs of one pane may use together, with no swap. Past it, the "
+                   "kernel ends the program of that pane that uses the most memory, and the shell usually goes on. "
+                   "0 sets no limit. It needs Terminal.paneScopes. A change "
+                   "applies to the panes that start after it.")),
         stringKey(
             QStringLiteral("term"), d.term,
             QStringLiteral("Value of TERM for the programs in the panes. An empty value uses the default. New panes "
@@ -2248,6 +2260,8 @@ Settings SettingsStore::read()
     s.sshTerminfo = st.read<QString>(Terminal, QStringLiteral("sshTerminfo"));
     s.sshRemoteCommands = st.read<bool>(Terminal, QStringLiteral("sshRemoteCommands"));
     s.sshControlPersist = st.read<int>(Terminal, QStringLiteral("sshControlPersist"));
+    s.paneScopes = st.read<bool>(Terminal, QStringLiteral("paneScopes"));
+    s.paneMemoryMax = st.read<int>(Terminal, QStringLiteral("paneMemoryMax"));
     s.shell = st.read<QString>(Terminal, QStringLiteral("shell")).trimmed();
     // s still holds the default term.
     if (const QString term = st.read<QString>(Terminal, QStringLiteral("term")).trimmed(); !term.isEmpty())

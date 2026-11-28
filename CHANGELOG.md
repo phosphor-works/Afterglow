@@ -230,6 +230,7 @@ See [performance measurements](docs/PERFORMANCE.md) for workloads, conditions an
 
 ### Desktop integration
 
+- Each pane, also a pane of a mux session, runs its program in a systemd scope of its own. When a program fills the memory, systemd-oomd ends that pane, not every window or session. `Terminal.paneMemoryMax` limits the memory of one pane.
 - Terminal text, cursor, selection and geometry for screen readers through Qt and AT-SPI.
 - Accessibility clients can run the pane actions of the command palette, open the context menu of a pane and give a pane the focus. They can also press the items of a script's docked area. Pane actions do nothing while a prompt or a keyboard mode has the keys.
 - Input-method support with surrounding text for the cursor row.

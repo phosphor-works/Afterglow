@@ -259,6 +259,8 @@ A color in `Colors` and in `Mux.agentColor` has one of the forms of [color value
 | `hideMouseWhileTyping` | `false` |  | Hide the pointer while typing. Pointer movement shows it again. |
 | `pager` | `"less -R"` |  | Command that shows the output of a command. The pager actions give it the last output, the first output on the screen, the last visited output or a clicked command's output. Afterglow splits it into words and runs it without a shell. An empty value turns the pager off. |
 | `pagerOutputLimit` | `1024` | 1–65536 | Kibibytes of command output that the pager (Terminal.pager) gets. For longer output, the pager gets the start and a note. |
+| `paneMemoryMax` | `0` | 0–1048576 | Mebibytes of memory that the programs of one pane may use together, with no swap. Past it, the kernel ends the program of that pane that uses the most memory, and the shell usually goes on. 0 sets no limit. It needs Terminal.paneScopes. A change applies to the panes that start after it. |
+| `paneScopes` | `true` |  | Run the program of each pane in a systemd scope of its own, also in a mux session. When a program fills the memory, systemd-oomd then ends that pane, not every window or every session. It needs a systemd user manager. Without one, the panes start as before, with a warning. A change applies to the panes that start after it. |
 | `pasteReadTimeout` | `10` | 1–600 | Seconds after a paste in which the program can read the clipboard with the password of the paste event (OSC 5522). |
 | `scrollLines` | `3` | 1–50 | Rows that each notch of the mouse wheel scrolls. |
 | `scrollOnInput` | `true` |  | Scroll to the bottom on typing or paste. |
