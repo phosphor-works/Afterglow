@@ -1357,13 +1357,37 @@ int runCtl(int argc, char** argv)
     // A run, a wait or a send with a wait, over the connection of the
     // client, which goes to the event loop of PaneRuns.
     auto paneCommand = [&client](CtlRun paneRun, qint64 pane) {
-        paneRun.where = client.where();
+        // A window has only a replica of the terminal of a session pane, and
+        // cannot check its prompt and write in one step: the daemon of a
+        // session of this computer runs it, on its own ID of the pane. A
+        // session of another host stays with the window, which says why it
+        // cannot.
+        Client daemon;
+        Client* to = &client;
+        if (!client.toDaemon()) {
+            const auto panes = client.call(QStringLiteral("listPanes"), {});
+            if (!panes)
+                return CtlRunFailed;
+            for (const QJsonValue& value : panes->toArray()) {
+                const QJsonObject shown = value.toObject();
+                const QString session = shown.value(QLatin1String("session")).toString();
+                if (shown.value(QLatin1String("id")).toInteger() != pane || session.isEmpty()
+                    || !shown.value(QLatin1String("session_host")).toString().isEmpty())
+                    continue;
+                daemon.useSession(session);
+                to = &daemon;
+                pane = shown.value(QLatin1String("session_pane")).toInteger();
+                break;
+            }
+        }
+        const int fd = to->takeConnection();
+        if (fd < 0)
+            return CtlRunFailed;
+        // After the connection, which tells a daemon from a window.
+        paneRun.where = to->where();
         paneRun.arguments.insert(QStringLiteral("pane"), pane);
         if (!paneRun.waitArguments.isEmpty())
             paneRun.waitArguments.insert(QStringLiteral("pane"), pane);
-        const int fd = client.takeConnection();
-        if (fd < 0)
-            return CtlRunFailed;
         const SettingsStore store;
         return runPaneCommand(fd, paneRun, store.settings());
     };

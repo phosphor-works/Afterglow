@@ -80,6 +80,12 @@ struct PaneInfo
     std::optional<Foreground> foreground;
     /// The pane beside it in its tab, 0 for none: left, right, up, down.
     std::array<quint32, 4> neighbors{};
+    /// For a pane of a mux session: the session, the ssh destination of its
+    /// daemon (empty for this computer), and the daemon's ID of the pane.
+    /// afterglow ctl run and wait go to that daemon (Ctl.cpp).
+    QString session;
+    QString sessionHost;
+    quint32 sessionPane = 0;
 };
 
 /// What afterglow lets other programs (the control socket) and scripts (Luau) do: one

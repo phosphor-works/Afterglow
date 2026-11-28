@@ -311,6 +311,11 @@ PaneInfo Control::describe(TerminalWindow* w, Pane* p, bool facts, bool cmdline)
         if (const Pane* n = around[std::size_t(Neighbors[side])])
             info.neighbors[side] = n->id();
     }
+    if (const MuxClient* session = p->isSessionPane() ? p->session() : nullptr) {
+        info.session = session->session();
+        info.sessionHost = session->host();
+        info.sessionPane = p->sessionPaneId();
+    }
     return info;
 }
 
@@ -477,6 +482,11 @@ QVariantMap Control::paneMap(const PaneInfo& p)
     map.insert(QStringLiteral("user_vars"), userVars);
     map.insert(QStringLiteral("foreground"), foreground);
     map.insert(QStringLiteral("neighbors"), neighbors);
+    if (!p.session.isEmpty()) {
+        map.insert(QStringLiteral("session"), p.session);
+        map.insert(QStringLiteral("session_host"), p.sessionHost);
+        map.insert(QStringLiteral("session_pane"), p.sessionPane);
+    }
     return map;
 }
 
