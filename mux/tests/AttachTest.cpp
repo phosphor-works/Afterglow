@@ -723,9 +723,9 @@ TEST(MuxAttach, ASecondWindowTakesTheSessionOver)
     ASSERT_TRUE(first.until([&] {
         return contains(first.screen(), "$ ");
     }));
-    ASSERT_TRUE(first.type("echo before\n"));
+    ASSERT_TRUE(first.type("echo be''fore\n"));
     ASSERT_TRUE(first.until([&] {
-        return contains(first.screen(), "\nbefore");
+        return contains(first.screen(), "before");
     }));
     Window refused;
     EXPECT_EQ(refused.attach(daemon, "sh", false), Error::Attached);
@@ -742,19 +742,22 @@ TEST(MuxAttach, ASecondWindowTakesTheSessionOver)
     ASSERT_TRUE(first.stream->flush(2000));
     // The second window gets the whole screen, the first one's output too.
     ASSERT_TRUE(second.until([&] {
-        return contains(second.screen(), "\nbefore");
+        return contains(second.screen(), "before");
     })) << second.screen();
     // The daemon ended its output to the first window (first.ended above):
     // the second window's output cannot reach it.
-    // The screen on a failure: on the Nix runner the second line once never
-    // came in 20 s, after the first one did (phosphor-works/workspace#91).
-    ASSERT_TRUE(second.type("echo after\n"));
+    // A line typed before the shell shows its prompt is echoed before the
+    // prompt, and its output then follows the prompt on one line ("$ after"):
+    // BusyBox ash, the sh of the Nix runner, does so when it is slow
+    // (phosphor-works/workspace#91). The quotes keep the typed line from
+    // matching: only the output of the command shows the word.
+    ASSERT_TRUE(second.type("echo af''ter\n"));
     ASSERT_TRUE(second.until([&] {
-        return contains(second.screen(), "\nafter");
+        return contains(second.screen(), "after");
     })) << second.screen();
-    ASSERT_TRUE(second.type("echo still\n"));
+    ASSERT_TRUE(second.type("echo st''ill\n"));
     ASSERT_TRUE(second.until([&] {
-        return contains(second.screen(), "\nstill");
+        return contains(second.screen(), "still");
     })) << "session "
         << (sessionNamed(daemon, "sh") ? "runs" : "ended") << ", daemon " << (daemon.alive() ? "runs" : "ended")
         << ", screen:\n"
