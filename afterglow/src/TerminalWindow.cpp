@@ -2777,6 +2777,8 @@ void TerminalWindow::setFocusedPane(Pane* pane)
         reportFocus(inputPane(pane), true);
     updateTitle();
     restartBlink();
+    // The cursors of the pane that had the focus and of this one change their look.
+    scheduleRender();
     acknowledgeStatus();
     updateChrome();
     Q_EMIT focusedPaneChanged(pane);
@@ -2823,11 +2825,15 @@ void TerminalWindow::updateAgentMarker()
 
 void TerminalWindow::restartBlink()
 {
-    m_blinkOn = true;
+    // A frame only when the cursor was in the off phase of its blink. A
+    // frame that shows nothing new delays the next one: the echo of a key
+    // would wait for the display to take this frame first.
+    const bool wasOn = std::exchange(m_blinkOn, true);
     if (m_windowFocused) {
         m_blinkTimer.start();
     }
-    scheduleRender();
+    if (!wasOn)
+        scheduleRender();
 }
 
 // --- rendering -------------------------------------------------------------
@@ -3837,6 +3843,8 @@ void TerminalWindow::focusInEvent(QFocusEvent*)
     if (Pane* target = inputPane(m_focused))
         reportFocus(target, true);
     restartBlink();
+    // The cursor of a focused window has another look.
+    scheduleRender();
     acknowledgeStatus();
 }
 

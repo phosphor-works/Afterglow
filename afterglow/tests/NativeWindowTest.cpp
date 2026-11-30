@@ -7319,6 +7319,16 @@ TEST_F(NativeWindow, ScriptKeyModeEndsWithItsReservedChord)
 // the first frame that shows chrome (here the pane titles of the first split)
 // renders it and does not build it. Building it there held that frame for
 // 215-280 ms.
+// A key that changes nothing on the screen draws no frame. A frame that
+// shows nothing new delays the next one, and the echo of the key with it.
+TEST_F(NativeWindow, AKeyThatChangesNothingDrawsNoFrame)
+{
+    waitIdle(window);
+    const auto frames = window->submittedFrames();
+    ASSERT_TRUE(pressKey(window, Qt::Key_A, Qt::NoModifier, QStringLiteral("a")));
+    drain(300);
+    EXPECT_EQ(window->submittedFrames(), frames);
+}
 TEST_F(NativeWindow, ChromeSceneIsMadeBeforeTheFirstFrameThatShowsIt)
 {
     auto* layer = window->findChild<ChromeLayer*>();
