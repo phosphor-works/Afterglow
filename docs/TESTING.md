@@ -689,6 +689,46 @@ It rejects incomplete runs, missing repeats and inconsistent sample counts.
 The summary gives the median and range of each per-run statistic.
 The compressed archive keeps all samples and environment metadata.
 
+### Input latency in other terminals
+
+`tools/bench/terminal_latency.py` measures the input latency of Afterglow and of other terminals in the same way.
+It needs `kwin_wayland`, `libei`, the Python module `dbus` and the terminals that it measures.
+
+```sh
+python3 tools/bench/terminal_latency.py build-relwithdebinfo ~/afterglow-latency --samples 300 --repeats 3
+```
+
+Each terminal runs alone, full screen with its default settings, in a headless KWin on a private session bus.
+KWin uses its virtual backend, with one output at 60 Hz. No window shows on your desktop.
+The runner types each request through KWin's emulated input (EIS), as a keyboard does.
+The pane program is the one of the `input` workload.
+libwayland's `WAYLAND_DEBUG` log of the terminal gives the time of each commit of the terminal's window.
+The program waits 50 ms after it read the Return key, and then writes its acknowledgment.
+The frames that a terminal draws for the key itself thus come first. `key_commits_per_sample` counts them.
+A sample ends at the first commit of the window after the program wrote its acknowledgment.
+The next request starts 100 ms after the acknowledgment, plus a random part of one frame interval.
+
+| Option | Default | Limits |
+| --- | --- | --- |
+| `--terminals` | All | `afterglow`, `afterglow-mux`, `kitty`, `foot`, `ghostty`, `alacritty`, `konsole`, `tmux-kitty`, `tmux-foot` |
+| `--samples` | 300 | 1 to 1000 requests in each run |
+| `--repeats` | 3 | 1 to 10 runs of each terminal |
+| `--size` | `1920x1080` | The size of KWin's output |
+
+`afterglow-mux` attaches to a session of a private `aglow-mux`, as the `mux` path of the native benchmark does.
+`tmux-kitty` and `tmux-foot` run the program in a private tmux server, with no status line updates.
+
+| Field | From | To |
+| --- | --- | --- |
+| `key_to_program` | The Return key | The pane program read it |
+| `program_to_commit` | The acknowledgment written | The commit of the terminal's window |
+| `key_to_commit` | The Return key | The commit of the terminal's window, without the 50 ms wait |
+
+A commit is the moment that the terminal gives a new frame to the compositor. It is not the time on the display.
+The log adds a write to stderr for each Wayland request of the terminal, the same for each terminal.
+When a program answers a key at once, as a shell's echo does, a frame for the key itself can delay the frame of the answer.
+The 50 ms wait removes that delay from the measurement. The `input` workload of the native benchmark has no wait.
+
 ## Kitty desktop protocols
 
 Run the file-transfer and drag-and-drop tests of the service and of its clients:

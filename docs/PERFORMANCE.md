@@ -314,10 +314,29 @@ Before measurement, the pane program writes the history rows through the path of
 The tables on this page come from the local path, before the paths existed. At that time, history population fed the terminal parser directly.
 Each history line has 75 ASCII characters and a carriage return/newline pair.
 The input cases use a real PTY child.
-They send one acknowledgment request every 100 ms, with at most one outstanding request.
-The child reserves the first screen row for acknowledgments.
+They send one acknowledgment request at a time.
+The next request starts 80 ms after the frame that showed the last acknowledgment, plus a random part of one frame interval.
+A fixed period that is a multiple of the frame interval puts each request at the same phase of the display's frames.
+The result then depends on the phase that the run started at.
+The child hides the cursor and reserves the first screen row for acknowledgments.
 Its partial scrolling region does not add output to scrollback.
 The recorded output rate covers the interval between the first and last requests.
+
+The input cases divide each sample into parts. Each time starts at the Return key of the request.
+
+| Field | End of the time |
+| --- | --- |
+| `input_key_to_program` | The child read the Return key |
+| `input_program` | The child wrote the acknowledgment. This field starts when the child read the key |
+| `input_program_to_content` | The window's terminal has the acknowledgment (the pane's `contentChanged`). This field starts when the child wrote the acknowledgment |
+| `input_key_to_content` | The window's terminal has the acknowledgment |
+| `input_content_to_submitted` | A submitted frame has the acknowledgment. This field starts when the window's terminal had it |
+| `input_to_submitted_snapshot` | A submitted frame has the acknowledgment |
+| `input_content_since_frame` | The time from the start of the last submitted frame to the moment that the window's terminal had the acknowledgment |
+
+The child logs its times in `CLOCK_MONOTONIC`, the clock of the benchmark.
+On the local path, a frame that started before the pane's notification can already show the acknowledgment, because the renderer reads the terminal that the PTY reader thread fed.
+Such a sample has no content time. `input_shown_before_notice` counts these samples.
 
 The script case loads the Phosphor scene's callback through ScriptHost.
 All pane snapshots belong to the same tab and have no active command.
@@ -335,7 +354,7 @@ It does not measure effect application, real pane creation or a complete plugin 
 | RSS | Resident process memory, including shared pages |
 | PSS | Resident memory with shared pages divided between their users |
 | Peak RSS | Largest resident allocation since process startup |
-| Input response | Synthetic Qt key dispatch until a submitted terminal snapshot contains the child acknowledgment |
+| Input response | Synthetic Qt dispatch of the Return key until a submitted terminal snapshot contains the child acknowledgment |
 | Callback duration | ScriptHost's measured callback invocation time |
 
 Frame service includes scheduling waits inside the event handler.

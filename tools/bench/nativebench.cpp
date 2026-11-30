@@ -29,6 +29,7 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <random>
 #include <string>
 #include <stdexcept>
 #include <sys/resource.h>
@@ -423,12 +424,38 @@ int main(int argc, char** argv)
             driver.start(50);
             waitMs(duration * 1000);
         } else if (mode.startsWith(QLatin1String("input"))) {
+            // Each sample has its times from the Return key: when the window
+            // heard of the change (the pane's contentChanged, with the
+            // acknowledgement in the terminal's first row) and when a frame
+            // with it was submitted. The pane program adds when it read the
+            // Return key and when it wrote the acknowledgement.
+            struct Sample
+            {
+                QString ack;
+                double sent = 0, content = -1, sinceFrame = -1, submitted = -1;
+            };
+            std::vector<Sample> samples;
             QString pending;
-            double sent = 0;
             QEventLoop loop;
             QTimer deadline;
             deadline.setSingleShot(true);
             QObject::connect(&deadline, &QTimer::timeout, &loop, &QEventLoop::quit);
+            const QMetaObject::Connection contentWatch = QObject::connect(pane, &Pane::contentChanged, [&] {
+                if (pending.isEmpty() || samples.back().content >= 0)
+                    return;
+                const QString first = pane->withTerminal([](AfterglowVt::Terminal& t) {
+                    QString text;
+                    for (const auto& cell : t.screen().row(0).cells)
+                        text += QChar(ushort(cell.codepoint()));
+                    return text;
+                });
+                if (!first.contains(pending))
+                    return;
+                Sample& s = samples.back();
+                s.content = nowMs() - s.sent;
+                if (qt.previous != 0)
+                    s.sinceFrame = s.sent + s.content - qt.previous;
+            });
             qt.afterFrame = [&] {
                 if (pending.isEmpty())
                     return;
@@ -437,29 +464,92 @@ int main(int argc, char** argv)
                 for (int i = 0; i < snapshot.cols && i < int(snapshot.cells.size()); ++i)
                     first += QChar(ushort(snapshot.cells[i].cp));
                 if (first.contains(pending)) {
-                    inputTimes.push_back(nowMs() - sent);
+                    samples.back().submitted = nowMs() - samples.back().sent;
                     pending.clear();
                     ++received;
                     if (received == sampleCount)
                         loop.quit();
+                    else
+                        driver.start();
                 }
             };
+            // A fixed request period that is a multiple of the display's
+            // frame interval (100 ms at 60 Hz) puts every request at the same
+            // phase of the frames, and the result then depends on the phase
+            // that one run happened to start at. The next request goes 80 ms
+            // after the last frame, plus a random part of one frame interval.
+            const double refresh = window->screen()->refreshRate();
+            const double frameInterval = refresh > 0 ? 1000.0 / refresh : 1000.0 / 60;
+            std::mt19937 rng(1);
+            std::uniform_real_distribution<double> jitter(0, frameInterval);
+            driver.setSingleShot(true);
             QObject::connect(&driver, &QTimer::timeout, [&] {
-                if (!pending.isEmpty() || operations >= sampleCount)
-                    return;
-                pending = QStringLiteral("ACK%1").arg(++operations, 6, 10, QLatin1Char('0'));
-                sent = nowMs();
+                ++operations;
+                pending = QStringLiteral("ACK%1").arg(operations, 6, 10, QLatin1Char('0'));
                 for (QChar ch : pending)
                     key(window, QString(ch));
+                samples.push_back({pending, nowMs()});
+                // The program acts on the Return key, so the times start here.
                 key(window, QStringLiteral("\r"));
+                driver.setInterval(int(std::lround(80 + jitter(rng))));
             });
-            driver.start(100);
-            deadline.start(sampleCount * 100 + 30000);
+            driver.start(int(std::lround(80 + jitter(rng))));
+            deadline.start(sampleCount * int(100 + frameInterval) + 30000);
             loop.exec();
             qt.afterFrame = {};
+            QObject::disconnect(contentWatch);
             if (received != sampleCount)
                 throw std::runtime_error("Input acknowledgements timed out");
+            // The pane program logs "ACK read written" for each request, in
+            // CLOCK_MONOTONIC seconds, after it wrote the acknowledgement.
+            std::map<QString, std::pair<double, double>> program;
+            const QString acks = out + QStringLiteral(".acks");
+            for (int tries = 0; tries < 100 && program.size() < samples.size(); ++tries) {
+                program.clear();
+                QFile log(acks);
+                if (log.open(QIODevice::ReadOnly)) {
+                    for (const auto& line : log.readAll().split('\n')) {
+                        const auto parts = line.split(' ');
+                        if (parts.size() == 3)
+                            program[QString::fromLatin1(parts[0])] = {parts[1].toDouble() * 1000,
+                                                                      parts[2].toDouble() * 1000};
+                    }
+                }
+                if (program.size() < samples.size())
+                    waitMs(20);
+            }
+            std::vector<double> keyToProgram, programToContent, programTime, keyToContent, contentToSubmitted,
+                sinceFrame;
+            for (const Sample& s : samples) {
+                inputTimes.push_back(s.submitted);
+                if (s.content >= 0) {
+                    keyToContent.push_back(s.content);
+                    contentToSubmitted.push_back(s.submitted - s.content);
+                }
+                if (s.sinceFrame >= 0)
+                    sinceFrame.push_back(s.sinceFrame);
+                const auto times = program.find(s.ack);
+                if (times == program.end())
+                    continue;
+                keyToProgram.push_back(times->second.first - s.sent);
+                programTime.push_back(times->second.second - times->second.first);
+                if (s.content >= 0)
+                    programToContent.push_back(s.sent + s.content - times->second.second);
+            }
+            if (keyToProgram.size() != samples.size())
+                throw std::runtime_error("The pane program did not log every acknowledgement");
+            // A frame that started before the pane's notice can show the
+            // acknowledgement: the renderer reads the terminal, which the
+            // PTY reader thread fed. Those samples have no content time.
+            result.insert(QStringLiteral("input_shown_before_notice"), int(samples.size() - keyToContent.size()));
             result.insert(QStringLiteral("input_to_submitted_snapshot"), distribution(inputTimes));
+            result.insert(QStringLiteral("input_key_to_program"), distribution(keyToProgram));
+            result.insert(QStringLiteral("input_program"), distribution(programTime));
+            result.insert(QStringLiteral("input_program_to_content"), distribution(programToContent));
+            result.insert(QStringLiteral("input_key_to_content"), distribution(keyToContent));
+            result.insert(QStringLiteral("input_content_to_submitted"), distribution(contentToSubmitted));
+            result.insert(QStringLiteral("input_content_since_frame"), distribution(sinceFrame));
+            result.insert(QStringLiteral("frame_interval_nominal_ms"), frameInterval);
             result.insert(QStringLiteral("output_target_bytes_per_second"),
                           mode == QLatin1String("input-load") ? 4194304 : 0);
         } else if (mode == QLatin1String("scripts")) {
