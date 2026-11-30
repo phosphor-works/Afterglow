@@ -34,6 +34,16 @@ def accounting(case, runs):
             for role in sorted({role for run in runs
                                 for role in run['accounting']['phases'].get(phase, {}).get('roles', {})})}
         for phase in phases}
+    # The frames of a session pane: what the daemon sent and what the window
+    # read, in each interval between two phases.
+    for source, key in (('daemon_frames', lambda run: run.get('accounting', {}).get('daemon_frames', {})),
+                        ('mux_window', lambda run: run.get('mux_window', {}))):
+        intervals = sorted({interval for run in runs for interval in key(run)})
+        if intervals:
+            case[source] = {
+                interval: {name: spread([key(run).get(interval, {}).get(name) for run in runs])
+                           for name in sorted({name for run in runs for name in key(run).get(interval, {})})}
+                for interval in intervals}
     case['load_average_1min'] = spread([
         phase['loadavg'][0] for run in runs for phase in run.get('accounting', {}).get('phases', {}).values()])
 

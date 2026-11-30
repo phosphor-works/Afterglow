@@ -28,6 +28,7 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <string>
 #include <stdexcept>
 #include <sys/resource.h>
@@ -293,6 +294,10 @@ int main(int argc, char** argv)
             {QStringLiteral("Scripts"), QJsonObject{{QStringLiteral("enabled"), false}}}};
         result.insert(QStringLiteral("settings"), settings);
         // No listening socket: a benchmark takes no launches or control.
+        // What the window reads of a session pane, at each phase. Before the
+        // application: the client counts into it until it ends.
+        MuxClient::FrameStats muxStats;
+        std::map<QString, MuxClient::FrameStats> muxAt;
         InstanceSocket socket;
         Application app(socket, str("config"), settings);
         struct ResetObserver
@@ -345,6 +350,7 @@ int main(int argc, char** argv)
                                                 std::size_t(1000000));
             if (!options.session)
                 throw std::runtime_error("Cannot attach the session: " + error.toStdString());
+            options.session->setStats(&muxStats);
         }
         auto* window = app.newWindow(options);
         qt.target = window;
@@ -376,6 +382,7 @@ int main(int argc, char** argv)
             waitMs(1000);
         }
         phase(out, QStringLiteral("before"), accounting);
+        muxAt[QStringLiteral("before")] = muxStats;
         result.insert(QStringLiteral("memory_before"), memory());
         if (mode == QLatin1String("history") || mode == QLatin1String("scroll") || mode == QLatin1String("resize")) {
             const QJsonObject filled = fill(pane, out, retained);
@@ -386,6 +393,7 @@ int main(int argc, char** argv)
             result.insert(QStringLiteral("history_rows"), double(retained));
         }
         phase(out, QStringLiteral("measure"), accounting);
+        muxAt[QStringLiteral("measure")] = muxStats;
         const double wallStart = nowMs(), cpuStart = cpuMs();
         qt.measuring = true;
         QTimer driver;
@@ -528,6 +536,26 @@ int main(int argc, char** argv)
         result.insert(QStringLiteral("operations"), operations);
         result.insert(QStringLiteral("memory_after"), memory());
         phase(out, QStringLiteral("done"), accounting);
+        if (path != QLatin1String("local")) {
+            muxAt[QStringLiteral("done")] = muxStats;
+            // Before the measurement (the history of the fill cases) and in it.
+            const auto delta = [&](const QString& first, const QString& last) {
+                const MuxClient::FrameStats &a = muxAt[first], &b = muxAt[last];
+                const double frames = double(b.frames - a.frames), bytes = double(b.bytes - a.bytes);
+                return QJsonObject{{QStringLiteral("frames"), frames},
+                                   {QStringLiteral("bytes"), bytes},
+                                   {QStringLiteral("reads"), double(b.reads - a.reads)},
+                                   {QStringLiteral("apply_ms"), double(b.applyNs - a.applyNs) / 1e6},
+                                   {QStringLiteral("bytes_per_frame"), frames > 0 ? bytes / frames : 0.0}};
+            };
+            QJsonObject measured = delta(QStringLiteral("measure"), QStringLiteral("done"));
+            measured.insert(QStringLiteral("frames_per_s"),
+                            wall > 0 ? measured.value(QStringLiteral("frames")).toDouble() * 1000 / wall : 0.0);
+            result.insert(QStringLiteral("mux_window"),
+                          QJsonObject{{QStringLiteral("before_measure"),
+                                       delta(QStringLiteral("before"), QStringLiteral("measure"))},
+                                      {QStringLiteral("measure_done"), measured}});
+        }
         save(out, result);
         qt.target = nullptr;
         return 0;

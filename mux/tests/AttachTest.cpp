@@ -594,6 +594,47 @@ TEST(MuxAttach, AWindowSeesTheScreenAndTypes)
     EXPECT_TRUE(info->attached);
 }
 
+// With AGLOW_MUX_STATS, SIGUSR1 writes what the daemon sent to its windows,
+// and the daemon goes on. The programs of its sessions do not get the
+// variable.
+TEST(MuxAttach, TheDaemonWritesItsFrameCountsOnSigusr1)
+{
+    TestDaemon daemon;
+    const std::string stats = daemon.dir() + "/frames.json";
+    daemon.daemonOnly("AGLOW_MUX_STATS", stats);
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    ASSERT_TRUE(shellSession(daemon, "sh")) << daemon.lastError();
+    Window w;
+    ASSERT_EQ(w.attach(daemon, "sh"), "");
+    ASSERT_TRUE(w.until([&] {
+        return w.pane != 0 && contains(w.screen(), "$ ");
+    })) << w.screen();
+    ASSERT_TRUE(w.type("echo \"[${AGLOW_MUX_STATS-unset}]\"\n"));
+    ASSERT_TRUE(w.until([&] {
+        return contains(w.screen(), "\n[unset]");
+    })) << w.screen();
+    ASSERT_EQ(::kill(daemon.pid(), SIGUSR1), 0);
+    ASSERT_TRUE(w.until([&] {
+        return std::filesystem::exists(stats);
+    }));
+    const auto counts = Json::parse(readFile(stats));
+    ASSERT_TRUE(counts) << readFile(stats);
+    const auto count = [&](std::string_view name) {
+        const Json::Value* value = counts->find(name);
+        return value ? value->toInteger().value_or(-1) : -1;
+    };
+    EXPECT_GT(count("frames"), 0);
+    EXPECT_GT(count("bytes"), count("frames"));
+    EXPECT_GE(count("encodes"), count("frames"));
+    EXPECT_GT(count("encode_ns"), 0);
+    EXPECT_GE(count("blocked"), 0);
+    // It still serves the session.
+    ASSERT_TRUE(w.type("echo done\n"));
+    ASSERT_TRUE(w.until([&] {
+        return contains(w.screen(), "\ndone");
+    })) << w.screen();
+}
+
 // The answer to OSC 99's query follows the window's settings: none while
 // the window shows no notifications (Notifications.enabled), as from a
 // terminal without the protocol. DA1 after it shows that the query was read.

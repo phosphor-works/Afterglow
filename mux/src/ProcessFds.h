@@ -140,16 +140,23 @@ inline int openSignalFd(const sigset_t& signals)
 }
 
 /// Reads every signal that arrived at @p fd, of openSignalFd(), without
-/// waiting. The number of one of them, or 0 when none came.
-inline int takeSignals(int fd)
+/// waiting. The number of one of them, or 0 when none came. Signal
+/// @p report, when it came, sets @p reported instead.
+inline int takeSignals(int fd, int report = 0, bool* reported = nullptr)
 {
     int signal = 0;
+    const auto take = [&](int number) {
+        if (report != 0 && number == report) {
+            if (reported)
+                *reported = true;
+        } else if (signal == 0) {
+            signal = number;
+        }
+    };
 #if defined(__linux__)
     signalfd_siginfo info{};
-    while (::read(fd, &info, sizeof info) == ssize_t(sizeof info)) {
-        if (signal == 0)
-            signal = int(info.ssi_signo);
-    }
+    while (::read(fd, &info, sizeof info) == ssize_t(sizeof info))
+        take(int(info.ssi_signo));
 #else
     struct kevent events[8];
     const timespec now{};
@@ -157,8 +164,8 @@ inline int takeSignals(int fd)
         const int count = ::kevent(fd, nullptr, 0, events, 8, &now);
         if (count <= 0)
             break;
-        if (signal == 0)
-            signal = int(events[0].ident);
+        for (int i = 0; i < count; ++i)
+            take(int(events[i].ident));
         if (count < 8)
             break;
     }

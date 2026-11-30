@@ -41,7 +41,9 @@ $XDG_RUNTIME_DIR/aglow-mux/socket and on
 $XDG_STATE_HOME/aglow-mux/ID.sock (by default under ~/.local/state).
 ID is a hash of /etc/machine-id, or else the host name.
 It ends when no session is left, and after %d seconds when no session
-starts. SIGTERM, SIGINT and SIGHUP end it and its sessions.
+starts. SIGTERM, SIGINT and SIGHUP end it and its sessions. When
+AGLOW_MUX_STATS names a file, SIGUSR1 writes to that file, as JSON, the
+frames that the daemon sent to its windows, for a measurement.
 
 proxy carries one connection to the daemon of this host on standard input
 and output, for the --ssh option of afterglow mux on another host. With
@@ -106,6 +108,17 @@ int takeReportFd()
     return fd;
 }
 
+/// The file of AGLOW_MUX_STATS, where SIGUSR1 writes what the daemon sent
+/// to its windows (Daemon::writeStats()), for a measurement. The variable
+/// goes: the programs of the sessions do not see it.
+std::string takeStatsFile()
+{
+    const char* text = std::getenv("AGLOW_MUX_STATS");
+    std::string file = text ? text : "";
+    ::unsetenv("AGLOW_MUX_STATS");
+    return file;
+}
+
 /// Writes why the daemon cannot start on stderr and to the client that
 /// waits on @p reportFd, after AfterglowMux::ReportHeld when another daemon
 /// holds a socket (@p held).
@@ -162,7 +175,7 @@ int main(int argc, char** argv)
         return startFailed(reportFd, sockets.error);
     const long fileLimit = raiseFileLimit();
     try {
-        AfterglowMux::Daemon daemon(fileLimit);
+        AfterglowMux::Daemon daemon(fileLimit, takeStatsFile());
         std::string error;
         if (const auto listened = daemon.listen(sockets.candidates, &error);
             listened != AfterglowMux::Daemon::Listen::Listening) {
