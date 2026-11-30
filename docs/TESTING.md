@@ -666,6 +666,18 @@ At each phase of a case, the runner records the CPU time and memory of each proc
 
 The runner also records the load average at each phase.
 
+On the `mux` and `ssh` paths, the benchmark also counts the frames of the pane's state between the phases.
+The runner starts the daemon with `AGLOW_MUX_STATS` set to a file, and sends it `SIGUSR1` at each phase.
+The daemon then writes its counts to that file.
+Without `AGLOW_MUX_STATS`, `aglow-mux` counts nothing, and `SIGUSR1` keeps its default action.
+
+| Field | Side | Meaning |
+| --- | --- | --- |
+| `daemon_frames` | Daemon | The frames that the window's channels took, their bytes, the frames that the panes made and the time to make them (`encode_ms`), and the writes that a full channel refused (`blocked`) |
+| `mux_window` | Window | The frames that the window applied, their bytes, the reads of a pane's channel that found frames, and the time to apply them (`apply_ms`) |
+
+Each field has the intervals `before_measure` (the history of a fill case) and `measure_done`.
+
 Archive a completed run:
 
 ```sh

@@ -901,13 +901,20 @@ bool Attachment::sendFrame(PaneLink& l, MuxPane& pane)
         return false;
     if (!l.waiting.empty()) {
         const WriteResult result = l.writer->tryWrite(l.waiting);
-        if (result == WriteResult::WouldBlock)
+        if (result == WriteResult::WouldBlock) {
+            if (m_stats)
+                ++m_stats->blocked;
             return false;
-        l.waiting.clear();
+        }
         if (result != WriteResult::Written) {
             m_failed = true;
             return false;
         }
+        if (m_stats) {
+            ++m_stats->frames;
+            m_stats->bytes += l.waiting.size();
+        }
+        l.waiting.clear();
         ++l.frames;
     }
     // The first frame of a pane carries everything; later ones what
@@ -932,7 +939,14 @@ bool Attachment::sendFrame(PaneLink& l, MuxPane& pane)
         return true;
     // History past half the window waits for later frames, and so do rows
     // past it, so that every frame fits.
+    const auto encodeStart = m_stats ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
     std::optional<std::string> next = pane.frame(l.state, l.writer->maxFrame() / 2, l.screens);
+    if (m_stats && next && !next->empty()) {
+        ++m_stats->encodes;
+        m_stats->encodeNs += std::uint64_t(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - encodeStart)
+                .count());
+    }
     if (!next) {
         // An image decodes: the pane wakes the daemon when it is done.
         l.deferred = true;
@@ -943,12 +957,18 @@ bool Attachment::sendFrame(PaneLink& l, MuxPane& pane)
     if (!frame.empty()) {
         const WriteResult result = l.writer->tryWrite(frame);
         if (result == WriteResult::WouldBlock) {
+            if (m_stats)
+                ++m_stats->blocked;
             l.waiting = std::move(frame);
             return false;
         }
         if (result != WriteResult::Written) {
             m_failed = true;
             return false;
+        }
+        if (m_stats) {
+            ++m_stats->frames;
+            m_stats->bytes += frame.size();
         }
         ++l.frames;
     }

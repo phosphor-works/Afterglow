@@ -158,6 +158,21 @@ public:
                                             std::size_t eventQueue);
     ~MuxClient() override;
 
+    /// What the window read of its panes' state, for a measurement.
+    struct FrameStats
+    {
+        std::uint64_t frames = 0; ///< the frames that the panes applied
+        std::uint64_t bytes = 0; ///< the bytes of those frames
+        std::uint64_t reads = 0; ///< the reads of a pane's channel that found frames
+        std::uint64_t applyNs = 0; ///< the time that the panes took to apply them
+    };
+    /// Counts what the window reads in @p stats, which outlives the client,
+    /// or nothing with nullptr (the default): then no clock is read.
+    void setStats(FrameStats* stats)
+    {
+        m_stats = stats;
+    }
+
     const QString& session() const
     {
         return m_session;
@@ -650,6 +665,7 @@ private:
         std::size_t bytes = 0;
     };
     std::map<std::uint32_t, std::uint64_t> m_framesRead; ///< the frames of each pane that the window read
+    FrameStats* m_stats = nullptr;
     /// The Refresh inputs of a pane and their Refreshed events, which come
     /// in the same order: the newest names the frames that hold the screens.
     struct Refreshes

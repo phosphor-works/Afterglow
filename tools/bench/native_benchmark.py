@@ -11,7 +11,8 @@ Each workload runs on the paths of a pane: local (the window's own PTY), mux (a
 session of a private aglow-mux daemon), ssh (the same session through
 `aglow-mux proxy` over ssh to a private sshd on 127.0.0.1) and detached (the
 daemon's terminal with no window). The runner samples the CPU time and memory of
-each process of the path at each phase of a case.
+each process of the path at each phase of a case, and what the daemon sent to
+the window (AGLOW_MUX_STATS of aglow-mux).
 """
 import argparse
 import contextlib
@@ -180,6 +181,21 @@ def accounting_summary(samples, first, last):
         result['wall_ms'] = wall
         result['cpu_ms'] = cpu
         result['cpu_percent_one_core'] = {role: 100 * value / wall for role, value in cpu.items()} if wall else {}
+    # The frames that the daemon sent between each two phases that follow.
+    names = list(samples)
+    frames = {}
+    for first, last in zip(names, names[1:]):
+        a, b = samples[first].get('daemon_frames'), samples[last].get('daemon_frames')
+        if a is None or b is None:
+            continue
+        delta = {key: b[key] - a[key] for key in b}
+        delta['encode_ms'] = delta.pop('encode_ns') / 1e6
+        delta['bytes_per_frame'] = delta['bytes'] / delta['frames'] if delta['frames'] else 0
+        seconds = samples[last]['monotonic_s'] - samples[first]['monotonic_s']
+        delta['frames_per_s'] = delta['frames'] / seconds if seconds > 0 else 0
+        frames[f'{first}_{last}'] = delta
+    if frames:
+        result['daemon_frames'] = frames
     return result
 
 
@@ -274,7 +290,9 @@ class PrivateDaemon:
         self.env = private_environment(dict(os.environ, XDG_RUNTIME_DIR=str(self.runtime),
                                             XDG_STATE_HOME=str(self.state), XDG_CONFIG_HOME=str(self.config)))
         self.log = self.log_path.open('w')
-        self.process = subprocess.Popen([str(self.binary_dir / 'aglow-mux')], env=self.env, stdout=self.log,
+        self.stats = self.root / 'frames.json'
+        self.process = subprocess.Popen([str(self.binary_dir / 'aglow-mux')],
+                                        env=dict(self.env, AGLOW_MUX_STATS=str(self.stats)), stdout=self.log,
                                         stderr=subprocess.STDOUT, start_new_session=True)
         def listening():
             if self.process.poll() is not None:
@@ -285,6 +303,13 @@ class PrivateDaemon:
                         *self.program], env=self.env, stdout=self.log, stderr=subprocess.STDOUT, check=True,
                        timeout=30)
         return self
+
+    def frames(self):
+        """What the daemon sent to its windows until now: SIGUSR1 writes the counts."""
+        self.stats.unlink(missing_ok=True)
+        self.process.send_signal(signal.SIGUSR1)
+        wait_until(self.stats.exists, 10, f'aglow-mux wrote no counts; see {self.log_path}')
+        return json.loads(self.stats.read_text())
 
     def proxy(self, ssh):
         """The proxy command of the ssh path: the login shell of the private sshd runs
@@ -375,6 +400,8 @@ def run_window_case(binary, output, config_root, case, path, width, height, repe
                 roots = {'window': phase['pid'], 'daemon': daemon.process.pid if daemon else None,
                          'transport': ssh.process.pid if path == 'ssh' else None}
                 samples_by_phase[phase['phase']] = account(roots)
+                if daemon:
+                    samples_by_phase[phase['phase']]['daemon_frames'] = daemon.frames()
                 ack.write_text(phase['phase'])
             if phase.get('phase') == 'measure':
                 gpu.extend(gpu_sample(phase['pid']))

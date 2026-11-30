@@ -26,6 +26,17 @@
 
 namespace AfterglowMux {
 
+/// What the attachments of a daemon sent of their panes' state, for a
+/// measurement (aglow-mux with AGLOW_MUX_STATS, Daemon::writeStats()).
+struct FrameStats
+{
+    std::uint64_t frames = 0; ///< frames that the channels took
+    std::uint64_t bytes = 0; ///< the bytes of those frames
+    std::uint64_t encodes = 0; ///< the frames that the panes made (MuxPane::frame)
+    std::uint64_t encodeNs = 0; ///< the time that the panes took to make them
+    std::uint64_t blocked = 0; ///< writes that a full channel refused, to try again
+};
+
 class Session;
 
 /// The window that a session shows in. The attach call makes it, and its own
@@ -245,6 +256,12 @@ public:
     {
         m_replicaHistory = rows;
     }
+    /// Counts what the panes send in @p stats, which outlives the
+    /// attachment, or nothing with nullptr (the default): then no clock is read.
+    void setStats(FrameStats* stats)
+    {
+        m_stats = stats;
+    }
     /// Whether the attach answer said that the session is an agent session.
     /// One that becomes one later gets the agent call of the control target
     /// after its layout (pump()), also when it became one before the window
@@ -408,6 +425,7 @@ private:
     std::size_t m_waitingBytes = 0; ///< with Host::CallCost for each
     std::size_t m_eventQueue = std::size_t(DefaultEventQueue);
     std::size_t m_replicaHistory = ~std::size_t(0);
+    FrameStats* m_stats = nullptr;
     std::uint64_t m_serial = 0;
     std::map<std::uint32_t, PaneLink> m_panes; ///< by pane id
     /// Panes whose programs exited before they had a channel: they link

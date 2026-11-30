@@ -1794,14 +1794,26 @@ bool MuxClient::readState(std::uint32_t id)
     const auto bound = m_panes.find(id);
     const QPointer<Pane> pane = bound == m_panes.end() ? QPointer<Pane>() : bound->second;
     std::string frame;
+    bool counted = false;
     while (true) {
         const ReadResult result = state->read(frame);
         if (result == ReadResult::Frame) {
+            const auto applyStart =
+                m_stats ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
             // The replica no longer matches what the daemon sends: the
             // window cannot show the session any more (Pane says why).
             if (pane && !pane->applySessionFrame(frame)) {
                 lost();
                 return false;
+            }
+            if (m_stats && pane) {
+                ++m_stats->frames;
+                m_stats->bytes += frame.size();
+                m_stats->applyNs += std::uint64_t(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - applyStart)
+                        .count());
+                if (!std::exchange(counted, true))
+                    ++m_stats->reads;
             }
             // The calls that the daemon sent after this frame.
             ++m_framesRead[id];

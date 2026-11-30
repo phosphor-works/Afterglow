@@ -60,8 +60,10 @@ public:
     static constexpr int StartWaitMs = 10000;
 
     /// @p fileLimit is the soft RLIMIT_NOFILE that the programs of sessions
-    /// get (see Session), -1 for the daemon's own.
-    explicit Daemon(long fileLimit = -1);
+    /// get (see Session), -1 for the daemon's own. With @p statsFile, the
+    /// attachments count what they send (FrameStats), and SIGUSR1 writes the
+    /// counts there (writeStats()).
+    explicit Daemon(long fileLimit = -1, std::string statsFile = {});
     ~Daemon();
     Daemon(const Daemon&) = delete;
     Daemon& operator=(const Daemon&) = delete;
@@ -454,7 +456,13 @@ private:
     /// now.
     bool idle() const;
 
+    /// Writes m_frameStats to m_statsFile as JSON, through a file next to
+    /// it that replaces it: a reader sees the whole counts or the earlier ones.
+    void writeStats() const;
+
     const long m_fileLimit;
+    const std::string m_statsFile; ///< empty: no counts
+    FrameStats m_frameStats;
     std::vector<Subscription> m_subscriptions;
     std::uint64_t m_lastSessionSerial = 0;
     std::map<std::uint64_t, SessionWatch> m_watches; ///< by Session::serial()

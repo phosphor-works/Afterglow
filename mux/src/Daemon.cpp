@@ -18,6 +18,7 @@
 #include <functional>
 #include <map>
 #include <string_view>
+#include <utility>
 
 #include <fcntl.h>
 #include <poll.h>
@@ -68,8 +69,9 @@ bool privateDirectory(const std::string& directory, std::string* error)
 
 } // namespace
 
-Daemon::Daemon(long fileLimit)
+Daemon::Daemon(long fileLimit, std::string statsFile)
     : m_fileLimit(fileLimit)
+    , m_statsFile(std::move(statsFile))
 {
     m_wakeFd = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     if (m_wakeFd < 0)
@@ -84,6 +86,10 @@ Daemon::Daemon(long fileLimit)
             continue;
         ::sigaddset(&signals, signal);
     }
+    // Only a daemon that counts takes it: for the others it keeps its
+    // default action.
+    if (!m_statsFile.empty())
+        ::sigaddset(&signals, SIGUSR1);
     // Blocked in this thread before any PTY thread starts, so the threads
     // inherit the mask and the signals arrive only through the signalfd.
     ::pthread_sigmask(SIG_BLOCK, &signals, nullptr);
@@ -117,6 +123,24 @@ Daemon::~Daemon()
         ::close(m_wakeFd);
     if (m_signalFd >= 0)
         ::close(m_signalFd);
+}
+
+void Daemon::writeStats() const
+{
+    const std::string text = Json::write(Json::Object{{"frames", std::int64_t(m_frameStats.frames)},
+                                                      {"bytes", std::int64_t(m_frameStats.bytes)},
+                                                      {"encodes", std::int64_t(m_frameStats.encodes)},
+                                                      {"encode_ns", std::int64_t(m_frameStats.encodeNs)},
+                                                      {"blocked", std::int64_t(m_frameStats.blocked)}})
+        + "\n";
+    const std::string next = m_statsFile + ".next";
+    const int fd = ::open(next.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    const bool written = fd >= 0 && ::write(fd, text.data(), text.size()) == ssize_t(text.size());
+    if (fd >= 0)
+        ::close(fd);
+    if (!written || ::rename(next.c_str(), m_statsFile.c_str()) != 0)
+        std::fprintf(stderr, "aglow-mux: cannot write the counts to %s: %s\n", m_statsFile.c_str(),
+                     std::strerror(errno));
 }
 
 Daemon::Listen Daemon::listen(const std::vector<AfterglowProto::MuxSocket>& sockets, std::string* error)
@@ -247,8 +271,12 @@ Daemon::Exit Daemon::run()
             attached.emplace_back(m_attachments[i].get(), fds[firstAttachment + i].revents);
         }
         if (fds[signalIndex].revents & POLLIN) {
-            if (const int signal = takeSignals(m_signalFd); signal != 0)
+            bool report = false;
+            const int signal = takeSignals(m_signalFd, m_statsFile.empty() ? 0 : SIGUSR1, &report);
+            if (signal != 0)
                 return {128 + signal, signal};
+            if (report)
+                writeStats();
         }
         if (fds[wakeIndex].revents & POLLIN) {
             std::uint64_t count = 0;
@@ -811,6 +839,8 @@ std::string Daemon::attach(const IpcRequest& request)
         return ipcError(request.id, Error::Attached, "another window shows session '" + name + "'");
     }
     auto attachment = std::make_unique<Attachment>(name);
+    if (!m_statsFile.empty())
+        attachment->setStats(&m_frameStats);
     // The window names itself by its serial in the calls that change the
     // session's panes (windowRefusal).
     const bool agent = (*session)->options().agent;
