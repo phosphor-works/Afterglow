@@ -3,14 +3,18 @@
 #include "app/Application.h"
 #include "app/InstanceSocket.h"
 #include "app/Startup.h"
+#include "config/Settings.h"
+#include "mux/MuxClient.h"
 #include "scripting/ScriptHost.h"
 #include "shaders/ShaderRefs.h"
+#include <AfterglowProto/Socket.h>
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QDir>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonParseError>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QKeyEvent>
@@ -22,7 +26,9 @@
 #include <cmath>
 #include <ctime>
 #include <cstdio>
+#include <cstring>
 #include <functional>
+#include <string>
 #include <stdexcept>
 #include <sys/resource.h>
 #include <unistd.h>
@@ -53,6 +59,30 @@ void waitMs(int ms)
     QEventLoop loop;
     QTimer::singleShot(ms, &loop, &QEventLoop::quit);
     loop.exec();
+}
+/// Tells the runner that the case reached @p phase ("<output>.phase.json").
+/// With @p accounting, waits until the runner took its samples of the
+/// processes of the path and wrote the phase to "<output>.phase.ack", so
+/// that its CPU and memory samples start and end where this process's do.
+void phase(const QString& out, const QString& name, bool accounting)
+{
+    save(out + QStringLiteral(".phase.json"),
+         {{QStringLiteral("phase"), name}, {QStringLiteral("pid"), double(getpid())}});
+    if (!accounting)
+        return;
+    const double deadline = nowMs() + 30000;
+    QFile ack(out + QStringLiteral(".phase.ack"));
+    while (nowMs() < deadline) {
+        if (ack.open(QIODevice::ReadOnly)) {
+            const bool done = ack.readAll().trimmed() == name.toUtf8();
+            ack.close();
+            if (done)
+                return;
+        }
+        // Not waitMs: no event of the window may run between two samples.
+        usleep(2000);
+    }
+    throw std::runtime_error("The runner did not take its samples");
 }
 QJsonObject distribution(const std::vector<double>& values)
 {
@@ -125,17 +155,40 @@ public:
         return result;
     }
 };
-void fill(Pane* pane, int history)
+// The pane program (pty_workload.py fill) writes the rows itself, so that they
+// take the path of the pane: its own PTY, or the daemon, the codec and the
+// replica of a session. It starts when the file "<output>.go" appears, and
+// writes "<output>.fill.json" when the terminal at the other end answered
+// its cursor report. The rows are done here when the window's terminal holds
+// @p history rows above a screen whose last row is the program's FILLED.
+QJsonObject fill(Pane* pane, const QString& out, int history)
 {
-    const std::string row = "0123456789 abcdefghijklmnopqrstuvwxyz ABCDEFGHIJKLMNOPQRSTUVWXYZ 0123456789\r\n";
-    const int count = history + pane->rows() - 1;
-    pane->withTerminal([&](AfterglowVt::Terminal& terminal) {
-        std::string batch;
-        for (int i = 0; i < 1000; ++i)
-            batch += row;
-        for (int i = 0; i < count; i += 1000)
-            terminal.feed(std::string_view(batch).substr(0, std::size_t(std::min(1000, count - i)) * row.size()));
-    });
+    const double begin = nowMs();
+    QFile go(out + QStringLiteral(".go"));
+    if (!go.open(QIODevice::WriteOnly))
+        throw std::runtime_error("Cannot start the pane program");
+    go.close();
+    const QString report = out + QStringLiteral(".fill.json");
+    const double deadline = begin + 600000;
+    while (true) {
+        const auto rows = pane->withTerminal([](AfterglowVt::Terminal& t) {
+            return t.screen().historySize();
+        });
+        if (rows == std::size_t(history) && QFileInfo::exists(report)
+            && pane->text(AfterglowVt::Terminal::TextScope::Screen).trimmed().endsWith(QLatin1String("FILLED")))
+            break;
+        if (rows > std::size_t(history))
+            throw std::runtime_error("History population did not match requested rows");
+        if (nowMs() > deadline)
+            throw std::runtime_error("The pane program did not fill the terminal");
+        waitMs(20);
+    }
+    QFile file(report);
+    QJsonParseError error{};
+    QJsonObject result =
+        file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll(), &error).object() : QJsonObject();
+    result.insert(QStringLiteral("window_ms"), nowMs() - begin);
+    return result;
 }
 void key(TerminalWindow* window, const QString& text)
 {
@@ -158,10 +211,15 @@ int main(int argc, char** argv)
     parser.setApplicationDescription(
         QStringLiteral("Native terminal performance workloads; timings exclude physical display latency."));
     parser.addHelpOption();
-    for (const auto& name :
-         {"case", "output", "config", "child", "repo", "width", "height", "duration", "history", "samples", "panes"})
+    // Not "session": QGuiApplication takes -session and --session out of the
+    // arguments (X11 session management) before the parser sees them.
+    for (const auto& name : {"case", "output", "config", "child", "repo", "width", "height", "duration", "history",
+                             "samples", "panes", "path", "mux-session", "mux-runtime", "mux-state", "proxy"})
         parser.addOption(
             QCommandLineOption(QString::fromLatin1(name), QString::fromLatin1(name), QStringLiteral("value")));
+    const QCommandLineOption accountingOption(QStringLiteral("accounting"),
+                                              QStringLiteral("Wait for the runner's samples at each phase"));
+    parser.addOption(accountingOption);
     parser.process(qt);
     auto str = [&](const char* name) {
         return parser.value(QString::fromLatin1(name));
@@ -182,12 +240,24 @@ int main(int argc, char** argv)
                                 QStringLiteral("input-load"), QStringLiteral("scripts")};
         if (!modes.contains(mode) || out.isEmpty() || str("config").isEmpty())
             throw std::runtime_error("Missing or invalid case/output/config");
+        // The way to the pane's terminal: its own PTY (local), a session of
+        // the runner's mux daemon (mux), or the same session through
+        // `aglow-mux proxy` over ssh (ssh).
+        const QString path = parser.isSet(QStringLiteral("path")) ? str("path") : QStringLiteral("local");
+        if (path != QLatin1String("local") && path != QLatin1String("mux") && path != QLatin1String("ssh"))
+            throw std::runtime_error("Invalid path");
+        if (path != QLatin1String("local") && mode == QLatin1String("scripts"))
+            throw std::runtime_error("The scripts case has only the local path");
+        if (mode != QLatin1String("scripts") && str("child").isEmpty())
+            throw std::runtime_error("Missing child");
+        const bool accounting = parser.isSet(accountingOption);
         // 720 pixels fit the 75-column rows of fill() at the benchmark font.
         const int width = integer("width", 1920, 720, 7680), height = integer("height", 1080, 480, 4320);
         const int duration = integer("duration", 15, 1, 120), retained = integer("history", 100000, 0, 1000000);
         const int sampleCount = integer("samples", 100, 1, 1000), paneCount = integer("panes", 8, 1, 128);
         QJsonObject result{{QStringLiteral("case"), mode},
                            {QStringLiteral("pid"), double(getpid())},
+                           {QStringLiteral("path"), path},
                            {QStringLiteral("qt"), QString::fromLatin1(qVersion())},
                            {QStringLiteral("duration_requested_s"), duration}};
         // The font, shaders and animations are fixed here, not left to the
@@ -236,11 +306,45 @@ int main(int argc, char** argv)
             }
         } resetObserver{qt};
         WindowOptions options;
-        options.command = {QStringLiteral("/bin/cat")};
-        if (mode.startsWith(QLatin1String("input"))) {
-            if (str("child").isEmpty())
-                throw std::runtime_error("Input case needs --child");
-            options.command = {QStringLiteral("python3"), str("child"), mode, out};
+        // The pane program of the case: the same one on each path. The
+        // scripts case has no output, and keeps cat.
+        QStringList program{QStringLiteral("/bin/cat")};
+        if (mode.startsWith(QLatin1String("input")))
+            program = {QStringLiteral("python3"), str("child"), mode, out};
+        else if (mode != QLatin1String("scripts"))
+            program = {QStringLiteral("python3"), str("child"), QStringLiteral("fill"), out,
+                       QString::number(mode.startsWith(QLatin1String("idle")) ? 0 : retained)};
+        if (path == QLatin1String("local")) {
+            options.command = program;
+        } else {
+            // The runner made the session with the program above
+            // (`afterglow mux new --detach`) in a daemon of its own: its
+            // directories come here, and the user's daemon is never asked.
+            const std::string runtime = str("mux-runtime").toStdString(), state = str("mux-state").toStdString();
+            if (runtime.empty() || state.empty() || str("mux-session").isEmpty())
+                throw std::runtime_error("A session path needs --mux-session, --mux-runtime and --mux-state");
+            AfterglowMux::Route route;
+            route.sockets = AfterglowProto::muxSockets([&](const char* name) -> const char* {
+                if (std::strcmp(name, "XDG_RUNTIME_DIR") == 0)
+                    return runtime.c_str();
+                if (std::strcmp(name, "XDG_STATE_HOME") == 0)
+                    return state.c_str();
+                return nullptr;
+            });
+            if (path == QLatin1String("ssh")) {
+                QJsonParseError error{};
+                const QJsonArray proxy = QJsonDocument::fromJson(str("proxy").toUtf8(), &error).array();
+                if (error.error != QJsonParseError::NoError || proxy.isEmpty())
+                    throw std::runtime_error("The ssh path needs --proxy, a JSON array");
+                for (const auto& argument : proxy)
+                    route.proxy.push_back(argument.toString().toStdString());
+                route.host = "localhost";
+            }
+            QString error;
+            options.session = MuxClient::attach(str("mux-session"), false, &error, route, MuxSettings{}.eventQueue,
+                                                std::size_t(1000000));
+            if (!options.session)
+                throw std::runtime_error("Cannot attach the session: " + error.toStdString());
         }
         auto* window = app.newWindow(options);
         qt.target = window;
@@ -267,26 +371,21 @@ int main(int argc, char** argv)
         result.insert(QStringLiteral("cols"), pane->cols());
         result.insert(QStringLiteral("rows"), pane->rows());
         if (mode.startsWith(QLatin1String("idle"))) {
-            fill(pane, 0);
+            result.insert(QStringLiteral("fill"), fill(pane, out, 0));
             window->requestUpdate();
             waitMs(1000);
         }
+        phase(out, QStringLiteral("before"), accounting);
         result.insert(QStringLiteral("memory_before"), memory());
         if (mode == QLatin1String("history") || mode == QLatin1String("scroll") || mode == QLatin1String("resize")) {
-            const double begin = nowMs();
-            fill(pane, retained);
-            result.insert(QStringLiteral("history_fill_ms"), nowMs() - begin);
+            const QJsonObject filled = fill(pane, out, retained);
+            result.insert(QStringLiteral("fill"), filled);
+            result.insert(QStringLiteral("history_fill_ms"), filled.value(QStringLiteral("window_ms")));
             window->requestUpdate();
             waitMs(1000);
-            const auto actual = pane->withTerminal([](auto& t) {
-                return t.screen().historySize();
-            });
-            if (actual != std::size_t(retained))
-                throw std::runtime_error("History population did not match requested rows");
-            result.insert(QStringLiteral("history_rows"), double(actual));
+            result.insert(QStringLiteral("history_rows"), double(retained));
         }
-        save(out + QStringLiteral(".phase.json"),
-             {{QStringLiteral("phase"), QStringLiteral("measure")}, {QStringLiteral("pid"), double(getpid())}});
+        phase(out, QStringLiteral("measure"), accounting);
         const double wallStart = nowMs(), cpuStart = cpuMs();
         qt.measuring = true;
         QTimer driver;
@@ -428,8 +527,7 @@ int main(int argc, char** argv)
         result.insert(QStringLiteral("operation"), distribution(operationTimes));
         result.insert(QStringLiteral("operations"), operations);
         result.insert(QStringLiteral("memory_after"), memory());
-        save(out + QStringLiteral(".phase.json"),
-             {{QStringLiteral("phase"), QStringLiteral("done")}, {QStringLiteral("pid"), double(getpid())}});
+        phase(out, QStringLiteral("done"), accounting);
         save(out, result);
         qt.target = nullptr;
         return 0;

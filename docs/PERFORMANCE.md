@@ -293,7 +293,8 @@ These are the workloads of the native benchmark.
 | Scripts | `scripts` | Run the Phosphor scene's command-finished callback 10,000 times with 1, 8 or 32 pane snapshots |
 
 Resize uses 100,000 history rows and enables normal text reflow.
-History population feeds the terminal parser directly, before measurement.
+Before measurement, the pane program writes the history rows through the path of the pane.
+The tables on this page come from the local path, before the paths existed. At that time, history population fed the terminal parser directly.
 Each history line has 75 ASCII characters and a carriage return/newline pair.
 The input cases use a real PTY child.
 They send one acknowledgment request every 100 ms, with at most one outstanding request.

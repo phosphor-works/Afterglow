@@ -6,16 +6,25 @@
 Results describe frame service, asynchronous terminal GPU timestamps, retained
 memory, synthetic key-to-submitted-snapshot response and isolated Luau callbacks.
 They do not measure physical keyboard-to-display latency.
+
+Each workload runs on the paths of a pane: local (the window's own PTY), mux (a
+session of a private aglow-mux daemon), ssh (the same session through
+`aglow-mux proxy` over ssh to a private sshd on 127.0.0.1) and detached (the
+daemon's terminal with no window). The runner samples the CPU time and memory of
+each process of the path at each phase of a case.
 """
 import argparse
+import contextlib
 from datetime import datetime, timezone
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
+import pwd
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -73,57 +82,353 @@ def gpu_sample(pid):
     return samples
 
 
-def run_case(binary, output, config_root, case, width, height, repeat, duration, samples):
+TICK_MS = 1000 / os.sysconf('SC_CLK_TCK')
+PATHS = ('local', 'mux', 'ssh', 'detached')
+# The cases of each path. The scripts case does not use a pane. A detached
+# session has no window to draw, scroll, resize or type in.
+PATH_CASES = {'local': None, 'mux': {'idle', 'idle-blink', 'scroll', 'resize', 'history', 'input', 'input-load'},
+              'detached': {'idle', 'history'}}
+PATH_CASES['ssh'] = PATH_CASES['mux']
+
+
+def processes():
+    """Each process of this user: its parent, its name and its CPU time in milliseconds."""
+    table = {}
+    for entry in Path('/proc').iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            text = (entry / 'stat').read_text()
+        except OSError:
+            continue
+        # The name is between the first "(" and the last ")", and can hold spaces.
+        name = text[text.index('(') + 1:text.rindex(')')]
+        fields = text[text.rindex(')') + 2:].split()
+        table[int(entry.name)] = {'ppid': int(fields[1]), 'name': name,
+                                  'cpu_ms': (int(fields[11]) + int(fields[12])) * TICK_MS}
+    return table
+
+
+def descendants(table, root):
+    children = {}
+    for pid, info in table.items():
+        children.setdefault(info['ppid'], []).append(pid)
+    found, stack = [], [root]
+    while stack:
+        pid = stack.pop()
+        if pid in table:
+            found.append(pid)
+            stack.extend(children.get(pid, []))
+    return found
+
+
+def rollup(pid):
+    values = {}
+    try:
+        for line in Path(f'/proc/{pid}/smaps_rollup').read_text().splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[0] in ('Rss:', 'Pss:', 'Private_Dirty:'):
+                values[parts[0][:-1] + '_kib'] = int(parts[1])
+    except OSError:
+        pass
+    return values
+
+
+def account(roots):
+    """The processes of a path by role: window (the benchmark and its helpers),
+    daemon (aglow-mux and its helpers), transport (ssh, sshd, the login shell
+    and aglow-mux proxy) and workload (the pane programs)."""
+    table = processes()
+    sample = {'monotonic_s': time.monotonic(), 'loadavg': os.getloadavg(), 'processes': {}}
+    for role, root in roots.items():
+        if root is None:
+            continue
+        for pid in descendants(table, root):
+            info = table[pid]
+            if role == 'transport':
+                kind = 'transport'
+            elif pid == root:
+                kind = role
+            elif info['name'] == 'ssh':
+                kind = 'transport'
+            elif info['name'].startswith('aglow-mux'):
+                kind = role
+            else:
+                kind = 'workload'
+            sample['processes'][str(pid)] = dict(info, role=kind, **rollup(pid))
+    return sample
+
+
+def accounting_summary(samples, first, last):
+    """CPU per role between phases @p first and @p last, and memory per role at each phase."""
+    start, end = samples.get(first), samples.get(last)
+    result = {'phases': {}}
+    for name, sample in samples.items():
+        roles = {}
+        for info in sample['processes'].values():
+            role = roles.setdefault(info['role'], {'processes': 0, 'Rss_kib': 0, 'Pss_kib': 0, 'Private_Dirty_kib': 0})
+            role['processes'] += 1
+            for key in ('Rss_kib', 'Pss_kib', 'Private_Dirty_kib'):
+                role[key] += info.get(key, 0)
+        result['phases'][name] = {'roles': roles, 'loadavg': sample['loadavg']}
+    if start and end:
+        wall = (end['monotonic_s'] - start['monotonic_s']) * 1000
+        cpu = {}
+        for pid, info in end['processes'].items():
+            before = start['processes'].get(pid, {}).get('cpu_ms', 0)
+            cpu[info['role']] = cpu.get(info['role'], 0) + info['cpu_ms'] - before
+        result['wall_ms'] = wall
+        result['cpu_ms'] = cpu
+        result['cpu_percent_one_core'] = {role: 100 * value / wall for role, value in cpu.items()} if wall else {}
+    return result
+
+
+def free_port():
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        return probe.getsockname()[1]
+
+
+def wait_until(condition, timeout, what):
+    deadline = time.monotonic() + timeout
+    while not condition():
+        if time.monotonic() > deadline:
+            raise TimeoutError(what)
+        time.sleep(.02)
+
+
+class PrivateSsh:
+    """An sshd of this user on 127.0.0.1, with its own host key, client key,
+    known hosts and configuration. ssh runs with -F, so it reads nothing in ~/.ssh,
+    and without an agent."""
+
+    def __init__(self, root):
+        self.root = root
+        self.process = None
+
+    def __enter__(self):
+        sshd, keygen = shutil.which('sshd') or '/usr/bin/sshd', shutil.which('ssh-keygen')
+        if not keygen or not Path(sshd).exists() or not shutil.which('ssh'):
+            raise RuntimeError('The ssh path needs ssh, sshd and ssh-keygen')
+        self.root.mkdir(mode=0o700)
+        for key in ('host', 'client'):
+            subprocess.run([keygen, '-q', '-t', 'ed25519', '-N', '', '-f', str(self.root / key)], check=True)
+        (self.root / 'authorized_keys').write_text((self.root / 'client.pub').read_text())
+        self.port = free_port()
+        user = pwd.getpwuid(os.getuid()).pw_name
+        (self.root / 'sshd_config').write_text('\n'.join([
+            f'Port {self.port}', 'ListenAddress 127.0.0.1', f'HostKey {self.root / "host"}',
+            f'PidFile {self.root / "sshd.pid"}', f'AuthorizedKeysFile {self.root / "authorized_keys"}',
+            'PasswordAuthentication no', 'KbdInteractiveAuthentication no', 'UsePAM no', 'StrictModes no',
+            f'AllowUsers {user}', 'PrintMotd no', 'X11Forwarding no', 'AllowAgentForwarding no', '']))
+        host_key = (self.root / 'host.pub').read_text().split()
+        (self.root / 'known_hosts').write_text(f'[127.0.0.1]:{self.port} {host_key[0]} {host_key[1]}\n')
+        (self.root / 'ssh_config').write_text('\n'.join([
+            'Host benchmark', '  HostName 127.0.0.1', f'  Port {self.port}', f'  User {user}',
+            f'  IdentityFile {self.root / "client"}', '  IdentitiesOnly yes', '  IdentityAgent none',
+            f'  UserKnownHostsFile {self.root / "known_hosts"}', '  GlobalKnownHostsFile /dev/null',
+            '  StrictHostKeyChecking yes', '  BatchMode yes', '  ControlMaster no', '  ControlPath none',
+            '  ForwardAgent no', '  ForwardX11 no', '']))
+        self.log = (self.root / 'sshd.log').open('w')
+        self.process = subprocess.Popen([sshd, '-D', '-e', '-f', str(self.root / 'sshd_config')],
+                                        stdout=self.log, stderr=subprocess.STDOUT, start_new_session=True)
+        def listening():
+            if self.process.poll() is not None:
+                raise RuntimeError(f'sshd ended; see {self.root / "sshd.log"}')
+            with socket.socket() as probe:
+                return probe.connect_ex(('127.0.0.1', self.port)) == 0
+        wait_until(listening, 10, 'sshd did not listen')
+        return self
+
+    def command(self):
+        return [shutil.which('ssh'), '-F', str(self.root / 'ssh_config'), 'benchmark']
+
+    def __exit__(self, *_):
+        if self.process and self.process.poll() is None:
+            os.killpg(self.process.pid, signal.SIGTERM)
+            self.process.wait(timeout=10)
+        self.log.close()
+
+
+def private_environment(env):
+    """@p env without the variables that lead to the user's Afterglow, mux daemon or tmux."""
+    env = dict(env)
+    for name in ('AFTERGLOW_SOCKET', 'AFTERGLOW_PANE_ID', 'AFTERGLOW_SESSION', 'TMUX', 'TMUX_PANE', 'SSH_AUTH_SOCK'):
+        env.pop(name, None)
+    return env
+
+
+class PrivateDaemon:
+    """An aglow-mux of the runner, with runtime and state directories of its own, and one
+    session "benchmark" that runs @p program. The directories are short paths under /tmp,
+    because a socket path has at most 107 bytes."""
+
+    def __init__(self, binary_dir, config, program, log_path):
+        self.binary_dir, self.config, self.program, self.log_path = binary_dir, config, program, log_path
+
+    def __enter__(self):
+        self.root = Path(tempfile.mkdtemp(prefix='agb-', dir='/tmp'))
+        self.runtime, self.state = self.root / 'run', self.root / 'state'
+        self.runtime.mkdir(mode=0o700)
+        self.state.mkdir(mode=0o700)
+        self.env = private_environment(dict(os.environ, XDG_RUNTIME_DIR=str(self.runtime),
+                                            XDG_STATE_HOME=str(self.state), XDG_CONFIG_HOME=str(self.config)))
+        self.log = self.log_path.open('w')
+        self.process = subprocess.Popen([str(self.binary_dir / 'aglow-mux')], env=self.env, stdout=self.log,
+                                        stderr=subprocess.STDOUT, start_new_session=True)
+        def listening():
+            if self.process.poll() is not None:
+                raise RuntimeError(f'aglow-mux ended; see {self.log_path}')
+            return any((self.runtime / 'aglow-mux').glob('*'))
+        wait_until(listening, 15, 'aglow-mux did not listen')
+        subprocess.run([str(self.binary_dir / 'afterglow'), 'mux', 'new', '--detach', '--name', 'benchmark', '--',
+                        *self.program], env=self.env, stdout=self.log, stderr=subprocess.STDOUT, check=True,
+                       timeout=30)
+        return self
+
+    def proxy(self, ssh):
+        """The proxy command of the ssh path: the login shell of the private sshd runs
+        aglow-mux proxy with the directories of this daemon."""
+        return ssh.command() + ['env', f'XDG_RUNTIME_DIR={self.runtime}', f'XDG_STATE_HOME={self.state}',
+                                str(self.binary_dir / 'aglow-mux')]
+
+    def __exit__(self, *_):
+        if self.process.poll() is None:
+            # The daemon ends its sessions and their programs.
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                os.killpg(self.process.pid, signal.SIGKILL)
+                self.process.wait()
+        self.log.close()
+        shutil.rmtree(self.root, ignore_errors=True)
+
+
+def case_config(config, mode):
+    """The configuration that `afterglow mux new` reads: the history limit of the
+    session's terminal, and the blink of the idle-blink case."""
+    path = config / 'phosphor-works/afterglow/config.json'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_json(path, {'Terminal': {'scrollback': 1000000, 'cursorBlink': mode == 'idle-blink',
+                                   'shellIntegration': 'disabled'}})
+
+
+def pane_program(mode, history, result_path):
+    child = str(REPO / 'tools/bench/pty_workload.py')
+    if mode.startswith('input'):
+        return ['python3', child, mode, str(result_path)]
+    return ['python3', child, 'fill', str(result_path), str(0 if mode.startswith('idle') else history)]
+
+
+def stop(process):
+    if process.poll() is None:
+        os.killpg(process.pid, signal.SIGTERM)
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+
+
+def run_window_case(binary, output, config_root, case, path, width, height, repeat, duration, samples, ssh):
     mode, history, panes = case
-    name = f'{width}x{height}-{mode}-h{history}-p{panes}-r{repeat}'
+    name = f'{path}-{width}x{height}-{mode}-h{history}-p{panes}-r{repeat}'
     result_path = output / (name + '.json')
     config = config_root / name
     config.mkdir()
-    env = dict(os.environ, XDG_CONFIG_HOME=str(config), QT_QUICK_CONTROLS_STYLE='Basic',
-               QT_QPA_PLATFORMTHEME='generic', QT_LOGGING_RULES='*.debug=false',
-               QT_SCALE_FACTOR='1', QT_SCREEN_SCALE_FACTORS='', QT_AUTO_SCREEN_SCALE_FACTOR='0')
+    env = private_environment(dict(
+        os.environ, XDG_CONFIG_HOME=str(config), QT_QUICK_CONTROLS_STYLE='Basic',
+        QT_QPA_PLATFORMTHEME='generic', QT_LOGGING_RULES='*.debug=false',
+        QT_SCALE_FACTOR='1', QT_SCREEN_SCALE_FACTORS='', QT_AUTO_SCREEN_SCALE_FACTOR='0'))
     cmd = [str(binary), '--case', mode, '--output', str(result_path), '--config', str(config / 'config.json'),
            '--repo', str(REPO), '--child', str(REPO / 'tools/bench/pty_workload.py'),
            '--width', str(width), '--height', str(height), '--duration', str(duration),
-           '--history', str(history), '--panes', str(panes), '--samples', str(samples)]
+           '--history', str(history), '--panes', str(panes), '--samples', str(samples),
+           '--path', path, '--accounting']
     gpu = []
+    samples_by_phase = {}
     start = time.monotonic()
-    with (output / (name + '.log')).open('w') as log:
+    with contextlib.ExitStack() as stack:
+        daemon = None
+        if path != 'local':
+            case_config(config, mode)
+            daemon = stack.enter_context(PrivateDaemon(binary.parent, config,
+                                                       pane_program(mode, history, result_path),
+                                                       output / (name + '.daemon.log')))
+            cmd += ['--mux-session', 'benchmark', '--mux-runtime', str(daemon.runtime), '--mux-state', str(daemon.state)]
+            if path == 'ssh':
+                cmd += ['--proxy', json.dumps(daemon.proxy(ssh))]
+        log = stack.enter_context((output / (name + '.log')).open('w'))
         process = subprocess.Popen(['dbus-run-session', '--config-file', str(config_root / 'bus.conf'), '--'] + cmd,
                                    env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-        try:
-            while process.poll() is None:
-                if time.monotonic() - start > 240:
-                    raise TimeoutError(name)
-                try:
-                    phase = json.loads(Path(str(result_path) + '.phase.json').read_text())
-                except (FileNotFoundError, json.JSONDecodeError):
-                    phase = {}
-                if phase.get('phase') == 'measure':
-                    gpu.extend(gpu_sample(phase['pid']))
-                time.sleep(.2)
-            if process.returncode:
-                raise RuntimeError(f'{name} failed ({process.returncode}); see {output / (name + ".log")}')
-        finally:
-            if process.poll() is None:
-                os.killpg(process.pid, signal.SIGTERM)
-                try:
-                    process.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    os.killpg(process.pid, signal.SIGKILL)
-                    process.wait()
+        stack.callback(stop, process)
+        ack = Path(str(result_path) + '.phase.ack')
+        while process.poll() is None:
+            if time.monotonic() - start > 900:
+                raise TimeoutError(name)
+            try:
+                phase = json.loads(Path(str(result_path) + '.phase.json').read_text())
+            except (FileNotFoundError, json.JSONDecodeError):
+                phase = {}
+            if phase.get('phase') and phase['phase'] not in samples_by_phase:
+                roots = {'window': phase['pid'], 'daemon': daemon.process.pid if daemon else None,
+                         'transport': ssh.process.pid if path == 'ssh' else None}
+                samples_by_phase[phase['phase']] = account(roots)
+                ack.write_text(phase['phase'])
+            if phase.get('phase') == 'measure':
+                gpu.extend(gpu_sample(phase['pid']))
+            time.sleep(.02)
+        if process.returncode:
+            raise RuntimeError(f'{name} failed ({process.returncode}); see {output / (name + ".log")}')
     result = json.loads(result_path.read_text())
     result['repeat'] = repeat
     result['gpu_process_samples'] = gpu
+    result['accounting'] = accounting_summary(samples_by_phase, 'measure', 'done')
     child = Path(str(result_path) + '.child.json')
     if child.exists():
         result['pty_output'] = json.loads(child.read_text())
     result['command'] = recorded(cmd, output, config, REPO)
     write_json(result_path, result)
-    print(json.dumps({'case': name, 'cpu_percent': result['cpu_percent_one_core'],
+    print(json.dumps({'case': name, 'cpu_percent': result['accounting'].get('cpu_percent_one_core'),
                       'frames': result['frame_service']['count'],
                       'frame_p95_ms': result['frame_service'].get('p95_ms'),
                       'rss_mib': result['memory_after'].get('Rss_kib', 0)/1024}), flush=True)
+    return result
+
+
+def run_detached_case(binary, output, config_root, case, repeat, duration):
+    """A session with no window: the daemon's terminal alone. Idle measures the
+    daemon for the duration. History measures the time and memory of the fill."""
+    mode, history, panes = case
+    name = f'detached-{mode}-h{history}-p{panes}-r{repeat}'
+    result_path = output / (name + '.json')
+    config = config_root / name
+    config.mkdir()
+    case_config(config, mode)
+    samples_by_phase = {}
+    with PrivateDaemon(binary.parent, config, pane_program(mode, history, result_path),
+                       output / (name + '.daemon.log')) as daemon:
+        roots = {'daemon': daemon.process.pid}
+        fill = Path(str(result_path) + '.fill.json')
+        samples_by_phase['before'] = account(roots)
+        begin = time.monotonic()
+        Path(str(result_path) + '.go').touch()
+        wait_until(fill.exists, 600, f'{name}: the pane program did not fill the terminal')
+        filled = json.loads(fill.read_text())
+        filled['runner_ms'] = (time.monotonic() - begin) * 1000
+        time.sleep(1)
+        samples_by_phase['measure'] = account(roots)
+        time.sleep(duration if mode == 'idle' else 0)
+        samples_by_phase['done'] = account(roots)
+    result = {'case': mode, 'path': 'detached', 'repeat': repeat, 'width': None, 'height': None,
+              'history_rows': history, 'snapshot_panes': None, 'duration_requested_s': duration,
+              'fill': filled, 'accounting': accounting_summary(samples_by_phase, 'measure', 'done')}
+    if mode == 'history':
+        result['history_fill_ms'] = filled['runner_ms']
+    write_json(result_path, result)
+    print(json.dumps({'case': name, 'cpu_percent': result['accounting'].get('cpu_percent_one_core'),
+                      'fill_ms': filled['runner_ms']}), flush=True)
     return result
 
 
@@ -136,6 +441,7 @@ def main():
     parser.add_argument('--samples', type=int, default=100)
     parser.add_argument('--sizes', nargs='+', default=['1920x1080', '3840x2160'])
     parser.add_argument('--cases', nargs='+', choices=['idle','idle-blink','scroll','resize','history','input','input-load','scripts'])
+    parser.add_argument('--paths', nargs='+', choices=PATHS, default=list(PATHS))
     parser.add_argument('--private-bus', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     if not 1 <= args.repeats <= 10 or not 1 <= args.duration <= 120 or not 1 <= args.samples <= 1000:
@@ -182,10 +488,11 @@ def main():
                          for path in sorted((REPO/'tools/bench').glob('*')) if path.is_file()},
         'source_diff_sha256': diff_sha256,
         'binary_sha256': hashlib.sha256(binary.read_bytes()).hexdigest(),
-        'cpu': command(['lscpu']), 'gpu': command(['nvidia-smi','--query-gpu=name,driver_version,power.limit,clocks.gr,clocks.mem','--format=csv']),
+        'cpu': command(['lscpu']), 'gpu_devices': command(['sh', '-c', 'lspci | grep -Ei "vga|3d|display"']),
+        'gpu': command(['nvidia-smi','--query-gpu=name,driver_version,power.limit,clocks.gr,clocks.mem','--format=csv']),
         'kernel': platform.release(), 'compositor': command(['kwin_wayland','--version']),
         'build_type': build_type,
-        'repeats':args.repeats, 'duration_s':args.duration, 'input_samples':args.samples,
+        'paths': args.paths, 'repeats':args.repeats, 'duration_s':args.duration, 'input_samples':args.samples,
         'style':'Basic', 'platform_theme':'generic', 'opacity':1, 'scale':1,
         'note':'Nested KWin on the active desktop; ordinary power management and shared GPU. No clock locking.',
     }
@@ -196,8 +503,28 @@ def main():
     if args.cases:
         cases = [case for case in cases if case[0] in args.cases]
     results = []
-    with tempfile.TemporaryDirectory(prefix='afterglow-benchmark-') as temp:
-        for width,height in sizes:
+    def record(result):
+        results.append(result)
+        write_json(output/'results.json',results)
+        if 'font' not in metadata and 'settings' in result:
+            # Record the font and settings that the benchmark set, not a fixed name.
+            applied = result['settings']
+            metadata['settings'] = applied
+            metadata['font'] = command(['fc-match', applied.get('Font', {}).get('family', '')])
+            write_json(output/'environment.json',metadata)
+    def path_cases(path):
+        allowed = PATH_CASES[path]
+        return [case for case in cases if allowed is None or case[0] in allowed]
+    window_paths = [path for path in args.paths if path != 'detached']
+    with tempfile.TemporaryDirectory(prefix='afterglow-benchmark-') as temp, contextlib.ExitStack() as stack:
+        ssh = stack.enter_context(PrivateSsh(Path(temp)/'ssh')) if 'ssh' in args.paths else None
+        if 'detached' in args.paths:
+            detached_root = Path(temp)/'detached'
+            detached_root.mkdir()
+            for repeat in range(1,args.repeats+1):
+                for case in path_cases('detached'):
+                    record(run_detached_case(binary,output,detached_root,case,repeat,args.duration))
+        for width,height in sizes if window_paths else []:
             desktop_root=Path(temp)/f'desktop-{width}-{height}'
             desktop_root.mkdir()
             bus_config(desktop_root / 'bus.conf')
@@ -205,20 +532,12 @@ def main():
                 # Set only this runner's environment; children use its private Wayland socket.
                 previous = os.environ.copy()
                 os.environ.update(desktop.env)
-                # NestedDesktop leaves out the socket and pane of the user's pane.
-                for name in ('AFTERGLOW_SOCKET', 'AFTERGLOW_PANE_ID'):
-                    os.environ.pop(name, None)
                 try:
                     for repeat in range(1,args.repeats+1):
-                        for case in cases:
-                            results.append(run_case(binary,output,desktop_root,case,width,height,repeat,args.duration,args.samples))
-                            write_json(output/'results.json',results)
-                            if 'font' not in metadata:
-                                # Record the font and settings that the benchmark set, not a fixed name.
-                                applied = results[-1].get('settings', {})
-                                metadata['settings'] = applied
-                                metadata['font'] = command(['fc-match', applied.get('Font', {}).get('family', '')])
-                                write_json(output/'environment.json',metadata)
+                        for path in window_paths:
+                            for case in path_cases(path):
+                                record(run_window_case(binary,output,desktop_root,case,path,width,height,repeat,
+                                                       args.duration,args.samples,ssh))
                 finally:
                     os.environ.clear()
                     os.environ.update(previous)
