@@ -269,6 +269,26 @@ QString screenOf(Pane* pane)
 {
     return pane->text(AfterglowVt::Terminal::TextScope::Screen);
 }
+// The first screen row of @p pane that starts with @p text, or -1. screenOf()
+// joins the rows of a soft-wrapped line, so its line numbers are not rows.
+int screenRowStartingWith(Pane* pane, const QString& text)
+{
+    pane->refreshSnapshot();
+    const AfterglowRender::PaneSnapshot& snap = pane->snapshot();
+    for (int row = 0; row < snap.rows; ++row) {
+        QString line;
+        for (int x = 0; x < snap.cols; ++x) {
+            const AfterglowRender::SnapshotCell& cell = snap.logicalAt(x, row);
+            if (cell.width == 0)
+                continue;
+            const char32_t cp = cell.cp ? cell.cp : U' ';
+            line += QString::fromUcs4(&cp, 1);
+        }
+        if (line.startsWith(text))
+            return row;
+    }
+    return -1;
+}
 // The pane of @p window with ID @p id, or null: none, or no window.
 Pane* paneWithId(const TerminalWindow* window, quint32 id)
 {
@@ -10179,14 +10199,14 @@ TEST_F(NativeWindow, APaneWhoseForegroundJobIsSshHasNoPathLinks)
         return;
     auto* pane = window->focusedPane();
     ASSERT_TRUE(pane->sendInput((ssh + QLatin1Char(' ') + tree.file() + QLatin1Char('\n')).toStdString()));
+    // The path must fit on one row: a path link does not continue on the next row.
     const QString shown = QStringLiteral("far: ") + tree.file();
+    // The command line above it wraps onto more rows when the path is long.
     int row = -1;
     ASSERT_TRUE(waitFor([&] {
-        const QStringList lines = pane->text(AfterglowVt::Terminal::TextScope::Screen).split(QLatin1Char('\n'));
-        row = int(lines.indexOf(shown));
+        row = screenRowStartingWith(pane, shown);
         return row >= 0 && pane->foregroundJob() == QLatin1String("ssh");
-    })) << pane->text(AfterglowVt::Terminal::TextScope::Screen).toStdString();
-    pane->refreshSnapshot();
+    })) << screenOf(pane).toStdString();
     hoverAt(window, cellCenter(window, pane, 10, row));
     drain(300);
     hoverAt(window, cellCenter(window, pane, 11, row));
