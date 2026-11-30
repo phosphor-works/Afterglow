@@ -72,6 +72,7 @@ set_source_files_properties(${XXHASH_SOURCES} PROPERTIES COMPILE_OPTIONS -w)
 afterglow_fuzz_sources(AfterglowVt VT_SOURCES)
 add_executable(afterglow_vtfuzz vtfuzz.cpp ${VT_SOURCES})
 target_include_directories(afterglow_vtfuzz PRIVATE $<TARGET_PROPERTY:AfterglowVt,INTERFACE_INCLUDE_DIRECTORIES>)
+target_include_directories(afterglow_vtfuzz SYSTEM PRIVATE $<TARGET_PROPERTY:afterglow_xxhash,INTERFACE_INCLUDE_DIRECTORIES>)
 target_link_libraries(afterglow_vtfuzz PRIVATE afterglow_fuzz_proto PkgConfig::PCRE2)
 
 add_executable(afterglow_protofuzz protofuzz.cpp)

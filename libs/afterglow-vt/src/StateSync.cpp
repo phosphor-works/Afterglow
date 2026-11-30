@@ -15,8 +15,11 @@
 #include <deque>
 #include <map>
 #include <optional>
+#include <type_traits>
 #include <unordered_set>
 #include <vector>
+
+#include <xxhash.h>
 
 namespace AfterglowVt {
 
@@ -331,25 +334,31 @@ std::size_t varintSize(std::uint64_t v)
 using StyleDefinitions = std::unordered_map<std::uint32_t, Style>;
 using LinkDefinitions = std::unordered_map<std::uint32_t, std::pair<std::string, std::string>>;
 
-/// Encodes @p row and adds the style ids that its cells use to @p styles,
-/// sorted and each once.
-void encodeRow(std::string& out, const Row& row, std::vector<std::uint32_t>& styles)
+/// The style ids that the cells of @p row use, in @p styles, sorted and each
+/// once.
+void collectStyles(const Row& row, std::vector<std::uint32_t>& styles)
 {
-    Out o(out);
-    o.byte(std::uint8_t((row.wrapped ? RowWrapped : 0) | (row.promptStart ? RowPromptStart : 0)
-                        | (std::uint8_t(row.lineSize) << RowLineSizeShift)));
-    o.varint(row.cells.size());
     for (const Cell& c : row.cells) {
-        // The raw fields: the reader checks each part and maps the style id.
-        o.varint(c.rawCodepoint());
-        o.varint(c.rawPacked());
         if (c.styleId() != StyleTable::DefaultId)
             styles.push_back(c.styleId());
     }
     std::sort(styles.begin(), styles.end());
     styles.erase(std::unique(styles.begin(), styles.end()), styles.end());
+}
+
+/// The first byte of an encoded row.
+std::uint8_t rowFlags(const Row& row)
+{
+    return std::uint8_t((row.wrapped ? RowWrapped : 0) | (row.promptStart ? RowPromptStart : 0)
+                        | (std::uint8_t(row.lineSize) << RowLineSizeShift));
+}
+
+/// The parts of @p row after its cells: the extra codepoints of its
+/// graphemes and its sized blocks, in column order, so that equal rows
+/// encode to equal bytes.
+void encodeRowExtras(Out& o, const Row& row)
+{
     if (row.graphemes) {
-        // In column order, so that equal rows encode to equal bytes.
         std::vector<std::pair<std::uint16_t, const std::u32string*>> entries;
         for (const auto& [x, extra] : *row.graphemes)
             entries.emplace_back(x, &extra);
@@ -378,6 +387,38 @@ void encodeRow(std::string& out, const Row& row, std::vector<std::uint32_t>& sty
     } else {
         o.varint(0);
     }
+}
+
+/// Encodes @p row for a rows or history section.
+void encodeRow(std::string& out, const Row& row)
+{
+    Out o(out);
+    o.byte(rowFlags(row));
+    o.varint(row.cells.size());
+    for (const Cell& c : row.cells) {
+        // The raw fields: the reader checks each part and maps the style id.
+        o.varint(c.rawCodepoint());
+        o.varint(c.rawPacked());
+    }
+    encodeRowExtras(o, row);
+}
+
+/// A hash of the fields that encodeRow() puts in its bytes, from the memory
+/// of the cells: it costs a small part of the encoding, which a frame needs
+/// only for the rows that changed. @p extras keeps the bytes of a row with
+/// graphemes or sized blocks, which few rows have. An empty map of either
+/// encodes as no map, so it hashes as none too.
+std::uint64_t rowHash(const Row& row, std::string& extras)
+{
+    static_assert(std::has_unique_object_representations_v<Cell>, "the hash reads the bytes of each cell");
+    std::uint64_t h = XXH3_64bits_withSeed(row.cells.data(), row.cells.size() * sizeof(Cell), rowFlags(row));
+    if ((row.graphemes && !row.graphemes->empty()) || (row.multicell && !row.multicell->empty())) {
+        extras.clear();
+        Out o(extras);
+        encodeRowExtras(o, row);
+        h = XXH3_64bits_withSeed(extras.data(), extras.size(), h);
+    }
+    return h;
 }
 
 void encodeStyle(std::string& out, const Style& s)
@@ -1082,13 +1123,14 @@ bool StateWriter::writeRows(std::string& out, const Terminal& t, int which, Scre
     };
     for (int i = 0; i < s.rows(); ++i) {
         const int y = (start + i) % s.rows();
-        row.clear();
+        const Row& source = s.row(y);
         rowStyles.clear();
-        encodeRow(row, s.row(y), rowStyles);
+        collectStyles(source, rowStyles);
         // What the row means, not only its bytes: between two frames a
         // style id can be freed and taken again by another style, and a
-        // row rewritten with the same characters and that id.
-        std::uint64_t h = fnv(row);
+        // row rewritten with the same characters and that id. The row is
+        // encoded only once it is to go.
+        std::uint64_t h = rowHash(source, row);
         for (const std::uint32_t id : rowStyles) {
             const Style& definition = s.styles().get(id);
             style.clear();
@@ -1109,6 +1151,8 @@ bool StateWriter::writeRows(std::string& out, const Terminal& t, int which, Scre
             wait(y);
             continue;
         }
+        row.clear();
+        encodeRow(row, source);
         const std::size_t used = out.size() + definitions.bytes() + rows.size();
         // A row that does not fit by its own bytes waits without a look at
         // its definitions, which can be many.
@@ -1188,7 +1232,8 @@ void StateWriter::writeHistory(std::string& out, const Terminal& t, int which, S
             return false;
         rowBytes.clear();
         rowStyles.clear();
-        encodeRow(rowBytes, row, rowStyles);
+        collectStyles(row, rowStyles);
+        encodeRow(rowBytes, row);
         const std::size_t used = out.size() + definitions.bytes() + appends.size() + prepends.size() + 64;
         if (budget.anyRow && used + rowBytes.size() + 10 > budget.max)
             return false;

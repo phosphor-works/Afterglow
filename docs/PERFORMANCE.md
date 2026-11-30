@@ -247,6 +247,23 @@ The measurement used a `RelWithDebInfo` build on the Intel Core i7-9700K. The va
 | `sgr colours` | Words of six letters, each in a 256-color SGR color | 156 |
 | `unicode` | Japanese, Chinese and Korean words, emoji, a ZWJ family sequence and accented Latin words | 63 |
 
+## Frames of the mux codec
+
+Run `afterglow_vtbench --state` from the build's `tools/bench` directory.
+Each case times the frames that `StateWriter` makes for a window of a session, as the `aglow-mux` daemon makes them.
+The terminal has 212×59 cells, the cells of a 1920×1080 window of the native benchmark, and keeps 10,000 lines.
+Before the clock starts, a case fills the screen with colored text and sends it all.
+Then each frame feeds the output of the case and makes the frame.
+The time is the process CPU time of the frames only, the best of three runs.
+
+| Case name | Frames | Output of each frame |
+| --- | ---: | --- |
+| `one row of a full screen` | 20,000 | The first row written again, as the reply of the `input` workload |
+| `same rows scroll` | 20,000 | Eight equal rows that scroll a region, as the `input-load` workload writes |
+| `new rows scroll` | 5,000 | Eight rows of new colored words that scroll the screen |
+
+The command prints the CPU time and the bytes of one frame for each case.
+
 ## Comparison with other terminals
 
 [DOOM-fire-zig](https://github.com/const-void/DOOM-fire-zig) draws a full-screen fire with 256-color SGR sequences and the `▀` character.

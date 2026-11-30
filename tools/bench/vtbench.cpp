@@ -15,7 +15,12 @@
 // each byte: line feeds in a scroll region with many retained OSC 133
 // regions, and extra-cursor sequences on a screen smaller than the cursor
 // limit. Each case comes with a baseline that skips the expensive part.
+//
+// With --state, times the frames of the mux codec (StateWriter) for output
+// that changes a few rows of each frame, as the daemon makes them for a
+// window: the CPU time and the bytes of one frame.
 
+#include <AfterglowVt/StateSync.h>
 #include <AfterglowVt/Terminal.h>
 
 #include <chrono>
@@ -362,6 +367,87 @@ bool stressBench(const StressCase& c)
     return true;
 }
 
+struct StateCase
+{
+    const char* name;
+    /// The output of frame @p i.
+    std::string (*output)(int i);
+    int frames;
+};
+
+std::string ackRow(int i)
+{
+    // The reply of the input workload (tools/bench/pty_workload.py): the
+    // first row, written again over a full screen.
+    char ack[16];
+    std::snprintf(ack, sizeof ack, "ACK%06d", i % 1000000);
+    return "\x1b[s\x1b[1;1H\x1b[2K" + std::string(ack) + "\x1b[u";
+}
+
+std::string sameRows(int)
+{
+    // The output of the input-load workload: equal rows that scroll a region.
+    std::string out = "\x1b[2;59r\x1b[59;1H";
+    for (int r = 0; r < 8; ++r)
+        out += "\x1b[32moutput-load\x1b[0m 01234567890123456789012345678901234567890123456789\r\n";
+    return out;
+}
+
+std::string newRows(int i)
+{
+    // Eight rows of new text that scroll the whole screen.
+    std::string out;
+    std::mt19937 rng{std::uint32_t(i)};
+    for (int r = 0; r < 8; ++r) {
+        for (int w = 0; w < 12; ++w) {
+            out += "\x1b[38;5;" + std::to_string(rng() % 256) + "m";
+            for (int c = 0; c < 6; ++c)
+                out.push_back(char('a' + rng() % 26));
+            out += "\x1b[0m ";
+        }
+        out += "\r\n";
+    }
+    return out;
+}
+
+void stateBench(const StateCase& c)
+{
+    // The cells of a 1920x1080 window of the native benchmark, with a screen
+    // of colored text and some history before the first frame.
+    constexpr int Cols = 212;
+    constexpr int Rows = 59;
+    constexpr std::size_t Budget = 512 * 1024;
+    std::vector<std::string> outputs;
+    outputs.reserve(std::size_t(c.frames));
+    for (int i = 0; i < c.frames; ++i)
+        outputs.push_back(c.output(i));
+    double best = 1e9;
+    std::size_t bytes = 0;
+    for (int round = 0; round < 3; ++round) {
+        NullHost host;
+        AfterglowVt::TerminalOptions opts;
+        opts.maxScrollback = 10000;
+        AfterglowVt::Terminal t(Cols, Rows, host, opts);
+        t.feed(colouredLines(64 * 1024));
+        AfterglowVt::StateWriter writer;
+        // The first frames send the screen and the history.
+        while (!writer.update(t, Budget).empty() || writer.pending())
+            continue;
+        double seconds = 0;
+        bytes = 0;
+        for (const std::string& output : outputs) {
+            t.feed(output);
+            const double start = cpuSeconds();
+            const std::string frame = writer.update(t, Budget);
+            seconds += cpuSeconds() - start;
+            bytes += frame.size();
+        }
+        best = std::min(best, seconds);
+    }
+    std::printf("%-26s %8.2f us per frame %8.0f bytes per frame  (%d frames, %.3f s CPU)\n", c.name,
+                best * 1e6 / c.frames, double(bytes) / c.frames, c.frames, best);
+}
+
 int usage()
 {
     std::fprintf(stderr,
@@ -369,6 +455,7 @@ int usage()
                  "       afterglow_vtbench FILE...\n"
                  "       afterglow_vtbench --reflow [RUNS] [CASE]\n"
                  "       afterglow_vtbench --stress [CASE]\n"
+                 "       afterglow_vtbench --state\n"
                  "RUNS is an integer from 1 to 1000 (default 5).\n"
                  "CASE is a case-sensitive part of a case name, such as \"long rich\" or \"cursors\".\n");
     return 2;
@@ -407,6 +494,18 @@ int main(int argc, char** argv)
             std::fprintf(stderr, "no reflow case matches \"%s\"\n", argv[3]);
             return 1;
         }
+        return 0;
+    }
+    if (argc > 1 && std::strcmp(argv[1], "--state") == 0) {
+        if (argc > 2)
+            return usage();
+        const StateCase cases[] = {
+            {"one row of a full screen", ackRow, 20000},
+            {"same rows scroll", sameRows, 20000},
+            {"new rows scroll", newRows, 5000},
+        };
+        for (const auto& c : cases)
+            stateBench(c);
         return 0;
     }
     if (argc > 1 && std::strcmp(argv[1], "--stress") == 0) {
