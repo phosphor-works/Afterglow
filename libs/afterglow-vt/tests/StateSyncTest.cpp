@@ -2669,3 +2669,112 @@ TEST(StateSync, AHeldFrameLeavesTheScreensForTheNextUpdate)
     EXPECT_EQ(imagesDiffer(q.source, q.replica), "");
     EXPECT_TRUE(q.replicaHost.scrolls.empty());
 }
+
+TEST(StateSync, TheFramesKeepTheirBytes)
+{
+    // The bytes of the frames for a fixed run of text output: styles that
+    // drop out with the history and come back under the same ids, links,
+    // wide and combining characters, sized blocks, line sizes, margins and
+    // the alternate screen, in budgets that make rows wait. The writer can
+    // find the changed rows another way, but the frames stay the same bytes
+    // and the replica the same terminal. Change the digest only with a
+    // change of the format.
+    const std::vector<std::string> pieces = {
+        "abc ",
+        "hello world ",
+        "\r\n",
+        "\n",
+        "\r",
+        "\t",
+        "\b",
+        "\xe4\xb8\xad",
+        "e\xcc\x81",
+        "\xf0\x9f\x91\x8d\xf0\x9f\x8f\xbd",
+        "\x1b[1m",
+        "\x1b[0m",
+        "\x1b[7m",
+        "\x1b[4:3m",
+        "\x1b]8;;https://example.com/a\x1b\\",
+        "\x1b]8;id=b;https://example.com/b\x1b\\",
+        "\x1b]8;;\x1b\\",
+        "\x1b[K",
+        "\x1b[2J",
+        "\x1b[L",
+        "\x1b[M",
+        "\x1b[2@",
+        "\x1b[2P",
+        "\x1b[S",
+        "\x1b[T",
+        "\x1b[2;4r",
+        "\x1b[r",
+        "\x1b#6",
+        "\x1b#3",
+        "\x1b]66;s=2;ab\x1b\\",
+        "\x1b]133;A\x1b\\$ ",
+        "\x1b[?1049h",
+        "\x1b[?1049l",
+        "\x1b[?7l",
+        "\x1b[?7h",
+    };
+    std::uint64_t digest = 1469598103934665603ull;
+    const auto add = [&digest](std::string_view bytes) {
+        for (const char c : bytes) {
+            digest ^= std::uint8_t(c);
+            digest *= 1099511628211ull;
+        }
+    };
+    std::size_t bytes = 0;
+    for (unsigned seed = 1; seed <= 20; ++seed) {
+        std::mt19937 rng(seed);
+        // One value at a time: the arguments of a call have no order.
+        const std::size_t budget = 256 + rng() % 4096;
+        const int rows = 4 + int(rng() % 12);
+        const int cols = 20 + int(rng() % 40);
+        Pair p(cols, rows, 20, budget);
+        for (int step = 0; step < 400; ++step) {
+            const std::uint32_t pick = rng();
+            const std::uint32_t value = rng();
+            switch (pick % 4) {
+            case 0:
+                p.source.feed("\x1b[3" + std::to_string(value % 8) + ";48;5;" + std::to_string(value % 256) + "m");
+                break;
+            case 1:
+                p.source.feed("\x1b[" + std::to_string(1 + value % 16) + ";" + std::to_string(1 + (value >> 8) % 60)
+                              + "H");
+                break;
+            default:
+                p.source.feed(pieces[value % pieces.size()]);
+                break;
+            }
+            if (rng() % 3 != 0)
+                continue;
+            const std::string frame = p.update();
+            add(std::to_string(frame.size()));
+            add(frame);
+            bytes += frame.size();
+            std::string error;
+            ASSERT_TRUE(p.reader.apply(p.replica, frame, &error)) << "seed " << seed << ": " << error;
+        }
+        std::string error;
+        ASSERT_TRUE(p.sync(&error)) << "seed " << seed << ": " << error;
+        EXPECT_EQ(differs(p.source, p.replica), "") << "seed " << seed;
+    }
+    EXPECT_EQ(bytes, 799834u);
+    EXPECT_EQ(digest, 3162602254679020765u);
+}
+
+TEST(StateSync, ARowThatLostItsGraphemesIsNotSentAgain)
+{
+    // A combining mark leaves the row a map of graphemes, which stays empty
+    // after the cell is written again. The row then encodes as the replica
+    // has it: no row goes, as after any other change that was undone.
+    const auto frameAfter = [](const std::string& change) {
+        Pair p(20, 4, 10);
+        p.source.feed("ab\x1b[1;1H");
+        std::string error;
+        EXPECT_TRUE(p.sync(&error)) << error;
+        p.source.feed(change + "\x1b[1;1Ha\x1b[1;1H");
+        return p.update();
+    };
+    EXPECT_EQ(frameAfter("e\xcc\x81"), frameAfter("x"));
+}

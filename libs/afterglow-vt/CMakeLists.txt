@@ -39,6 +39,8 @@ pkg_check_modules(PCRE2 REQUIRED IMPORTED_TARGET libpcre2-32)
 # Remote::Answer from AfterglowProto/RemoteOsc.h, and Graphics.h keeps the
 # pending transmission's GraphicsCommand from AfterglowProto/Graphics.h.
 target_link_libraries(AfterglowVt PUBLIC Afterglow::Proto PRIVATE PkgConfig::PCRE2)
+# XXH3 hashes the rows of the screens for the mux codec (StateSync.cpp).
+target_link_libraries(AfterglowVt PRIVATE afterglow_xxhash)
 # XTVERSION reports the project's version. A generated header, not a compile
 # definition, so tools/fuzz, which compiles these sources itself, has it too.
 file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/include/AfterglowVt/afterglowvt_version.h
