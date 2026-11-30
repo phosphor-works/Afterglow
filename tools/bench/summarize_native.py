@@ -70,7 +70,9 @@ def summarize(environment, results):
         for name in ('cpu_percent_one_core', 'wall_ms', 'history_fill_ms'):
             case[name] = spread([run.get(name) for run in runs])
         for metric in ('frame_service', 'frame_intervals', 'terminal_gpu_elapsed',
-                       'input_to_submitted_snapshot', 'operation'):
+                       'input_to_submitted_snapshot', 'input_key_to_program', 'input_program',
+                       'input_program_to_content', 'input_key_to_content', 'input_content_to_submitted',
+                       'input_content_since_frame', 'operation'):
             for run in runs:
                 data = run.get(metric, {'count': 0})
                 if len(data.get('samples_ms', [])) != data['count']:

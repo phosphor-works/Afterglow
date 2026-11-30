@@ -9,7 +9,14 @@ answer comes. The terminal at the other end then has all the rows. Then it reads
 its input until the end, as cat does with no echo.
 
 input OUTPUT, input-load OUTPUT: bounded output with a persistent first-row input
-acknowledgement.
+acknowledgement. It hides the cursor, and makes OUTPUT.ready when it reads its
+input. For each acknowledgement, it appends "ACK READ WRITTEN" to
+OUTPUT.acks: when it read the Return key and when it wrote the acknowledgement,
+in CLOCK_MONOTONIC seconds.
+
+input OUTPUT DELAY: as input, but it waits DELAY milliseconds after it read the
+Return key before it writes. The frames that a terminal makes for the key itself
+then come before the acknowledgement (terminal_latency.py).
 """
 import json
 import os
@@ -71,14 +78,17 @@ def fill(result_path, history):
 def main():
     if sys.argv[1:2] == ['fill']:
         return fill(sys.argv[2], int(sys.argv[3]))
-    mode, result_path = sys.argv[1:]
-    if mode not in ('input', 'input-load'):
+    mode, result_path, *rest = sys.argv[1:]
+    delay = float(rest[0]) / 1000 if rest else 0.0
+    if mode not in ('input', 'input-load') or len(rest) > 1 or (delay and mode != 'input'):
         raise ValueError('Unknown workload')
     original = termios.tcgetattr(0)
     tty.setraw(0)
     os.set_blocking(1, False)
     height = os.get_terminal_size(1).lines
-    pending = f'\x1b[2J\x1b[2;{height}r\x1b[{height};1H'.encode()
+    # The cursor is hidden, so that a blinking cursor adds no frames between
+    # a request and its acknowledgement.
+    pending = f'\x1b[?25l\x1b[2J\x1b[2;{height}r\x1b[{height};1H'.encode()
     row = b'\x1b[32moutput-load\x1b[0m ' + b'0123456789' * 5 + b'\r\n'
     chunk = row * 256
     rate = 4194304 if mode == 'input-load' else 0
@@ -89,6 +99,11 @@ def main():
     written = 0
     input_buffer = b''
     replies = b''
+    # The acknowledgements in the output: (name, read time, the value of
+    # written when its last byte is out).
+    marks = []
+    acks = open(result_path + '.acks', 'a', buffering=1)
+    Path(result_path + '.ready').touch()
     try:
         while True:
             now = time.monotonic()
@@ -116,15 +131,18 @@ def main():
                     line, input_buffer = input_buffer.split(b'\n', 1)
                     if len(line) != 9 or not line.startswith(b'ACK') or not line[3:].isdigit():
                         continue
+                    read = time.monotonic()
+                    if delay:
+                        time.sleep(delay)
                     replies += b'\x1b[s\x1b[1;1H\x1b[2K' + line + b'\x1b[u'
+                    marks.append((line.decode(), read, written + len(pending) + len(replies)))
                     if first_ack is None:
                         first_ack, first_bytes = now, written
-                    stats = {'last_ack': line.decode(), 'bytes_since_first_ack': written - first_bytes,
-                             'seconds_since_first_ack': now - first_ack, 'target_bytes_per_second': rate}
-                    path = Path(result_path + '.child.json')
-                    temporary = path.with_suffix('.tmp')
-                    temporary.write_text(json.dumps(stats))
-                    temporary.replace(path)
+                # With no output in progress, the acknowledgement goes now, not
+                # after one more select.
+                if replies and not pending:
+                    pending, replies = replies, b''
+                    writable = True
             if writable and pending:
                 try:
                     size = os.write(1, pending)
@@ -132,7 +150,18 @@ def main():
                     pending = pending[size:]
                 except BlockingIOError:
                     pass
+            # The logs come after the write, so that they do not delay it.
+            while marks and written >= marks[0][2]:
+                name, read, _ = marks.pop(0)
+                acks.write(f'{name} {read:.6f} {time.monotonic():.6f}\n')
+                stats = {'last_ack': name, 'bytes_since_first_ack': written - first_bytes,
+                         'seconds_since_first_ack': now - first_ack, 'target_bytes_per_second': rate}
+                path = Path(result_path + '.child.json')
+                temporary = path.with_suffix('.tmp')
+                temporary.write_text(json.dumps(stats))
+                temporary.replace(path)
     finally:
+        acks.close()
         termios.tcsetattr(0, termios.TCSANOW, original)
 
 
