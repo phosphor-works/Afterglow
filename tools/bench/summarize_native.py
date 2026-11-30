@@ -18,20 +18,45 @@ def spread(values):
             'min': min(values), 'max': max(values)}
 
 
+def accounting(case, runs):
+    """The CPU of each role of the path between the measure and done phases, and
+    the memory of each role at each phase, from the runner's process samples."""
+    roles = sorted({role for run in runs for role in run.get('accounting', {}).get('cpu_ms', {})})
+    case['role_cpu_percent_one_core'] = {
+        role: spread([run['accounting'].get('cpu_percent_one_core', {}).get(role, 0) for run in runs])
+        for role in roles}
+    phases = sorted({phase for run in runs for phase in run.get('accounting', {}).get('phases', {})})
+    case['role_memory_mib'] = {
+        phase: {
+            role: {name.lower(): spread([
+                run['accounting']['phases'].get(phase, {}).get('roles', {}).get(role, {}).get(name + '_kib', 0) / 1024
+                for run in runs]) for name in ('Rss', 'Pss', 'Private_Dirty')}
+            for role in sorted({role for run in runs
+                                for role in run['accounting']['phases'].get(phase, {}).get('roles', {})})}
+        for phase in phases}
+    case['load_average_1min'] = spread([
+        phase['loadavg'][0] for run in runs for phase in run.get('accounting', {}).get('phases', {}).values()])
+
+
 def summarize(environment, results):
     if not environment.get('finished_utc') or not results:
         raise ValueError('The benchmark has not completed')
     groups = defaultdict(list)
     for result in results:
-        key = (result['width'], result['height'], result['case'],
+        key = (result.get('path', 'local'), result['width'], result['height'], result['case'],
                result.get('history_rows', 0), result.get('snapshot_panes', 1))
         groups[key].append(result)
     cases = []
     for key, runs in groups.items():
         if sorted(run['repeat'] for run in runs) != list(range(1, environment['repeats'] + 1)):
             raise ValueError(f'Missing or duplicate repeats: {key}')
-        case = dict(zip(('width', 'height', 'case', 'history_rows', 'snapshot_panes'), key))
+        case = dict(zip(('path', 'width', 'height', 'case', 'history_rows', 'snapshot_panes'), key))
         case['repeats'] = len(runs)
+        accounting(case, runs)
+        if key[0] == 'detached':
+            case['history_fill_ms'] = spread([run.get('history_fill_ms') for run in runs])
+            cases.append(case)
+            continue
         for name in ('cpu_percent_one_core', 'wall_ms', 'history_fill_ms'):
             case[name] = spread([run.get(name) for run in runs])
         for metric in ('frame_service', 'frame_intervals', 'terminal_gpu_elapsed',
@@ -60,11 +85,11 @@ def summarize(environment, results):
         case['gpu_process_sample_count'] = len(samples)
         for metric in ('sm_percent', 'memory_activity_percent'):
             case['gpu_' + metric] = spread([sample[metric] for sample in samples])
-        if key[2].startswith('input'):
+        if key[3].startswith('input'):
             if any(run['input_to_submitted_snapshot']['count'] != environment['input_samples'] for run in runs):
                 raise ValueError(f'Missing input acknowledgements: {key}')
         cases.append(case)
-    return {'schema_version': 1, 'environment': environment, 'case_runs': len(results),
+    return {'schema_version': 2, 'environment': environment, 'case_runs': len(results),
             'aggregation': 'Median, minimum and maximum across per-run statistics; percentiles are not pooled. GPU allocation and activity statistics pool available external samples. Activity excludes missing values and is not time-weighted; vendor readings can repeat.',
             'cases': cases}
 
@@ -85,7 +110,7 @@ def main():
     if summary_path.exists() or raw_path.exists():
         parser.error('Output already exists')
     summary_path.parent.mkdir(parents=True, exist_ok=True)
-    raw = {'schema_version': 1, 'environment': environment, 'results': results}
+    raw = {'schema_version': 2, 'environment': environment, 'results': results}
     raw_path.write_bytes(gzip.compress(json.dumps(raw, separators=(',', ':')).encode(), mtime=0))
     summary_path.write_text(json.dumps(summary, indent=2) + '\n')
     print(f'Saved {len(results)} case runs: {summary_path}, {raw_path}')

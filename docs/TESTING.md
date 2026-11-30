@@ -621,6 +621,7 @@ The windows use scale 1.
 | `--samples` | 100 input acknowledgments | 1 to 1000 |
 | `--sizes` | `1920x1080 3840x2160` | 720×480 to 7680×4320. Give each size only once. |
 | `--cases` | All workloads | See the [workloads](PERFORMANCE.md#workloads) |
+| `--paths` | `local mux ssh detached` | The paths of a pane. See [paths](#benchmark-paths). |
 
 A value outside these limits stops the runner with an error before the measurement starts.
 The test does not change your terminal configuration.
@@ -635,6 +636,35 @@ python3 tools/bench/native_benchmark.py build/afterglow/afterglow_native_bench ~
 ```
 
 See [performance measurements](PERFORMANCE.md) for metric definitions and limits.
+
+### Benchmark paths
+
+Each workload runs on the paths that `--paths` gives.
+
+| Path | The pane | Cases |
+| --- | --- | --- |
+| `local` | A program on the window's own PTY | All |
+| `mux` | A session of a private `aglow-mux` daemon, which the window attaches to | All except `scripts` |
+| `ssh` | The same session, through `aglow-mux proxy` over `ssh` to a private `sshd` on 127.0.0.1 | All except `scripts` |
+| `detached` | The same session with no window: the daemon's terminal only | `idle` and `history` |
+
+For each case on a session path, the runner starts its own `aglow-mux` with runtime and state directories under `/tmp`.
+It creates the session with `afterglow mux new --detach`. Your own daemon and sessions are not used.
+The `ssh` path needs `ssh`, `sshd` and `ssh-keygen`.
+The runner starts `sshd` as your user on a free port of 127.0.0.1, with its own host key, client key and configuration.
+The client runs with `-F` and no agent, so it reads no file in `~/.ssh`.
+
+The pane program writes the history rows of a case itself, so that they take the path of the pane.
+At each phase of a case, the runner records the CPU time and memory of each process of the path, by role.
+
+| Role | Processes |
+| --- | --- |
+| `window` | The benchmark program and its `aglow-mux` helpers |
+| `daemon` | The `aglow-mux` daemon of the case and its helpers |
+| `transport` | `ssh`, `sshd`, the login shell and `aglow-mux proxy` |
+| `workload` | The pane programs |
+
+The runner also records the load average at each phase.
 
 Archive a completed run:
 
