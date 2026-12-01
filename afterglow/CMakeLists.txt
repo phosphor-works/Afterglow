@@ -337,6 +337,10 @@ install(FILES ${AFTERGLOW_LICENSE_TEXTS} DESTINATION ${AFTERGLOW_LICENSEDIR})
 afterglow_install_bundled_notices(${AFTERGLOW_LICENSEDIR})
 install(DIRECTORY ${PROJECT_SOURCE_DIR}/data/shaders/ DESTINATION ${CMAKE_INSTALL_DATADIR}/${AFTERGLOW_SHADER_SUBDIR})
 install(DIRECTORY ${PROJECT_SOURCE_DIR}/data/themes/ DESTINATION ${CMAKE_INSTALL_DATADIR}/${AFTERGLOW_DATA_SUBDIR}/themes)
+# tldr pages for the three installed programs and their subcommands. tldr
+# clients read a per-user pages directory, so the README tells users to link
+# these files into it.
+install(DIRECTORY ${PROJECT_SOURCE_DIR}/data/tldr/ DESTINATION ${CMAKE_INSTALL_DATADIR}/${AFTERGLOW_DATA_SUBDIR}/tldr)
 # Scripting: the types for editors. They do not load on their own.
 install(FILES src/scripting/afterglow.d.luau DESTINATION ${CMAKE_INSTALL_DATADIR}/${AFTERGLOW_DATA_SUBDIR}/api)
 # Shell completion, where each shell looks for the completions of packages.
