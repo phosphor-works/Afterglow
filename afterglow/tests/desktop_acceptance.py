@@ -15,7 +15,7 @@ import subprocess
 import sys
 import tempfile
 import dbus
-from nested_desktop import NestedDesktop, check, exit_on_sigterm, run_on_private_bus, wait_for
+from nested_desktop import HeadlessDesktop, check, exit_on_sigterm, run_on_private_bus, wait_for
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('binary', type=Path)
@@ -53,9 +53,9 @@ with tempfile.TemporaryDirectory(prefix='afterglow-desktop-') as tmp:
     def accessibility_bus():
         address = dbus.Interface(dbus.SessionBus().get_object('org.a11y.Bus', '/org/a11y/bus'), 'org.a11y.Bus').GetAddress()
         return address, dbus.bus.BusConnection(str(address))
-    with NestedDesktop(root) as desktop, open(logs / 'native.log', 'w') as log:
+    with HeadlessDesktop(root) as desktop, open(logs / 'native.log', 'w') as log:
         # HOME is the temporary root, and the download directory, where the
-        # Save dialog opens, is root/downloads (NestedDesktop's
+        # Save dialog opens, is root/downloads (HeadlessDesktop's
         # user-dirs.dirs): no download can reach the user's own files.
         env = dict(desktop.env, HOME=tmp, QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1', QT_ACCESSIBILITY='1', QT_QPA_PLATFORMTHEME='generic', QT_LOGGING_TO_CONSOLE='1', QT_FORCE_STDERR_LOGGING='1')
         registry_process = app = None
