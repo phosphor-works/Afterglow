@@ -260,6 +260,91 @@ TEST(History, RowsAreCompactedAndStillReadable)
     }
 }
 
+// A history row whose cells need no style, width or mark keeps one byte for
+// each cell (Row::text). Every other row keeps its cells.
+TEST(History, PlainRowsKeepOneBytePerCell)
+{
+    Term t(20, 3);
+    t.t.feed(
+        "plain \xc3\xa9 text\r\n" // U+00E9 fits in a byte
+        "\x1b[1mbold\x1b[0m\r\n" // a style
+        "wide \xe7\x95\x8c\r\n" // a wide character
+        "\xc4\x80\r\n" // U+0100 does not fit
+        "e\xcc\x81\r\n" // a grapheme
+        "\r\n" // a blank line
+        "one\r\ntwo\r\nthree\r\nfour\r\nfive");
+    const Screen& s = t.t.screen();
+    ASSERT_EQ(s.historySize(), 8u);
+    const Row& plain = s.absoluteRow(0);
+    EXPECT_TRUE(plain.hasText());
+    EXPECT_TRUE(plain.cells.empty());
+    EXPECT_TRUE(plain.plain);
+    EXPECT_EQ(plain.size(), 12);
+    EXPECT_EQ(rowText(s, plain), "plain \xc3\xa9 text");
+    EXPECT_EQ(plain.at(6).codepoint(), U'é');
+    EXPECT_EQ(plain.at(6).width(), 1);
+    EXPECT_EQ(plain.at(6).styleId(), StyleTable::DefaultId);
+    EXPECT_TRUE(plain.at(12).isEmpty());
+    EXPECT_TRUE(plain.at(-1).isEmpty());
+    for (std::size_t i = 1; i <= 4; ++i) {
+        EXPECT_FALSE(s.absoluteRow(i).hasText()) << i;
+        EXPECT_FALSE(s.absoluteRow(i).cells.empty()) << i;
+    }
+    EXPECT_EQ(rowText(s, s.absoluteRow(1)), "bold");
+    EXPECT_EQ(rowText(s, s.absoluteRow(2)), "wide \xe7\x95\x8c");
+    EXPECT_EQ(rowText(s, s.absoluteRow(3)), "\xc4\x80");
+    EXPECT_EQ(rowText(s, s.absoluteRow(4)), "e\xcc\x81");
+    EXPECT_EQ(s.absoluteRow(5).size(), 0); // a blank line stores nothing
+    EXPECT_TRUE(s.absoluteRow(6).hasText());
+    EXPECT_EQ(s.historyCells(), 12u + 4 + 7 + 1 + 1 + 0 + 3 + 3);
+}
+
+// Text rows reflow, lose their cells past a narrower width without reflow,
+// and come back to the screen as full rows that take any cell again.
+TEST(History, TextRowsReflowAndComeBackToTheScreen)
+{
+    Term t(10, 3);
+    t.t.feed("abcdefghijklmnop\r\nx\r\n1\r\n2\r\n3");
+    Screen& s = t.t.screen();
+    ASSERT_EQ(s.historySize(), 3u);
+    ASSERT_TRUE(s.absoluteRow(0).hasText());
+    EXPECT_TRUE(s.absoluteRow(0).wrapped);
+    EXPECT_EQ(rowText(s, s.absoluteRow(0)), "abcdefghij");
+    EXPECT_EQ(rowText(s, s.absoluteRow(1)), "klmnop");
+
+    s.resize(20, 3, true); // the wrapped line joins
+    ASSERT_EQ(s.historySize(), 2u);
+    EXPECT_TRUE(s.absoluteRow(0).hasText());
+    EXPECT_FALSE(s.absoluteRow(0).wrapped);
+    EXPECT_EQ(rowText(s, s.absoluteRow(0)), "abcdefghijklmnop");
+    EXPECT_EQ(rowText(s, s.absoluteRow(1)), "x");
+
+    s.resize(6, 3, true); // and wraps again
+    ASSERT_EQ(s.historySize(), 4u);
+    for (std::size_t i = 0; i < 3; ++i)
+        EXPECT_TRUE(s.absoluteRow(i).hasText()) << i;
+    EXPECT_EQ(rowText(s, s.absoluteRow(0)), "abcdef");
+    EXPECT_EQ(rowText(s, s.absoluteRow(1)), "ghijkl");
+    EXPECT_EQ(rowText(s, s.absoluteRow(2)), "mnop");
+
+    s.resize(4, 3, false); // no reflow: the cells past the width go
+    EXPECT_EQ(s.absoluteRow(0).size(), 4);
+    EXPECT_EQ(rowText(s, s.absoluteRow(0)), "abcd");
+
+    // Rows that come back to the screen store every column again.
+    ASSERT_EQ(s.unscroll(2), 2);
+    for (int y = 0; y < s.rows(); ++y) {
+        EXPECT_FALSE(s.row(y).hasText()) << y;
+        EXPECT_EQ(s.row(y).cells.size(), 4u) << y;
+    }
+    s.resize(4, 6, false);
+    for (int y = 0; y < s.rows(); ++y)
+        EXPECT_EQ(s.row(y).cells.size(), 4u) << y;
+    EXPECT_EQ(rowText(s, s.row(0)), "abcd");
+    s.writeCell(s.row(0), 3, U'!', StyleTable::DefaultId, 1);
+    EXPECT_EQ(rowText(s, s.row(0)), "abc!");
+}
+
 TEST(Reflow, TrackedWideTailKeepsItsCellOffset)
 {
     Term t(10, 3);
