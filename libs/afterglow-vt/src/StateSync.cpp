@@ -53,6 +53,8 @@ enum Tag : std::uint8_t {
     CellSizeTag = 20, ///< the size of a cell in pixels, which places the images
     ImagesResetTag = 21, ///< the images start over: the first frame of a writer
     ContentTag = 22, ///< Terminal::contentGeneration(): the text changed, also in a held frame
+    AdvanceTag = 23, ///< the rows of a screen moved up: the id of its first row, and the rows that go to the history
+    MovesTag = 24, ///< visible rows of a screen that take the text of other rows that the replica has
 };
 
 // The largest stable row id that a reader takes: far past any count of
@@ -404,14 +406,15 @@ void encodeRow(std::string& out, const Row& row)
 }
 
 /// A hash of the fields that encodeRow() puts in its bytes, from the memory
-/// of the cells: it costs a small part of the encoding, which a frame needs
-/// only for the rows that changed. @p extras keeps the bytes of a row with
-/// graphemes or sized blocks, which few rows have. An empty map of either
-/// encodes as no map, so it hashes as none too.
-std::uint64_t rowHash(const Row& row, std::string& extras)
+/// of the @p count cells at @p cells, which are @p row's or a copy of them: it
+/// costs a small part of the encoding, which a frame needs only for the rows
+/// that changed. @p extras keeps the bytes of a row with graphemes or sized
+/// blocks, which few rows have. An empty map of either encodes as no map, so
+/// it hashes as none too.
+std::uint64_t rowHash(const Row& row, const Cell* cells, std::size_t count, std::string& extras)
 {
     static_assert(std::has_unique_object_representations_v<Cell>, "the hash reads the bytes of each cell");
-    std::uint64_t h = XXH3_64bits_withSeed(row.cells.data(), row.cells.size() * sizeof(Cell), rowFlags(row));
+    std::uint64_t h = XXH3_64bits_withSeed(cells, count * sizeof(Cell), rowFlags(row));
     if ((row.graphemes && !row.graphemes->empty()) || (row.multicell && !row.multicell->empty())) {
         extras.clear();
         Out o(extras);
@@ -421,7 +424,7 @@ std::uint64_t rowHash(const Row& row, std::string& extras)
     return h;
 }
 
-void encodeStyle(std::string& out, const Style& s)
+[[gnu::always_inline]] inline void encodeStyle(std::string& out, const Style& s)
 {
     Out o(out);
     o.u32(s.fg.bits());
@@ -436,6 +439,42 @@ void encodeStyle(std::string& out, const Style& s)
 std::size_t styleSize(const Style& s)
 {
     return 3 * 4 + varintSize(s.attrs) + 1 + varintSize(s.link);
+}
+
+/// What the styles @p ids of a row mean in @p table, for the hash of the row,
+/// or 0 for a row with no style. Between two frames a style id can be freed
+/// and taken again by another style, and a row rewritten with the same
+/// characters and that id. Inline: each row of each frame takes it.
+[[gnu::always_inline]] inline std::uint64_t stylesHash(const StyleTable& table, const std::vector<std::uint32_t>& ids,
+                                                       std::string& scratch)
+{
+    if (ids.empty())
+        return 0;
+    std::uint64_t h = fnv({});
+    for (const std::uint32_t id : ids) {
+        const Style& definition = table.get(id);
+        scratch.clear();
+        encodeStyle(scratch, definition);
+        h = fnv(scratch, h);
+        if (definition.link) {
+            // Each string with its length, so that no two links hash as one.
+            scratch.clear();
+            Out(scratch).string(table.linkUri(definition.link));
+            Out(scratch).string(table.linkId(definition.link));
+            h = fnv(scratch, h);
+        }
+    }
+    return h;
+}
+
+/// The hash of what @p row means: the @p count cells at @p cells (rowHash()),
+/// with the hash @p styles of its styles (stylesHash()). Never 0, the mark of
+/// a row that the replica does not have.
+std::uint64_t meaningHash(const Row& row, const Cell* cells, std::size_t count, std::uint64_t styles,
+                          std::string& extras)
+{
+    const std::uint64_t h = rowHash(row, cells, count, extras);
+    return (styles ? h ^ (styles * 0x9E3779B97F4A7C15ull) : h) | 1;
 }
 
 /// The style and link definitions that a frame carries for one screen,
@@ -1096,6 +1135,59 @@ bool StateWriter::writeRows(std::string& out, const Terminal& t, int which, Scre
             m_mark.floor[which] = 0;
         }
     }
+    std::string scratch;
+    std::string style;
+    std::vector<std::uint32_t> rowStyles;
+    // The rows went up since the last frame: those at the top went into the
+    // history, or out of a screen with none. The replica moves its rows up
+    // too, so that its rows that stay need not go again. Those that went into
+    // the history are its history rows when they are as the writer has them
+    // there now: from the first row up, while each one is. The others take
+    // their places as blank rows, which the history fills. A history row is
+    // a screen row without its trailing blank cells (Screen::retire()): with
+    // them again, it is the row that the replica has when the hashes match.
+    if (!reset && total > st.totalSent) {
+        const std::uint64_t up = total - st.totalSent;
+        const int leaving = int(std::min<std::uint64_t>(up, std::uint64_t(s.rows())));
+        const std::uint64_t oldest = s.rowsDropped();
+        // No row older than the replica keeps (writeHistory()).
+        const std::uint64_t floor = total - std::min<std::uint64_t>(total - oldest, m_replicaHistory);
+        std::uint64_t moved = 0;
+        // Only after every older row: the replica keeps its history in order.
+        if (st.to == st.totalSent) {
+            std::vector<Cell> wide;
+            for (; moved < std::uint64_t(leaving); ++moved) {
+                const std::uint64_t id = st.totalSent + moved;
+                const std::uint64_t sent = st.rowHashes[std::size_t(moved)];
+                if (sent == 0 || id < floor)
+                    break;
+                const Row& now = s.absoluteRow(std::size_t(id - oldest));
+                if (now.cells.size() > std::size_t(s.cols()))
+                    break;
+                wide.assign(now.cells.begin(), now.cells.end());
+                wide.resize(std::size_t(s.cols()));
+                rowStyles.clear();
+                collectStyles(now, rowStyles);
+                if (meaningHash(now, wide.data(), wide.size(), stylesHash(s.styles(), rowStyles, style), scratch)
+                    != sent)
+                    break;
+            }
+        }
+        // The replica's new rows at the bottom are blank, as a new row of
+        // the terminal is with the default style.
+        const Row blank(s.cols());
+        st.rowHashes.erase(st.rowHashes.begin(), st.rowHashes.begin() + leaving);
+        st.rowHashes.resize(std::size_t(s.rows()),
+                            meaningHash(blank, blank.cells.data(), blank.cells.size(), 0, scratch));
+        st.rowStart = st.rowStart > leaving ? st.rowStart - leaving : 0;
+        std::string payload(1, char(which));
+        Out o(payload);
+        o.varint(total);
+        o.varint(moved);
+        section(out, AdvanceTag, payload);
+        st.to += moved;
+        st.totalSent = total;
+    }
     // Nothing changed since the frame that sent every row that changed.
     if (!changed && !reset && !st.rowsPending)
         return reset;
@@ -1104,9 +1196,16 @@ bool StateWriter::writeRows(std::string& out, const Terminal& t, int which, Scre
     // the frame stays within its budget (Budget). Rows that wait keep their
     // old hash and go in the next frames, as history does: a screen of rows
     // that are long to encode (many combining marks, links) never makes a
-    // frame too large for its channel.
+    // frame too large for its channel. A row that the replica has at another
+    // place, as after a scroll within margins, is a copy of that row.
     std::string rows;
     std::size_t rowCount = 0;
+    std::string moves;
+    std::size_t moveCount = 0;
+    // The hashes of the replica's rows as it has them before this frame's
+    // copies (m_replicaRows): taken at the first row that changed. A search
+    // of them costs less than a map for the few rows of a screen.
+    bool replicaTaken = false;
     Definitions definitions(s.styles(), st.styles, st.links);
     st.rowsPending = false;
     // From the first row that the last frame left out: rows at the top that
@@ -1114,8 +1213,6 @@ bool StateWriter::writeRows(std::string& out, const Terminal& t, int which, Scre
     const int start = st.rowStart < s.rows() ? st.rowStart : 0;
     st.rowStart = 0;
     std::string row;
-    std::string style;
-    std::vector<std::uint32_t> rowStyles;
     const auto wait = [&](int y) {
         if (!st.rowsPending)
             st.rowStart = y;
@@ -1126,34 +1223,37 @@ bool StateWriter::writeRows(std::string& out, const Terminal& t, int which, Scre
         const Row& source = s.row(y);
         rowStyles.clear();
         collectStyles(source, rowStyles);
-        // What the row means, not only its bytes: between two frames a
-        // style id can be freed and taken again by another style, and a
-        // row rewritten with the same characters and that id. The row is
-        // encoded only once it is to go.
-        std::uint64_t h = rowHash(source, row);
-        for (const std::uint32_t id : rowStyles) {
-            const Style& definition = s.styles().get(id);
-            style.clear();
-            encodeStyle(style, definition);
-            h = fnv(style, h);
-            if (definition.link) {
-                // Each string with its length, so that no two links hash as one.
-                style.clear();
-                Out(style).string(s.styles().linkUri(definition.link));
-                Out(style).string(s.styles().linkId(definition.link));
-                h = fnv(style, h);
-            }
-        }
-        h |= 1; // never 0, the mark of a missing row
+        // What the row means, not only its bytes. The row is encoded only
+        // once it is to go.
+        const std::uint64_t styles = stylesHash(s.styles(), rowStyles, style);
+        const std::uint64_t h = meaningHash(source, source.cells.data(), source.cells.size(), styles, scratch);
         if (st.rowHashes[std::size_t(y)] == h)
             continue;
+        if (!replicaTaken) {
+            m_replicaRows.assign(st.rowHashes.begin(), st.rowHashes.end());
+            replicaTaken = true;
+        }
+        if (const auto copy = std::find(m_replicaRows.begin(), m_replicaRows.end(), h); copy != m_replicaRows.end()) {
+            const std::size_t from = std::size_t(copy - m_replicaRows.begin());
+            const std::size_t used = out.size() + definitions.bytes() + rows.size() + moves.size();
+            if (budget.anyRow && used + 20 > budget.max) {
+                wait(y);
+                continue;
+            }
+            st.rowHashes[std::size_t(y)] = h;
+            Out(moves).varint(std::uint64_t(y));
+            Out(moves).varint(std::uint64_t(from));
+            ++moveCount;
+            budget.anyRow = true;
+            continue;
+        }
         if (budget.full) {
             wait(y);
             continue;
         }
         row.clear();
         encodeRow(row, source);
-        const std::size_t used = out.size() + definitions.bytes() + rows.size();
+        const std::size_t used = out.size() + definitions.bytes() + rows.size() + moves.size();
         // A row that does not fit by its own bytes waits without a look at
         // its definitions, which can be many.
         if (budget.anyRow && used + row.size() + 10 > budget.max) {
@@ -1186,6 +1286,13 @@ bool StateWriter::writeRows(std::string& out, const Terminal& t, int which, Scre
         budget.anyRow = true;
     }
 
+    // The copies first: they read the rows that the replica had, which the
+    // rows of this frame can replace.
+    if (moveCount) {
+        std::string payload(1, char(which));
+        Out(payload).varint(moveCount);
+        section(out, MovesTag, payload + moves);
+    }
     // The definitions that the replica lacks, or has with another meaning:
     // a row that uses a changed one has a new hash, so it goes again too.
     definitions.emit(out, which);
@@ -1914,7 +2021,7 @@ bool StateReader::apply(Terminal& t, std::string_view frame, std::string* error)
             touched = true;
         }
         content = content || tag == AppendTag || tag == PrependTag || tag == ResetTag || tag == CursorTag
-            || tag == ScrollsTag || tag == ContentTag;
+            || tag == ScrollsTag || tag == ContentTag || tag == AdvanceTag;
         switch (tag) {
         case ModesTag: {
             Modes modes = t.m_modes;
@@ -2097,6 +2204,108 @@ bool StateReader::apply(Terminal& t, std::string_view frame, std::string* error)
             }
             if (!p.ok() || !p.done())
                 return fail("the state frame has bad rows");
+            m_screenChanged = m_screenChanged || count > 0;
+            break;
+        }
+        case AdvanceTag: {
+            const std::uint8_t which = p.byte();
+            Screen* s = screenOf(which);
+            if (!s)
+                return fail("the state frame names no screen");
+            ScreenState& st = m_screens[which];
+            const std::uint64_t total = p.bounded(MaxRowId);
+            const std::uint64_t moved = p.bounded(std::uint64_t(s->rows()));
+            if (!p.ok() || !p.done() || total < st.next)
+                return fail("the state frame has a bad move of the rows");
+            const std::uint64_t up = total - st.next;
+            const int leaving = int(std::min<std::uint64_t>(up, std::uint64_t(s->rows())));
+            // The rows that go into the history follow the replica's own:
+            // none waits before them.
+            if (moved > std::uint64_t(leaving) || (moved > 0 && st.hole != st.next))
+                return fail("the state frame has a bad move of the rows");
+            // A view scrolled back into the history stays on its rows.
+            const std::size_t viewport = s->m_viewportOffset;
+            // The top rows go into the history, as the writer's terminal moved
+            // them there (Screen::retire()), or leave their places blank for
+            // the rows that the history brings. New rows come at the bottom.
+            for (int i = 0; i < leaving; ++i) {
+                Row& top = s->m_rows[s->historySize()];
+                if (std::uint64_t(i) < moved) {
+                    Screen::retire(top);
+                } else {
+                    discard(*s, top);
+                    top = Row();
+                    top.plain = true;
+                }
+                s->m_rows.emplace_back(s->cols());
+            }
+            std::size_t added = std::size_t(leaving);
+            // The rows past the replica's screen: blank places too.
+            if (up > std::uint64_t(leaving)) {
+                const std::uint64_t blanks = std::min<std::uint64_t>(up - std::uint64_t(leaving), s->m_maxScrollback);
+                // Past the replica's own limit, a view scrolled back ends on
+                // the oldest row, as in the terminal that parsed the output.
+                if (blanks < up - std::uint64_t(leaving))
+                    s->clearHistory();
+                for (std::uint64_t i = 0; i < blanks; ++i) {
+                    Row blank;
+                    blank.plain = true;
+                    s->m_rows.insert(s->m_rows.begin() + std::ptrdiff_t(s->historySize()), std::move(blank));
+                }
+                added += std::size_t(blanks);
+            }
+            st.hole += moved;
+            st.next = total;
+            s->m_rowsDropped = st.next - s->historySize();
+            while (s->historySize() > s->m_maxScrollback) {
+                s->releaseRow(s->m_rows.front());
+                s->m_rows.pop_front();
+                ++s->m_rowsDropped;
+            }
+            s->m_viewportOffset = viewport ? std::min(viewport + added, s->historySize()) : 0;
+            keepView(*s, st);
+            m_screenChanged = true;
+            break;
+        }
+        case MovesTag: {
+            const std::uint8_t which = p.byte();
+            Screen* s = screenOf(which);
+            if (!s)
+                return fail("the state frame names no screen");
+            const std::uint64_t count = p.bounded(std::uint64_t(s->rows()));
+            // Each takes a copy of a row as the replica had it before the
+            // copies, which can replace that row.
+            std::vector<std::pair<int, Row>> copies;
+            for (std::uint64_t i = 0; i < count && p.ok(); ++i) {
+                const std::uint64_t y = p.bounded(std::uint64_t(s->rows() - 1));
+                const std::uint64_t from = p.bounded(std::uint64_t(s->rows() - 1));
+                if (!p.ok())
+                    break;
+                const Row& source = s->row(int(from));
+                Row row;
+                row.cells = source.cells;
+                for (const Cell& c : row.cells)
+                    s->m_styles.retain(c.styleId());
+                if (source.graphemes)
+                    row.graphemes = std::make_unique<GraphemeMap>(*source.graphemes);
+                if (source.multicell)
+                    row.multicell = std::make_unique<MulticellMap>(*source.multicell);
+                row.wrapped = source.wrapped;
+                row.promptStart = source.promptStart;
+                row.lineSize = source.lineSize;
+                copies.emplace_back(int(y), std::move(row));
+            }
+            if (!p.ok() || !p.done()) {
+                for (auto& [y, row] : copies)
+                    discard(*s, row);
+                return fail("the state frame has bad row copies");
+            }
+            for (auto& [y, row] : copies) {
+                Row& target = s->row(y);
+                content = content || !sameText(target, row);
+                discard(*s, target);
+                target = std::move(row);
+            }
             m_screenChanged = m_screenChanged || count > 0;
             break;
         }

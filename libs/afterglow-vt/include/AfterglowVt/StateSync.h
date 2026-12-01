@@ -38,6 +38,12 @@
 // places then hold blank rows. A selection, a search, a mark or a scroll
 // thus names the same text at both ends.
 //
+// When the rows of a screen move up, the replica moves its rows up too, and
+// its rows that leave the screen become its history rows when the writer has
+// them as the replica does. A visible row that the replica has at another
+// place, as after a scroll within margins, is a copy of that row. A frame
+// thus carries only the text that is new, not every row that moved.
+//
 // What a frame carries: both screens (their rows, the history with the
 // stable id of each row, the cursor, the layout epoch), the count of rows
 // that got other text, which with the layout epoch makes the epoch of a text
@@ -279,6 +285,8 @@ private:
     bool m_recordsWaiting = false; ///< a record or the placements wait for room, or a frame's pixels completed
 
     ScreenState m_screens[2];
+    /// writeRows(): the hashes of the replica's rows before a frame's copies.
+    std::vector<std::uint64_t> m_replicaRows;
     /// markText(): the rows of each screen that the text needs, in stable
     /// ids, from floor to total: the history, then the visible rows.
     struct TextMark

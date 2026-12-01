@@ -18,6 +18,7 @@
 #include <map>
 #include <random>
 #include <string>
+#include <tuple>
 
 using namespace AfterglowVt;
 using namespace AfterglowVt::Test;
@@ -2759,8 +2760,8 @@ TEST(StateSync, TheFramesKeepTheirBytes)
         ASSERT_TRUE(p.sync(&error)) << "seed " << seed << ": " << error;
         EXPECT_EQ(differs(p.source, p.replica), "") << "seed " << seed;
     }
-    EXPECT_EQ(bytes, 799834u);
-    EXPECT_EQ(digest, 3162602254679020765u);
+    EXPECT_EQ(bytes, 537210u);
+    EXPECT_EQ(digest, 4891278675393920119u);
 }
 
 TEST(StateSync, ARowThatLostItsGraphemesIsNotSentAgain)
@@ -2777,4 +2778,231 @@ TEST(StateSync, ARowThatLostItsGraphemesIsNotSentAgain)
         return p.update();
     };
     EXPECT_EQ(frameAfter("e\xcc\x81"), frameAfter("x"));
+}
+
+namespace {
+
+/// The bytes of a frame with every row of @p source's screen and no history:
+/// what one frame cost when each scroll sent the screen again.
+std::size_t screenBytes(const Terminal& source)
+{
+    StateWriter writer;
+    writer.setReplicaHistory(0);
+    return writer.update(source, std::size_t(1) << 20).size();
+}
+
+/// A row of colored words that differs for each @p n.
+std::string coloredLine(int n)
+{
+    std::string line;
+    for (int word = 0; word < 6; ++word)
+        line += "\x1b[3" + std::to_string((n + word) % 8) + "mword" + std::to_string(n * 6 + word) + " ";
+    return line + "\x1b[0m";
+}
+
+/// Applies one frame of @p p, which must be smaller than @p most bytes.
+::testing::AssertionResult smallFrame(Pair& p, std::size_t most)
+{
+    const std::string frame = p.update();
+    if (frame.size() >= most)
+        return ::testing::AssertionFailure() << "a frame of " << frame.size() << " bytes, not under " << most;
+    std::string error;
+    if (!p.reader.apply(p.replica, frame, &error))
+        return ::testing::AssertionFailure() << error;
+    if (const std::string d = differs(p.source, p.replica); !d.empty())
+        return ::testing::AssertionFailure() << d;
+    return ::testing::AssertionSuccess();
+}
+
+} // namespace
+
+TEST(StateSync, RowsThatScrollIntoTheHistoryDoNotGoAgain)
+{
+    Pair p(60, 20, 500);
+    for (int i = 0; i < 40; ++i)
+        p.source.feed(coloredLine(i) + "\r\n");
+    ASSERT_TRUE(p.sync());
+    const std::size_t screen = screenBytes(p.source);
+    // One new row: the replica moves its rows up, and the row that left the
+    // screen is its newest history row. Only the new row goes.
+    for (int i = 40; i < 50; ++i) {
+        p.source.feed(coloredLine(i) + "\r\n");
+        ASSERT_TRUE(smallFrame(p, screen / 8)) << "row " << i;
+    }
+    // Five rows at once.
+    for (int i = 50; i < 55; ++i)
+        p.source.feed(coloredLine(i) + "\r\n");
+    ASSERT_TRUE(smallFrame(p, screen / 3));
+    // More rows than the screen has between two frames: the rows that were
+    // never on the replica's screen come as history rows.
+    for (int i = 55; i < 100; ++i)
+        p.source.feed(coloredLine(i) + "\r\n");
+    std::string error;
+    ASSERT_TRUE(p.sync(&error)) << error;
+    EXPECT_EQ(differs(p.source, p.replica), "");
+}
+
+TEST(StateSync, ARowThatChangedBeforeItScrolledGoesAsAHistoryRow)
+{
+    Pair p(40, 6, 100);
+    for (int i = 0; i < 12; ++i)
+        p.source.feed(coloredLine(i) + "\r\n");
+    ASSERT_TRUE(p.sync());
+    std::string error;
+    // The top row changes, then leaves the screen: the replica's copy of it
+    // is old, and the history brings the new one.
+    p.source.feed("\x1b[1;1Hchanged\x1b[6;1H\r\nnew");
+    ASSERT_TRUE(p.sync(&error)) << error;
+    EXPECT_EQ(differs(p.source, p.replica), "");
+    // The second of three rows that leave changes: the first goes from the
+    // replica's screen, the others from the history.
+    p.source.feed("\x1b[2;1Hchanged too\x1b[6;1H\r\n\r\n\r\nlast");
+    ASSERT_TRUE(p.sync(&error)) << error;
+    EXPECT_EQ(differs(p.source, p.replica), "");
+    // A row that changes back to the text that the replica has is no change.
+    p.source.feed("\x1b[1;1Hx\x1b[1;1H" + std::string(1, rowText(p.replica, 0).front()) + "\x1b[6;1H\r\nmore");
+    ASSERT_TRUE(p.sync(&error)) << error;
+    EXPECT_EQ(differs(p.source, p.replica), "");
+}
+
+TEST(StateSync, ARegionThatScrollsCopiesTheRowsThatTheReplicaHas)
+{
+    Pair p(60, 20, 500);
+    // A status row at the top and at the bottom, and a region between them.
+    p.source.feed("top status\x1b[20;1Hbottom status\x1b[2;19r\x1b[2;1H");
+    for (int i = 0; i < 18; ++i)
+        p.source.feed(coloredLine(i) + (i < 17 ? "\r\n" : ""));
+    ASSERT_TRUE(p.sync());
+    const std::size_t screen = screenBytes(p.source);
+    // Up: the region's rows move, and the status rows stay.
+    for (int i = 18; i < 24; ++i) {
+        p.source.feed("\r\n" + coloredLine(i));
+        ASSERT_TRUE(smallFrame(p, screen / 8)) << "row " << i;
+    }
+    // Down (reverse index at the top of the region).
+    for (int i = 24; i < 28; ++i) {
+        p.source.feed("\x1b[2;1H\x1bM" + coloredLine(i) + "\x1b[19;1H");
+        ASSERT_TRUE(smallFrame(p, screen / 8)) << "row " << i;
+    }
+    // Lines inserted and deleted in the middle of the region.
+    // The blank rows that they leave are new rows.
+    p.source.feed("\x1b[8;1H\x1b[2L\x1b[12;1H\x1b[3M");
+    ASSERT_TRUE(smallFrame(p, screen / 4));
+    // Nothing went into the history.
+    EXPECT_EQ(p.replica.primaryScreen().historySize(), 0u);
+}
+
+TEST(StateSync, TheAlternateScreenMovesItsRowsToo)
+{
+    Pair p(60, 20, 500);
+    for (int i = 0; i < 30; ++i)
+        p.source.feed(coloredLine(i) + "\r\n");
+    p.source.feed("\x1b[?1049h\x1b[H");
+    for (int i = 0; i < 20; ++i)
+        p.source.feed(coloredLine(100 + i) + (i < 19 ? "\r\n" : ""));
+    ASSERT_TRUE(p.sync());
+    const std::size_t screen = screenBytes(p.source);
+    // The alternate screen has no history: its top rows go.
+    for (int i = 120; i < 126; ++i) {
+        p.source.feed("\r\n" + coloredLine(i));
+        ASSERT_TRUE(smallFrame(p, screen / 8)) << "row " << i;
+    }
+    // And back to the primary screen, which kept its rows.
+    p.source.feed("\x1b[?1049l");
+    std::string error;
+    ASSERT_TRUE(p.sync(&error)) << error;
+    EXPECT_EQ(differs(p.source, p.replica), "");
+    p.source.feed(coloredLine(200) + "\r\n");
+    ASSERT_TRUE(smallFrame(p, screen / 8));
+}
+
+TEST(StateSync, RowsMoveAfterAReflowOnAResize)
+{
+    Pair p(60, 12, 500);
+    // Long lines that wrap, so that a narrower screen reflows them.
+    for (int i = 0; i < 30; ++i)
+        p.source.feed(coloredLine(i) + coloredLine(i + 1) + "\r\n");
+    ASSERT_TRUE(p.sync());
+    std::string error;
+    for (const int cols : {45, 80, 30}) {
+        p.source.resize(cols, 12, 0, 0);
+        ASSERT_TRUE(p.sync(&error)) << cols << ": " << error;
+        EXPECT_EQ(differs(p.source, p.replica), "") << cols;
+        // The screen in the new layout moves as before.
+        const std::size_t screen = screenBytes(p.source);
+        for (int i = 0; i < 4; ++i) {
+            p.source.feed("x" + std::to_string(i) + "\r\n");
+            ASSERT_TRUE(smallFrame(p, screen / 4)) << cols << " row " << i;
+        }
+    }
+}
+
+TEST(StateSync, AReplicaThatAttachesAgainGetsEverythingThenOnlyTheNewRows)
+{
+    Pair p(60, 20, 500);
+    for (int i = 0; i < 40; ++i)
+        p.source.feed(coloredLine(i) + "\r\n");
+    ASSERT_TRUE(p.sync());
+    // A window that attaches again: a new replica, and the writer starts over.
+    SyncHost host;
+    Terminal again(20, 5, host, withScrollback(500));
+    host.terminal = &again;
+    StateReader reader;
+    p.writer.reset();
+    for (int i = 40; i < 45; ++i)
+        p.source.feed(coloredLine(i) + "\r\n");
+    std::string error;
+    for (int guard = 0; guard < 1000; ++guard) {
+        const std::string frame = p.writer.update(p.source, p.budget, nullptr);
+        if (frame.empty() && !p.writer.pending())
+            break;
+        ASSERT_TRUE(reader.apply(again, frame, &error)) << error;
+    }
+    EXPECT_EQ(differs(p.source, again), "");
+    const std::size_t screen = screenBytes(p.source);
+    for (int i = 45; i < 50; ++i) {
+        p.source.feed(coloredLine(i) + "\r\n");
+        const std::string frame = p.writer.update(p.source, p.budget, nullptr);
+        EXPECT_LT(frame.size(), screen / 8) << "row " << i;
+        ASSERT_TRUE(reader.apply(again, frame, &error)) << error;
+        EXPECT_EQ(differs(p.source, again), "") << "row " << i;
+    }
+}
+
+TEST(StateSync, ReaderRefusesBadMovesOfRows)
+{
+    // A version byte, then one section: a tag, its length, its payload.
+    const auto frame = [](std::uint8_t tag, std::string payload) {
+        std::string out(1, char(1));
+        out.push_back(char(tag));
+        return out + varint(payload.size()) + payload;
+    };
+    const auto advance = [&](std::uint64_t total, std::uint64_t moved) {
+        return frame(23, std::string(1, '\0') + varint(total) + varint(moved));
+    };
+    const auto copy = [&](std::uint64_t y, std::uint64_t from) {
+        return frame(24, std::string(1, '\0') + varint(1) + varint(y) + varint(from));
+    };
+    // Each list of frames goes to a new replica of a 20 by 4 screen with no
+    // history: the last one is refused when the case says so.
+    for (const auto& [name, frames, good] : std::vector<std::tuple<const char*, std::vector<std::string>, bool>>{
+             {"two rows up, none into the history", {advance(2, 0)}, true},
+             {"two rows up, both into the history", {advance(2, 2)}, true},
+             {"ten rows up, four into the history", {advance(10, 4)}, true},
+             {"more rows into the history than left", {advance(2, 3)}, false},
+             {"more rows into the history than the screen has", {advance(10, 5)}, false},
+             {"back down", {advance(2, 0), advance(1, 0)}, false},
+             {"rows into the history after blank places", {advance(2, 0), advance(3, 1)}, false},
+             {"a copy", {copy(0, 3)}, true},
+             {"a copy from past the screen", {copy(0, 4)}, false},
+             {"a copy to past the screen", {copy(4, 0)}, false},
+         }) {
+        Pair p(20, 4, 10);
+        ASSERT_TRUE(p.sync()) << name;
+        for (std::size_t i = 0; i < frames.size(); ++i) {
+            std::string error;
+            const bool applied = p.reader.apply(p.replica, frames[i], &error);
+            EXPECT_EQ(applied, good || i + 1 < frames.size()) << name << ": " << error;
+        }
+    }
 }

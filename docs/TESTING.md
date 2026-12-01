@@ -989,6 +989,11 @@ The `StateSync.*` tests cover these cases:
 - Shell mark, program status, shell context, extra cursor and region scroll sections with bad values, which the reader refuses
 - A frame that fails after its status and contexts tells the replica's host nothing, and bad modes leave the modes and the screen
 - The reader tells a frame of output from one of history that catches up
+- When the screen scrolls, a frame carries only the new rows. The replica moves its rows up, and the rows that leave its screen become its history rows. A row that changed before it left the screen comes as a history row.
+- A region with margins that scrolls up or down, and lines that are inserted and deleted in it: the replica copies the rows that it has, and nothing goes into the history
+- The alternate screen scrolls its rows the same way, and the primary screen keeps its rows
+- After a reflow on a resize, and after a window attaches again, the rows that scroll do not go again
+- Moves of rows and copies of rows with bad values, which the reader refuses
 - The rows of either screen that wait for a later frame count as rows that wait, and history and image pixels do not
 - A reload of the window changes only the view options of the replica. These are word separators, bidirectional layout, bold as bright, minimum contrast, the width of ambiguous characters and the length of the history. The colors, the cursor and the images stay those of the writer.
 - A held frame brings the title, the directory, the status and the marks. The screens, the history, the images and the region scrolls wait for the next update, which matches the terminal.
