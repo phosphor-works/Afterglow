@@ -23,6 +23,7 @@ Use the command palette or a keybinding to run these actions.
 Drag a tab outside the tab bar and release it to open a new window.
 You can also right-click the tab and select **Detach Tab to New Window**.
 A horizontal drag inside the bar changes the tab order.
+Outside the bar, the tab follows the pointer as a system drag: drop it on another Afterglow window to attach it there, or anywhere else to open a new window.
 A move keeps processes, history, graphics and pane IDs.
 A detached tab also keeps its tab ID and split ratios.
 An empty source window closes after its last pane moves.

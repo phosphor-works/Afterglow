@@ -272,6 +272,8 @@ public:
     void movePane(quint32 pane, quint32 target, const QString& placement, PaneMoved done);
     /// Moves @p pane's tab to a new window, as movePane() does.
     void detachTab(quint32 pane, PaneMoved done);
+    /// Moves @p pane's tab into @p destination, as a tab of its own.
+    void attachTab(quint32 pane, TerminalWindow* destination);
     QString sendText(quint32 pane, const QString& text);
     /// The control call paste: @p text as a paste of the pane's program,
     /// encoded for its modes. Nothing goes for an empty text. @p code, with

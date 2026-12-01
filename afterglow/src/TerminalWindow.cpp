@@ -41,13 +41,19 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileInfo>
+#include <QFontMetrics>
 #include <QUrl>
 #include <QGuiApplication>
 #include <QKeyEvent>
 #include <QLoggingCategory>
 #include <QDBusConnection>
 #include <QDrag>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMimeData>
+#include <QPainter>
+#include <QPalette>
+#include <QPixmap>
 #include <QProcess>
 #include <QFutureWatcher>
 #include <QtConcurrentRun>
@@ -80,6 +86,8 @@
 Q_LOGGING_CATEGORY(lcWindow, "afterglow.window", QtInfoMsg)
 
 namespace {
+/// A tab dragged between windows: the source window and one of its panes.
+const QString TabDragMime = QStringLiteral("application/x-afterglow-tab");
 /// Milliseconds on the steady clock, with their fraction, for the times of
 /// finger scrolls and of the frames that move their coast.
 double steadyMs()
@@ -312,6 +320,7 @@ TerminalWindow::TerminalWindow(Services& services, const WindowOptions& options)
         }
     });
     connect(m_controller, &ChromeController::detachTabRequested, this, &TerminalWindow::detachTab);
+    connect(m_controller, &ChromeController::tabDragRequested, this, &TerminalWindow::startTabDrag);
     connect(m_controller, &ChromeController::moveTabRequested, this, &TerminalWindow::moveTab);
     connect(m_controller, &ChromeController::renameTabRequested, this, &TerminalWindow::renameTab);
     connect(m_controller, &ChromeController::tabMenuRequested, this, &TerminalWindow::openTabMenu);
@@ -2608,6 +2617,113 @@ void TerminalWindow::renameTab(int index)
     m_controller->askTitle(QStringLiteral("Tab title"), m_tabs[std::size_t(index)]->title);
 }
 
+void TerminalWindow::startTabDrag(int index, const QPointF& grab, const QSize& size)
+{
+    if (index < 0 || index >= int(m_tabs.size()))
+        return;
+    Tab& tab = *m_tabs[std::size_t(index)];
+    QPointer<Pane> pane = tab.focused;
+    if (!pane)
+        tab.splits->forEachPane([&](Pane* candidate, const QRect&) {
+            if (!pane)
+                pane = candidate;
+        });
+    if (!pane)
+        return;
+    const QString title = tabTitle(tab, pane);
+    QJsonObject payload;
+    payload.insert(QStringLiteral("window"), qint64(id()));
+    payload.insert(QStringLiteral("pane"), qint64(pane->id()));
+    auto* mime = new QMimeData;
+    mime->setData(TabDragMime, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    // The tab itself under the pointer, as the tab bar drew it: the preview
+    // and the system drag image are the same, so leaving the window does not
+    // jump from one to the other.
+    const int width = std::max(80, size.width());
+    const int height = std::max(20, size.height());
+    const qreal dpr = devicePixelRatio();
+    QPixmap pixmap(int(width * dpr), int(height * dpr));
+    pixmap.setDevicePixelRatio(dpr);
+    pixmap.fill(Qt::transparent);
+    {
+        QPainter painter(&pixmap);
+        painter.setRenderHint(QPainter::Antialiasing);
+        const QPalette palette = QGuiApplication::palette();
+        QColor border = palette.windowText().color();
+        border.setAlpha(90);
+        painter.setPen(QPen(border, 1));
+        painter.setBrush(palette.button());
+        painter.drawRoundedRect(QRectF(0.5, 0.5, width - 1, height - 1), 5, 5);
+        const QFont font = QGuiApplication::font();
+        painter.setFont(font);
+        painter.setPen(palette.buttonText().color());
+        const QString shown = QFontMetrics(font).elidedText(title, Qt::ElideRight, width - 20);
+        painter.drawText(QRectF(10, 0, width - 20, height), Qt::AlignVCenter | Qt::AlignLeft, shown);
+    }
+    const QPointer<QDrag> drag = new QDrag(this);
+    drag->setMimeData(mime);
+    drag->setPixmap(pixmap);
+    drag->setHotSpot(QPoint(std::clamp(int(grab.x()), 0, width - 1), std::clamp(int(grab.y()), 0, height - 1)));
+    const QPointer<TerminalWindow> self(this);
+    const NestedLoop loop(this);
+    const Qt::DropAction action = drag->exec(Qt::MoveAction, Qt::MoveAction);
+    if (drag)
+        drag->deleteLater();
+    if (!self)
+        return;
+    // A target window attached the tab, or this one took the drop back: the
+    // pane still here means no window wanted it, so it opens one of its own.
+    if (pane && tabOf(pane) >= 0 && action == Qt::IgnoreAction)
+        detachTab(tabOf(pane));
+}
+
+bool TerminalWindow::tabDrop(QDropEvent* drop, QEvent::Type type)
+{
+    auto* from = qobject_cast<TerminalWindow*>(drop->source());
+    if (!from || overviewShowing() || m_controller->wantsKeyboard() || !(drop->possibleActions() & Qt::MoveAction)) {
+        drop->ignore();
+        return true;
+    }
+    QJsonParseError error;
+    const QJsonDocument document = QJsonDocument::fromJson(drop->mimeData()->data(TabDragMime), &error);
+    if (error.error != QJsonParseError::NoError || !document.isObject()) {
+        drop->ignore();
+        return true;
+    }
+    const QJsonObject payload = document.object();
+    const quint32 window = quint32(payload.value(QStringLiteral("window")).toInteger());
+    const quint32 pane = quint32(payload.value(QStringLiteral("pane")).toInteger());
+    if (window != from->id() || !pane) {
+        drop->ignore();
+        return true;
+    }
+    if (type == QEvent::DragEnter || type == QEvent::DragMove) {
+        m_controller->setTabDropActive(from != this);
+        drop->setDropAction(Qt::MoveAction);
+        drop->accept();
+        return true;
+    }
+    m_controller->setTabDropActive(false);
+    drop->setDropAction(Qt::MoveAction);
+    drop->accept();
+    if (from == this) {
+        // Back on its own window: over the tab bar it stays; over the pane
+        // area it opens a new window, as a drop outside the bar does.
+        if (drop->position().y() >= m_controller->tabBarHeight()) {
+            QTimer::singleShot(0, this, [this, pane] {
+                for (Pane* p : panes())
+                    if (p->id() == pane && tabOf(p) >= 0) {
+                        detachTab(tabOf(p));
+                        return;
+                    }
+            });
+        }
+    } else {
+        Q_EMIT tabDropRequested(pane);
+    }
+    return true;
+}
+
 void TerminalWindow::detachTab(int index)
 {
     if (index < 0 || index >= int(m_tabs.size()))
@@ -3554,6 +3670,9 @@ bool TerminalWindow::event(QEvent* e)
     case QEvent::DragMove:
     case QEvent::Drop: {
         auto* drop = static_cast<QDropEvent*>(e);
+        // A tab dragged out of another window: this one takes it as a tab.
+        if (drop->mimeData()->hasFormat(TabDragMime))
+            return tabDrop(drop, e->type());
         if (overviewShowing()) {
             // The cards are not where the layout puts the panes: no drop target.
             for (auto* pane : terminalPanes())
@@ -3651,6 +3770,7 @@ bool TerminalWindow::event(QEvent* e)
         return true;
     }
     case QEvent::DragLeave:
+        m_controller->setTabDropActive(false);
         for (auto* pane : terminalPanes())
             if (pane->hasDragDrop())
                 pane->dragDrop()->leave();

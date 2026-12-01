@@ -18,6 +18,8 @@
 #include <AfterglowVt/Input.h>
 #include <AfterglowVt/KeyNames.h>
 
+#include <QTimer>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -128,6 +130,15 @@ void Control::attachWindow(TerminalWindow* window)
     connect(window, &TerminalWindow::paneMoved, this, [this](Pane* p) {
         Q_EMIT paneMoved(p->id());
     });
+    connect(window, &TerminalWindow::tabDropRequested, this,
+            [this, guard = QPointer<TerminalWindow>(window)](quint32 pane) {
+                // After the drop: the drag's own event loop is still running,
+                // and moving the last tab out can close the window.
+                QTimer::singleShot(0, this, [this, pane, guard] {
+                    if (guard)
+                        attachTab(pane, guard);
+                });
+            });
     connect(window, &TerminalWindow::transferRequested, this, [this](Pane* pane, bool tab) {
         const QPointer<Pane> guard(pane);
         const quint32 id = pane->id();
@@ -998,6 +1009,21 @@ void Control::detachTab(quint32 id, PaneMoved done)
         if (const auto info = paneInfo(id))
             result = paneMap(*info);
     done(error, result);
+}
+
+void Control::attachTab(quint32 id, TerminalWindow* destination)
+{
+    if (!destination)
+        return;
+    TerminalWindow* source = nullptr;
+    Pane* pane = find(id, &source);
+    if (!pane || !source || source == destination)
+        return;
+    const QString error = source->detachTabTo(pane, destination);
+    if (!error.isEmpty()) {
+        if (Pane* kept = find(id))
+            NotificationCenter::instance().showNotice(kept, tr("Could not attach the tab"), textPrefix(error, 2048));
+    }
 }
 
 void Control::breakOut(TerminalWindow* source, Pane* pane, bool tab, PaneMoved done)

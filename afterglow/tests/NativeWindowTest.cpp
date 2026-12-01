@@ -871,18 +871,43 @@ TEST_F(NativeWindow, TabDragOutPreservesLiveSplitAndMenuTargetsBackgroundTab)
         return layer->rootItem() != nullptr;
     }));
     ASSERT_TRUE(nextFrame(window));
+    auto* ghost = layer->rootItem()->findChild<QQuickItem*>(QStringLiteral("tabDragGhost"));
+    ASSERT_NE(ghost, nullptr);
+    EXPECT_FALSE(ghost->isVisible());
+    // It draws below the bar, so no ancestor between it and the chrome root
+    // may clip it there.
+    for (QQuickItem* item = ghost->parentItem(); item && item != layer->rootItem(); item = item->parentItem())
+        EXPECT_FALSE(item->clip()) << item->objectName().toStdString();
     const QPointF start(50, chrome->tabBarHeight() / 2.0), outside(50, 150);
     pressLeft(window, start);
     dragLeft(window, outside);
+    // The tab itself follows the pointer, also below the bar.
+    EXPECT_TRUE(waitFor([&] {
+        return ghost->isVisible();
+    }));
+    EXPECT_GT(ghost->y(), chrome->tabBarHeight());
     dragLeft(window, start);
+    EXPECT_TRUE(waitFor([&] {
+        return ghost->isVisible();
+    }));
+    EXPECT_LT(ghost->y(), chrome->tabBarHeight());
     releaseLeft(window, start);
+    EXPECT_TRUE(waitFor([&] {
+        return !ghost->isVisible();
+    }));
     // A detach would run from a call that the release queued.
     ASSERT_TRUE(settleQueued());
     ASSERT_EQ(original->parent(), window);
     ASSERT_EQ(window->tabs().size(), 2);
     pressLeft(window, start);
     dragLeft(window, outside);
+    EXPECT_TRUE(waitFor([&] {
+        return ghost->isVisible();
+    }));
     releaseLeft(window, outside);
+    EXPECT_TRUE(waitFor([&] {
+        return !ghost->isVisible();
+    }));
     ASSERT_TRUE(waitFor([&] {
         return original->parent() != window;
     }));
@@ -946,6 +971,32 @@ TEST_F(NativeWindow, TabDragOutPreservesLiveSplitAndMenuTargetsBackgroundTab)
     ASSERT_FALSE(lastPane.isNull());
     ASSERT_NE(qobject_cast<TerminalWindow*>(lastPane->parent()), nullptr);
     EXPECT_FALSE(lastPane->isHeld());
+}
+
+// A tab dropped on another window is a tab of that window, with the same
+// panes and tab ID.
+TEST_F(NativeWindow, AControlAttachMovesATabBetweenWindows)
+{
+    auto* first = window->focusedPane();
+    PaneLaunchOptions launch;
+    launch.command = {QStringLiteral("cat")};
+    auto* second = window->openTab(launch, nullptr);
+    ASSERT_NE(second, nullptr);
+    WindowOptions options;
+    options.command = {QStringLiteral("cat")};
+    auto* other = application->newWindow(options);
+    ASSERT_NE(other, nullptr);
+    application->control().attachWindow(other);
+    const quint32 tab = window->tabIdOf(first);
+    const int sourceTabs = int(window->tabs().size());
+    application->control().attachTab(first->id(), other);
+    ASSERT_TRUE(waitFor([&] {
+        return first->parent() == other;
+    }));
+    EXPECT_EQ(other->tabIdOf(first), tab);
+    EXPECT_EQ(other->focusedPane(), first);
+    EXPECT_EQ(int(window->tabs().size()), sourceTabs - 1);
+    destroyWindow(other);
 }
 
 class NativeRenderer : public ::testing::TestWithParam<bool>
@@ -5729,6 +5780,60 @@ public:
 };
 // Selected text dragged with real compositor input: into another pane it
 // pastes, back onto its own pane it does not.
+// The tab reaches the window's edge: the compositor takes over a system drag
+// there, and the window takes the drop as a tab that opens a new window.
+TEST_F(NativeWindow, TabDragToTheEdgeStartsASystemDrag)
+{
+    REQUIRE_NATIVE_DND(ready);
+    QPointer<Pane> first = window->focusedPane();
+    PaneLaunchOptions launch;
+    launch.command = {QStringLiteral("cat")};
+    auto* second = window->openTab(launch, nullptr);
+    ASSERT_NE(second, nullptr);
+    ASSERT_TRUE(showFullScreenForDrag(window));
+    auto* chrome = window->findChild<ChromeController*>();
+    ASSERT_NE(chrome, nullptr);
+    ASSERT_TRUE(waitFor([&] {
+        return chrome->tabBarHeight() > 0;
+    }));
+    auto* layer = window->findChild<ChromeLayer*>();
+    ASSERT_NE(layer, nullptr);
+    ASSERT_TRUE(waitFor([&] {
+        return layer->rootItem() != nullptr;
+    }));
+    ASSERT_TRUE(nextFrame(window));
+    struct Watcher : QObject
+    {
+        int enters = 0;
+        bool eventFilter(QObject*, QEvent* event) override
+        {
+            if (event->type() == QEvent::DragEnter)
+                ++enters;
+            return false;
+        }
+    } watcher;
+    window->installEventFilter(&watcher);
+    PressMarker press;
+    press.path = ready + QStringLiteral(".pressed");
+    window->installEventFilter(&press);
+    const int windows = int(TerminalWindow::windows().size());
+    const QPointF start(50, chrome->tabBarHeight() / 2.0);
+    const QPointF end(window->width() / 2.0, window->height() - 1);
+    ASSERT_TRUE(writeDragMarker(ready, window, start, end, false));
+    ASSERT_TRUE(waitFor(
+        [&] {
+            return watcher.enters > 0;
+        },
+        15000))
+        << "no system drag reached the window";
+    ASSERT_TRUE(waitFor(
+        [&] {
+            return int(TerminalWindow::windows().size()) == windows + 1;
+        },
+        15000));
+    EXPECT_NE(first->parent(), window);
+}
+
 TEST_F(NativeWindow, ASelectionDragsIntoAnotherPaneAndNotIntoItsOwn)
 {
     REQUIRE_NATIVE_DND(ready);

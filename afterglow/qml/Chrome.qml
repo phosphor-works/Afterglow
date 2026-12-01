@@ -420,4 +420,15 @@ Item {
         visible: root.controller.clipboardPromptOpen
         onVisibleChanged: root.overlayChanged()
     }
+
+    // A tab dragged over this window from another one: a drop adds it here.
+    Rectangle {
+        anchors.fill: parent
+        visible: root.controller.tabDropActive
+        color: "transparent"
+        border.width: 2
+        border.color: systemPalette.highlight
+        z: -1
+        enabled: false
+    }
 }

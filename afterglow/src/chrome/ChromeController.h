@@ -7,6 +7,7 @@
 #include <QObject>
 #include <QPointF>
 #include <QRectF>
+#include <QSize>
 #include <QStringList>
 #include <QVariantList>
 
@@ -33,6 +34,7 @@ class ChromeController : public QObject
     Q_PROPERTY(QColor badColor READ badColor NOTIFY themeChanged)
     Q_PROPERTY(int currentTab READ currentTab NOTIFY tabsChanged)
     Q_PROPERTY(int tabBarHeight READ tabBarHeight NOTIFY tabsChanged)
+    Q_PROPERTY(bool tabDropActive READ tabDropActive NOTIFY tabDropActiveChanged)
     Q_PROPERTY(QRectF paneArea READ paneArea NOTIFY paneAreaChanged)
     Q_PROPERTY(QVariantList actions READ actions NOTIFY actionsChanged)
     Q_PROPERTY(bool paletteOpen READ paletteOpen WRITE setPaletteOpen NOTIFY paletteOpenChanged)
@@ -128,6 +130,23 @@ public:
     int tabBarHeight() const
     {
         return m_tabBarHeight;
+    }
+    bool tabDropActive() const
+    {
+        return m_tabDropActive;
+    }
+    void setTabDropActive(bool value)
+    {
+        if (m_tabDropActive != value) {
+            m_tabDropActive = value;
+            Q_EMIT tabDropActiveChanged();
+        }
+    }
+    /// Starts a system drag of tab @p index, as the tab follows the pointer
+    /// outside the window.
+    Q_INVOKABLE void startTabDrag(int index, qreal grabX, qreal grabY, qreal width, qreal height)
+    {
+        Q_EMIT tabDragRequested(index, QPointF(grabX, grabY), QSize(qRound(width), qRound(height)));
     }
     void setTabs(const QStringList& titles, int current, int barHeight);
     /// The tabs changed order. A drag in the tab bar, which counts tabs by
@@ -407,6 +426,8 @@ Q_SIGNALS:
     void closeTabRequested(int index);
     void newTabRequested();
     void detachTabRequested(int index);
+    void tabDragRequested(int index, const QPointF& grab, const QSize& size);
+    void tabDropActiveChanged();
     void moveTabRequested(int from, int to);
     void renameTabRequested(int index);
     void tabMenuRequested(int index, const QPointF& at);
@@ -433,6 +454,7 @@ private:
     QColor m_badColor{Qt::red};
     int m_currentTab = 0;
     int m_tabBarHeight = 0;
+    bool m_tabDropActive = false;
     QRectF m_paneArea;
     QVariantList m_actions;
     bool m_paletteOpen = false;

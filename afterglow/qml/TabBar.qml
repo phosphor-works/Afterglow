@@ -36,6 +36,17 @@ QQC.ToolBar {
     property int dragFrom: -1
     property int dragTo: -1
     property real dragX: 0
+    // The pointer in the bar, where the tab was grabbed, and whether it is
+    // outside the bar, where a release opens a new window.
+    property real dragPointerX: 0
+    property real dragPointerY: 0
+    property real dragGrab: 0
+    property real dragGrabY: 0
+    property bool detaching: false
+    // The pointer reached the window's edge and the compositor took the drag
+    // as a system drag, which draws the tab beyond the window too.
+    property bool systemDragging: false
+    readonly property string dragTitle: dragFrom >= 0 && dragFrom < controller.tabTitles.length ? controller.tabTitles[dragFrom] : ""
     // The tabs moved under the press (onTabsMoved): no drag until the next one.
     property bool dragCut: false
     // Set for the frame a move lands in, so tabs take their new places at once.
@@ -78,6 +89,19 @@ QQC.ToolBar {
         return i;
     }
 
+    // True where a release detaches the tab: outside the bar, by the distance
+    // a press must move before it is a drag.
+    function outsideBar(x: real, y: real): bool {
+        const margin = Qt.styleHints.startDragDistance;
+        return x < -margin || x > width + margin || y < -margin || y > height + margin;
+    }
+
+    function endDrag() {
+        dragFrom = -1;
+        dragTo = -1;
+        detaching = false;
+    }
+
     function revealCurrent() {
         const left = controller.currentTab * tabWidth;
         if (left < strip.contentX)
@@ -102,16 +126,14 @@ QQC.ToolBar {
         // A key or a script moved a tab: the press now holds another tab's
         // place, so the drag stops until the next press.
         function onTabsMoved() {
-            bar.dragFrom = -1;
-            bar.dragTo = -1;
+            bar.endDrag();
             bar.dragCut = true;
         }
     }
     // The delegates are made again when the count changes, and a drag under
     // way gets neither its release nor a cancel.
     onCountChanged: {
-        dragFrom = -1;
-        dragTo = -1;
+        endDrag();
         settling = false;
     }
     onWidthChanged: Qt.callLater(revealCurrent)
@@ -219,6 +241,9 @@ QQC.ToolBar {
                     }
                 }
 
+                // The preview under the pointer is the tab.
+                opacity: tab.dragged ? 0 : 1
+
                 QQC.TabButton {
                     anchors.fill: parent
                     checked: tab.current
@@ -303,12 +328,14 @@ QQC.ToolBar {
                     acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
                     property point pressPosition: Qt.point(0, 0)
                     property real grabOffset: 0
+                    property real grabOffsetY: 0
 
                     onPressed: mouse => {
                         if (mouse.button === Qt.LeftButton) {
                             bar.dragCut = false;
                             pressPosition = mapToItem(bar, mouse.x, mouse.y);
                             grabOffset = mouse.x;
+                            grabOffsetY = mouse.y;
                             if (bar.secondClick(tab.index))
                                 bar.controller.renameTab(tab.index);
                             else if (!tab.current)
@@ -325,20 +352,41 @@ QQC.ToolBar {
                         const max = (bar.count - 1) * bar.tabWidth;
                         bar.dragX = Math.max(0, Math.min(max, at - grabOffset));
                         bar.dragTo = Math.max(0, Math.min(bar.count - 1, Math.round(bar.dragX / bar.tabWidth)));
+                        bar.dragPointerX = position.x;
+                        bar.dragPointerY = position.y;
+                        bar.dragGrab = grabOffset;
+                        bar.dragGrabY = grabOffsetY;
+                        bar.detaching = bar.outsideBar(position.x, position.y);
                         bar.dragFrom = tab.index;
                         bar.lastPress = 0;
                         bar.lastPressTab = -2;
+                        // When the tab would be clipped by the window, the
+                        // compositor takes it over as a system drag, which
+                        // goes on over the desktop and onto another window.
+                        // The tab is whole at that moment, so the two images
+                        // meet without a jump.
+                        const height = bar.parent ? bar.parent.height : bar.height;
+                        const ghostX = position.x - bar.dragGrab;
+                        const ghostY = position.y - grabOffsetY;
+                        const belowBar = position.y > bar.height;
+                        const outsideWindow = (position.x < 0 || position.x > bar.width || position.y < 0 || position.y > height || (belowBar && (ghostX < 0 || ghostX + bar.tabWidth > bar.width || ghostY + bar.height > height)));
+                        if (outsideWindow && !bar.systemDragging) {
+                            const from = tab.index;
+                            bar.systemDragging = true;
+                            bar.endDrag();
+                            bar.controller.startTabDrag(from, grabOffset, grabOffsetY, bar.tabWidth, bar.height);
+                            bar.systemDragging = false;
+                            return;
+                        }
                     }
                     onReleased: mouse => {
                         if (mouse.button === Qt.LeftButton && bar.dragFrom >= 0) {
                             const from = bar.dragFrom;
                             const to = bar.dragTo;
                             const position = mapToItem(bar, mouse.x, mouse.y);
-                            const margin = Qt.styleHints.startDragDistance;
-                            const detach = position.x < -margin || position.x > bar.width + margin || position.y < -margin || position.y > bar.height + margin;
+                            const detach = bar.outsideBar(position.x, position.y);
                             bar.settling = true;
-                            bar.dragFrom = -1;
-                            bar.dragTo = -1;
+                            bar.endDrag();
                             if (detach) {
                                 bar.settling = false;
                                 bar.controller.detachTab(from);
@@ -350,8 +398,7 @@ QQC.ToolBar {
                         }
                     }
                     onCanceled: {
-                        bar.dragFrom = -1;
-                        bar.dragTo = -1;
+                        bar.endDrag();
                     }
                     onClicked: mouse => {
                         if (mouse.button === Qt.MiddleButton)
@@ -397,5 +444,40 @@ QQC.ToolBar {
         display: QQC.AbstractButton.IconOnly
         focusPolicy: Qt.NoFocus
         onClicked: bar.controller.newTab()
+    }
+
+    // The tab itself while it is dragged: the same size and title as the
+    // strip's tab, so the system drag image takes over at the window edge
+    // without a jump.
+    Item {
+        id: dragGhost
+        objectName: "tabDragGhost"
+        visible: bar.dragFrom >= 0
+        z: 1000
+        width: bar.tabWidth
+        height: bar.height
+        x: bar.dragPointerX - bar.dragGrab
+        y: bar.dragPointerY - bar.dragGrabY
+        opacity: 0.97
+        enabled: false
+
+        Rectangle {
+            anchors.fill: parent
+            radius: 5
+            color: systemPalette.button
+            border.width: 1
+            border.color: Qt.rgba(bar.ink.r, bar.ink.g, bar.ink.b, 0.35)
+        }
+
+        QQC.Label {
+            anchors.fill: parent
+            anchors.leftMargin: 10
+            anchors.rightMargin: 10
+            verticalAlignment: Text.AlignVCenter
+            text: bar.dragTitle.length > 0 ? bar.dragTitle : qsTr("Shell")
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            color: systemPalette.buttonText
+        }
     }
 }
