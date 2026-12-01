@@ -17,7 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from nested_desktop import NestedDesktop, Session, check, exit_on_sigterm, install_inspector, run_on_private_bus, wait_for
+from nested_desktop import HeadlessDesktop, Session, check, exit_on_sigterm, install_inspector, run_on_private_bus, wait_for
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("binary", type=Path)
@@ -76,7 +76,7 @@ return {
                     "tabTransition": "", "paneEffects": "", "overlayTransition": ""}}
     settings_path = config / "config.json"
     settings_path.write_text(json.dumps(settings))
-    with NestedDesktop(root) as desktop:
+    with HeadlessDesktop(root) as desktop:
         env = dict(desktop.env, QT_FORCE_STDERR_LOGGING="1", QT_LOGGING_TO_CONSOLE="1", QT_LOGGING_RULES="afterglow.scripts.info=true")
         session = Session(binary, env, artifacts / "application.log")
         session.start("Live shader parameters")

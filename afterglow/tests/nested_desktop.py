@@ -3,14 +3,11 @@
 """Opt-in native UI tests in a temporary KWin desktop.
 
 HeadlessDesktop runs KWin's virtual backend, with no window on the user's
-desktop, and sends input through KWin's emulated input (EIS, with libei and
-libxkbcommon). NestedDesktop runs KWin as a window on an X11 or XWayland
-DISPLAY and needs libX11, xprop and ImageMagick for screenshots. Its pointer
-and key input goes to that window as synthetic X events (XSendEvent), never
-through XTest, so it cannot reach another host window such as the user's
-terminal. Both need XDG_RUNTIME_DIR, and the aglow of the build next to
-afterglow for aglow run. Run the caller under dbus-run-session, so that the
-test KWin does not join the user's session bus.
+desktop. Input goes through KWin's emulated input (EIS, with libei and
+libxkbcommon), and screenshots through KWin's screenshot interface. It needs
+XDG_RUNTIME_DIR, and the aglow of the build next to afterglow for aglow run.
+Run the caller under dbus-run-session (run_on_private_bus), so that the test
+KWin, its emulated input and its screenshots are on a private session bus.
 """
 import ctypes as C
 import json
@@ -23,21 +20,19 @@ import subprocess
 import sys
 import time
 import uuid
+import zlib
 
 # The user's KWin plugins (PlasmaZones) must not load into the test compositor.
 KWINRC = ("[Plugins]\nplasmazonesEnabled=false\nkwin_effect_plasmazonesEnabled=false\n"
           "kwin_effect_plasmazones_overviewEnabled=false\n")
 
-# Key names for characters that XStringToKeysym does not take as they are.
+# Key names (keysyms) for characters that are not a keysym name as they are.
 KEY_NAMES = {" ": "space", "-": "minus", "/": "slash", ".": "period", ",": "comma", "_": "underscore",
              "=": "equal", "+": "plus", ":": "colon", ";": "semicolon", "'": "apostrophe",
              '"': "quotedbl", "!": "exclam", "?": "question", "(": "parenleft", ")": "parenright",
              "[": "bracketleft", "]": "bracketright", "<": "less", ">": "greater", "|": "bar",
              "&": "ampersand", "*": "asterisk", "$": "dollar", "#": "numbersign", "@": "at",
              "%": "percent", "^": "asciicircum", "~": "asciitilde", "{": "braceleft", "}": "braceright"}
-SHIFTED = set('ABCDEFGHIJKLMNOPQRSTUVWXYZ_+:"!?()<>|&*$#@%^~{}')
-# X modifier state bits: Shift, Control, Mod1 (Alt) and Mod4 (Super).
-MODIFIER_MASKS = {"Shift": 1, "Control": 4, "Alt": 8, "Meta": 8, "Super": 64}
 
 
 def check(condition, *detail):
@@ -183,253 +178,6 @@ def desktop_environment(root, socket):
     (root / "downloads").mkdir(exist_ok=True)
     (root / "user-dirs.dirs").write_text(f'XDG_DOWNLOAD_DIR="{root / "downloads"}"\n')
     return env
-
-
-class _KeyEvent(C.Structure):
-    _fields_ = [("type", C.c_int), ("serial", C.c_ulong), ("send_event", C.c_int),
-                ("display", C.c_void_p), ("window", C.c_ulong), ("root", C.c_ulong),
-                ("subwindow", C.c_ulong), ("time", C.c_ulong), ("x", C.c_int), ("y", C.c_int),
-                ("x_root", C.c_int), ("y_root", C.c_int), ("state", C.c_uint),
-                ("keycode", C.c_uint), ("same_screen", C.c_int)]
-
-
-class _ButtonEvent(C.Structure):
-    _fields_ = _KeyEvent._fields_[:-2] + [("button", C.c_uint), ("same_screen", C.c_int)]
-
-
-class _MotionEvent(C.Structure):
-    _fields_ = _KeyEvent._fields_[:-2] + [("is_hint", C.c_char), ("same_screen", C.c_int)]
-
-
-class _XEvent(C.Union):
-    _fields_ = [("key", _KeyEvent), ("button", _ButtonEvent), ("motion", _MotionEvent),
-                ("padding", C.c_long * 24)]
-
-
-_ERROR_HANDLER = C.CFUNCTYPE(C.c_int, C.c_void_p, C.c_void_p)
-# Xlib's default handler calls exit() on BadWindow, for example when a host
-# tooltip goes away during find_window. That skips __exit__ and leaves the nested
-# KWin running. Module scope keeps the callback alive while Xlib holds it.
-_IGNORE_X_ERRORS = _ERROR_HANDLER(lambda display, event: 0)
-
-
-class NestedDesktop:
-    def __init__(self, root, width=1100, height=750, fixed_size=False):
-        if not 640 <= width <= 7680 or not 480 <= height <= 4320:
-            raise ValueError("Invalid nested desktop dimensions")
-        self.width, self.height = width, height
-        self.fixed_size = fixed_size
-        self.root = root
-        self.socket = f"afterglow-ui-{os.getpid()}"
-        for name in ("DISPLAY", "XDG_RUNTIME_DIR"):
-            if not os.environ.get(name):
-                raise RuntimeError(f"{name} is not set: the nested KWin needs it")
-        self.env = desktop_environment(root, self.socket)
-        self.log = (root / "kwin.log").open("w")
-        self.process = None
-        self.display = None
-
-    def __enter__(self):
-        try:
-            kwin_env = dict(self.env, QT_QPA_PLATFORM="xcb", WAYLAND_DISPLAY="")
-            for name in ("QT_QPA_PLATFORMTHEME", "QT_QUICK_CONTROLS_STYLE"):
-                if name in os.environ:
-                    kwin_env[name] = os.environ[name]
-                else:
-                    kwin_env.pop(name)
-            self.process = subprocess.Popen(
-                ["kwin_wayland", "--x11-display", os.environ["DISPLAY"],
-                 "--socket", self.socket, "--width", str(self.width), "--height", str(self.height),
-                 "--no-lockscreen", "--no-global-shortcuts", "--no-kactivities"],
-                env=kwin_env, stdout=self.log, stderr=subprocess.STDOUT)
-            wait_for(self._socket_ready)
-            self.x = C.CDLL("libX11.so.6")
-            self.x.XOpenDisplay.argtypes = [C.c_char_p]
-            self.x.XOpenDisplay.restype = C.c_void_p
-            self.x.XCloseDisplay.argtypes = [C.c_void_p]
-            self.x.XSetErrorHandler.argtypes = [_ERROR_HANDLER]
-            self.x.XSetErrorHandler.restype = C.c_void_p
-            self.x.XDefaultRootWindow.argtypes = [C.c_void_p]
-            self.x.XDefaultRootWindow.restype = C.c_ulong
-            self.x.XQueryTree.argtypes = [C.c_void_p, C.c_ulong, C.POINTER(C.c_ulong), C.POINTER(C.c_ulong),
-                                         C.POINTER(C.POINTER(C.c_ulong)), C.POINTER(C.c_uint)]
-            self.x.XFree.argtypes = [C.c_void_p]
-            self.x.XGetGeometry.argtypes = [C.c_void_p, C.c_ulong, C.POINTER(C.c_ulong),
-                C.POINTER(C.c_int), C.POINTER(C.c_int), C.POINTER(C.c_uint), C.POINTER(C.c_uint),
-                C.POINTER(C.c_uint), C.POINTER(C.c_uint)]
-            self.x.XTranslateCoordinates.argtypes = [C.c_void_p, C.c_ulong, C.c_ulong, C.c_int, C.c_int,
-                                                     C.POINTER(C.c_int), C.POINTER(C.c_int), C.POINTER(C.c_ulong)]
-            self.x.XSendEvent.argtypes = [C.c_void_p, C.c_ulong, C.c_int, C.c_long, C.POINTER(_XEvent)]
-            self.x.XFlush.argtypes = [C.c_void_p]
-            self.x.XStringToKeysym.argtypes = [C.c_char_p]
-            self.x.XStringToKeysym.restype = C.c_ulong
-            self.x.XKeysymToKeycode.argtypes = [C.c_void_p, C.c_ulong]
-            self.x.XKeysymToKeycode.restype = C.c_uint
-            self.x.XSetErrorHandler(_IGNORE_X_ERRORS)
-            self.display = self.x.XOpenDisplay(None)
-            check(self.display, "Cannot open DISPLAY")
-            self.window = wait_for(lambda: self.find_window(self.x.XDefaultRootWindow(self.display)))
-            if self.fixed_size:
-                self.set_fixed_size()
-            return self
-        except BaseException:
-            try:
-                self.log.flush()
-                tail = (self.root / "kwin.log").read_text(errors="replace")[-3000:]
-                print(f"kwin_wayland log:\n{tail}", file=sys.stderr)
-            except OSError:
-                pass
-            self.__exit__(None, None, None)
-            raise
-
-    def _socket_ready(self):
-        if self.process.poll() is not None:
-            raise RuntimeError(f"kwin_wayland exited with status {self.process.returncode}")
-        return (Path(os.environ["XDG_RUNTIME_DIR"]) / self.socket).exists()
-
-    def set_fixed_size(self):
-        # Constrain only this temporary host window, including under host tiling.
-        class SizeHints(C.Structure):
-            _fields_ = [("flags", C.c_long)] + [(name, C.c_int) for name in (
-                "x", "y", "width", "height", "min_width", "min_height", "max_width", "max_height",
-                "width_inc", "height_inc", "min_aspect_x", "min_aspect_y", "max_aspect_x",
-                "max_aspect_y", "base_width", "base_height", "win_gravity")]
-        hints = SizeHints()
-        hints.flags = (1 << 4) | (1 << 5)
-        hints.min_width = hints.max_width = self.width
-        hints.min_height = hints.max_height = self.height
-        self.x.XSetWMNormalHints.argtypes = [C.c_void_p, C.c_ulong, C.POINTER(SizeHints)]
-        self.x.XResizeWindow.argtypes = [C.c_void_p, C.c_ulong, C.c_uint, C.c_uint]
-        self.x.XSetWMNormalHints(self.display, self.window, C.byref(hints))
-        self.x.XResizeWindow(self.display, self.window, self.width, self.height)
-        self.x.XFlush(self.display)
-        time.sleep(.5)
-
-    def find_window(self, window):
-        props = subprocess.run(["xprop", "-id", hex(window), "_NET_WM_PID", "_NET_WM_NAME"],
-                               capture_output=True, text=True, timeout=5).stdout
-        if f"_NET_WM_PID(CARDINAL) = {self.process.pid}" in props and "_NET_WM_NAME(UTF8_STRING) =" in props:
-            return window
-        root, parent, count = C.c_ulong(), C.c_ulong(), C.c_uint()
-        children = C.POINTER(C.c_ulong)()
-        # A window destroyed during the walk fails here and counts as having no children.
-        if self.x.XQueryTree(self.display, window, C.byref(root), C.byref(parent), C.byref(children), C.byref(count)):
-            windows = list(children[:count.value])
-            if children:
-                self.x.XFree(children)
-            for child in windows:
-                found = self.find_window(child)
-                if found:
-                    return found
-        return None
-
-    def _event(self, kind, px, py, state):
-        event = _XEvent()
-        value = event.motion if kind == 6 else event.key if kind in (2, 3) else event.button
-        value.type, value.display, value.window = kind, self.display, self.window
-        value.root = self.x.XDefaultRootWindow(self.display)
-        value.time = int(time.monotonic() * 1000) & 0xffffffff
-        value.x, value.y = px, py
-        rx, ry, child = C.c_int(), C.c_int(), C.c_ulong()
-        check(self.x.XTranslateCoordinates(self.display, self.window, value.root, px, py,
-                                           C.byref(rx), C.byref(ry), C.byref(child)), "XTranslateCoordinates failed")
-        value.x_root, value.y_root = rx.value, ry.value
-        value.state, value.same_screen = state, 1
-        return event, value
-
-    def pointer(self, kind, px, py, held=False):
-        """Sends a motion (6), press (4) or release (5) of button 1 to the nested KWin window."""
-        event, value = self._event(kind, px, py, 256 if held else 0)
-        if kind != 6:
-            value.button = 1
-        mask = (1 << 6) | (1 << 13) if kind == 6 else (1 << (kind - 2))
-        check(self.x.XSendEvent(self.display, self.window, 0, mask, C.byref(event)), "XSendEvent failed")
-        self.x.XFlush(self.display)
-
-    def size(self):
-        root, x, y = C.c_ulong(), C.c_int(), C.c_int()
-        w, h, border, depth = C.c_uint(), C.c_uint(), C.c_uint(), C.c_uint()
-        check(self.x.XGetGeometry(self.display, self.window, C.byref(root), C.byref(x), C.byref(y),
-              C.byref(w), C.byref(h), C.byref(border), C.byref(depth)), "XGetGeometry failed")
-        return w.value, h.value
-
-    def activate(self):
-        """Clicks the middle of the nested desktop, which focuses the window there."""
-        width, height = self.size()
-        self.pointer(6, width // 2, height // 2)
-        self.pointer(4, width // 2, height // 2)
-        self.pointer(5, width // 2, height // 2, held=True)
-        time.sleep(0.3)
-
-    def _keycode(self, name):
-        code = self.x.XKeysymToKeycode(self.display, self.x.XStringToKeysym(name.encode()))
-        check(code, f"No keycode for {name}")
-        return code
-
-    def key(self, name, modifiers=()):
-        """Presses a key, named as an X keysym, with modifier keys held."""
-        state = 0
-        def send(code, down):
-            event, value = self._event(2 if down else 3, 0, 0, state)
-            value.keycode = code
-            check(self.x.XSendEvent(self.display, self.window, 0, 1 if down else 2, C.byref(event)), "XSendEvent failed")
-        modifier_codes = [self._keycode(modifier) for modifier in modifiers]
-        for code in modifier_codes:
-            send(code, True)
-        for modifier in modifiers:
-            state |= MODIFIER_MASKS.get(modifier.split("_")[0], 0)
-        code = self._keycode(name)
-        send(code, True)
-        send(code, False)
-        for code in reversed(modifier_codes):
-            send(code, False)
-        self.x.XFlush(self.display)
-        time.sleep(0.06)
-
-    def keys(self, events):
-        """Sends key events, each a pair of an X keysym name and True for a press,
-        with one flush: KWin reads them together and sends them to its client in
-        one batch, as a fast typist's keys can come."""
-        held = []
-        for name, down in events:
-            event, value = self._event(2 if down else 3, 0, 0,
-                                       sum({MODIFIER_MASKS.get(h.split("_")[0], 0) for h in held}))
-            value.keycode = self._keycode(name)
-            check(self.x.XSendEvent(self.display, self.window, 0, 1 if down else 2, C.byref(event)), "XSendEvent failed")
-            if down and name not in held:
-                held.append(name)
-            elif not down and name in held:
-                held.remove(name)
-        self.x.XFlush(self.display)
-
-    def text(self, value):
-        """Types ASCII text. Shift is held for capitals and shifted symbols."""
-        for char in value:
-            name = KEY_NAMES.get(char, char)
-            self.key(name, ("Shift_L",) if char in SHIFTED else ())
-
-    def screenshot(self, path):
-        """Saves the nested desktop window as an artifact. No test reads it, so a
-        window that the host cannot grab at that moment (not viewable, for
-        example on another virtual desktop) gives a warning, not a failure."""
-        result = subprocess.run(["import", "-window", hex(self.window), str(path)],
-                                capture_output=True, text=True, timeout=10)
-        if result.returncode != 0:
-            print(f"screenshot {path.name} not saved: {result.stderr.strip()}", file=sys.stderr)
-        return result.returncode == 0
-
-    def __exit__(self, *_):
-        if self.display:
-            self.x.XCloseDisplay(self.display)
-            self.display = None
-        if self.process:
-            self.process.terminate()
-            try:
-                self.process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self.process.kill()
-                self.process.wait()
-        self.log.close()
 
 
 class EmulatedInput:
@@ -589,8 +337,7 @@ KEY_SHIFT_LEFT = 42
 class HeadlessDesktop:
     """A KWin with no window on the user's desktop: the virtual backend on a socket of its own, with one output of
     WIDTH x HEIGHT logical pixels. Input goes through KWin's emulated input (EmulatedInput). Run the caller under
-    dbus-run-session, so that KWin and its emulated input are on a private session bus. The interface is that of
-    NestedDesktop, without screenshot()."""
+    dbus-run-session, so that KWin, its emulated input and its screenshot interface are on a private session bus."""
 
     def __init__(self, root, width=1100, height=750, fixed_size=False):
         if not 640 <= width <= 7680 or not 480 <= height <= 4320:
@@ -651,8 +398,8 @@ class HeadlessDesktop:
         return self.width, self.height
 
     def pointer(self, kind, px, py, held=False):
-        """A motion (6), press (4) or release (5) of button 1 at PX, PY. HELD is for the interface of NestedDesktop:
-        KWin keeps the state of the button itself. The pointer exists only until the release: a pointer that stays
+        """A motion (6), press (4) or release (5) of button 1 at PX, PY. HELD is not used: KWin keeps the state of the
+        button itself. The pointer exists only until the release: a pointer that stays
         would send its position to each window that opens under it later, as the hover of a test."""
         if self.mouse is None:
             self.mouse = EmulatedInput(keyboard=False, pointer=True)
@@ -704,6 +451,56 @@ class HeadlessDesktop:
                 device.key(KEY_SHIFT_LEFT, False)
             time.sleep(0.06)
 
+    def screenshot(self, path):
+        """Saves the whole output as a PNG at PATH, through KWin's screenshot interface (ScreenShot2) on the private
+        bus. Returns whether it was saved: no test reads it, so a failure is a warning."""
+        import dbus
+        read_end, write_end = os.pipe()
+        try:
+            try:
+                bus = dbus.SessionBus()
+                # KWin makes its Wayland socket before it takes its name on the bus.
+                wait_for(lambda: bus.name_has_owner("org.kde.KWin"))
+                shot = bus.get_object("org.kde.KWin", "/org/kde/KWin/ScreenShot2")
+                meta = shot.CaptureWorkspace({"native-resolution": True}, dbus.types.UnixFd(write_end),
+                                             dbus_interface="org.kde.KWin.ScreenShot2", timeout=10)
+            finally:
+                os.close(write_end)
+            chunks = []
+            while chunk := os.read(read_end, 1 << 20):
+                chunks.append(chunk)
+        except dbus.DBusException as error:
+            print(f"screenshot {path.name} not saved: {error.get_dbus_message()}", file=sys.stderr)
+            return False
+        finally:
+            os.close(read_end)
+        data = b"".join(chunks)
+        width, height, stride = int(meta["width"]), int(meta["height"]), int(meta["stride"])
+        # The QImage format: RGB32 (4), ARGB32 (5) and ARGB32_Premultiplied (6) are B, G, R, A bytes on a
+        # little-endian host, RGBX8888 (16), RGBA8888 (17) and RGBA8888_Premultiplied (18) are R, G, B, A. The
+        # desktop is opaque, so a premultiplied pixel is the same, and the X of 4 and 16 becomes an opaque alpha.
+        image_format = int(meta.get("format", 6))
+        if image_format not in (4, 5, 6, 16, 17, 18) or len(data) < stride * height:
+            print(f"screenshot {path.name} not saved: format {image_format}, {len(data)} bytes", file=sys.stderr)
+            return False
+        rows = []
+        for y in range(height):
+            row = bytearray(data[y * stride:y * stride + width * 4])
+            if image_format in (4, 5, 6):
+                row[0::4], row[2::4] = row[2::4], row[0::4]
+            if image_format in (4, 16):
+                row[3::4] = b"\xff" * width
+            rows.append(b"\0" + bytes(row))
+
+        def chunk(kind, payload):
+            body = kind + payload
+            return len(payload).to_bytes(4, "big") + body + zlib.crc32(body).to_bytes(4, "big")
+
+        header = width.to_bytes(4, "big") + height.to_bytes(4, "big") + bytes([8, 6, 0, 0, 0])
+        Path(path).write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+                               + chunk(b"IDAT", zlib.compress(b"".join(rows), 6)) + chunk(b"IEND", b""))
+        return True
+
     def __exit__(self, *_):
         for device in (self.keyboard, self.mouse):
             if device:
@@ -717,6 +514,13 @@ class HeadlessDesktop:
                 self.process.kill()
                 self.process.wait()
         self.log.close()
+
+
+class CtlError(subprocess.CalledProcessError):
+    """A failed afterglow ctl, whose message has the error text of the command."""
+
+    def __str__(self):
+        return f"{super().__str__()} {self.stderr.strip()}"
 
 
 class Session:
@@ -769,8 +573,11 @@ class Session:
         return self.log_path.read_text(errors="replace")[-size:]
 
     def ctl(self, *args, timeout=5):
-        return subprocess.check_output([self.binary, "ctl", *map(str, args)], env=self.env,
-                                       stderr=subprocess.PIPE, text=True, timeout=timeout).strip()
+        result = subprocess.run([self.binary, "ctl", *map(str, args)], env=self.env, capture_output=True, text=True,
+                                timeout=timeout)
+        if result.returncode != 0:
+            raise CtlError(result.returncode, result.args, result.stdout, result.stderr)
+        return result.stdout.strip()
 
     def failing_ctl(self, *args):
         """Runs a ctl command that must fail, and returns its error text."""

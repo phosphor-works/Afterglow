@@ -15,7 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from nested_desktop import NestedDesktop, check, exit_on_sigterm, run_on_private_bus, wait_for
+from nested_desktop import HeadlessDesktop, check, exit_on_sigterm, run_on_private_bus, wait_for
 
 # git finds a repository through these before -C or a path: a run from a git hook, which exports GIT_DIR, would
 # create the test repositories in the developer's own.
@@ -55,7 +55,7 @@ with tempfile.TemporaryDirectory(prefix="afterglow-navigator-") as temp:
         subprocess.run(["git", "init", "-q", str(repo)], check=True, timeout=30, env=GIT_ENV)
     package = config / "scripts/project-navigator"
     source = Path(__file__).resolve().parents[2] / "examples/packages/project-navigator"
-    with NestedDesktop(root) as desktop, (args.artifacts / "application.log").open("w") as log:
+    with HeadlessDesktop(root) as desktop, (args.artifacts / "application.log").open("w") as log:
         env = dict(desktop.env, QT_FORCE_STDERR_LOGGING="1", QT_LOGGING_TO_CONSOLE="1",
                    QT_LOGGING_RULES="afterglow.scripts.info=true")
         def start():

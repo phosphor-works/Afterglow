@@ -20,7 +20,7 @@ import sys
 import tempfile
 import time
 import wave
-from nested_desktop import NestedDesktop, Session, check, exit_on_sigterm, install_inspector, run_on_private_bus, wait_for
+from nested_desktop import HeadlessDesktop, Session, check, exit_on_sigterm, install_inspector, run_on_private_bus, wait_for
 
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('binary',type=Path)
@@ -50,7 +50,7 @@ module=subprocess.check_output(['pactl','load-module','module-null-sink','sink_n
 play=None
 try:
     with tempfile.TemporaryDirectory(prefix='afterglow-scene-') as tmp:
-        root=Path(tmp);config=root/'afterglow';config.mkdir()
+        root=Path(tmp);config=root/'phosphor-works/afterglow';config.mkdir(parents=True)
         # Every pack from the checkout, so an installed copy of a bundled pack
         # (the default overview, pane effects and tab switch too) cannot answer.
         shutil.copytree(repo/'data/shaders',config/'shaders')
@@ -75,7 +75,7 @@ try:
             wav.setparams((1,2,22050,0,'NONE','not compressed'))
             block=b''.join(struct.pack('<h',int(9000*(math.sin(2*math.pi*90*i/22050)+.3*math.sin(2*math.pi*900*i/22050)))) for i in range(22050))
             for _ in range(60): wav.writeframes(block)
-        with NestedDesktop(root) as desktop:
+        with HeadlessDesktop(root) as desktop:
             env=dict(desktop.env,QT_FORCE_STDERR_LOGGING='1',QT_LOGGING_TO_CONSOLE='1')
             session=Session(binary,env,out/'application.log')
             session.start('Reactive scene acceptance')
