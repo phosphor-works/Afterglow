@@ -406,6 +406,12 @@ public:
         return m_pid > 0 && ::waitid(P_PID, id_t(m_pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0 && info.si_pid == 0;
     }
 
+    /// The raw wait status of the daemon that waitExit() saw end last.
+    int lastWaitStatus() const
+    {
+        return m_lastStatus;
+    }
+
     /// The exit status, 128 + the signal for one that ended it, once the
     /// daemon ended within @p timeout; else nullopt, and it still runs.
     std::optional<int> waitExit(std::chrono::milliseconds timeout = TestWait, bool other = false)
@@ -424,6 +430,7 @@ public:
             std::this_thread::sleep_for(20ms);
         }
         pid = -1;
+        m_lastStatus = status;
         return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
     }
 
@@ -509,6 +516,7 @@ private:
     rlim_t m_startFileLimit = 0;
     pid_t m_pid = -1;
     pid_t m_other = -1;
+    int m_lastStatus = 0;
     IpcConnection::Error m_lastError;
 };
 
