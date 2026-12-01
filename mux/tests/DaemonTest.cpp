@@ -247,6 +247,10 @@ void endsWith(int signal)
     ASSERT_GT(program, 0);
     ASSERT_EQ(::kill(daemon.pid(), signal), 0);
     EXPECT_EQ(daemon.waitExit(), 128 + signal) << daemon.errors();
+    // It exits, and does not end with the signal: the exit handlers that a
+    // tool installed before main (a sanitizer's leak check, heaptrack) run
+    // only at an exit.
+    EXPECT_TRUE(WIFEXITED(daemon.lastWaitStatus())) << "ended with signal " << WTERMSIG(daemon.lastWaitStatus());
     expectSocketsGone(daemon);
     // Gone, or a zombie that waits for its reaper.
     EXPECT_TRUE(waitFor([&] {

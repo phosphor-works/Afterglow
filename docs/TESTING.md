@@ -120,15 +120,14 @@ Keep the default unwinder for the leak run. The full unwinder (`fast_unwind_on_m
 
 ## Native test dependencies
 
-The native window suite and the native benchmark use a headless KWin: the virtual backend, with no window on your desktop.
-The shader scene tests and the project and navigator tests use a nested KWin desktop, which is a window on your X11 or XWayland display.
+The native window suite, the native benchmark, the shader scene tests, the desktop tests and the project and navigator tests use a headless KWin.
+It is the virtual backend of KWin on a private session bus, with no window on your desktop.
+Input goes through the emulated input of KWin, and screenshots come from the screenshot interface of KWin (`ScreenShot2`) on that bus.
 They need this software:
 
 - `kwin_wayland`.
 - `dbus-run-session`.
-- For the headless KWin: libei, libxkbcommon and `python-dbus`.
-- For the nested KWin desktop: an X11 or XWayland display, libX11 and `xprop`.
-- ImageMagick `import`, for the tests that take screenshots.
+- libei, libxkbcommon and `python-dbus`.
 - `kitten`, for the `Kitty*` drag-and-drop tests and the `KittenClipboard*` tests of the native window suite. Without it, those tests skip.
 
 A drag-and-drop test of the native window suite that uses a client runs two times. It runs one time with `kitten dnd` and one time with `aglow dnd`.

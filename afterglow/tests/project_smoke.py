@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import sys
 import tempfile
-from nested_desktop import NestedDesktop, Session, check, exit_on_sigterm, run_on_private_bus
+from nested_desktop import HeadlessDesktop, Session, check, exit_on_sigterm, run_on_private_bus
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("binary", type=Path)
@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory(prefix='afterglow-t3-') as tmp:
         'Terminal': {'shell': '/bin/bash', 'env': {'HOME': tmp}, 'confirmClose': False},
         'Control': {'allowReadText': True}, 'QuickTerminal': {'shortcut': ''}, 'Audio': {'enabled': False},
         'Animation': {'cursor': False, 'scroll': False, 'splits': False}}))
-    with NestedDesktop(root) as desktop:
+    with HeadlessDesktop(root) as desktop:
         env = dict(desktop.env, QT_FORCE_STDERR_LOGGING='1', QT_LOGGING_TO_CONSOLE='1',
                    QT_LOGGING_RULES='afterglow.scripts.info=true')
         s = Session(binary, env, root / 'application.log')

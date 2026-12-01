@@ -93,7 +93,7 @@ The message is `aglow-mux speaks protocol N, and this program speaks M: end its 
 The daemon exits when it has no session and no open connection.
 In the first 10 seconds after it starts, it waits for its first session and does not exit.
 `SIGTERM`, `SIGINT` and `SIGHUP` stop the daemon. Its sessions and their programs end with it.
-The daemon then ends with the same signal, so its parent sees why it ended.
+The daemon then exits with the status 128 + the signal (143 for `SIGTERM`), so its parent sees why it ended. It does not end with the signal itself, so that the exit handlers of a sanitizer or a profiler still run.
 A signal that the daemon gets as ignored stays ignored. As a result, `nohup afterglow mux server` keeps running when its terminal closes.
 
 ## Commands

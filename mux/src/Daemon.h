@@ -49,10 +49,8 @@ public:
     /// How run() ended.
     struct Exit
     {
+        /// 128 + the signal for a daemon that a signal ended.
         int status = 0;
-        /// The signal that ended the daemon, else 0. The process ends with
-        /// it once the daemon is gone, so that its parent sees the signal.
-        int signal = 0;
     };
 
     /// A daemon that no client reaches in this time ends, so a client that
