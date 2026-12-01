@@ -39,7 +39,7 @@ inline std::optional<std::string> checkScreen(const AfterglowVt::Screen& s, cons
                         + std::to_string(s.cols()));
         }
         // Only a plain history row keeps its cells as text, and then no cells.
-        if (row.hasText() && (onScreen || !row.cells.empty() || !row.plain || row.graphemes || row.multicell)) {
+        if (row.hasText() && (onScreen || !row.cells.empty() || !row.plain || row.graphemes() || row.multicell())) {
             return fail(where + " keeps text that it cannot have");
         }
         for (int x = 0; x < row.size(); ++x) {
@@ -54,10 +54,10 @@ inline std::optional<std::string> checkScreen(const AfterglowVt::Screen& s, cons
                     return fail(at + ": a sized block with no top-left cell");
                 const AfterglowVt::Row& origin = s.absoluteRow(index - std::size_t(dy));
                 const AfterglowVt::Cell& first = origin.at(x - dx);
-                const auto params = origin.multicell ? origin.multicell->find(std::uint16_t(x - dx))
-                                                     : AfterglowVt::MulticellMap::const_iterator{};
-                if (!first.isMulticell() || first.multicellDx() != 0 || first.multicellDy() != 0 || !origin.multicell
-                    || params == origin.multicell->end()) {
+                const auto params = origin.multicell() ? origin.multicell()->find(std::uint16_t(x - dx))
+                                                       : AfterglowVt::MulticellMap::const_iterator{};
+                if (!first.isMulticell() || first.multicellDx() != 0 || first.multicellDy() != 0 || !origin.multicell()
+                    || params == origin.multicell()->end()) {
                     return fail(at + ": a sized block with no top-left cell");
                 }
                 if (dx >= params->second.columns() || dy >= params->second.scale) {

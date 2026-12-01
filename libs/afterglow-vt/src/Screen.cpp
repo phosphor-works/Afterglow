@@ -39,7 +39,7 @@ bool hasOnlyDefaultStyle(const Row& row)
 // sized blocks.
 bool fitsText(const Row& row, const Cell* cells, std::size_t count)
 {
-    if ((row.graphemes && !row.graphemes->empty()) || (row.multicell && !row.multicell->empty()))
+    if ((row.graphemes() && !row.graphemes()->empty()) || (row.multicell() && !row.multicell()->empty()))
         return false;
     constexpr std::uint32_t Plain = Cell().rawPacked();
     return std::all_of(cells, cells + count, [](const Cell& c) {
@@ -58,8 +58,8 @@ void setText(Row& row, const Cell* cells, std::size_t count)
             row.text[x] = std::uint8_t(cells[x].rawCodepoint());
     }
     row.textSize = std::uint16_t(count);
-    row.graphemes.reset();
-    row.multicell.reset();
+    row.dropGraphemes();
+    row.dropMulticell();
     row.plain = true;
 }
 
@@ -103,8 +103,8 @@ void Screen::setPen(const Style& style)
 void Screen::clearCell(Row& row, int x, std::uint32_t fillStyleId)
 {
     Cell& c = row.cells[std::size_t(x)];
-    if (c.hasGrapheme() && row.graphemes) {
-        row.graphemes->erase(std::uint16_t(x));
+    if (c.hasGrapheme() && row.graphemes()) {
+        row.graphemes()->erase(std::uint16_t(x));
     }
     m_styles.release(c.styleId());
     c = Cell{};
@@ -142,8 +142,8 @@ void Screen::writeCell(Row& row, int x, char32_t cp, std::uint32_t styleId, int 
     }
 
     Cell& c = row.cells[std::size_t(x)];
-    if (c.hasGrapheme() && row.graphemes) {
-        row.graphemes->erase(std::uint16_t(x));
+    if (c.hasGrapheme() && row.graphemes()) {
+        row.graphemes()->erase(std::uint16_t(x));
     }
     m_styles.release(c.styleId());
     c = Cell{};
@@ -162,10 +162,10 @@ void Screen::writeCell(Row& row, int x, char32_t cp, std::uint32_t styleId, int 
 void Screen::appendGrapheme(Row& row, int x, char32_t cp)
 {
     ++m_contentSerial;
-    if (!row.graphemes) {
-        row.graphemes = std::make_unique<GraphemeMap>();
+    if (!row.graphemes()) {
+        row.makeGraphemes();
     }
-    std::u32string& extra = (*row.graphemes)[std::uint16_t(x)];
+    std::u32string& extra = (*row.graphemes())[std::uint16_t(x)];
     if (extra.size() < MaxGraphemeExtra) {
         extra.push_back(cp);
     }
@@ -174,11 +174,11 @@ void Screen::appendGrapheme(Row& row, int x, char32_t cp)
 
 std::u32string_view Screen::graphemeExtra(const Row& row, int x) const
 {
-    if (!row.at(x).hasGrapheme() || !row.graphemes) {
+    if (!row.at(x).hasGrapheme() || !row.graphemes()) {
         return {};
     }
-    auto it = row.graphemes->find(std::uint16_t(x));
-    return it == row.graphemes->end() ? std::u32string_view{} : std::u32string_view(it->second);
+    auto it = row.graphemes()->find(std::uint16_t(x));
+    return it == row.graphemes()->end() ? std::u32string_view{} : std::u32string_view(it->second);
 }
 
 void Screen::eraseCells(Row& row, int x0, int x1, std::uint32_t fillStyleId)
@@ -189,7 +189,7 @@ void Screen::eraseCells(Row& row, int x0, int x1, std::uint32_t fillStyleId)
     if (x0 >= x1) {
         return;
     }
-    if (row.multicell) {
+    if (row.multicell()) {
         // Any block the erase touches goes whole.
         for (int x = x0; x < x1; ++x) {
             if (row.cells[std::size_t(x)].isMulticell()) {
@@ -212,12 +212,12 @@ void Screen::eraseCells(Row& row, int x0, int x1, std::uint32_t fillStyleId)
         c = blank;
     }
     m_styles.retain(fillStyleId, std::uint32_t(x1 - x0));
-    if (row.graphemes) {
+    if (row.graphemes()) {
         if (x0 == 0 && x1 == m_cols) {
-            row.graphemes.reset();
+            row.dropGraphemes();
         } else {
             for (int x = x0; x < x1; ++x) {
-                row.graphemes->erase(std::uint16_t(x));
+                row.graphemes()->erase(std::uint16_t(x));
             }
         }
     }
@@ -226,8 +226,8 @@ void Screen::eraseCells(Row& row, int x0, int x1, std::uint32_t fillStyleId)
 void Screen::eraseRow(Row& row, std::uint32_t fillStyleId)
 {
     eraseCells(row, 0, m_cols, fillStyleId);
-    row.graphemes.reset();
-    row.multicell.reset();
+    row.dropGraphemes();
+    row.dropMulticell();
     row.wrapped = false;
     row.promptStart = false;
     row.lineSize = LineSize::Single;
@@ -246,11 +246,11 @@ int Screen::visibleIndexOf(const Row& r) const noexcept
 const MulticellParams* Screen::multicellParams(const Row& r, int x) const
 {
     const Cell& c = r.at(x);
-    if (!c.isMulticell() || !r.multicell) {
+    if (!c.isMulticell() || !r.multicell()) {
         return nullptr;
     }
-    const auto it = r.multicell->find(std::uint16_t(x - c.multicellDx()));
-    return it == r.multicell->end() ? nullptr : &it->second;
+    const auto it = r.multicell()->find(std::uint16_t(x - c.multicellDx()));
+    return it == r.multicell()->end() ? nullptr : &it->second;
 }
 
 void Screen::writeMulticell(int y, int x, char32_t cp, std::u32string_view extra, std::uint32_t styleId,
@@ -272,8 +272,8 @@ void Screen::writeMulticell(int y, int x, char32_t cp, std::u32string_view extra
     for (int dy = 0; dy < params.scale && keep > MaxGraphemeExtra; ++dy) {
         const Row& r = row(y + dy);
         std::size_t used = 0;
-        if (r.graphemes) {
-            for (const auto& [col, text] : *r.graphemes) {
+        if (r.graphemes()) {
+            for (const auto& [col, text] : *r.graphemes()) {
                 used += text.size();
             }
         }
@@ -287,14 +287,14 @@ void Screen::writeMulticell(int y, int x, char32_t cp, std::u32string_view extra
         }
         // Every row of the block knows its text and parameters, so the part
         // still on screen draws when the top has scrolled away.
-        if (!r.multicell) {
-            r.multicell = std::make_unique<MulticellMap>();
+        if (!r.multicell()) {
+            r.makeMulticell();
         }
-        (*r.multicell)[std::uint16_t(x)] = params;
+        (*r.multicell())[std::uint16_t(x)] = params;
         if (!extra.empty()) {
-            if (!r.graphemes)
-                r.graphemes = std::make_unique<GraphemeMap>();
-            (*r.graphemes)[std::uint16_t(x)] = std::u32string(extra.substr(0, keep));
+            if (!r.graphemes())
+                r.makeGraphemes();
+            (*r.graphemes())[std::uint16_t(x)] = std::u32string(extra.substr(0, keep));
             r.cells[std::size_t(x)].setHasGrapheme(true);
         }
     }
@@ -350,8 +350,8 @@ void Screen::eraseMulticell(int y, int x, bool spaces)
                 }
             }
         }
-        if (r.multicell) {
-            r.multicell->erase(std::uint16_t(left));
+        if (r.multicell()) {
+            r.multicell()->erase(std::uint16_t(left));
         }
     }
 }
@@ -377,8 +377,8 @@ void Screen::eraseMulticellInRow(Row& r, int x)
             clearCell(r, left + dx, StyleTable::DefaultId);
         }
     }
-    if (r.multicell) {
-        r.multicell->erase(std::uint16_t(left));
+    if (r.multicell()) {
+        r.multicell()->erase(std::uint16_t(left));
     }
 }
 
@@ -387,10 +387,10 @@ void Screen::eraseMulticellsCrossing(int top, int bottom, int left, int right, i
     std::vector<std::pair<int, int>> doomed;
     for (int y = std::max(top, 0); y <= std::min(bottom, m_rowCount - 1); ++y) {
         const Row& r = row(y);
-        if (!r.multicell) {
+        if (!r.multicell()) {
             continue;
         }
-        for (const auto& [col, params] : *r.multicell) {
+        for (const auto& [col, params] : *r.multicell()) {
             const Cell& c = r.at(col);
             const int blockTop = y - c.multicellDy();
             const int blockBottom = blockTop + params.scale - 1;
@@ -411,7 +411,7 @@ void Screen::eraseMulticellsCrossing(int top, int bottom, int left, int right, i
 void Screen::flattenMulticells()
 {
     for (Row& r : m_rows) {
-        if (!r.multicell) {
+        if (!r.multicell()) {
             continue;
         }
         for (std::size_t x = 0; x < r.cells.size(); ++x) {
@@ -425,21 +425,21 @@ void Screen::flattenMulticells()
                 clearCell(r, int(x), StyleTable::DefaultId);
             }
         }
-        r.multicell.reset();
+        r.dropMulticell();
     }
 }
 
 namespace {
 void moveGrapheme(Row& row, int from, int to)
 {
-    if (!row.graphemes) {
+    if (!row.graphemes()) {
         return;
     }
-    row.graphemes->erase(std::uint16_t(to));
-    auto node = row.graphemes->extract(std::uint16_t(from));
+    row.graphemes()->erase(std::uint16_t(to));
+    auto node = row.graphemes()->extract(std::uint16_t(from));
     if (!node.empty()) {
         node.key() = std::uint16_t(to);
-        row.graphemes->insert(std::move(node));
+        row.graphemes()->insert(std::move(node));
     }
 }
 } // namespace
@@ -447,7 +447,7 @@ void moveGrapheme(Row& row, int from, int to)
 std::vector<std::uint16_t> Screen::settleMulticellsForShift(Row& row, int x, int right, int shift)
 {
     std::vector<std::uint16_t> moved;
-    if (!row.multicell) {
+    if (!row.multicell()) {
         return moved;
     }
     // kitty's text sizing spec: a block of more than one row that reaches
@@ -455,7 +455,7 @@ std::vector<std::uint16_t> Screen::settleMulticellsForShift(Row& row, int x, int
     // that x cuts, one past the right margin, one that the shift pushes out
     // (ICH) or that the deleted cells take a part of (DCH). The rest moves whole.
     std::vector<int> doomed;
-    for (const auto& [left, params] : *row.multicell) {
+    for (const auto& [left, params] : *row.multicell()) {
         const int end = left + params.columns() - 1;
         if (end < x || left > right)
             continue;
@@ -475,18 +475,18 @@ std::vector<std::uint16_t> Screen::settleMulticellsForShift(Row& row, int x, int
 
 void Screen::shiftMulticellKeys(Row& row, const std::vector<std::uint16_t>& moved, int shift)
 {
-    if (moved.empty() || !row.multicell) {
+    if (moved.empty() || !row.multicell()) {
         return;
     }
     // Take them all out first: a block can move onto another's old column.
     std::vector<std::pair<std::uint16_t, MulticellParams>> entries;
     entries.reserve(moved.size());
     for (const std::uint16_t left : moved) {
-        if (auto node = row.multicell->extract(left))
+        if (auto node = row.multicell()->extract(left))
             entries.emplace_back(std::uint16_t(left + shift), node.mapped());
     }
     for (const auto& [left, params] : entries) {
-        (*row.multicell)[left] = params;
+        (*row.multicell())[left] = params;
     }
 }
 
@@ -561,8 +561,8 @@ void Screen::deleteCells(Row& row, int x, int right, int n, std::uint32_t fillSt
     }
     for (int i = right - n + 1; i <= right; ++i) {
         Cell& c = row.cells[std::size_t(i)];
-        if (c.hasGrapheme() && row.graphemes) {
-            row.graphemes->erase(std::uint16_t(i));
+        if (c.hasGrapheme() && row.graphemes()) {
+            row.graphemes()->erase(std::uint16_t(i));
         }
         m_styles.release(c.styleId());
         c = Cell{};
@@ -578,8 +578,8 @@ void Screen::copyRowSpan(Row& dst, const Row& src, int left, int right)
     breakWideAt(dst, right, StyleTable::DefaultId);
     for (int x = left; x <= right; ++x) {
         Cell& d = dst.cells[std::size_t(x)];
-        if (d.hasGrapheme() && dst.graphemes) {
-            dst.graphemes->erase(std::uint16_t(x));
+        if (d.hasGrapheme() && dst.graphemes()) {
+            dst.graphemes()->erase(std::uint16_t(x));
         }
         m_styles.release(d.styleId());
         d = src.cells[std::size_t(x)];
@@ -588,24 +588,24 @@ void Screen::copyRowSpan(Row& dst, const Row& src, int left, int right)
         m_styles.retain(d.styleId());
         if (d.hasGrapheme()) {
             const std::u32string_view extra = graphemeExtra(src, x);
-            if (!dst.graphemes) {
-                dst.graphemes = std::make_unique<GraphemeMap>();
+            if (!dst.graphemes()) {
+                dst.makeGraphemes();
             }
-            (*dst.graphemes)[std::uint16_t(x)] = std::u32string(extra);
+            (*dst.graphemes())[std::uint16_t(x)] = std::u32string(extra);
         }
     }
-    if (dst.multicell) {
-        std::erase_if(*dst.multicell, [left, right](const auto& kv) {
+    if (dst.multicell()) {
+        std::erase_if(*dst.multicell(), [left, right](const auto& kv) {
             return kv.first >= left && kv.first <= right;
         });
     }
-    if (src.multicell) {
-        for (const auto& [col, params] : *src.multicell) {
+    if (src.multicell()) {
+        for (const auto& [col, params] : *src.multicell()) {
             if (col >= left && col <= right) {
-                if (!dst.multicell) {
-                    dst.multicell = std::make_unique<MulticellMap>();
+                if (!dst.multicell()) {
+                    dst.makeMulticell();
                 }
-                (*dst.multicell)[col] = params;
+                (*dst.multicell())[col] = params;
             }
         }
     }
@@ -756,7 +756,7 @@ bool Screen::scrollUp(const Region& r, int n, std::uint32_t fillStyleId, bool in
             // part below stays. Erased here, at the top, the row cannot reach
             // into the rows it lands next to at the bottom.
             Row& leaving = m_rows.front();
-            if (leaving.multicell) {
+            if (leaving.multicell()) {
                 for (int x = 0; x < m_cols; ++x) {
                     if (leaving.cells[std::size_t(x)].isMulticell()) {
                         eraseMulticellInRow(leaving, x);
@@ -855,16 +855,16 @@ void Screen::clearVacatedSpan(Row& row, int left, int right, std::uint32_t fillS
     // remnant of a block that left, whose other rows the copy overwrote.
     // Erased as a block, it would take the parameters of the block from the
     // rows that hold one now.
-    if (row.multicell) {
-        std::erase_if(*row.multicell, [left, right](const auto& kv) {
+    if (row.multicell()) {
+        std::erase_if(*row.multicell(), [left, right](const auto& kv) {
             return kv.first >= left && kv.first <= right;
         });
         for (int x = left; x <= right; ++x) {
             Cell& c = row.cells[std::size_t(x)];
             if (!c.isMulticell())
                 continue;
-            if (c.hasGrapheme() && row.graphemes)
-                row.graphemes->erase(std::uint16_t(x));
+            if (c.hasGrapheme() && row.graphemes())
+                row.graphemes()->erase(std::uint16_t(x));
             m_styles.release(c.styleId());
             c = Cell{};
         }
@@ -1014,8 +1014,8 @@ void Screen::resizeNoReflow(int cols, int rows, std::vector<std::size_t>* tracke
         std::vector<std::pair<int, int>> doomed;
         for (int y = 0; y < m_rowCount; ++y) {
             const Row& r = row(y);
-            if (r.multicell) {
-                for (const auto& [col, params] : *r.multicell) {
+            if (r.multicell()) {
+                for (const auto& [col, params] : *r.multicell()) {
                     if (col + params.columns() > cols) {
                         doomed.emplace_back(y, col);
                     }
@@ -1260,16 +1260,16 @@ void Screen::resizeReflow(int cols, int rows, std::optional<std::size_t> promptS
             }
             placeCursorIfHere(off++, col);
             pending[std::size_t(col)] = c;
-            if (c.hasGrapheme() && src.graphemes) {
+            if (c.hasGrapheme() && src.graphemes()) {
                 // The map node moves to the new row; no string is copied.
-                auto node = src.graphemes->extract(std::uint16_t(x));
+                auto node = src.graphemes()->extract(std::uint16_t(x));
                 if (!node.empty()) {
                     Row& dst = out.back();
-                    if (!dst.graphemes) {
-                        dst.graphemes = std::make_unique<GraphemeMap>();
+                    if (!dst.graphemes()) {
+                        dst.makeGraphemes();
                     }
                     node.key() = std::uint16_t(col);
-                    dst.graphemes->insert(std::move(node));
+                    dst.graphemes()->insert(std::move(node));
                 }
             }
             if (w == 2) {

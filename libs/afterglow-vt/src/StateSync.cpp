@@ -360,9 +360,9 @@ std::uint8_t rowFlags(const Row& row)
 /// encode to equal bytes.
 void encodeRowExtras(Out& o, const Row& row)
 {
-    if (row.graphemes) {
+    if (row.graphemes()) {
         std::vector<std::pair<std::uint16_t, const std::u32string*>> entries;
-        for (const auto& [x, extra] : *row.graphemes)
+        for (const auto& [x, extra] : *row.graphemes())
             entries.emplace_back(x, &extra);
         std::sort(entries.begin(), entries.end());
         o.varint(entries.size());
@@ -375,8 +375,9 @@ void encodeRowExtras(Out& o, const Row& row)
     } else {
         o.varint(0);
     }
-    if (row.multicell) {
-        std::vector<std::pair<std::uint16_t, MulticellParams>> entries(row.multicell->begin(), row.multicell->end());
+    if (row.multicell()) {
+        std::vector<std::pair<std::uint16_t, MulticellParams>> entries(row.multicell()->begin(),
+                                                                       row.multicell()->end());
         std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {
             return a.first < b.first;
         });
@@ -418,7 +419,7 @@ std::uint64_t rowHash(const Row& row, const Cell* cells, std::size_t count, std:
 {
     static_assert(std::has_unique_object_representations_v<Cell>, "the hash reads the bytes of each cell");
     std::uint64_t h = XXH3_64bits_withSeed(cells, count * sizeof(Cell), rowFlags(row));
-    if ((row.graphemes && !row.graphemes->empty()) || (row.multicell && !row.multicell->empty())) {
+    if ((row.graphemes() && !row.graphemes()->empty()) || (row.multicell() && !row.multicell()->empty())) {
         extras.clear();
         Out o(extras);
         encodeRowExtras(o, row);
@@ -1949,9 +1950,9 @@ bool StateReader::apply(Terminal& t, std::string_view frame, std::string* error)
                 const std::uint64_t cp = r.bounded(0x10FFFF);
                 extra.push_back(char32_t(cp));
             }
-            if (!row.graphemes)
-                row.graphemes = std::make_unique<GraphemeMap>();
-            (*row.graphemes)[std::uint16_t(x)] = std::move(extra);
+            if (!row.graphemes())
+                row.makeGraphemes();
+            (*row.graphemes())[std::uint16_t(x)] = std::move(extra);
         }
         const std::uint64_t multicells = r.bounded(count);
         for (std::uint64_t i = 0; i < multicells && r.ok(); ++i) {
@@ -1967,9 +1968,9 @@ bool StateReader::apply(Terminal& t, std::string_view frame, std::string* error)
                 || p.den > 15 || p.valign > 2 || p.halign > 2) {
                 return r.fail();
             }
-            if (!row.multicell)
-                row.multicell = std::make_unique<MulticellMap>();
-            (*row.multicell)[std::uint16_t(x)] = p;
+            if (!row.multicell())
+                row.makeMulticell();
+            (*row.multicell())[std::uint16_t(x)] = p;
         }
         // Only history rows keep the plain mark (Row::plain), and the text
         // of their plain cells (Row::text), as the writer's terminal does.
@@ -1984,7 +1985,7 @@ bool StateReader::apply(Terminal& t, std::string_view frame, std::string* error)
             return (!x || x->empty()) ? (!y || y->empty()) : (y && *x == *y);
         };
         return a.cells == b.cells && a.wrapped == b.wrapped && a.lineSize == b.lineSize
-            && same(a.graphemes, b.graphemes) && same(a.multicell, b.multicell);
+            && same(a.graphemes(), b.graphemes()) && same(a.multicell(), b.multicell());
     };
     // A row that failed half way holds references: release them.
     const auto discard = [](Screen& s, Row& row) {
@@ -2292,10 +2293,8 @@ bool StateReader::apply(Terminal& t, std::string_view frame, std::string* error)
                 row.cells = source.cells;
                 for (const Cell& c : row.cells)
                     s->m_styles.retain(c.styleId());
-                if (source.graphemes)
-                    row.graphemes = std::make_unique<GraphemeMap>(*source.graphemes);
-                if (source.multicell)
-                    row.multicell = std::make_unique<MulticellMap>(*source.multicell);
+                if (source.extras)
+                    row.extras = std::make_unique<RowExtras>(*source.extras);
                 row.wrapped = source.wrapped;
                 row.promptStart = source.promptStart;
                 row.lineSize = source.lineSize;

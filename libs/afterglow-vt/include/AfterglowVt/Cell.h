@@ -165,12 +165,20 @@ enum class LineSize : std::uint8_t {
     DoubleBottom
 };
 
+/// The side tables of a row that few rows need, in one heap block.
+struct RowExtras
+{
+    GraphemeMap graphemes;
+    MulticellMap multicell;
+};
+
 struct Row
 {
     /// The cells of the row. A text row (hasText()) stores none.
     std::vector<Cell> cells;
-    std::unique_ptr<GraphemeMap> graphemes;
-    std::unique_ptr<MulticellMap> multicell;
+    /// The graphemes and sized blocks of the row, or none: one pointer for
+    /// both keeps every row small (Row is in each history line).
+    std::unique_ptr<RowExtras> extras;
     /// A history row whose cells need nothing but a character below U+0100
     /// keeps one byte for each cell instead (Screen::compact()): the
     /// codepoint, or 0 for an empty cell. Each such cell has the default
@@ -191,6 +199,53 @@ struct Row
     explicit Row(int cols)
         : cells(std::size_t(cols))
     {
+    }
+
+    /// The row's grapheme map, or null when the row has no side tables.
+    GraphemeMap* graphemes() noexcept
+    {
+        return extras ? &extras->graphemes : nullptr;
+    }
+    const GraphemeMap* graphemes() const noexcept
+    {
+        return extras ? &extras->graphemes : nullptr;
+    }
+    /// The row's sized blocks, or null when the row has no side tables.
+    MulticellMap* multicell() noexcept
+    {
+        return extras ? &extras->multicell : nullptr;
+    }
+    const MulticellMap* multicell() const noexcept
+    {
+        return extras ? &extras->multicell : nullptr;
+    }
+    /// The grapheme map, made when the row has none.
+    GraphemeMap& makeGraphemes()
+    {
+        if (!extras)
+            extras = std::make_unique<RowExtras>();
+        return extras->graphemes;
+    }
+    MulticellMap& makeMulticell()
+    {
+        if (!extras)
+            extras = std::make_unique<RowExtras>();
+        return extras->multicell;
+    }
+    /// Removes every grapheme, and the block when nothing else is in it.
+    void dropGraphemes() noexcept
+    {
+        if (extras && extras->multicell.empty())
+            extras.reset();
+        else if (extras)
+            extras->graphemes = {};
+    }
+    void dropMulticell() noexcept
+    {
+        if (extras && extras->graphemes.empty())
+            extras.reset();
+        else if (extras)
+            extras->multicell = {};
     }
 
     /// True when the row keeps its cells as text (one byte each).
