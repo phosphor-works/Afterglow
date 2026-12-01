@@ -6242,6 +6242,84 @@ float pOverviewCard(vec2 p) {
     EXPECT_EQ(window->focusedPane(), first);
 }
 
+TEST_F(NativeWindow, AnOverviewUpdatesTheCardUnderARestingPointer)
+{
+    // A test pack whose card under the resting pointer depends on the deck's
+    // highlightPosition(): pressing a key moves the deck while the pointer
+    // stays still. Clicking without moving the pointer must choose the new
+    // card under the pointer, not the stale one from before the deck moved.
+    const QString pack = QStringLiteral("shifting-overview");
+    const QString folder = directory.filePath(QStringLiteral("shaders/") + pack);
+    ASSERT_TRUE(QDir().mkpath(folder));
+    QFile fragment(folder + QStringLiteral("/effect.frag"));
+    ASSERT_TRUE(fragment.open(QIODevice::WriteOnly));
+    fragment.write(R"(// SPDX-License-Identifier: GPL-3.0-or-later
+#include <terminal_panes.glsl>
+
+vec4 pTerminal(vec2 uv) {
+    return terminalTexel(uv) * 0.5;
+}
+
+// Left half holds card 0 when highlightPosition() < 0.5, and card 2 once the
+// deck moves past 0.5; right half is always card 1.
+float pOverviewCard(vec2 p) {
+    if (overviewAmount() <= 0.0005 || paneCount() < 3) return 0.0;
+    if (p.x >= iResolution.x * 0.5) return 2.0;
+    return highlightPosition() < 0.5 ? 1.0 : 3.0;
+}
+)");
+    fragment.close();
+    QFile metadata(folder + QStringLiteral("/metadata.json"));
+    ASSERT_TRUE(metadata.open(QIODevice::WriteOnly));
+    metadata.write(R"({"id":"shifting-overview","name":"Shifting Overview","category":"Overview",
+        "description":"A test overview whose cards move with highlightPosition().","author":"afterglow",
+        "version":"1.0","fragmentShader":"effect.frag"})");
+    metadata.close();
+    restartApplication(QStringLiteral("shifting.conf"),
+                       testSettings({{QStringLiteral("Shaders"), QJsonObject{{QStringLiteral("overview"), pack}}}}),
+                       {QStringLiteral("cat")});
+    if (HasFatalFailure())
+        return;
+    auto* first = window->focusedPane();
+    PaneLaunchOptions launch;
+    launch.command = {QStringLiteral("cat")};
+    auto* second = window->splitPane(first, SplitTree::Direction::Right, launch, nullptr);
+    ASSERT_NE(second, nullptr);
+    auto* third = window->splitPane(second, SplitTree::Direction::Down, launch, nullptr);
+    ASSERT_NE(third, nullptr);
+    window->revealPane(first);
+    ASSERT_TRUE(settleQueued());
+    ASSERT_TRUE(window->runAction(first, Action::PaneOverview));
+    ASSERT_TRUE(settleQueued());
+    ASSERT_TRUE(window->overviewOpen());
+    ASSERT_EQ(window->overviewHighlight(), first);
+
+    // Park the pointer on the left half (initially card 0).
+    const QPointF left(window->width() * 0.25, window->height() / 2.0);
+    hoverAt(window, left);
+    drain(300);
+    ASSERT_EQ(window->overviewHighlight(), first);
+
+    // Move the deck with Right arrow so highlightPosition() moves to 1 (second):
+    // the resting pointer on the left half is now over card 2 (third), and the
+    // keyboard highlight must NOT be yanked away by the resting pointer.
+    sendKey(window, Qt::Key_Right);
+    ASSERT_TRUE(waitFor([&] {
+        return window->overviewHighlight() == second;
+    }));
+    drain(600);
+    EXPECT_EQ(window->overviewHighlight(), second);
+
+    // Click at the exact same resting point without moving the mouse: must
+    // choose third (card 2), not the stale first (card 0).
+    pressLeft(window, left);
+    releaseLeft(window, left);
+    ASSERT_TRUE(waitFor([&] {
+        return !window->overviewOpen();
+    }));
+    EXPECT_EQ(window->focusedPane(), third);
+}
+
 TEST_F(NativeWindow, PaneOverviewSpansTabsAndSwitchesToTheChosenTab)
 {
     auto* first = window->focusedPane();

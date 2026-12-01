@@ -1537,20 +1537,179 @@ TEST_F(Render, AnOverviewPackFindsTheCardAtAWindowPixel)
     // One pick runs at a time: a request made while one is in flight waits
     // for it. An offscreen frame completes its readback when it ends, and
     // the frame after takes it.
-    renderer->requestOverviewCard({25, 50});
+    const std::uint64_t leftSerial = renderer->requestOverviewCard({25, 50});
+    ASSERT_NE(leftSerial, 0u);
     ASSERT_TRUE(draw());
-    renderer->requestOverviewCard({175, 50});
+    const std::uint64_t rightSerial = renderer->requestOverviewCard({175, 50});
+    ASSERT_GT(rightSerial, leftSerial);
     ASSERT_TRUE(draw());
     const auto left = renderer->takeOverviewCard();
     ASSERT_TRUE(left);
+    EXPECT_EQ(left->serial, leftSerial);
     EXPECT_EQ(left->point, QPointF(25, 50));
     EXPECT_EQ(left->card, 0);
     EXPECT_FALSE(renderer->takeOverviewCard());
     ASSERT_TRUE(draw());
     const auto right = renderer->takeOverviewCard();
     ASSERT_TRUE(right);
+    EXPECT_EQ(right->serial, rightSerial);
     EXPECT_EQ(right->point, QPointF(175, 50));
     EXPECT_EQ(right->card, 1);
+}
+
+TEST_F(Render, AnOverviewPackInheritsItsCardTestFromAnInclude)
+{
+    // Phosphor Overview and Plain Overview include flat_overview.glsl without
+    // writing pOverviewCard in effect.frag: the stage must still be baked.
+    QTemporaryDir sharedDir;
+    ASSERT_TRUE(sharedDir.isValid());
+    QFile included(sharedDir.filePath(QStringLiteral("shared_overview.glsl")));
+    ASSERT_TRUE(included.open(QIODevice::WriteOnly));
+    included.write(
+        "#include <terminal_panes.glsl>\n"
+        "vec4 sharedOverview(vec2 uv) { return vec4(1.0); }\n"
+        "float pOverviewCard(vec2 p) {\n"
+        "    if (overviewAmount() <= 0.0005) return 0.0;\n"
+        "    return p.x < iResolution.x * 0.5 ? 1.0 : 2.0;\n"
+        "}\n");
+    included.close();
+
+    ShaderProgramSource source;
+    source.id = QStringLiteral("included-overview");
+    source.includeDirs = {sharedDir.path()};
+    source.code =
+        "#include <shared_overview.glsl>\n"
+        "vec4 pTerminal(vec2 uv) { return sharedOverview(uv); }\n";
+    QString error;
+    auto program = ShaderProgram::compile(source, &error);
+    ASSERT_TRUE(program) << error.toStdString();
+    ASSERT_TRUE(program->hasOverviewCard());
+
+    const QSize window(200, 100);
+    WindowRenderer::Pane first{&snapshot, {}};
+    first.params.rect = QRect(0, 0, 100, 100);
+    first.params.focused = true;
+    WindowRenderer::Pane second{&snapshot, {}};
+    second.params.rect = QRect(100, 0, 100, 100);
+    const auto draw = [&] {
+        return !renderer->renderToImage(window, {first, second}, {}, packRgba(0, 0, 0)).isNull();
+    };
+    ShaderChains chains;
+    chains.overview = {program};
+    renderer->setShaderChains(chains);
+    renderer->setOverview(overviewAt(true, 1.0f, 0.0f, Clock::now()));
+    ASSERT_TRUE(renderer->hasOverviewCardMap());
+
+    const std::uint64_t firstSerial = renderer->requestOverviewCard({50, 50});
+    ASSERT_TRUE(draw());
+    const std::uint64_t secondSerial = renderer->requestOverviewCard({150, 50});
+    ASSERT_TRUE(draw());
+    const auto left = renderer->takeOverviewCard();
+    ASSERT_TRUE(left);
+    EXPECT_EQ(left->serial, firstSerial);
+    EXPECT_EQ(left->card, 0);
+    ASSERT_TRUE(draw());
+    const auto right = renderer->takeOverviewCard();
+    ASSERT_TRUE(right);
+    EXPECT_EQ(right->serial, secondSerial);
+    EXPECT_EQ(right->card, 1);
+}
+
+TEST_F(Render, OverviewCardPickComposesMultipleProgramsInChainOrder)
+{
+    // Two overview programs in one chain: back claims card 0 everywhere, front
+    // claims card 2 on the right half and returns 0 (transparent) on the left.
+    ShaderProgramSource backSource;
+    backSource.id = QStringLiteral("back-cards");
+    backSource.code =
+        "#include <terminal_panes.glsl>\n"
+        "vec4 pTerminal(vec2 uv) { return vec4(1.0); }\n"
+        "float pOverviewCard(vec2 p) { return 1.0; }\n";
+    ShaderProgramSource frontSource;
+    frontSource.id = QStringLiteral("front-cards");
+    frontSource.code =
+        "#include <terminal_panes.glsl>\n"
+        "vec4 pTerminal(vec2 uv) { return vec4(1.0); }\n"
+        "float pOverviewCard(vec2 p) { return p.x >= iResolution.x * 0.5 ? 3.0 : 0.0; }\n";
+    QString error;
+    auto back = ShaderProgram::compile(backSource, &error);
+    ASSERT_TRUE(back) << error.toStdString();
+    auto front = ShaderProgram::compile(frontSource, &error);
+    ASSERT_TRUE(front) << error.toStdString();
+
+    const QSize window(200, 100);
+    WindowRenderer::Pane pane{&snapshot, {}};
+    pane.params.rect = QRect(QPoint(), window);
+    pane.params.focused = true;
+    const auto draw = [&] {
+        return !renderer->renderToImage(window, {pane}, {}, packRgba(0, 0, 0)).isNull();
+    };
+    ShaderChains chains;
+    chains.overview = {back, front};
+    renderer->setShaderChains(chains);
+    renderer->setOverview(overviewAt(true, 1.0f, 0.0f, Clock::now()));
+    ASSERT_TRUE(renderer->hasOverviewCardMap());
+
+    renderer->requestOverviewCard({25, 50});
+    ASSERT_TRUE(draw());
+    renderer->requestOverviewCard({175, 50});
+    ASSERT_TRUE(draw());
+    const auto left = renderer->takeOverviewCard();
+    ASSERT_TRUE(left);
+    EXPECT_EQ(left->card, 0);
+    ASSERT_TRUE(draw());
+    const auto right = renderer->takeOverviewCard();
+    ASSERT_TRUE(right);
+    EXPECT_EQ(right->card, 2);
+
+    // Replacing the chain while a readback is in flight discards the stale pick.
+    renderer->requestOverviewCard({25, 50});
+    ASSERT_TRUE(draw());
+    chains.overview = {front};
+    renderer->setShaderChains(chains);
+    ASSERT_TRUE(draw());
+    EXPECT_FALSE(renderer->takeOverviewCard());
+}
+
+TEST_F(Render, OverviewCardPickDoesNotOverwriteEarlierPassUniforms)
+{
+    // A window shader reads its own parameter uParams[0] = 1.0 (green) before
+    // the overview pass runs; the overview shader has uParams[0] = 0.0 and
+    // preserves its input. When a pick runs in the same frame, it must use its
+    // own uniform buffer and not clobber the window pass's uniforms.
+    ShaderProgramSource windowSource;
+    windowSource.id = QStringLiteral("green-from-param");
+    windowSource.params[0] = 1.0f;
+    windowSource.code = "vec4 pTerminal(vec2 uv) { return vec4(0.0, customParams[0].x, 0.0, 1.0); }\n";
+    ShaderProgramSource overviewSource;
+    overviewSource.id = QStringLiteral("pass-overview-with-pick");
+    overviewSource.params[0] = 0.0f;
+    overviewSource.code =
+        "#include <terminal_panes.glsl>\n"
+        "vec4 pTerminal(vec2 uv) { return terminalTexel(uv); }\n"
+        "float pOverviewCard(vec2 p) { return 1.0; }\n";
+    QString error;
+    auto windowProg = ShaderProgram::compile(windowSource, &error);
+    ASSERT_TRUE(windowProg) << error.toStdString();
+    auto overviewProg = ShaderProgram::compile(overviewSource, &error);
+    ASSERT_TRUE(overviewProg) << error.toStdString();
+
+    const QSize window(100, 100);
+    WindowRenderer::Pane pane{&snapshot, {}};
+    pane.params.rect = QRect(QPoint(), window);
+    pane.params.focused = true;
+    ShaderChains chains;
+    chains.window = {windowProg};
+    chains.overview = {overviewProg};
+    renderer->setShaderChains(chains);
+    renderer->setOverview(overviewAt(true, 1.0f, 0.0f, Clock::now()));
+
+    renderer->requestOverviewCard({50, 50});
+    const QImage img = renderer->renderToImage(window, {pane}, {}, packRgba(0, 0, 0));
+    ASSERT_FALSE(img.isNull());
+    const QRgb px = img.pixel(50, 50);
+    EXPECT_GT(qGreen(px), 240);
+    EXPECT_LT(qRed(px), 15);
 }
 
 TEST_F(Render, PointerMapsStopAskingForFramesWhenTheirPackGoes)

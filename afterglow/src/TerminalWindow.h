@@ -1712,36 +1712,52 @@ private:
     /// Where each of overviewPanes() is in its tab, for the arrow keys of an
     /// overview that goes by direction.
     std::vector<OverviewCard> overviewLayout() const;
-    /// The card of overviewPanes() under @p pos, or -1: the flat layout of
-    /// flat_overview.glsl, in the pack's margin, gaps and lift. Only a pack
-    /// that goes by direction draws that layout, so it is the fallback of
-    /// those packs when they define no pOverviewCard.
-    int overviewCardAt(const QPointF& pos) const;
-    /// The card under @p pos (window logical pixels): the overview pack's own
-    /// answer (pOverviewCard) when one has arrived for that point, else the
-    /// flat layout's.
-    int overviewCardUnder(const QPointF& pos) const;
-    /// Asks the overview pack for the card under the pointer, when it drew
-    /// none there yet: the answer comes through pollOverviewCardPick().
-    void requestOverviewCardPick();
-    /// Takes the pick that arrived, and moves the highlight under the pointer
-    /// when it is still the pointer's.
+    /// The card under @p pos (window logical pixels) when a fresh answer from
+    /// the overview pack (pOverviewCard) has arrived for that point; empty
+    /// when none is fresh (not picked yet, or the deck moved since).
+    std::optional<int> overviewCardUnder(const QPointF& pos) const;
+    /// Marks the cached overview card pick stale and, when the pointer is in
+    /// the window, asks the pack for a fresh one without moving the highlight.
+    void invalidateOverviewPick();
+    /// Asks the overview pack for the card under the pointer: @p moveHighlight
+    /// is true for pointer movement (hover) and false for refreshes while cards
+    /// move under a resting pointer.
+    void requestOverviewCardPick(bool moveHighlight, bool force = false);
+    /// Takes the pick that arrived, updates the pointer shape, and moves the
+    /// highlight when the pick was triggered by pointer movement.
     void pollOverviewCardPick();
     /// Moves the highlight under the pointer of the overview.
     void hoverOverview(const QPointF& pos);
-    /// The last card that the overview pack found at a point, in device
-    /// pixels: a press at that point chooses it.
+    /// The last card that the overview pack found at a point, in device pixels.
     struct OverviewPick
     {
         QPointF point;
         int card = -1;
     };
     std::optional<OverviewPick> m_overviewPick;
-    /// The point (device pixels) that the last pick was asked for.
+    /// True when m_overviewPick reflects the deck's current layout and frame.
+    bool m_overviewPickFresh = false;
+    /// The point (device pixels) and serial of the last requested pick.
     std::optional<QPointF> m_overviewPickPoint;
-    /// A press that came where no pick had been made (a tap, or a press
-    /// before a move): the card there is chosen when its pick arrives.
+    std::uint64_t m_overviewPickSerial = 0;
+    /// Serial of the latest pick applied to m_overviewPick.
+    std::uint64_t m_overviewAppliedSerial = 0;
+    /// True when pointer movement asked for a pick whose arrival should move
+    /// the highlight; false for refreshes under a resting pointer.
+    bool m_overviewHoverPending = false;
+    /// Earliest pick serial allowed to move the highlight for the current
+    /// hover sequence (raised after keyboard/wheel navigation).
+    std::uint64_t m_overviewHoverSinceSerial = 0;
+    /// A press that came where no fresh pick existed (a tap, or a press while
+    /// cards are moving): the card there is chosen when its exact pick arrives.
     std::optional<QPointF> m_overviewChooseAt;
+    std::uint64_t m_overviewChooseSerial = 0;
+    /// Whether the previous frame had the overview animating, so one settled
+    /// refresh pick runs as soon as motion ends.
+    bool m_overviewWasMoving = false;
+    /// The panes of the overview on the previous frame, to detect additions or
+    /// removals that move the cards under a resting pointer.
+    std::vector<Pane*> m_overviewLastPanes;
     /// True while the overview is open or still easing open or shut.
     bool overviewShowing() const;
     /// Applies the pane's script overrides (backgroundOpacity, cursorBlink)

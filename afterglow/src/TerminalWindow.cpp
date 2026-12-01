@@ -3786,7 +3786,9 @@ bool TerminalWindow::event(QEvent* e)
         m_pointer = static_cast<QEnterEvent*>(e)->position();
         m_renderer->setMousePosition(m_pointer * devicePixelRatio());
         // No link over the overview's cards, as no move finds one there.
-        if (!m_overview.open)
+        if (m_overview.open)
+            hoverOverview(m_pointer);
+        else
             updateLinkHover();
         applyPointerShape();
         if (m_readsMouse)
@@ -3798,6 +3800,8 @@ bool TerminalWindow::event(QEvent* e)
         m_renderer->setMousePosition(QPointF(-1, -1));
         m_hover = {};
         m_pointer = QPointF(-1, -1);
+        m_overviewPickFresh = false;
+        m_overviewHoverPending = false;
         updateDockHover();
         leaveChrome();
         scheduleRender();
@@ -3954,6 +3958,8 @@ void TerminalWindow::updatePaneVisibility()
 
 void TerminalWindow::resizeEvent(QResizeEvent*)
 {
+    if (m_overview.open)
+        invalidateOverviewPick();
     scheduleRender();
 }
 
@@ -5111,7 +5117,11 @@ void TerminalWindow::applyPointerShape()
         return;
     }
     if (m_overview.open) {
-        setCursor(overviewCardUnder(m_pointer) >= 0 ? Qt::PointingHandCursor : Qt::ArrowCursor);
+        // The last card that the pack found, while the next pick is on its
+        // way: the hand stays on a card between moves instead of blinking
+        // off until the answer arrives.
+        const bool overCard = m_pointer.x() >= 0 && m_pointer.y() >= 0 && m_overviewPick && m_overviewPick->card >= 0;
+        setCursor(overCard ? Qt::PointingHandCursor : Qt::ArrowCursor);
         return;
     }
     if (const auto divider =
@@ -5919,6 +5929,26 @@ void TerminalWindow::applyShaders()
     if (!m_overviewAvailable)
         closeOverview(nullptr);
     m_renderer->setShaderChains(std::move(chains));
+    if (m_overview.open) {
+        m_overviewPick.reset();
+        m_overviewPickFresh = false;
+        m_overviewPickPoint.reset();
+        m_overviewPickSerial = 0;
+        m_overviewAppliedSerial = 0;
+        m_overviewHoverSinceSerial = 0;
+        if (m_overviewChooseAt) {
+            if (m_renderer->hasOverviewCardMap()) {
+                m_overviewPickPoint = *m_overviewChooseAt * devicePixelRatio();
+                m_overviewChooseSerial = m_renderer->requestOverviewCard(*m_overviewPickPoint);
+            } else {
+                m_overviewChooseAt.reset();
+                m_overviewChooseSerial = 0;
+                closeOverview(m_overview.highlighted.data());
+            }
+        } else {
+            requestOverviewCardPick(false, true);
+        }
+    }
     updateAudioCapture();
     scheduleRender();
 }
@@ -7026,15 +7056,16 @@ void TerminalWindow::mousePressEvent(QMouseEvent* e)
         // under the pointer (pOverviewCard), or the highlighted one from the
         // keyboard. Its release is the overview's too.
         if (e->button() == Qt::LeftButton && !m_controller->wantsKeyboard()) {
-            if (const int index = overviewCardUnder(e->position()); index >= 0) {
-                moveOverview(index);
-            } else if (!m_overviewChooseAt && !m_overviewByDirection && m_renderer->hasOverviewCardMap()) {
-                // A press where no pick was made (a tap that came with no
-                // move): ask the pack, and choose when its card arrives a
-                // frame later, rather than guess a layout it does not draw.
+            if (const std::optional<int> index = overviewCardUnder(e->position())) {
+                if (*index >= 0)
+                    moveOverview(*index);
+            } else if (!m_overviewChooseSerial && m_renderer->hasOverviewCardMap()) {
+                // A press where no fresh pick exists (a tap without a move, or
+                // a click while cards are moving): ask the pack, and choose
+                // when that exact pick arrives a frame later.
                 m_overviewChooseAt = e->position();
                 m_overviewPickPoint = *m_overviewChooseAt * devicePixelRatio();
-                m_renderer->requestOverviewCard(*m_overviewPickPoint);
+                m_overviewChooseSerial = m_renderer->requestOverviewCard(*m_overviewPickPoint);
                 m_overviewButtons |= e->button();
                 scheduleRender();
                 return;
@@ -7585,8 +7616,11 @@ void TerminalWindow::wheelEvent(QWheelEvent* e)
         const int current = at == panes.end() ? 0 : int(at - panes.begin());
         const int steps = int(m_overviewWheel / 120);
         m_overviewWheel -= steps * 120;
-        if (steps)
+        if (steps) {
+            m_overviewHoverPending = false;
+            m_overviewHoverSinceSerial = m_overviewPickSerial + 1;
             moveOverview(current - steps, steps > 0 ? -1 : 1);
+        }
         return;
     }
     if (routePointerToChrome(e, e->position(), false, false)) {

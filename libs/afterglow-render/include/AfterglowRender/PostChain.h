@@ -275,22 +275,21 @@ public:
     /// back without a wait, so it arrives frames later.
     struct OverviewCardPick
     {
+        std::uint64_t serial = 0; ///< matches the token returned by requestOverviewCard()
         QPointF point; ///< the window pixel that was asked for
         int card = -1; ///< the card there, or -1 for none
     };
-    /// The overview chain's last pack that defines pOverviewCard, or nullptr.
-    const ShaderProgram* overviewCardProgram() const;
-    /// Some pack of the overview chain defines pOverviewCard.
-    bool hasOverviewCard() const
-    {
-        return overviewCardProgram() != nullptr;
-    }
-    /// Asks for the card at @p windowPixel (device pixels). One pick runs at a
-    /// time: a request made meanwhile waits for the one in flight, and the
-    /// last request is the one that runs.
-    void requestOverviewCard(const QPointF& windowPixel);
-    /// The pick that arrived, once: its point and card. Empty when none has
-    /// arrived since the last call.
+    /// Some pack of the overview chain defines pOverviewCard (and has not failed).
+    bool hasOverviewCard() const;
+    /// Some pack of the overview chain animates continuously (reads time/frame).
+    bool overviewAnimated() const noexcept;
+    /// Asks for the card at @p windowPixel (device pixels) and returns a
+    /// monotonically increasing request serial. One pick runs at a time: a
+    /// request made meanwhile waits for the one in flight, and the last
+    /// request is the one that runs.
+    std::uint64_t requestOverviewCard(const QPointF& windowPixel);
+    /// The pick that arrived, once: its serial, point and card. Empty when
+    /// none has arrived since the last call.
     std::optional<OverviewCardPick> takeOverviewCard();
     /// A pick is drawn or read back: frames must come until it arrives.
     bool overviewCardPickPending() const;
