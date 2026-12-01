@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -18,6 +19,10 @@ bool isBlank(const Cell& c)
 
 bool rowIsBlank(const Row& row)
 {
+    if (row.hasText())
+        return std::all_of(row.text.get(), row.text.get() + row.textSize, [](std::uint8_t b) {
+            return b == 0;
+        });
     return std::all_of(row.cells.begin(), row.cells.end(), isBlank);
 }
 
@@ -26,6 +31,43 @@ bool hasOnlyDefaultStyle(const Row& row)
     return std::all_of(row.cells.begin(), row.cells.end(), [](const Cell& c) {
         return c.styleId() == StyleTable::DefaultId;
     });
+}
+
+// Whether the @p count cells at @p cells, which are to be @p row's, fit in
+// one byte each (Row::text): a character below U+0100 or none, the default
+// style, width 1 and no other mark. The row must have no graphemes and no
+// sized blocks.
+bool fitsText(const Row& row, const Cell* cells, std::size_t count)
+{
+    if ((row.graphemes && !row.graphemes->empty()) || (row.multicell && !row.multicell->empty()))
+        return false;
+    constexpr std::uint32_t Plain = Cell().rawPacked();
+    return std::all_of(cells, cells + count, [](const Cell& c) {
+        return c.rawPacked() == Plain && c.rawCodepoint() < 0x100;
+    });
+}
+
+// Gives @p row the @p count cells at @p cells as its text. Its cells, if it
+// has any, stay for the caller to take.
+void setText(Row& row, const Cell* cells, std::size_t count)
+{
+    row.text.reset();
+    if (count > 0) {
+        row.text = std::make_unique_for_overwrite<std::uint8_t[]>(count);
+        for (std::size_t x = 0; x < count; ++x)
+            row.text[x] = std::uint8_t(cells[x].rawCodepoint());
+    }
+    row.textSize = std::uint16_t(count);
+    row.graphemes.reset();
+    row.multicell.reset();
+    row.plain = true;
+}
+
+// Keeps the first @p keep cells of @p row as text and returns its cells.
+std::vector<Cell> toText(Row& row, std::size_t keep)
+{
+    setText(row, row.cells.data(), keep);
+    return std::exchange(row.cells, {});
 }
 
 // A blank cell that a compact row does not store. A spacer head is kept:
@@ -578,9 +620,17 @@ void Screen::copyRowSpan(Row& dst, const Row& src, int left, int right)
 
 void Screen::compact(Row& row)
 {
+    if (row.hasText()) {
+        row.plain = true;
+        return;
+    }
     std::size_t keep = row.cells.size();
     while (keep > 0 && isDroppableBlank(row.cells[keep - 1])) {
         --keep;
+    }
+    if (fitsText(row, row.cells.data(), keep)) {
+        toText(row, keep);
+        return;
     }
     if (keep < row.cells.size()) {
         row.cells.resize(keep);
@@ -591,10 +641,17 @@ void Screen::compact(Row& row)
 
 std::vector<Cell> Screen::retire(Row& row)
 {
+    if (row.hasText()) {
+        row.plain = true;
+        return {};
+    }
     std::size_t keep = row.cells.size();
     while (keep > 0 && isDroppableBlank(row.cells[keep - 1])) {
         --keep;
     }
+    // The full-width buffer goes back to the caller, for the new bottom row.
+    if (fitsText(row, row.cells.data(), keep))
+        return toText(row, keep);
     // The blanks after keep have the default style: only the kept cells count.
     bool plain = true;
     for (std::size_t x = 0; x < keep; ++x) {
@@ -612,6 +669,14 @@ std::vector<Cell> Screen::retire(Row& row)
 void Screen::expand(Row& row)
 {
     row.plain = false; // a screen row takes any style
+    if (row.hasText()) {
+        std::vector<Cell> cells;
+        cells.reserve(std::size_t(m_cols)); // exactly; growth would overallocate
+        row.copyCells(cells);
+        row.text.reset();
+        row.textSize = 0;
+        row.cells = std::move(cells);
+    }
     if (row.cells.size() < std::size_t(m_cols)) {
         row.cells.reserve(std::size_t(m_cols)); // exactly; growth would overallocate
         row.cells.resize(std::size_t(m_cols));
@@ -622,7 +687,7 @@ std::size_t Screen::historyCells() const noexcept
 {
     std::size_t n = 0;
     for (std::size_t i = 0; i < historySize(); ++i) {
-        n += m_rows[i].cells.size();
+        n += std::size_t(m_rows[i].size());
     }
     return n;
 }
@@ -912,6 +977,16 @@ void Screen::resize(int cols, int rows, bool reflow, std::optional<std::size_t> 
 
 void Screen::truncateRow(Row& row, int cols)
 {
+    if (row.hasText()) {
+        // Plain cells: nothing to release, and no wide character to cut.
+        if (row.textSize > cols) {
+            auto text = std::make_unique_for_overwrite<std::uint8_t[]>(std::size_t(cols));
+            std::copy_n(row.text.get(), cols, text.get());
+            row.text = std::move(text);
+            row.textSize = std::uint16_t(cols);
+        }
+        return;
+    }
     if (row.cells.size() <= std::size_t(cols)) {
         return;
     }
@@ -1090,20 +1165,27 @@ void Screen::resizeReflow(int cols, int rows, std::optional<std::size_t> promptS
         while (n > 0 && pending[n - 1] == Cell{}) {
             --n;
         }
-        if (n > 0 && isDroppableBlank(pending[n - 1])) {
-            loose.push_back(out.size() - 1);
+        Row& row = out.back();
+        if (fitsText(row, pending.data(), std::size_t(n))) {
+            // As compact() keeps it in history. A row that ends on the
+            // screen gets its cells back below (expand()).
+            setText(row, pending.data(), std::size_t(n));
+        } else {
+            if (n > 0 && isDroppableBlank(pending[n - 1])) {
+                loose.push_back(out.size() - 1);
+            }
+            row.cells.assign(pending.begin(), pending.begin() + std::ptrdiff_t(n));
         }
-        out.back().cells.assign(pending.begin(), pending.begin() + std::ptrdiff_t(n));
         std::fill(pending.begin(), pending.begin() + std::ptrdiff_t(n), Cell{});
     };
     std::vector<std::pair<std::size_t, std::size_t>> marks; // (cell offset, index) in the line
+    std::vector<Cell> textCells; // the cells of a text row
     std::size_t i = 0;
     while (i < reflowEnd) {
         Row& first = m_rows[i];
         // A compact hard line that still fits needs no cell reconstruction.
         // Its row moves with its allocation and side tables.
-        if (i < historySize() && !first.wrapped && first.cells.size() <= std::size_t(cols)
-            && first.lineSize == LineSize::Single) {
+        if (i < historySize() && !first.wrapped && first.size() <= cols && first.lineSize == LineSize::Single) {
             for (; trackedNext < trackedOrder.size() && trackedOrder[trackedNext].first == i; ++trackedNext) {
                 const auto index = trackedOrder[trackedNext].second;
                 trackedNew[index] = out.size();
@@ -1220,7 +1302,12 @@ void Screen::resizeReflow(int cols, int rows, std::optional<std::size_t> promptS
                 cursorOffset = off + std::size_t(cursor.x) + (wasPending ? 1 : 0);
             }
             const Cell* cells = r.cells.data();
-            const int stored = int(r.cells.size());
+            int stored = int(r.cells.size());
+            if (r.hasText()) {
+                r.copyCells(textCells);
+                cells = textCells.data();
+                stored = int(textCells.size());
+            }
             int x = 0;
             while (x < end) {
                 // Copy narrow plain cells in one run. A run stops at the end

@@ -34,12 +34,16 @@ inline std::optional<std::string> checkScreen(const AfterglowVt::Screen& s, cons
         const std::string where =
             onScreen ? "row " + std::to_string(index - history) : "scrollback row -" + std::to_string(history - index);
         // History rows drop their trailing blanks; screen rows keep them all.
-        if (onScreen ? row.cells.size() != std::size_t(s.cols()) : row.cells.size() > std::size_t(s.cols())) {
-            return fail(where + " has " + std::to_string(row.cells.size()) + " cells, the screen "
+        if (onScreen ? row.size() != s.cols() : row.size() > s.cols()) {
+            return fail(where + " has " + std::to_string(row.size()) + " cells, the screen "
                         + std::to_string(s.cols()));
         }
-        for (int x = 0; x < int(row.cells.size()); ++x) {
-            const AfterglowVt::Cell& cell = row.cells[std::size_t(x)];
+        // Only a plain history row keeps its cells as text, and then no cells.
+        if (row.hasText() && (onScreen || !row.cells.empty() || !row.plain || row.graphemes || row.multicell)) {
+            return fail(where + " keeps text that it cannot have");
+        }
+        for (int x = 0; x < row.size(); ++x) {
+            const AfterglowVt::Cell cell = row.at(x);
             const std::string at = where + " column " + std::to_string(x);
             if (cell.isMulticell()) {
                 // The block's top-left cell is in the row dy above, at dx
@@ -81,8 +85,7 @@ inline std::optional<std::string> checkScreen(const AfterglowVt::Screen& s, cons
                 if (!tail.isTail() || tail.isMulticell())
                     return fail(at + ": a wide character with no tail cell");
             } else if (cell.isTail()) {
-                if (x == 0 || row.cells[std::size_t(x - 1)].width() != 2
-                    || row.cells[std::size_t(x - 1)].isMulticell()) {
+                if (x == 0 || row.at(x - 1).width() != 2 || row.at(x - 1).isMulticell()) {
                     return fail(at + ": a tail cell with no wide character");
                 }
             }

@@ -54,7 +54,10 @@ std::string differs(const Screen& a, const Screen& b, const char* which)
         const std::string at = "row " + std::to_string(i);
         if (ra.wrapped != rb.wrapped || ra.promptStart != rb.promptStart || ra.lineSize != rb.lineSize)
             return where(at + " flags");
-        const std::size_t cells = std::max(ra.cells.size(), rb.cells.size());
+        // The replica keeps its plain history rows as text too (Row::text).
+        if (ra.hasText() != rb.hasText())
+            return where(at + " storage");
+        const std::size_t cells = std::size_t(std::max(ra.size(), rb.size()));
         for (std::size_t x = 0; x < cells; ++x) {
             const Cell& ca = ra.at(int(x));
             const Cell& cb = rb.at(int(x));

@@ -212,7 +212,8 @@ public:
     {
         return historySize() - m_viewportOffset;
     }
-    /// Cells stored for history rows (trailing blanks are not).
+    /// Cells stored for history rows, as cells or as text (trailing blanks
+    /// are not).
     std::size_t historyCells() const noexcept;
 
     // Stable row ids ---------------------------------------------------------
@@ -268,7 +269,8 @@ private:
     /// Turns blocks into plain text at their top-left cell (before reflow).
     void flattenMulticells();
     void releaseRow(Row& row) noexcept;
-    /// Drops a history row's trailing blank cells and returns the memory.
+    /// Drops a history row's trailing blank cells and returns the memory. A
+    /// row whose cells fit in one byte each keeps them as text (Row::text).
     static void compact(Row& row);
     /// As compact(), for the row that scrolls into history: returns its old
     /// full-width buffer when the row shrank, for the new bottom row.

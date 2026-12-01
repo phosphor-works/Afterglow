@@ -26,7 +26,7 @@ struct Term
     {
         t.feed(s);
     }
-    const Cell& at(int x, int y) const
+    Cell at(int x, int y) const
     {
         return t.screen().row(y).at(x);
     }

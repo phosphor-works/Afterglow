@@ -396,8 +396,11 @@ void encodeRow(std::string& out, const Row& row)
 {
     Out o(out);
     o.byte(rowFlags(row));
-    o.varint(row.cells.size());
-    for (const Cell& c : row.cells) {
+    // A text row (Row::text) encodes as the cells that it stands for.
+    const int count = row.size();
+    o.varint(std::size_t(count));
+    for (int x = 0; x < count; ++x) {
+        const Cell c = row.at(x);
         // The raw fields: the reader checks each part and maps the style id.
         o.varint(c.rawCodepoint());
         o.varint(c.rawPacked());
@@ -1162,9 +1165,9 @@ bool StateWriter::writeRows(std::string& out, const Terminal& t, int which, Scre
                 if (sent == 0 || id < floor)
                     break;
                 const Row& now = s.absoluteRow(std::size_t(id - oldest));
-                if (now.cells.size() > std::size_t(s.cols()))
+                if (now.size() > s.cols())
                     break;
-                wide.assign(now.cells.begin(), now.cells.end());
+                now.copyCells(wide);
                 wide.resize(std::size_t(s.cols()));
                 rowStyles.clear();
                 collectStyles(now, rowStyles);
@@ -1968,8 +1971,11 @@ bool StateReader::apply(Terminal& t, std::string_view frame, std::string* error)
                 row.multicell = std::make_unique<MulticellMap>();
             (*row.multicell)[std::uint16_t(x)] = p;
         }
-        // Only history rows keep the plain mark (Row::plain).
+        // Only history rows keep the plain mark (Row::plain), and the text
+        // of their plain cells (Row::text), as the writer's terminal does.
         row.plain = history && plain;
+        if (history && r.ok())
+            Screen::compact(row);
         return r.ok();
     };
     // Whether two rows of the screen read as the same text.

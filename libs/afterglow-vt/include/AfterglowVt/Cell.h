@@ -167,9 +167,16 @@ enum class LineSize : std::uint8_t {
 
 struct Row
 {
+    /// The cells of the row. A text row (hasText()) stores none.
     std::vector<Cell> cells;
     std::unique_ptr<GraphemeMap> graphemes;
     std::unique_ptr<MulticellMap> multicell;
+    /// A history row whose cells need nothing but a character below U+0100
+    /// keeps one byte for each cell instead (Screen::compact()): the
+    /// codepoint, or 0 for an empty cell. Each such cell has the default
+    /// style and width 1, and the row has no graphemes and no sized blocks.
+    std::unique_ptr<std::uint8_t[]> text;
+    std::uint16_t textSize = 0;
     /// The logical line continues on the next row (soft wrap).
     bool wrapped = false;
     /// A shell prompt starts on this row (OSC 133;A).
@@ -186,12 +193,41 @@ struct Row
     {
     }
 
+    /// True when the row keeps its cells as text (one byte each).
+    bool hasText() const noexcept
+    {
+        return text != nullptr;
+    }
+    /// The cells that the row stores, as cells or as text.
+    int size() const noexcept
+    {
+        return text ? int(textSize) : int(cells.size());
+    }
+
     /// The cell at @p x. History rows drop their trailing blank cells to
     /// save memory, so cells past the stored ones read as blank.
-    const Cell& at(int x) const noexcept
+    Cell at(int x) const noexcept
     {
-        static const Cell Blank;
-        return std::size_t(x) < cells.size() ? cells[std::size_t(x)] : Blank;
+        if (std::size_t(x) < cells.size())
+            return cells[std::size_t(x)];
+        Cell c;
+        if (std::size_t(x) < textSize)
+            c.setCodepoint(text[std::size_t(x)]);
+        return c;
+    }
+
+    /// The stored cells, also those of a text row, in @p out.
+    void copyCells(std::vector<Cell>& out) const
+    {
+        if (!text) {
+            out.assign(cells.begin(), cells.end());
+            return;
+        }
+        out.resize(textSize);
+        for (std::size_t x = 0; x < textSize; ++x) {
+            out[x] = Cell();
+            out[x].setCodepoint(text[x]);
+        }
     }
 };
 
