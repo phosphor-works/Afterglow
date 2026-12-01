@@ -168,10 +168,14 @@ struct Output : IPtyListener, AfterglowVt::ITerminalHost
             << line << ": " << text;
         return std::exchange(text, {});
     }
+    /// Ends the shell and waits for its end: a shell writes its history and
+    /// state as it exits, which must not come after the test removed its
+    /// home.
     void exit()
     {
         exiting = true;
         EXPECT_TRUE(pty->write("exit\r"));
+        EXPECT_TRUE(waitClosed(std::chrono::seconds(8)).has_value()) << "the shell did not exit";
     }
 };
 /// A shell of these tests: startup files, history and state in @p home,
@@ -194,13 +198,15 @@ SpawnOptions isolatedShell(const QString& executable, const QString& home,
                      {"PATH", (home + QStringLiteral("/bin:") + qEnvironmentVariable("PATH")).toStdString()},
                      {"INPUTRC", (home + QStringLiteral("/.inputrc")).toStdString()},
                      {"TERM", "xterm-256color"},
-                     {"AFTERGLOW_SHELL_INTEGRATION", "1"}};
+                     {"AFTERGLOW_SHELL_INTEGRATION", "1"},
+                     // Bash writes its history file when it exits, also at the
+                     // hangup of a test's end: after the test removed @p home.
+                     {"HISTFILE", "/dev/null"}};
     for (auto& e : extra)
         AfterglowPty::setVariable(o, std::move(e.first), std::move(e.second));
     // The runner's history settings would change which lines Bash keeps,
     // and so the titles of commands.
-    o.unsetEnvironment = {"HISTFILE",   "HISTSIZE",       "HISTFILESIZE", "HISTCONTROL",
-                          "HISTIGNORE", "HISTTIMEFORMAT", "SSH_TTY"};
+    o.unsetEnvironment = {"HISTSIZE", "HISTFILESIZE", "HISTCONTROL", "HISTIGNORE", "HISTTIMEFORMAT", "SSH_TTY"};
     return o;
 }
 /// Starts @p o, a prepared shell, with @p output reading it.
@@ -382,6 +388,10 @@ TEST_P(InteractiveShell, UserStartupMarkersStatusAndResize)
     file(dir + QStringLiteral("/.zshrc"), "PS1='AG_READY> '; precmd() { printf USER_HOOK; }; export AG_USER_RC=yes\n");
     file(dir + QStringLiteral("/.zlogin"), "export AG_LOGIN_LAST=yes\n");
     QDir().mkpath(dir + QStringLiteral("/fish"));
+    // A fish with no generated completions starts a program that makes them
+    // in the background. It outlives the test and writes into the folder
+    // after the folder is gone.
+    QDir().mkpath(dir + QStringLiteral("/cache/fish/generated_completions"));
     file(dir + QStringLiteral("/fish/config.fish"),
          "function fish_prompt; printf 'AG_READY> '; end; set -gx AG_USER_RC yes\n");
     file(dir + QStringLiteral("/helper"), "#!/bin/sh\nprintf 'HELPER'; printf ' [%s]' \"$@\"; printf '\\n'\n");
@@ -989,6 +999,10 @@ TEST(FishShell, OlderFishGetsMarksAndTheSpecialKey)
     ASSERT_TRUE(home.isValid());
     const QString dir = home.path();
     QDir().mkpath(dir + QStringLiteral("/fish"));
+    // A fish with no generated completions starts a program that makes them
+    // in the background. It outlives the test and writes into the folder
+    // after the folder is gone.
+    QDir().mkpath(dir + QStringLiteral("/cache/fish/generated_completions"));
     file(dir + QStringLiteral("/fish/config.fish"), "function fish_prompt; printf 'AG_READY> '; end\n");
     SpawnOptions o =
         isolatedShell(executable, dir, {{"AFTERGLOW_FISH_PROMPT_MARKS", "1"}, {"fish_features", "no-mark-prompt"}});

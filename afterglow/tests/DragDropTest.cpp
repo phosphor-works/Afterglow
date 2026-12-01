@@ -744,10 +744,18 @@ TEST_F(Dnd, AListingNamesTheBytesOnDiskAndLeavesOutNamesThatAreNotUtf8)
     // Two names that are not UTF-8. As QStrings both would read as U+FFFD,
     // the same name twice, and the receiver would refuse the whole listing.
     const QByteArray raw = QFile::encodeName(tree);
+    // QTemporaryDir cannot remove a name that is not UTF-8: the test removes
+    // its own, before the folder goes.
+    QByteArrayList made;
+    const auto removeMade = qScopeGuard([&made] {
+        for (const QByteArray& path : made)
+            ::unlink(path.constData());
+    });
     for (const char* name : {"/\xff", "/\xfe"}) {
         const int fd = ::open((raw + name).constData(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
         if (fd < 0)
             GTEST_SKIP() << "the file system refuses names that are not UTF-8";
+        made.append(raw + name);
         ::close(fd);
     }
     QMimeData mime;
