@@ -72,7 +72,9 @@ TEST(MuxProtocol, SessionNames)
 // protocol: this list and ProtocolVersion change together.
 TEST(MuxProtocol, TheKeysBelongToTheProtocolVersion)
 {
-    ASSERT_EQ(ProtocolVersion, 34) << "a new protocol version: update the key lists and the calls of this test";
+    ASSERT_EQ(ProtocolVersion, 35) << "a new protocol version: update the key lists and the calls of this test";
+    // Version 35 changed the state frames only: the replica moves its rows
+    // up when the screen scrolls, and copies the rows that it has.
     // Version 34 added Terminal.paneScopes and Terminal.paneMemoryMax to the
     // options and the settings: the daemon puts each pane in a systemd scope.
     // Version 33 added the epoch of a text mark ({row, col, epoch}) and the
