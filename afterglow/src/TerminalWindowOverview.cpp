@@ -118,6 +118,78 @@ std::vector<Pane*> TerminalWindow::overviewPanes() const
     return panes;
 }
 
+int TerminalWindow::overviewCardAt(const QPointF& pos) const
+{
+    if (!m_overview.open || !m_overviewByDirection)
+        return -1;
+    const std::vector<OverviewCard> cards = overviewLayout();
+    const std::vector<Pane*> panes = overviewPanes();
+    if (cards.empty() || cards.size() != panes.size())
+        return -1;
+    const Settings& settings = m_settings.settings();
+    const QVariantMap values = settings.shaderParams.value(settings.shaders.overview).toMap();
+    const double margin = values.value(QStringLiteral("margin"), 0.07).toDouble();
+    const double tabGap = values.value(QStringLiteral("tabGap"), 0.08).toDouble();
+    const double gap = values.value(QStringLiteral("gap"), 12.0).toDouble();
+    const double lift = values.value(QStringLiteral("lift"), 0.03).toDouble();
+    const QSizeF res(m_renderer->pixelSize());
+    if (res.isEmpty())
+        return -1;
+    // flat_overview.glsl's tabGrid(): the smallest square grid of tabs.
+    const int first = cards.front().tab;
+    const int tabs = cards.back().tab - first + 1;
+    int columns = 1;
+    while (columns * columns < tabs)
+        ++columns;
+    const int rows = (tabs + columns - 1) / columns;
+    const QSizeF cell(res.width() * (1.0 - 2.0 * margin) / columns, res.height() * (1.0 - 2.0 * margin) / rows);
+    const double scale =
+        std::min(cell.width() / res.width(), cell.height() / res.height()) * (tabs > 1 ? 1.0 - tabGap : 1.0);
+    const QPointF pointer = pos * devicePixelRatio();
+    const double amount = std::clamp(m_overview.amount.value(), 0.0, 1.0);
+    const QPointF center(res.width() / 2.0, res.height() / 2.0);
+    int found = -1;
+    for (int i = 0; i < int(cards.size()); ++i) {
+        const OverviewCard& card = cards[std::size_t(i)];
+        // cardRect() of flat_overview.glsl, at @p amount.
+        const int rank = card.tab - first;
+        const int row = rank / columns;
+        const int inRow = row == rows - 1 ? tabs - row * columns : columns;
+        const double slotX = double(rank % columns) - double(inRow - 1) * 0.5;
+        const double slotY = double(row) - double(rows - 1) * 0.5;
+        const QRectF r(card.rect);
+        QSizeF openSize(std::max(1.0, r.width() * scale - gap), std::max(1.0, r.height() * scale - gap));
+        if (panes[std::size_t(i)] == m_overview.highlighted) {
+            openSize += QSizeF(std::min(openSize.width() * lift, gap), std::min(openSize.height() * lift, gap));
+        }
+        const QPointF openCenter =
+            center + QPointF(slotX * cell.width(), slotY * cell.height()) + (r.center() - center) * scale;
+        const QPointF flatCenter(r.center().x() + (card.tab - m_currentTab) * res.width(), r.center().y());
+        const QPointF shownCenter = flatCenter * (1.0 - amount) + openCenter * amount;
+        const QSizeF shownSize(std::max(1.0, r.width() * (1.0 - amount) + openSize.width() * amount),
+                               std::max(1.0, r.height() * (1.0 - amount) + openSize.height() * amount));
+        const QRectF rect(shownCenter - QPointF(shownSize.width() / 2.0, shownSize.height() / 2.0), shownSize);
+        if (rect.contains(pointer))
+            found = i;
+    }
+    return found;
+}
+
+void TerminalWindow::hoverOverview(const QPointF& pos)
+{
+    if (!m_overview.open || m_controller->wantsKeyboard())
+        return;
+    // A dock over the cards is its script's, as a press there.
+    if (dockAt(pos) && !dividerTakesDock(pos))
+        return;
+    const int index = overviewCardAt(pos);
+    if (index < 0)
+        return;
+    const std::vector<Pane*> panes = overviewPanes();
+    if (index < int(panes.size()) && panes[std::size_t(index)] != m_overview.highlighted)
+        moveOverview(index);
+}
+
 void TerminalWindow::layoutOtherTabs()
 {
     // Hidden tabs keep the layout of when they were last shown; the overview

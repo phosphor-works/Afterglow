@@ -5107,7 +5107,7 @@ void TerminalWindow::applyPointerShape()
         return;
     }
     if (m_overview.open) {
-        setCursor(Qt::ArrowCursor);
+        setCursor(overviewCardAt(m_pointer) >= 0 ? Qt::PointingHandCursor : Qt::ArrowCursor);
         return;
     }
     if (const auto divider =
@@ -7019,7 +7019,12 @@ void TerminalWindow::mousePressEvent(QMouseEvent* e)
         return;
     if (m_overview.open) {
         // The cards are where the shader draws them: a click takes the one
-        // in front. Its release is the overview's too.
+        // under the pointer, or the highlighted one from the keyboard. Its
+        // release is the overview's too.
+        if (e->button() == Qt::LeftButton && !m_controller->wantsKeyboard()) {
+            if (const int index = overviewCardAt(e->position()); index >= 0)
+                moveOverview(index);
+        }
         m_overviewButtons |= e->button();
         closeOverview(e->button() == Qt::LeftButton ? m_overview.highlighted.data() : nullptr);
         return;
@@ -7417,6 +7422,8 @@ void TerminalWindow::mouseMoveEvent(QMouseEvent* e)
     if (m_overview.open) {
         if (m_controller->wantsKeyboard())
             routePointerToChrome(e, e->position(), false, false);
+        else
+            hoverOverview(e->position());
         applyPointerShape();
         return;
     }

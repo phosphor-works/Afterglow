@@ -1712,6 +1712,11 @@ private:
     /// Where each of overviewPanes() is in its tab, for the arrow keys of an
     /// overview that goes by direction.
     std::vector<OverviewCard> overviewLayout() const;
+    /// The card of overviewPanes() under @p pos, or -1: as flat_overview.glsl
+    /// draws them, in the pack's margin, gaps and lift.
+    int overviewCardAt(const QPointF& pos) const;
+    /// Moves the highlight under the pointer of the overview.
+    void hoverOverview(const QPointF& pos);
     /// True while the overview is open or still easing open or shut.
     bool overviewShowing() const;
     /// Applies the pane's script overrides (backgroundOpacity, cursorBlink)

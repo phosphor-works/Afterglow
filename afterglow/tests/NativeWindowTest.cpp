@@ -6139,6 +6139,42 @@ TEST_F(NativeWindow, PaneOverviewChoosesWithKeysAndKeepsZoom)
     EXPECT_EQ(window->focusedPane(), second);
 }
 
+// The default flat overview places a single tab's cards by scaling the tab's
+// layout about the window's center, less the pack's margin. The card under
+// the pointer takes the highlight, and a click chooses it.
+TEST_F(NativeWindow, PaneOverviewHoverAndClickChooseTheCardUnderThePointer)
+{
+    auto* first = window->focusedPane();
+    PaneLaunchOptions launch;
+    launch.command = {QStringLiteral("cat")};
+    auto* second = window->splitPane(first, SplitTree::Direction::Right, launch, nullptr);
+    ASSERT_NE(second, nullptr);
+    auto* third = window->splitPane(second, SplitTree::Direction::Down, launch, nullptr);
+    ASSERT_NE(third, nullptr);
+    window->revealPane(third);
+    ASSERT_TRUE(settleQueued());
+    const QRectF firstGrid = gridOf(window, first);
+    ASSERT_FALSE(firstGrid.isEmpty());
+    ASSERT_TRUE(window->runAction(third, Action::PaneOverview));
+    ASSERT_TRUE(settleQueued());
+    ASSERT_TRUE(window->overviewOpen());
+    ASSERT_EQ(window->overviewHighlight(), third);
+    const double margin = 0.07; // flat_overview.glsl's default
+    const QPointF middle(double(window->width()) / 2.0, double(window->height()) / 2.0);
+    const double scale = 1.0 - 2.0 * margin;
+    const QPointF cardCenter = middle + (firstGrid.center() - middle) * scale;
+    hoverAt(window, cardCenter);
+    ASSERT_TRUE(waitFor([&] {
+        return window->overviewHighlight() == first;
+    }));
+    pressLeft(window, cardCenter);
+    releaseLeft(window, cardCenter);
+    ASSERT_TRUE(waitFor([&] {
+        return !window->overviewOpen();
+    }));
+    EXPECT_EQ(window->focusedPane(), first);
+}
+
 TEST_F(NativeWindow, PaneOverviewSpansTabsAndSwitchesToTheChosenTab)
 {
     auto* first = window->focusedPane();
