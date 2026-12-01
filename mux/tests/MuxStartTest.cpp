@@ -123,6 +123,8 @@ TEST(MuxStart, AUnitOfTheUserManagerStartsTheDaemon)
     EXPECT_EQ(start.front(), "systemd-run");
     EXPECT_TRUE(contains(start, "--user"));
     EXPECT_TRUE(contains(start, "--unit=aglow-mux"));
+    // The daemon ends with 128 + the signal when the unit stops.
+    EXPECT_TRUE(contains(start, "--property=SuccessExitStatus=129 130 143"));
     EXPECT_TRUE(contains(start, "--setenv=XDG_STATE_HOME=" + daemon.stateHome()));
     EXPECT_EQ(start.back(), AFTERGLOW_MUX);
     // One start: the unit's.

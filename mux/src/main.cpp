@@ -27,7 +27,6 @@
 #include <string_view>
 
 #include <fcntl.h>
-#include <signal.h>
 #include <sys/resource.h>
 #include <unistd.h>
 
@@ -50,25 +49,6 @@ and output, for the --ssh option of afterglow mux on another host. With
 --start, it starts the daemon when none runs. Without it, it exits with
 status 3 when none runs.
 )";
-
-int g_endSignal = 0;
-
-/// Ends the process with the signal that ended the daemon, so that its
-/// parent (systemd, a shell) sees the signal. Registered before anything of
-/// static lifetime is made, it runs after their destructors: the PTY's
-/// reaper first kills the programs that outlived their hangup.
-void endWithSignal()
-{
-    if (g_endSignal == 0)
-        return;
-    std::signal(g_endSignal, SIG_DFL);
-    sigset_t set;
-    ::sigemptyset(&set);
-    ::sigaddset(&set, g_endSignal);
-    // The daemon blocked it for its signalfd.
-    ::pthread_sigmask(SIG_UNBLOCK, &set, nullptr);
-    std::raise(g_endSignal);
-}
 
 /// Each session and connection takes descriptors, and the soft limit is
 /// often 1024: the daemon takes the hard limit, which needs no privilege.
@@ -155,7 +135,6 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "aglow-mux proxy: the only option is %s\n", AfterglowMux::ProxyStartOption);
         return 2;
     }
-    std::atexit(endWithSignal);
     if (argc == 2 && std::strcmp(argv[1], "--version") == 0) {
         std::printf("aglow-mux %s (protocol %d)\n", AFTERGLOW_VERSION, AfterglowMux::ProtocolVersion);
         return 0;
@@ -188,9 +167,10 @@ int main(int argc, char** argv)
             ::close(reportFd);
         }
         reportFd = -1;
-        const AfterglowMux::Daemon::Exit exit = daemon.run();
-        g_endSignal = exit.signal;
-        return exit.status;
+        // A signal ends the daemon with the status 128 + the signal, not with
+        // the signal: exit handlers that a tool installed before main (the
+        // leak check of a sanitizer, heaptrack) run only at a normal exit.
+        return daemon.run().status;
     } catch (const std::exception& e) {
         // The daemon's destructor ran: its programs got their hangup.
         if (reportFd >= 0)

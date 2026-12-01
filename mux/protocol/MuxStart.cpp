@@ -515,12 +515,13 @@ Reached connectOrStart(const AfterglowProto::MuxSockets& sockets, const std::str
                 *error = NoAnswer;
             return reached;
         };
-        std::vector<std::string> start = {"systemd-run",
-                                          "--user",
-                                          "--quiet",
-                                          "--collect",
-                                          std::string("--unit=") + Unit,
-                                          "--description=Afterglow terminal sessions"};
+        std::vector<std::string> start = {"systemd-run", "--user", "--quiet", "--collect",
+                                          std::string("--unit=") + Unit, "--description=Afterglow terminal sessions",
+                                          // The status of a daemon that the
+                                          // stop of the unit (SIGTERM), or
+                                          // SIGINT or SIGHUP, ended.
+                                          "--property=SuccessExitStatus=" + std::to_string(128 + SIGHUP) + " "
+                                              + std::to_string(128 + SIGINT) + " " + std::to_string(128 + SIGTERM)};
         // The daemon runs in the user manager's environment, and finds its
         // state directory's socket from these: the one that this command and
         // later clients look for. The state directory always, as

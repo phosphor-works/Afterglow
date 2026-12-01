@@ -262,7 +262,7 @@ Daemon::Exit Daemon::run()
             if (errno == EINTR)
                 continue;
             std::fprintf(stderr, "aglow-mux: poll failed: %s\n", std::strerror(errno));
-            return {1, 0};
+            return {1};
         }
         // Paired with what the poll saw before anything below adds, finishes
         // or removes one: reap() only finishes them, and the objects stay.
@@ -274,7 +274,7 @@ Daemon::Exit Daemon::run()
             bool report = false;
             const int signal = takeSignals(m_signalFd, m_statsFile.empty() ? 0 : SIGUSR1, &report);
             if (signal != 0)
-                return {128 + signal, signal};
+                return {128 + signal};
             if (report)
                 writeStats();
         }
@@ -432,7 +432,7 @@ Daemon::Exit Daemon::run()
         // connection with the listener.
         accept();
         if (idle() && (m_hadSession || std::chrono::steady_clock::now() >= startDeadline))
-            return {0, 0};
+            return {0};
     }
 }
 
