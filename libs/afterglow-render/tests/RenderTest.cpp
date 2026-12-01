@@ -1497,6 +1497,62 @@ TEST_F(Render, PointerMapsFindTheContentUnderThePointer)
     EXPECT_EQ(renderer->windowContentPoint({33, 44}), QPointF(33, 44));
 }
 
+TEST_F(Render, AnOverviewPackFindsTheCardAtAWindowPixel)
+{
+    // An overview pack that draws two cards: the left half of the window is
+    // card 0 and the right half card 1. Afterglow knows no such layout, so a
+    // pick finds a card only through the pack's own pOverviewCard.
+    ShaderProgramSource source;
+    source.id = QStringLiteral("half-cards");
+    source.code =
+        "#include <terminal_panes.glsl>\n"
+        "vec4 pTerminal(vec2 uv) { return vec4(1.0); }\n"
+        "float pOverviewCard(vec2 p) { return p.x < iResolution.x * 0.5 ? 1.0 : 2.0; }\n";
+    QString error;
+    auto program = ShaderProgram::compile(source, &error);
+    ASSERT_TRUE(program) << error.toStdString();
+    ASSERT_TRUE(program->hasOverviewCard());
+    auto without = panesShader("no-cards", "return vec4(1.0);");
+    ASSERT_TRUE(without);
+    EXPECT_FALSE(without->hasOverviewCard());
+
+    const QSize window(200, 100);
+    WindowRenderer::Pane pane{&snapshot, {}};
+    pane.params.rect = QRect(QPoint(), window);
+    pane.params.focused = true;
+    const auto draw = [&] {
+        return !renderer->renderToImage(window, {pane}, {}, packRgba(0, 0, 0)).isNull();
+    };
+    ShaderChains chains;
+    chains.overview = {without};
+    renderer->setShaderChains(chains);
+    renderer->setOverview(overviewAt(true, 1.0f, 0.0f, Clock::now()));
+    EXPECT_FALSE(renderer->hasOverviewCardMap());
+    EXPECT_FALSE(renderer->takeOverviewCard());
+
+    chains.overview = {program};
+    renderer->setShaderChains(chains);
+    renderer->setOverview(overviewAt(true, 1.0f, 0.0f, Clock::now()));
+    ASSERT_TRUE(renderer->hasOverviewCardMap());
+    // One pick runs at a time: a request made while one is in flight waits
+    // for it. An offscreen frame completes its readback when it ends, and
+    // the frame after takes it.
+    renderer->requestOverviewCard({25, 50});
+    ASSERT_TRUE(draw());
+    renderer->requestOverviewCard({175, 50});
+    ASSERT_TRUE(draw());
+    const auto left = renderer->takeOverviewCard();
+    ASSERT_TRUE(left);
+    EXPECT_EQ(left->point, QPointF(25, 50));
+    EXPECT_EQ(left->card, 0);
+    EXPECT_FALSE(renderer->takeOverviewCard());
+    ASSERT_TRUE(draw());
+    const auto right = renderer->takeOverviewCard();
+    ASSERT_TRUE(right);
+    EXPECT_EQ(right->point, QPointF(175, 50));
+    EXPECT_EQ(right->card, 1);
+}
+
 TEST_F(Render, PointerMapsStopAskingForFramesWhenTheirPackGoes)
 {
     // A map's readback asks for frames until it arrives. Its pack can go

@@ -456,6 +456,23 @@ public:
     QPointF paneContentPoint(const QPointF& windowPixel, std::uint32_t pane);
     /// Some pack of the pane or window chain has a pointer map.
     bool hasPointerMaps() const;
+    /// The overview chain's pack defines pOverviewCard: it says which card it
+    /// draws at a window pixel, so the mouse finds the cards of any layout.
+    /// False when none does: the host keeps its own test, for a flat pack.
+    bool hasOverviewCardMap() const;
+    /// A card that the overview pack draws, found at a window pixel.
+    struct OverviewCardPick
+    {
+        QPointF point; ///< the window pixel (device pixels) that was asked for
+        int card = -1; ///< the card there, or -1 for none
+    };
+    /// Asks the overview pack for the card at @p windowPixel (device pixels):
+    /// one pixel, drawn by the next frame and read back without a wait. One
+    /// pick runs at a time; a request made meanwhile waits for it.
+    void requestOverviewCard(const QPointF& windowPixel);
+    /// The pick that arrived, once. Its point tells whether it is still the
+    /// pointer's: a pick made before the pointer moved is stale.
+    std::optional<OverviewCardPick> takeOverviewCard();
     /// Changes when the maps that windowContentPoint() and
     /// paneContentPoint() use change, so what is under the pointer can be
     /// looked for again.

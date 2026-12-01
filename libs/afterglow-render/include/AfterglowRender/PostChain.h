@@ -16,6 +16,7 @@
 #include <array>
 #include <map>
 #include <memory>
+#include <optional>
 #include <tuple>
 #include <set>
 #include <vector>
@@ -269,6 +270,34 @@ public:
     {
         m_transitionShowing = showing;
     }
+    /// A card that the overview pack draws, found by its pOverviewCard stage
+    /// at a window pixel. The pick renders one pixel on the GPU and reads it
+    /// back without a wait, so it arrives frames later.
+    struct OverviewCardPick
+    {
+        QPointF point; ///< the window pixel that was asked for
+        int card = -1; ///< the card there, or -1 for none
+    };
+    /// The overview chain's last pack that defines pOverviewCard, or nullptr.
+    const ShaderProgram* overviewCardProgram() const;
+    /// Some pack of the overview chain defines pOverviewCard.
+    bool hasOverviewCard() const
+    {
+        return overviewCardProgram() != nullptr;
+    }
+    /// Asks for the card at @p windowPixel (device pixels). One pick runs at a
+    /// time: a request made meanwhile waits for the one in flight, and the
+    /// last request is the one that runs.
+    void requestOverviewCard(const QPointF& windowPixel);
+    /// The pick that arrived, once: its point and card. Empty when none has
+    /// arrived since the last call.
+    std::optional<OverviewCardPick> takeOverviewCard();
+    /// A pick is drawn or read back: frames must come until it arrives.
+    bool overviewCardPickPending() const;
+    /// Renders the pick that requestOverviewCard() asked for, after the
+    /// frame's passes: @p window is the region that the window chain drew, in
+    /// device pixels, and gets its pointer at the requested point.
+    void recordOverviewCardPick(RenderFrame& frame, const ShaderRegionState& window, const ShaderFrameTime& time);
     /// The pane block for this frame (terminal_panes.glsl), into @p updates
     /// before the frame's first pass.
     void uploadPanes(QRhiResourceUpdateBatch* updates, const TerminalPaneUniforms& panes);
@@ -374,6 +403,11 @@ private:
     QRhiRenderPassDescriptor* bufferPass(QRhiTextureRenderTarget* target, int format, int samples, bool depthOutput,
                                          bool hardwareDepth);
     QRhiGraphicsPipeline* pipeline(const ShaderProgram& program, QRhiRenderPassDescriptor* pass);
+    /// The pipeline of @p program's overview card stage, for the pick target.
+    QRhiGraphicsPipeline* pickPipeline(const ShaderProgram& program);
+    /// Takes the pick's readback when it has completed, and renders the
+    /// waiting request.
+    void collectOverviewCardPick();
     struct BufferInputs
     {
         QRhiTexture* depth = nullptr;
@@ -454,6 +488,11 @@ private:
     bool m_tabAtlasCleared = false; ///< this frame's first tile cleared the atlas
     std::map<std::pair<const ShaderProgram*, const QRhiRenderPassDescriptor*>, std::unique_ptr<QRhiGraphicsPipeline>>
         m_pipelines;
+    /// The overview pick: one request at a time, and the last result.
+    struct Pick;
+    std::unique_ptr<Pick> m_pick;
+    std::map<const ShaderProgram*, std::unique_ptr<QRhiGraphicsPipeline>> m_pickPipelines;
+    std::set<const ShaderProgram*> m_failedPickPrograms; ///< logged once: their card test cannot be drawn
     QShader m_vertex;
     QShader m_compositeShader;
     std::unique_ptr<QRhiGraphicsPipeline> m_composite;

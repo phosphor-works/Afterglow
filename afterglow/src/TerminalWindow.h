@@ -1712,11 +1712,36 @@ private:
     /// Where each of overviewPanes() is in its tab, for the arrow keys of an
     /// overview that goes by direction.
     std::vector<OverviewCard> overviewLayout() const;
-    /// The card of overviewPanes() under @p pos, or -1: as flat_overview.glsl
-    /// draws them, in the pack's margin, gaps and lift.
+    /// The card of overviewPanes() under @p pos, or -1: the flat layout of
+    /// flat_overview.glsl, in the pack's margin, gaps and lift. Only a pack
+    /// that goes by direction draws that layout, so it is the fallback of
+    /// those packs when they define no pOverviewCard.
     int overviewCardAt(const QPointF& pos) const;
+    /// The card under @p pos (window logical pixels): the overview pack's own
+    /// answer (pOverviewCard) when one has arrived for that point, else the
+    /// flat layout's.
+    int overviewCardUnder(const QPointF& pos) const;
+    /// Asks the overview pack for the card under the pointer, when it drew
+    /// none there yet: the answer comes through pollOverviewCardPick().
+    void requestOverviewCardPick();
+    /// Takes the pick that arrived, and moves the highlight under the pointer
+    /// when it is still the pointer's.
+    void pollOverviewCardPick();
     /// Moves the highlight under the pointer of the overview.
     void hoverOverview(const QPointF& pos);
+    /// The last card that the overview pack found at a point, in device
+    /// pixels: a press at that point chooses it.
+    struct OverviewPick
+    {
+        QPointF point;
+        int card = -1;
+    };
+    std::optional<OverviewPick> m_overviewPick;
+    /// The point (device pixels) that the last pick was asked for.
+    std::optional<QPointF> m_overviewPickPoint;
+    /// A press that came where no pick had been made (a tap, or a press
+    /// before a move): the card there is chosen when its pick arrives.
+    std::optional<QPointF> m_overviewChooseAt;
     /// True while the overview is open or still easing open or shut.
     bool overviewShowing() const;
     /// Applies the pane's script overrides (backgroundOpacity, cursorBlink)

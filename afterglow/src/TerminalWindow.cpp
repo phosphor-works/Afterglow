@@ -3290,6 +3290,10 @@ void TerminalWindow::renderNow()
         if (m_pointer.x() < 0 || m_overview.open || !updateLinkHover())
             applyPointerShape();
     }
+    // The overview pack's card under the pointer arrives a frame after the
+    // pointer moves.
+    if (m_overview.open)
+        pollOverviewCardPick();
     updateAudioCapture();
     if (anyBlinkingText && !m_textBlinkTimer.isActive()) {
         m_textBlinkTimer.start();
@@ -5107,7 +5111,7 @@ void TerminalWindow::applyPointerShape()
         return;
     }
     if (m_overview.open) {
-        setCursor(overviewCardAt(m_pointer) >= 0 ? Qt::PointingHandCursor : Qt::ArrowCursor);
+        setCursor(overviewCardUnder(m_pointer) >= 0 ? Qt::PointingHandCursor : Qt::ArrowCursor);
         return;
     }
     if (const auto divider =
@@ -7018,12 +7022,23 @@ void TerminalWindow::mousePressEvent(QMouseEvent* e)
     if (m_overview.open && pressDock(e))
         return;
     if (m_overview.open) {
-        // The cards are where the shader draws them: a click takes the one
-        // under the pointer, or the highlighted one from the keyboard. Its
-        // release is the overview's too.
+        // The cards are where the pack draws them: a click takes the one
+        // under the pointer (pOverviewCard), or the highlighted one from the
+        // keyboard. Its release is the overview's too.
         if (e->button() == Qt::LeftButton && !m_controller->wantsKeyboard()) {
-            if (const int index = overviewCardAt(e->position()); index >= 0)
+            if (const int index = overviewCardUnder(e->position()); index >= 0) {
                 moveOverview(index);
+            } else if (!m_overviewChooseAt && !m_overviewByDirection && m_renderer->hasOverviewCardMap()) {
+                // A press where no pick was made (a tap that came with no
+                // move): ask the pack, and choose when its card arrives a
+                // frame later, rather than guess a layout it does not draw.
+                m_overviewChooseAt = e->position();
+                m_overviewPickPoint = *m_overviewChooseAt * devicePixelRatio();
+                m_renderer->requestOverviewCard(*m_overviewPickPoint);
+                m_overviewButtons |= e->button();
+                scheduleRender();
+                return;
+            }
         }
         m_overviewButtons |= e->button();
         closeOverview(e->button() == Qt::LeftButton ? m_overview.highlighted.data() : nullptr);

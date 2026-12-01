@@ -336,6 +336,17 @@ public:
     {
         return m_pointerShader.isValid();
     }
+    /// The pack's overview card test (pOverviewCard) as its own stage: the
+    /// card that it draws at a window pixel. Invalid when the pack defines
+    /// none. See PostChain's overview pick.
+    const QShader& overviewCardShader() const noexcept
+    {
+        return m_overviewCardShader;
+    }
+    bool hasOverviewCard() const noexcept
+    {
+        return m_overviewCardShader.isValid();
+    }
     const QString& id() const noexcept
     {
         return m_id;
@@ -450,6 +461,7 @@ private:
     std::array<QString, MaxShaderImages> m_imagePaths;
     QShader m_shader;
     QShader m_pointerShader;
+    QShader m_overviewCardShader;
     QShader m_vertexShader;
     bool m_depthOutput = false;
     ShaderGeometry m_geometry;

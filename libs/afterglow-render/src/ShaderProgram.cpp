@@ -66,6 +66,29 @@ bool definesPointerMap(const QByteArray& code)
     return PhosphorShaders::definesFunction(text, QStringLiteral("pPointerMap")) && !PhosphorShaders::definesMain(text);
 }
 
+// The overview card stage: the same source, with a main() that writes the
+// card an overview pack draws at the pointer (pOverviewCard). Afterglow picks
+// one window pixel with it, so the mouse finds the cards of any layout.
+const QList<PhosphorShaders::EntryCandidate>& overviewCardEntry()
+{
+    static const QList<PhosphorShaders::EntryCandidate> candidates{
+        {QStringLiteral("pOverviewCard"),
+         QStringLiteral("void main() {\n"
+                        "    depthBuffer = vec4(0.0);\n"
+                        "    fragColor = vec4(pOverviewCard(uWindowMouse.xy), 0.0, 0.0, 1.0);\n"
+                        "}\n")}};
+    return candidates;
+}
+
+/// Whether @p code defines the overview card test, and not its own main():
+/// the same test as definesPointerMap() makes.
+bool definesOverviewCard(const QByteArray& code)
+{
+    const QString text = QString::fromUtf8(code);
+    return PhosphorShaders::definesFunction(text, QStringLiteral("pOverviewCard"))
+        && !PhosphorShaders::definesMain(text);
+}
+
 QString vertexPrologue()
 {
     return QStringLiteral("#version 450\n#define AFTERGLOW_TERMINAL_VERTEX_STAGE 1\n#include <terminal_lib.glsl>\n");
@@ -417,6 +440,14 @@ std::shared_ptr<ShaderProgram> ShaderProgram::compileStage(const ShaderProgramSo
             source.code, fragmentPrologue(false), pointerEntry(), QShader::FragmentStage, source.directory,
             source.includeDirs, source.parameterPreamble, source.id + QStringLiteral(" pointer map"), pointer, error);
         if (!program->m_pointerShader.isValid())
+            return nullptr;
+    }
+    if (!bufferPass && definesOverviewCard(source.code)) {
+        QString card;
+        program->m_overviewCardShader = bakeStage(
+            source.code, fragmentPrologue(false), overviewCardEntry(), QShader::FragmentStage, source.directory,
+            source.includeDirs, source.parameterPreamble, source.id + QStringLiteral(" overview card"), card, error);
+        if (!program->m_overviewCardShader.isValid())
             return nullptr;
     }
     if (!geometry.vertexCode.isEmpty()) {
