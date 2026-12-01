@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Phosphor Works Team
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Run real TerminalWindow integration tests in an isolated nested compositor."""
+"""Run real TerminalWindow integration tests in a headless KWin on a private session bus, with no window on the
+user's desktop. Keys and pointer drags reach KWin through its emulated input (EIS)."""
 import argparse
 import os
 from pathlib import Path
@@ -13,7 +14,7 @@ import time
 
 # Under python3 -I, the directory of the script is not on the path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from nested_desktop import NestedDesktop, wait_for  # noqa: E402
+from nested_desktop import HeadlessDesktop, wait_for  # noqa: E402
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--binary", required=True)
@@ -24,7 +25,7 @@ parser.add_argument("--private-bus", action="store_true", help=argparse.SUPPRESS
 args = parser.parse_args()
 binary = os.path.abspath(args.binary)
 if not args.private_bus:
-    # The nested KWin must not join the user's session bus.
+    # The headless KWin and its emulated input must not join the user's session bus.
     command = [sys.executable, "-I", __file__, "--binary", binary, "--timeout", str(args.timeout), "--private-bus"]
     if args.filter:
         command += ["--filter", args.filter]
@@ -34,7 +35,7 @@ deadline = time.monotonic() + args.timeout
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
 with tempfile.TemporaryDirectory(prefix="afterglow-native-") as temporary:
     root = Path(temporary)
-    with NestedDesktop(root) as desktop:
+    with HeadlessDesktop(root) as desktop:
         marker = root / "drag-ready"
         # A test writes "+Keysym" and "-Keysym" tokens (a press and a release) here,
         # and the runner sends them to the nested KWin as one batch.
@@ -89,9 +90,8 @@ with tempfile.TemporaryDirectory(prefix="afterglow-native-") as temporary:
                     # the drop target accepts the drag, as a person waits for
                     # the cursor. A slow first frame must not race the release.
                     await_hover = len(coordinates) == 5 and coordinates[4] == 1
-                    # Feed only the nested compositor's X11 backend. KWin then
-                    # generates real Wayland pointer serials and negotiates QDrag.
-                    # Host XWayland may suppress XTest button events during grabs.
+                    # KWin's emulated input gives real Wayland pointer serials, so
+                    # that QDrag negotiates with the compositor as it does for a mouse.
                     desktop.pointer(6, start_x, start_y)
                     time.sleep(.1)
                     desktop.pointer(4, start_x, start_y)

@@ -20,12 +20,10 @@ The parts of a sample:
 | key_to_commit | The Return key | The commit of the window, without the 50 ms |
 """
 import argparse
-import ctypes
 import json
 import os
 from pathlib import Path
 import random
-import select
 import shutil
 import signal
 import statistics
@@ -36,7 +34,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import native_benchmark as nb  # noqa: E402
-from nested_desktop import KWINRC  # noqa: E402
+from nested_desktop import KWINRC, EmulatedInput  # noqa: E402
 
 REPO = nb.REPO
 CHILD = REPO / 'tools/bench/pty_workload.py'
@@ -52,66 +50,11 @@ KEY_SHIFT, KEY_ENTER = 42, 28
 PROGRAM_DELAY_MS = 50
 
 
-class Keyboard:
-    """A keyboard of KWin's emulated input: org.kde.KWin.EIS.RemoteDesktop on the
-    private session bus gives the socket, and libei sends the keys."""
-
-    EVENT_SEAT_ADDED, EVENT_DEVICE_ADDED, EVENT_DEVICE_RESUMED = 3, 5, 8
-    CAP_KEYBOARD = 1 << 2
+class Keyboard(EmulatedInput):
+    """A keyboard of KWin's emulated input, on the private session bus of the run."""
 
     def __init__(self):
-        import dbus
-        remote = dbus.SessionBus().get_object('org.kde.KWin', '/org/kde/KWin/EIS/RemoteDesktop')
-        # KWin's capabilities: 1 keyboard, 2 pointer, 4 touch.
-        fd, self.cookie = remote.connectToEIS(dbus.Int32(1), dbus_interface='org.kde.KWin.EIS.RemoteDesktop')
-        self.lib = ctypes.CDLL('libei.so.1')
-        lib = self.lib
-        for name, restype in (('ei_new_sender', ctypes.c_void_p), ('ei_get_event', ctypes.c_void_p),
-                              ('ei_event_get_seat', ctypes.c_void_p), ('ei_event_get_device', ctypes.c_void_p),
-                              ('ei_device_ref', ctypes.c_void_p), ('ei_now', ctypes.c_uint64),
-                              ('ei_event_get_type', ctypes.c_int), ('ei_get_fd', ctypes.c_int),
-                              ('ei_setup_backend_fd', ctypes.c_int), ('ei_device_has_capability', ctypes.c_bool),
-                              ('ei_event_unref', ctypes.c_void_p)):
-            getattr(lib, name).restype = restype
-        lib.ei_new_sender.argtypes = [ctypes.c_void_p]
-        for name in ('ei_get_event', 'ei_get_fd', 'ei_now', 'ei_dispatch'):
-            getattr(lib, name).argtypes = [ctypes.c_void_p]
-        for name in ('ei_event_get_type', 'ei_event_get_seat', 'ei_event_get_device', 'ei_event_unref'):
-            getattr(lib, name).argtypes = [ctypes.c_void_p]
-        lib.ei_device_ref.argtypes = [ctypes.c_void_p]
-        lib.ei_setup_backend_fd.argtypes = [ctypes.c_void_p, ctypes.c_int]
-        lib.ei_configure_name.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
-        lib.ei_device_has_capability.argtypes = [ctypes.c_void_p, ctypes.c_int]
-        lib.ei_device_start_emulating.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
-        lib.ei_device_keyboard_key.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_bool]
-        lib.ei_device_frame.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
-        self.ei = lib.ei_new_sender(None)
-        lib.ei_configure_name(self.ei, b'afterglow-latency')
-        if lib.ei_setup_backend_fd(self.ei, fd.take()) != 0:
-            raise RuntimeError('libei did not take the EIS socket')
-        self.device = None
-        deadline = time.monotonic() + 10
-        while self.device is None:
-            if time.monotonic() > deadline:
-                raise TimeoutError('KWin gave no keyboard')
-            select.select([lib.ei_get_fd(self.ei)], [], [], .1)
-            lib.ei_dispatch(self.ei)
-            while event := lib.ei_get_event(self.ei):
-                kind = lib.ei_event_get_type(event)
-                if kind == self.EVENT_SEAT_ADDED:
-                    lib.ei_seat_bind_capabilities(ctypes.c_void_p(lib.ei_event_get_seat(event)),
-                                                  ctypes.c_int(self.CAP_KEYBOARD), ctypes.c_void_p(None))
-                elif kind == self.EVENT_DEVICE_RESUMED:
-                    device = lib.ei_event_get_device(event)
-                    if lib.ei_device_has_capability(device, self.CAP_KEYBOARD):
-                        self.device = lib.ei_device_ref(device)
-                        lib.ei_device_start_emulating(self.device, 1)
-                lib.ei_event_unref(event)
-
-    def key(self, code, press):
-        self.lib.ei_device_keyboard_key(self.device, code, press)
-        self.lib.ei_device_frame(self.device, self.lib.ei_now(self.ei))
-        self.lib.ei_dispatch(self.ei)
+        super().__init__(keyboard=True, name=b'afterglow-latency')
 
     def tap(self, code, shift=False):
         if shift:
@@ -120,13 +63,6 @@ class Keyboard:
         self.key(code, False)
         if shift:
             self.key(KEY_SHIFT, False)
-
-    def drain(self):
-        """Reads what KWin sent, so that its socket does not fill."""
-        while select.select([self.lib.ei_get_fd(self.ei)], [], [], 0)[0]:
-            self.lib.ei_dispatch(self.ei)
-            while event := self.lib.ei_get_event(self.ei):
-                self.lib.ei_event_unref(event)
 
 
 def commits(log, reference):

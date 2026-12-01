@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Phosphor Works Team
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Measure native terminal workloads in an isolated KWin desktop.
+"""Measure native terminal workloads in a headless KWin (the virtual backend), with no window on the user's desktop.
 
 Results describe frame service, asynchronous terminal GPU timestamps, retained
 memory, synthetic key-to-submitted-snapshot response and isolated Luau callbacks.
@@ -33,7 +33,7 @@ import time
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / 'afterglow/tests'))
-from nested_desktop import NestedDesktop
+from nested_desktop import HeadlessDesktop
 
 
 def command(args, cwd=None):
@@ -521,7 +521,7 @@ def main():
         'build_type': build_type,
         'paths': args.paths, 'repeats':args.repeats, 'duration_s':args.duration, 'input_samples':args.samples,
         'style':'Basic', 'platform_theme':'generic', 'opacity':1, 'scale':1,
-        'note':'Nested KWin on the active desktop; ordinary power management and shared GPU. No clock locking.',
+        'note':'Headless KWin (virtual backend, one output of the window size); ordinary power management and shared GPU. No clock locking.',
     }
     write_json(output/'environment.json',metadata)
     cases = [('idle',0,1),('idle-blink',0,1),('scroll',100000,1),('resize',100000,1),
@@ -555,9 +555,10 @@ def main():
             desktop_root=Path(temp)/f'desktop-{width}-{height}'
             desktop_root.mkdir()
             bus_config(desktop_root / 'bus.conf')
-            with NestedDesktop(desktop_root,width=width,height=height,fixed_size=True) as desktop:
-                # Set only this runner's environment; children use its private Wayland socket.
+            with HeadlessDesktop(desktop_root,width=width,height=height) as desktop:
+                # Set only this runner's environment; children use its private Wayland socket and no X display.
                 previous = os.environ.copy()
+                os.environ.clear()
                 os.environ.update(desktop.env)
                 try:
                     for repeat in range(1,args.repeats+1):

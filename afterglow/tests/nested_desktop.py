@@ -2,18 +2,22 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Opt-in native UI tests in a temporary KWin desktop.
 
-Requires KWin, an X11/XWayland DISPLAY, XDG_RUNTIME_DIR, libX11 and xprop,
-ImageMagick for screenshots, and the aglow of the build next to afterglow for
-aglow run. Run the caller under dbus-run-session, so that the nested KWin does
-not join the user's session bus. Pointer and key input goes to the nested KWin
-window as synthetic X events (XSendEvent), never through XTest, so it cannot
-reach another host window such as the user's terminal.
+HeadlessDesktop runs KWin's virtual backend, with no window on the user's
+desktop, and sends input through KWin's emulated input (EIS, with libei and
+libxkbcommon). NestedDesktop runs KWin as a window on an X11 or XWayland
+DISPLAY and needs libX11, xprop and ImageMagick for screenshots. Its pointer
+and key input goes to that window as synthetic X events (XSendEvent), never
+through XTest, so it cannot reach another host window such as the user's
+terminal. Both need XDG_RUNTIME_DIR, and the aglow of the build next to
+afterglow for aglow run. Run the caller under dbus-run-session, so that the
+test KWin does not join the user's session bus.
 """
 import ctypes as C
 import json
 import os
 from pathlib import Path
 import re
+import select
 import signal
 import subprocess
 import sys
@@ -146,6 +150,41 @@ def wait_for(condition, timeout=10):
     raise AssertionError(f"Timed out waiting for {condition}")
 
 
+def desktop_environment(root, socket):
+    """The environment of the applications of a test desktop whose KWin listens on SOCKET, with ROOT as their
+    configuration directory. It also writes ROOT/kwinrc and the private download directory."""
+    # The application environment. A private data home keeps the user's own
+    # scripts and shader packs out of the run, and private cache and state
+    # homes keep the run's caches and state out of the user's. The runtime
+    # directory stays the user's: KWin makes its socket there, and so does
+    # Afterglow, under the name of the nested display, which no other
+    # Afterglow uses. The audio server is found there too. The generic
+    # platform theme and the Basic style keep portal activation and the
+    # desktop style out of the run. Qt's default message pattern keeps log
+    # lines in the form that the harnesses match, whatever the developer's
+    # own pattern is.
+    env = dict(os.environ, XDG_CONFIG_HOME=str(root), XDG_DATA_HOME=str(root / "data"),
+               XDG_CACHE_HOME=str(root / "cache"), XDG_STATE_HOME=str(root / "state"),
+               QT_QPA_PLATFORM="wayland", WAYLAND_DISPLAY=socket,
+               QT_QPA_PLATFORMTHEME="generic", QT_QUICK_CONTROLS_STYLE="Basic",
+               QT_MESSAGE_PATTERN="%{if-category}%{category}: %{endif}%{message}")
+    # A harness started in an Afterglow pane inherits that pane's control
+    # socket and pane ID. `afterglow ctl` and `aglow run` would then call the
+    # user's instance instead of the nested one, and default to a pane that
+    # the nested one does not have. Without them they find the socket of the
+    # nested display. An Afterglow from before restoreEnvironment() also
+    # handed its panes its shell integration, which the tests' own startup
+    # sets when it was not given.
+    for name in ("AFTERGLOW_SOCKET", "AFTERGLOW_PANE_ID", "QT_WAYLAND_SHELL_INTEGRATION"):
+        env.pop(name, None)
+    (root / "kwinrc").write_text(KWINRC)
+    # A Save dialog of a download opens in the download directory: a
+    # private one, so that a test that saves never writes to the user's.
+    (root / "downloads").mkdir(exist_ok=True)
+    (root / "user-dirs.dirs").write_text(f'XDG_DOWNLOAD_DIR="{root / "downloads"}"\n')
+    return env
+
+
 class _KeyEvent(C.Structure):
     _fields_ = [("type", C.c_int), ("serial", C.c_ulong), ("send_event", C.c_int),
                 ("display", C.c_void_p), ("window", C.c_ulong), ("root", C.c_ulong),
@@ -182,38 +221,10 @@ class NestedDesktop:
         self.fixed_size = fixed_size
         self.root = root
         self.socket = f"afterglow-ui-{os.getpid()}"
-        # The application environment. A private data home keeps the user's own
-        # scripts and shader packs out of the run, and private cache and state
-        # homes keep the run's caches and state out of the user's. The runtime
-        # directory stays the user's: KWin makes its socket there, and so does
-        # Afterglow, under the name of the nested display, which no other
-        # Afterglow uses. The audio server is found there too. The generic
-        # platform theme and the Basic style keep portal activation and the
-        # desktop style out of the run. Qt's default message pattern keeps log
-        # lines in the form that the harnesses match, whatever the developer's
-        # own pattern is.
         for name in ("DISPLAY", "XDG_RUNTIME_DIR"):
             if not os.environ.get(name):
                 raise RuntimeError(f"{name} is not set: the nested KWin needs it")
-        self.env = dict(os.environ, XDG_CONFIG_HOME=str(root), XDG_DATA_HOME=str(root / "data"),
-                        XDG_CACHE_HOME=str(root / "cache"), XDG_STATE_HOME=str(root / "state"),
-                        QT_QPA_PLATFORM="wayland", WAYLAND_DISPLAY=self.socket,
-                        QT_QPA_PLATFORMTHEME="generic", QT_QUICK_CONTROLS_STYLE="Basic",
-                        QT_MESSAGE_PATTERN="%{if-category}%{category}: %{endif}%{message}")
-        # A harness started in an Afterglow pane inherits that pane's control
-        # socket and pane ID. `afterglow ctl` and `aglow run` would then call the
-        # user's instance instead of the nested one, and default to a pane that
-        # the nested one does not have. Without them they find the socket of the
-        # nested display. An Afterglow from before restoreEnvironment() also
-        # handed its panes its shell integration, which the tests' own startup
-        # sets when it was not given.
-        for name in ("AFTERGLOW_SOCKET", "AFTERGLOW_PANE_ID", "QT_WAYLAND_SHELL_INTEGRATION"):
-            self.env.pop(name, None)
-        (root / "kwinrc").write_text(KWINRC)
-        # A Save dialog of a download opens in the download directory: a
-        # private one, so that a test that saves never writes to the user's.
-        (root / "downloads").mkdir(exist_ok=True)
-        (root / "user-dirs.dirs").write_text(f'XDG_DOWNLOAD_DIR="{root / "downloads"}"\n')
+        self.env = desktop_environment(root, self.socket)
         self.log = (root / "kwin.log").open("w")
         self.process = None
         self.display = None
@@ -411,6 +422,293 @@ class NestedDesktop:
         if self.display:
             self.x.XCloseDisplay(self.display)
             self.display = None
+        if self.process:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait()
+        self.log.close()
+
+
+class EmulatedInput:
+    """Keyboard and pointer input through KWin's emulated input (EIS): org.kde.KWin.EIS.RemoteDesktop on the
+    session bus of the KWin gives the socket, and libei sends the events, as a device does. Call it only on the
+    private bus of a test KWin: on the user's bus, the input goes to the user's desktop."""
+
+    EVENT_SEAT_ADDED, EVENT_DEVICE_RESUMED = 3, 8
+    CAP_POINTER_ABSOLUTE, CAP_KEYBOARD, CAP_BUTTON = 1 << 1, 1 << 2, 1 << 5
+    BUTTON_LEFT = 0x110
+
+    def __init__(self, keyboard=True, pointer=False, name=b'afterglow-tests'):
+        import dbus
+        bus = dbus.SessionBus()
+        # KWin makes its Wayland socket before it takes its name on the bus.
+        wait_for(lambda: bus.name_has_owner('org.kde.KWin'))
+        remote = bus.get_object('org.kde.KWin', '/org/kde/KWin/EIS/RemoteDesktop')
+        # KWin's capabilities: 1 keyboard, 2 pointer, 4 touch.
+        fd, self.cookie = remote.connectToEIS(dbus.Int32((1 if keyboard else 0) | (2 if pointer else 0)),
+                                              dbus_interface='org.kde.KWin.EIS.RemoteDesktop')
+        self.lib = lib = C.CDLL('libei.so.1')
+        for function, restype in (('ei_new_sender', C.c_void_p), ('ei_get_event', C.c_void_p),
+                                  ('ei_event_get_seat', C.c_void_p), ('ei_event_get_device', C.c_void_p),
+                                  ('ei_device_ref', C.c_void_p), ('ei_now', C.c_uint64),
+                                  ('ei_event_get_type', C.c_int), ('ei_get_fd', C.c_int),
+                                  ('ei_setup_backend_fd', C.c_int), ('ei_device_has_capability', C.c_bool)):
+            getattr(lib, function).restype = restype
+        lib.ei_new_sender.argtypes = [C.c_void_p]
+        for function in ('ei_get_event', 'ei_get_fd', 'ei_now', 'ei_dispatch', 'ei_event_get_type',
+                         'ei_event_get_seat', 'ei_event_get_device', 'ei_event_unref', 'ei_device_ref'):
+            getattr(lib, function).argtypes = [C.c_void_p]
+        lib.ei_setup_backend_fd.argtypes = [C.c_void_p, C.c_int]
+        lib.ei_configure_name.argtypes = [C.c_void_p, C.c_char_p]
+        lib.ei_device_has_capability.argtypes = [C.c_void_p, C.c_int]
+        lib.ei_device_start_emulating.argtypes = [C.c_void_p, C.c_uint32]
+        lib.ei_device_keyboard_key.argtypes = [C.c_void_p, C.c_uint32, C.c_bool]
+        lib.ei_device_pointer_motion_absolute.argtypes = [C.c_void_p, C.c_double, C.c_double]
+        lib.ei_device_button_button.argtypes = [C.c_void_p, C.c_uint32, C.c_bool]
+        lib.ei_device_frame.argtypes = [C.c_void_p, C.c_uint64]
+        self.ei = lib.ei_new_sender(None)
+        lib.ei_configure_name(self.ei, name)
+        if lib.ei_setup_backend_fd(self.ei, fd.take()) != 0:
+            raise RuntimeError('libei did not take the EIS socket')
+        wanted = (self.CAP_KEYBOARD if keyboard else 0) | (self.CAP_POINTER_ABSOLUTE | self.CAP_BUTTON if pointer else 0)
+        # ei_seat_bind_capabilities() takes each capability as an argument of its own, then NULL.
+        bound = [C.c_int(1 << bit) for bit in range(8) if wanted & (1 << bit)]
+        self.keyboard = self.pointer = None
+        sequence = [1]
+        deadline = time.monotonic() + 10
+        while (keyboard and self.keyboard is None) or (pointer and self.pointer is None):
+            if time.monotonic() > deadline:
+                raise TimeoutError('KWin gave no emulated keyboard or pointer')
+            select.select([lib.ei_get_fd(self.ei)], [], [], .1)
+            lib.ei_dispatch(self.ei)
+            while event := lib.ei_get_event(self.ei):
+                kind = lib.ei_event_get_type(event)
+                if kind == self.EVENT_SEAT_ADDED:
+                    lib.ei_seat_bind_capabilities(C.c_void_p(lib.ei_event_get_seat(event)), *bound, C.c_void_p(None))
+                elif kind == self.EVENT_DEVICE_RESUMED:
+                    device = lib.ei_event_get_device(event)
+                    for role, capability in (('keyboard', self.CAP_KEYBOARD), ('pointer', self.CAP_POINTER_ABSOLUTE)):
+                        if getattr(self, role) is None and wanted & capability \
+                                and lib.ei_device_has_capability(device, capability):
+                            setattr(self, role, lib.ei_device_ref(device))
+                            lib.ei_device_start_emulating(getattr(self, role), sequence[0])
+                            sequence[0] += 1
+                lib.ei_event_unref(event)
+
+    def frame(self, device):
+        self.lib.ei_device_frame(device, self.lib.ei_now(self.ei))
+
+    def close(self):
+        """Ends the connection: KWin removes the devices, and a seat with no pointer left sends no pointer events."""
+        if self.ei:
+            self.lib.ei_unref.argtypes = [C.c_void_p]
+            self.lib.ei_unref(self.ei)
+            self.ei = None
+
+    def flush(self):
+        self.lib.ei_dispatch(self.ei)
+
+    def key(self, code, press, flush=True):
+        """Presses or releases the key of evdev code CODE."""
+        self.lib.ei_device_keyboard_key(self.keyboard, code, press)
+        self.frame(self.keyboard)
+        if flush:
+            self.flush()
+
+    def move(self, x, y):
+        """Moves the pointer to X, Y in the logical coordinates of the outputs."""
+        self.lib.ei_device_pointer_motion_absolute(self.pointer, float(x), float(y))
+        self.frame(self.pointer)
+        self.flush()
+
+    def button(self, press, code=BUTTON_LEFT):
+        self.lib.ei_device_button_button(self.pointer, code, press)
+        self.frame(self.pointer)
+        self.flush()
+
+    def drain(self):
+        """Reads what KWin sent, so that its socket does not fill."""
+        while select.select([self.lib.ei_get_fd(self.ei)], [], [], 0)[0]:
+            self.lib.ei_dispatch(self.ei)
+            while event := self.lib.ei_get_event(self.ei):
+                self.lib.ei_event_unref(event)
+
+
+class Keymap:
+    """The evdev key code and the shift level of a keysym name, in the keymap that HeadlessDesktop gives KWin."""
+
+    LAYOUT = 'us'
+
+    class _Names(C.Structure):
+        _fields_ = [(field, C.c_char_p) for field in ('rules', 'model', 'layout', 'variant', 'options')]
+
+    def __init__(self):
+        lib = C.CDLL('libxkbcommon.so.0')
+        lib.xkb_context_new.restype = C.c_void_p
+        lib.xkb_context_new.argtypes = [C.c_int]
+        lib.xkb_keymap_new_from_names.restype = C.c_void_p
+        lib.xkb_keymap_new_from_names.argtypes = [C.c_void_p, C.POINTER(self._Names), C.c_int]
+        lib.xkb_keymap_min_keycode.argtypes = lib.xkb_keymap_max_keycode.argtypes = [C.c_void_p]
+        lib.xkb_keymap_min_keycode.restype = lib.xkb_keymap_max_keycode.restype = C.c_uint32
+        lib.xkb_keymap_key_get_syms_by_level.argtypes = [C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint32,
+                                                         C.POINTER(C.POINTER(C.c_uint32))]
+        lib.xkb_keysym_from_name.restype = C.c_uint32
+        lib.xkb_keysym_from_name.argtypes = [C.c_char_p, C.c_int]
+        lib.xkb_keymap_unref.argtypes = lib.xkb_context_unref.argtypes = [C.c_void_p]
+        self.lib = lib
+        context = lib.xkb_context_new(0)
+        names = self._Names(b'evdev', b'pc105', self.LAYOUT.encode(), b'', b'')
+        keymap = lib.xkb_keymap_new_from_names(context, C.byref(names), 0)
+        check(keymap, 'libxkbcommon made no keymap')
+        self.codes = {}
+        for level in (1, 0):
+            for code in range(lib.xkb_keymap_min_keycode(keymap), lib.xkb_keymap_max_keycode(keymap) + 1):
+                syms = C.POINTER(C.c_uint32)()
+                for index in range(lib.xkb_keymap_key_get_syms_by_level(keymap, code, 0, level, C.byref(syms))):
+                    # The lowest key code and level win: the main key of a keysym, not a keypad key.
+                    self.codes.setdefault((syms[index], level), code - 8)
+        lib.xkb_keymap_unref(keymap)
+        lib.xkb_context_unref(context)
+
+    def lookup(self, name):
+        """(evdev code, True when the keysym needs Shift) of the keysym NAME, such as Return, a or Shift_L."""
+        sym = self.lib.xkb_keysym_from_name(name.encode(), 0)
+        check(sym, f'No keysym {name}')
+        for level in (0, 1):
+            if (sym, level) in self.codes:
+                return self.codes[(sym, level)], level == 1
+        raise AssertionError(f'No key for {name} in the {self.LAYOUT} layout')
+
+
+KEY_SHIFT_LEFT = 42
+
+
+class HeadlessDesktop:
+    """A KWin with no window on the user's desktop: the virtual backend on a socket of its own, with one output of
+    WIDTH x HEIGHT logical pixels. Input goes through KWin's emulated input (EmulatedInput). Run the caller under
+    dbus-run-session, so that KWin and its emulated input are on a private session bus. The interface is that of
+    NestedDesktop, without screenshot()."""
+
+    def __init__(self, root, width=1100, height=750, fixed_size=False):
+        if not 640 <= width <= 7680 or not 480 <= height <= 4320:
+            raise ValueError("Invalid headless desktop dimensions")
+        if not os.path.isabs(os.environ.get("XDG_RUNTIME_DIR", "")):
+            raise RuntimeError("XDG_RUNTIME_DIR is not an absolute path: KWin makes its socket there")
+        self.width, self.height = width, height
+        self.root = root
+        self.socket = f"afterglow-headless-{os.getpid()}"
+        self.env = desktop_environment(root, self.socket)
+        # No X display: a client that falls back to X11 must fail, not open a window on the user's desktop.
+        for name in ("DISPLAY", "XAUTHORITY"):
+            self.env.pop(name, None)
+        self.log = (root / "kwin.log").open("w")
+        self.process = None
+        self.keyboard = None
+        self.mouse = None
+        self.keymap = None
+
+    def __enter__(self):
+        try:
+            # KWin builds its keymap from these: the same one as Keymap.
+            kwin_env = dict(self.env, QT_QPA_PLATFORM="offscreen", WAYLAND_DISPLAY="", XKB_DEFAULT_RULES="evdev",
+                            XKB_DEFAULT_MODEL="pc105", XKB_DEFAULT_LAYOUT=Keymap.LAYOUT, XKB_DEFAULT_VARIANT="",
+                            XKB_DEFAULT_OPTIONS="")
+            self.process = subprocess.Popen(
+                ["kwin_wayland", "--virtual", "--socket", self.socket, "--width", str(self.width),
+                 "--height", str(self.height), "--no-lockscreen", "--no-global-shortcuts", "--no-kactivities"],
+                env=kwin_env, stdout=self.log, stderr=subprocess.STDOUT)
+            wait_for(self._socket_ready)
+            return self
+        except BaseException:
+            self._print_log()
+            self.__exit__(None, None, None)
+            raise
+
+    def _print_log(self):
+        try:
+            self.log.flush()
+            tail = (self.root / "kwin.log").read_text(errors="replace")[-3000:]
+            print(f"kwin_wayland log:\n{tail}", file=sys.stderr)
+        except OSError:
+            pass
+
+    def _socket_ready(self):
+        if self.process.poll() is not None:
+            raise RuntimeError(f"kwin_wayland exited with status {self.process.returncode}")
+        return (Path(os.environ["XDG_RUNTIME_DIR"]) / self.socket).exists()
+
+    def _input(self):
+        # Made at the first use: a run that sends no input asks KWin for no device.
+        if self.keyboard is None:
+            self.keymap = Keymap()
+            self.keyboard = EmulatedInput(keyboard=True)
+        return self.keyboard
+
+    def size(self):
+        return self.width, self.height
+
+    def pointer(self, kind, px, py, held=False):
+        """A motion (6), press (4) or release (5) of button 1 at PX, PY. HELD is for the interface of NestedDesktop:
+        KWin keeps the state of the button itself. The pointer exists only until the release: a pointer that stays
+        would send its position to each window that opens under it later, as the hover of a test."""
+        if self.mouse is None:
+            self.mouse = EmulatedInput(keyboard=False, pointer=True)
+        self.mouse.move(px, py)
+        if kind in (4, 5):
+            self.mouse.button(kind == 4)
+        if kind == 5:
+            self.mouse.close()
+            self.mouse = None
+
+    def activate(self):
+        """Clicks the middle of the output, which focuses the window there."""
+        self.pointer(6, self.width // 2, self.height // 2)
+        self.pointer(4, self.width // 2, self.height // 2)
+        self.pointer(5, self.width // 2, self.height // 2)
+        time.sleep(0.3)
+
+    def key(self, name, modifiers=()):
+        """Presses a key, named as a keysym, with modifier keys held."""
+        device = self._input()
+        modifier_codes = [self.keymap.lookup(modifier)[0] for modifier in modifiers]
+        code, _ = self.keymap.lookup(name)
+        for each in modifier_codes:
+            device.key(each, True)
+        device.key(code, True)
+        device.key(code, False)
+        for each in reversed(modifier_codes):
+            device.key(each, False)
+        time.sleep(0.06)
+
+    def keys(self, events):
+        """Sends key events, each a pair of a keysym name and True for a press, with one flush: KWin reads them
+        together and sends them to its client in one batch, as a fast typist's keys can come."""
+        device = self._input()
+        for name, down in events:
+            device.key(self.keymap.lookup(name)[0], down, flush=False)
+        device.flush()
+
+    def text(self, value):
+        """Types ASCII text. Shift is held for capitals and shifted symbols."""
+        device = self._input()
+        for char in value:
+            code, shift = self.keymap.lookup(KEY_NAMES.get(char, char))
+            if shift:
+                device.key(KEY_SHIFT_LEFT, True)
+            device.key(code, True)
+            device.key(code, False)
+            if shift:
+                device.key(KEY_SHIFT_LEFT, False)
+            time.sleep(0.06)
+
+    def __exit__(self, *_):
+        for device in (self.keyboard, self.mouse):
+            if device:
+                device.close()
+        self.keyboard = self.mouse = None
         if self.process:
             self.process.terminate()
             try:
