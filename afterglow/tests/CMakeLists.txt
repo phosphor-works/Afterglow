@@ -225,7 +225,7 @@ if(Python3_Interpreter_FOUND)
     endif()
 endif()
 
-option(AFTERGLOW_NATIVE_TESTS "Run integration tests in a nested KWin desktop (requires DISPLAY)" OFF)
+option(AFTERGLOW_NATIVE_TESTS "Run integration tests in a headless KWin (kwin_wayland --virtual)" OFF)
 if(AFTERGLOW_NATIVE_TESTS)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     add_test(NAME afterglow_native_window_acceptance

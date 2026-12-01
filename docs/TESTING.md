@@ -120,12 +120,14 @@ Keep the default unwinder for the leak run. The full unwinder (`fast_unwind_on_m
 
 ## Native test dependencies
 
-The native window suite, the shader scene tests, the project and navigator tests and the native benchmark use a nested KWin desktop.
+The native window suite and the native benchmark use a headless KWin: the virtual backend, with no window on your desktop.
+The shader scene tests and the project and navigator tests use a nested KWin desktop, which is a window on your X11 or XWayland display.
 They need this software:
 
 - `kwin_wayland`.
-- An X11 or XWayland display, libX11 and `xprop`.
 - `dbus-run-session`.
+- For the headless KWin: libei, libxkbcommon and `python-dbus`.
+- For the nested KWin desktop: an X11 or XWayland display, libX11 and `xprop`.
 - ImageMagick `import`, for the tests that take screenshots.
 - `kitten`, for the `Kitty*` drag-and-drop tests and the `KittenClipboard*` tests of the native window suite. Without it, those tests skip.
 
@@ -134,7 +136,9 @@ The Wayland file drop test (`NativeWaylandFileDrop`) and the selection drag test
 Each runs one time.
 The `Aglow*` tests use the `aglow` of the build. In a build without `aglow`, they skip.
 
-The tests send input to the nested KWin window as synthetic X events. They do not use XTest.
+The headless KWin gets keys and pointer input through its emulated input (EIS) on the private session bus.
+The keys use the `us` layout.
+The nested KWin desktop gets input as synthetic X events to its window. It does not use XTest.
 
 ## Native window tests
 
@@ -150,7 +154,8 @@ Run the native window suite:
 python3 afterglow/tests/native_window_acceptance.py --binary build/afterglow/afterglow_native_tests
 ```
 
-The runner creates a nested KWin desktop on a private session bus.
+The runner starts a headless KWin on a private session bus. It opens no window on your desktop.
+It sends the keys and pointer drags of the tests that need real compositor input through the emulated input of that KWin.
 It keeps your `HOME` and `XDG_RUNTIME_DIR`. For this reason, the tests set `Terminal.shell` to `/bin/sh`, which reads none of your startup files.
 The test binary runs only in a runner. Without one, it stops with exit status 2.
 See [native test dependencies](#native-test-dependencies) for the required software.
