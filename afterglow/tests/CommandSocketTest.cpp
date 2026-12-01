@@ -237,6 +237,10 @@ protected:
         qputenv("XDG_DATA_HOME", m_dir.filePath(QStringLiteral("data")).toUtf8());
         m_runtime = m_dir.filePath(QStringLiteral("runtime"));
         ASSERT_TRUE(QDir().mkpath(m_runtime));
+        // Qt takes a runtime directory only with mode 0700. Else it makes
+        // runtime-USER in TMPDIR, which no test removes.
+        ASSERT_TRUE(
+            QFile::setPermissions(m_runtime, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         qputenv("XDG_RUNTIME_DIR", m_runtime.toUtf8());
         qunsetenv("AFTERGLOW_SOCKET");
         qunsetenv("AFTERGLOW_PANE_ID");
@@ -1598,8 +1602,10 @@ TEST_F(RunBinaryTest, FindsTheSocketOfTheDisplayWithoutAfterglowSocket)
     r = run({QStringLiteral("cmds"), QStringLiteral("greet"), QStringLiteral("you")}, {}, false, own);
     EXPECT_EQ(r.status, 0) << qPrintable(r.err);
     EXPECT_EQ(r.out, QStringLiteral("hello you\n"));
-    // Without a runtime directory there is no display socket.
+    // Without a runtime directory there is no display socket. Qt then makes
+    // runtime-USER in TMPDIR: the test's own folder, which goes with it.
     display.remove(QStringLiteral("XDG_RUNTIME_DIR"));
+    display.insert(QStringLiteral("TMPDIR"), m_runtime);
     r = run({QStringLiteral("cmds"), QStringLiteral("greet")}, {}, false, display);
     EXPECT_EQ(r.status, 1);
     EXPECT_TRUE(r.err.contains(QStringLiteral("XDG_RUNTIME_DIR is not set"))) << qPrintable(r.err);
