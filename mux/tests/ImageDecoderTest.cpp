@@ -761,14 +761,30 @@ TEST(MuxImageDecoder, ADecodingProcessHasItsLimitsAndItsFilter)
         const auto deadline = Clock::now() + std::chrono::seconds(10);
         while (Clock::now() < deadline) {
             for (const pid_t process : children(server)) {
+                // Stopped, the process cannot end between the reads of its
+                // status and of its limits: a decode can end in less time
+                // than the two reads take.
+                if (::kill(process, SIGSTOP) != 0)
+                    continue;
+                // Until it is stopped, or gone (a zombie or reaped).
+                const auto stopDeadline = Clock::now() + std::chrono::seconds(2);
+                for (std::string state = procLines(process, "status", "State:");
+                     !state.empty() && state.find("T (stopped)") == std::string::npos
+                     && state.find("Z (zombie)") == std::string::npos && Clock::now() < stopDeadline;
+                     state = procLines(process, "status", "State:"))
+                    std::this_thread::sleep_for(std::chrono::microseconds(100));
                 const std::string seen =
                     procLines(process, "status", "Seccomp:") + procLines(process, "status", "NoNewPrivs:");
                 // Read once its filter is on: the limits are set before it.
-                if (inherited >= 0 ? filters(process) > inherited : seen.find("Seccomp:\t2") != std::string::npos) {
+                const bool filtered =
+                    inherited >= 0 ? filters(process) > inherited : seen.find("Seccomp:\t2") != std::string::npos;
+                if (filtered) {
                     status = seen;
                     limits = procLines(process, "limits", "Max");
-                    return;
                 }
+                ::kill(process, SIGCONT);
+                if (filtered)
+                    return;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
