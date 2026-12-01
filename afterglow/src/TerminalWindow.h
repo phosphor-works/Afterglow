@@ -52,6 +52,7 @@ class GpuDevice;
 }
 
 class QDialog;
+class QDropEvent;
 
 namespace Afterglow {
 
@@ -529,6 +530,8 @@ Q_SIGNALS:
     void paneClosing(quint32 pane, quint32 tab, quint32 window);
     void paneMoved(Pane* pane);
     void transferRequested(Pane* pane, bool wholeTab);
+    /// A tab dragged onto this window, to attach as one of its tabs.
+    void tabDropRequested(quint32 pane);
     void projectRequested(Pane* pane, bool save);
     void focusedPaneChanged(Pane* pane);
     /// A key for the script that holds the key mode.
@@ -767,6 +770,12 @@ private:
     /// Moves the tab at @p from to @p to; the current tab stays current.
     void moveTab(int from, int to);
     void detachTab(int index);
+    /// Starts the system drag of tab @p index when it leaves the window; a
+    /// drop on another window attaches it there, and one elsewhere opens a
+    /// new window.
+    void startTabDrag(int index, const QPointF& grab, const QSize& size);
+    /// Takes or refuses a drag of a tab, as a target window.
+    bool tabDrop(QDropEvent* drop, QEvent::Type type);
     void renameTab(int index);
     /// The menu of the tab at @p index, at @p pos (logical pixels).
     void openTabMenu(int index, const QPointF& pos);
