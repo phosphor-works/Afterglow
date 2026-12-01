@@ -875,10 +875,19 @@ bool WindowRenderer::hasOverviewCardMap() const
     return m_post && m_post->hasOverviewCard();
 }
 
-void WindowRenderer::requestOverviewCard(const QPointF& windowPixel)
+bool WindowRenderer::overviewAnimated() const
 {
-    if (m_post)
-        m_post->requestOverviewCard(windowPixel);
+    return m_post && m_post->overviewAnimated();
+}
+
+bool WindowRenderer::overviewCardPickPending() const
+{
+    return m_post && m_post->overviewCardPickPending();
+}
+
+std::uint64_t WindowRenderer::requestOverviewCard(const QPointF& windowPixel)
+{
+    return m_post ? m_post->requestOverviewCard(windowPixel) : 0;
 }
 
 std::optional<WindowRenderer::OverviewCardPick> WindowRenderer::takeOverviewCard()
@@ -888,7 +897,7 @@ std::optional<WindowRenderer::OverviewCardPick> WindowRenderer::takeOverviewCard
     const std::optional<PostChain::OverviewCardPick> pick = m_post->takeOverviewCard();
     if (!pick)
         return std::nullopt;
-    return OverviewCardPick{pick->point, pick->card};
+    return OverviewCardPick{pick->serial, pick->point, pick->card};
 }
 
 FontResources& WindowRenderer::fonts()

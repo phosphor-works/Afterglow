@@ -75,18 +75,12 @@ const QList<PhosphorShaders::EntryCandidate>& overviewCardEntry()
         {QStringLiteral("pOverviewCard"),
          QStringLiteral("void main() {\n"
                         "    depthBuffer = vec4(0.0);\n"
-                        "    fragColor = vec4(pOverviewCard(uWindowMouse.xy), 0.0, 0.0, 1.0);\n"
+                        "    float card = pOverviewCard(uWindowMouse.xy);\n"
+                        "    if (card < 0.5) discard;\n"
+                        "    // An 8-bit target: the number of cards fits in it.\n"
+                        "    fragColor = vec4(floor(clamp(card, 0.0, 255.0) + 0.5) / 255.0, 0.0, 0.0, 1.0);\n"
                         "}\n")}};
     return candidates;
-}
-
-/// Whether @p code defines the overview card test, and not its own main():
-/// the same test as definesPointerMap() makes.
-bool definesOverviewCard(const QByteArray& code)
-{
-    const QString text = QString::fromUtf8(code);
-    return PhosphorShaders::definesFunction(text, QStringLiteral("pOverviewCard"))
-        && !PhosphorShaders::definesMain(text);
 }
 
 QString vertexPrologue()
@@ -184,6 +178,15 @@ QString authorText(const QString& expanded)
 bool includesModule(const QString& expanded, QLatin1String guard)
 {
     return expanded.contains(QLatin1String("#define ") + guard);
+}
+
+/// Whether the expanded stage defines the overview card test (directly or
+/// through an included layout such as flat_overview.glsl), and @p code does
+/// not define its own main().
+bool definesOverviewCard(const QByteArray& code, const QString& expandedFragment)
+{
+    return !PhosphorShaders::definesMain(QString::fromUtf8(code))
+        && PhosphorShaders::definesFunction(authorText(expandedFragment), QStringLiteral("pOverviewCard"));
 }
 
 } // namespace
@@ -442,11 +445,23 @@ std::shared_ptr<ShaderProgram> ShaderProgram::compileStage(const ShaderProgramSo
         if (!program->m_pointerShader.isValid())
             return nullptr;
     }
-    if (!bufferPass && definesOverviewCard(source.code)) {
+    if (!bufferPass && definesOverviewCard(source.code, fragment)) {
+        // Expand includes first so assembleEntryPoint() sees pOverviewCard
+        // when a pack inherits it from an included file like flat_overview.glsl.
+        QString includeError;
+        const QString expandedSource = PhosphorShaders::ShaderIncludeResolver::expandIncludes(
+            QString::fromUtf8(source.code), source.directory,
+            QStringList{ShaderProgram::contractDirectory()} + source.includeDirs, &includeError);
+        if (!includeError.isEmpty()) {
+            if (error)
+                *error = includeError;
+            return nullptr;
+        }
         QString card;
-        program->m_overviewCardShader = bakeStage(
-            source.code, fragmentPrologue(false), overviewCardEntry(), QShader::FragmentStage, source.directory,
-            source.includeDirs, source.parameterPreamble, source.id + QStringLiteral(" overview card"), card, error);
+        program->m_overviewCardShader =
+            bakeStage(expandedSource.toUtf8(), fragmentPrologue(false), overviewCardEntry(), QShader::FragmentStage,
+                      source.directory, source.includeDirs, source.parameterPreamble,
+                      source.id + QStringLiteral(" overview card"), card, error);
         if (!program->m_overviewCardShader.isValid())
             return nullptr;
     }

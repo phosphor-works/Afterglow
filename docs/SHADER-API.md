@@ -470,12 +470,12 @@ A press chooses the card under the pointer, so a pack with several cards needs a
 Define `pOverviewCard(vec2 p)` to do that: it returns the card that the pack draws at the window pixel `p`, plus one, or 0 where it draws none.
 `p` and `uWindowMouse.xy` are the same pixel while Afterglow picks, in window pixels like `paneRect()`.
 Afterglow renders one pixel with the function on the GPU and reads it back a frame or two later, so a hover moves the highlight to the pack's card, and a press chooses it.
-The function is optional, and it opts the pack in: there is no metadata key.
+The function is optional, and it opts the pack in (whether defined directly or through an `#include` such as `flat_overview.glsl`): there is no metadata key.
 It must use only the pane, overview and parameter inputs, and no `paneTexel()`: one pixel, with no pane image behind it.
-The highlight grows and lifts in `flat_overview.glsl`, so the pixels under a resting pointer can change: a pick runs when the pointer moves.
-A pack without `pOverviewCard` keeps the keyboard's highlight for the mouse too.
-A `direction` pack also keeps a flat rectangle test against `flat_overview.glsl`'s layout: Afterglow uses it before the first pick arrives, and for a pack that includes that layout without a card test.
-An `order` pack has no such test: it needs `pOverviewCard` for a click under the pointer.
+When an overview chain has several packs that define `pOverviewCard`, Afterglow draws them in chain order and a return value of 0 leaves the earlier pack's card intact, so the last pack that draws a card at `p` wins.
+While cards move (while opening, while a carousel turns, or in a pack that animates continuously), Afterglow refreshes the pick under a resting pointer so the pointer shape and clicks match the live cards, while moving the highlight only when the pointer moves so a turning carousel does not chase the pointer.
+Without `pOverviewCard`, a pack still opens and closes by the keyboard's highlight, and the pointer chooses no card of its own: Afterglow has no hardcoded layout to guess.
+Afterglow draws the function into a one-pixel RGBA8 target and reads it back, so any device that draws the overview can also pick its cards.
 While the overview shows, other tabs use two more window-sized textures. Afterglow releases them when it closes.
 [The flat overview](../data/shaders/shared/flat_overview.glsl) of Phosphor Overview and Plain Overview lays the panes out flat, each tab as a picture of its layout.
 The example pack [Pane Deck](../examples/shaders/pane-deck/effect.frag) traces the panes as live cards on a carousel in one pass.

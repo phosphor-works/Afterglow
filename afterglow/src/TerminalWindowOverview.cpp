@@ -118,120 +118,90 @@ std::vector<Pane*> TerminalWindow::overviewPanes() const
     return panes;
 }
 
-int TerminalWindow::overviewCardAt(const QPointF& pos) const
+std::optional<int> TerminalWindow::overviewCardUnder(const QPointF& pos) const
 {
-    if (!m_overview.open || !m_overviewByDirection)
-        return -1;
-    const std::vector<OverviewCard> cards = overviewLayout();
-    const std::vector<Pane*> panes = overviewPanes();
-    if (cards.empty() || cards.size() != panes.size())
-        return -1;
-    const Settings& settings = m_settings.settings();
-    const QVariantMap values = settings.shaderParams.value(settings.shaders.overview).toMap();
-    const double margin = values.value(QStringLiteral("margin"), 0.07).toDouble();
-    const double tabGap = values.value(QStringLiteral("tabGap"), 0.08).toDouble();
-    const double gap = values.value(QStringLiteral("gap"), 12.0).toDouble();
-    const double lift = values.value(QStringLiteral("lift"), 0.03).toDouble();
-    const QSizeF res(m_renderer->pixelSize());
-    if (res.isEmpty())
-        return -1;
-    // flat_overview.glsl's tabGrid(): the smallest square grid of tabs.
-    const int first = cards.front().tab;
-    const int tabs = cards.back().tab - first + 1;
-    int columns = 1;
-    while (columns * columns < tabs)
-        ++columns;
-    const int rows = (tabs + columns - 1) / columns;
-    const QSizeF cell(res.width() * (1.0 - 2.0 * margin) / columns, res.height() * (1.0 - 2.0 * margin) / rows);
-    const double scale =
-        std::min(cell.width() / res.width(), cell.height() / res.height()) * (tabs > 1 ? 1.0 - tabGap : 1.0);
-    const QPointF pointer = pos * devicePixelRatio();
-    const double amount = std::clamp(m_overview.amount.value(), 0.0, 1.0);
-    const QPointF center(res.width() / 2.0, res.height() / 2.0);
-    int found = -1;
-    for (int i = 0; i < int(cards.size()); ++i) {
-        const OverviewCard& card = cards[std::size_t(i)];
-        // cardRect() of flat_overview.glsl, at @p amount.
-        const int rank = card.tab - first;
-        const int row = rank / columns;
-        const int inRow = row == rows - 1 ? tabs - row * columns : columns;
-        const double slotX = double(rank % columns) - double(inRow - 1) * 0.5;
-        const double slotY = double(row) - double(rows - 1) * 0.5;
-        const QRectF r(card.rect);
-        QSizeF openSize(std::max(1.0, r.width() * scale - gap), std::max(1.0, r.height() * scale - gap));
-        if (panes[std::size_t(i)] == m_overview.highlighted) {
-            openSize += QSizeF(std::min(openSize.width() * lift, gap), std::min(openSize.height() * lift, gap));
-        }
-        const QPointF openCenter =
-            center + QPointF(slotX * cell.width(), slotY * cell.height()) + (r.center() - center) * scale;
-        const QPointF flatCenter(r.center().x() + (card.tab - m_currentTab) * res.width(), r.center().y());
-        const QPointF shownCenter = flatCenter * (1.0 - amount) + openCenter * amount;
-        const QSizeF shownSize(std::max(1.0, r.width() * (1.0 - amount) + openSize.width() * amount),
-                               std::max(1.0, r.height() * (1.0 - amount) + openSize.height() * amount));
-        const QRectF rect(shownCenter - QPointF(shownSize.width() / 2.0, shownSize.height() / 2.0), shownSize);
-        if (rect.contains(pointer))
-            found = i;
-    }
-    return found;
+    if (!m_overviewPickFresh || !m_overviewPick)
+        return std::nullopt;
+    if (m_overviewPick->point != pos * devicePixelRatio())
+        return std::nullopt;
+    return m_overviewPick->card;
 }
 
-int TerminalWindow::overviewCardUnder(const QPointF& pos) const
+void TerminalWindow::invalidateOverviewPick()
 {
-    const QPointF pixel = pos * devicePixelRatio();
-    if (m_overviewPick && m_overviewPick->point == pixel)
-        return m_overviewPick->card;
-    return overviewCardAt(pos);
+    m_overviewPickFresh = false;
+    if (!m_overview.open || m_overviewChooseSerial)
+        return;
+    requestOverviewCardPick(false, true);
 }
 
-void TerminalWindow::requestOverviewCardPick()
+void TerminalWindow::requestOverviewCardPick(bool moveHighlight, bool force)
 {
     if (!m_overview.open || !m_renderer->hasOverviewCardMap() || m_pointer.x() < 0 || m_pointer.y() < 0)
         return;
+    if (m_controller->wantsKeyboard() || (dockAt(m_pointer) && !dividerTakesDock(m_pointer)))
+        return;
+    if (m_overviewChooseSerial)
+        return;
     const QPointF pixel = m_pointer * devicePixelRatio();
-    if (m_overviewPickPoint && *m_overviewPickPoint == pixel)
+    if (!force && m_overviewPickPoint && *m_overviewPickPoint == pixel)
         return;
     m_overviewPickPoint = pixel;
-    m_renderer->requestOverviewCard(pixel);
+    m_overviewPickSerial = m_renderer->requestOverviewCard(pixel);
+    if (moveHighlight) {
+        if (!m_overviewHoverPending)
+            m_overviewHoverSinceSerial = m_overviewPickSerial;
+        m_overviewHoverPending = true;
+    }
+    scheduleRender();
 }
 
 void TerminalWindow::pollOverviewCardPick()
 {
     if (!m_overview.open)
         return;
-    if (m_overviewChooseAt && !m_renderer->hasOverviewCardMap()) {
+    if (m_overviewChooseSerial && !m_renderer->hasOverviewCardMap()) {
         // A pack whose card test cannot be drawn answers nothing: the
         // highlight is the choice, as a click on the backdrop.
         m_overviewChooseAt.reset();
+        m_overviewChooseSerial = 0;
         closeOverview(m_overview.highlighted.data());
         return;
     }
     const auto pick = m_renderer->takeOverviewCard();
     if (!pick)
         return;
-    // A press waits for the card at its own point: an older answer is not
-    // its own.
-    if (m_overviewChooseAt) {
-        if (pick->point != *m_overviewChooseAt * devicePixelRatio())
+    // A press waits for the exact pick it requested: an older answer (even at
+    // the same pixel, before the deck moved) is not its own.
+    if (m_overviewChooseSerial) {
+        if (pick->serial != m_overviewChooseSerial)
             return;
         m_overviewChooseAt.reset();
+        m_overviewChooseSerial = 0;
         if (pick->card >= 0)
             moveOverview(pick->card);
         // A press on the backdrop closes onto the highlight, as without a card.
         closeOverview(m_overview.highlighted.data());
         return;
     }
-    // The pointer moved while the pick ran: a newer request is in flight, and
-    // this answer is for a place that the pointer left.
-    if (m_overviewPickPoint && pick->point != *m_overviewPickPoint)
+    // Apply picks in order as they arrive even while the pointer is still
+    // moving (so hover responds every frame instead of waiting for motion to
+    // stop), while keeping m_overviewPickFresh strict for clicks.
+    if (pick->serial <= m_overviewAppliedSerial || m_pointer.x() < 0 || m_pointer.y() < 0)
         return;
-    if (pick->point != m_pointer * devicePixelRatio())
-        return;
+    m_overviewAppliedSerial = pick->serial;
     const bool changed = !m_overviewPick || m_overviewPick->card != pick->card;
     m_overviewPick = OverviewPick{pick->point, pick->card};
+    const bool moving =
+        m_overview.amount.isAnimating() || m_overview.position.isAnimating() || m_renderer->overviewAnimated();
+    m_overviewPickFresh =
+        !moving && pick->serial == m_overviewPickSerial && pick->point == m_pointer * devicePixelRatio();
     if (changed)
         applyPointerShape(); // the hand over a card
-    // The pointer is over no card: the highlight stays where it is.
-    if (pick->card < 0)
+    const bool moveHighlight = m_overviewHoverPending && pick->serial >= m_overviewHoverSinceSerial;
+    if (pick->serial >= m_overviewPickSerial)
+        m_overviewHoverPending = false;
+    if (!moveHighlight || pick->card < 0)
         return;
     const std::vector<Pane*> panes = overviewPanes();
     if (pick->card < int(panes.size()) && panes[std::size_t(pick->card)] != m_overview.highlighted)
@@ -244,22 +214,21 @@ void TerminalWindow::hoverOverview(const QPointF& pos)
         return;
     // A press is waiting for the card at its own point: the highlight moves
     // when it arrives, and the overview closes.
-    if (m_overviewChooseAt)
+    if (m_overviewChooseSerial)
         return;
     // A dock over the cards is its script's, as a press there.
     if (dockAt(pos) && !dividerTakesDock(pos))
         return;
     // The pack says which card the pointer is on (pOverviewCard): its answer
     // comes a frame or two later, and pollOverviewCardPick() moves the
-    // highlight then. A direction pack draws the flat layout, whose own test
-    // moves the highlight now.
-    requestOverviewCardPick();
-    const int index = overviewCardUnder(pos);
-    if (index < 0)
+    // highlight then.
+    requestOverviewCardPick(true);
+    const std::optional<int> index = overviewCardUnder(pos);
+    if (!index || *index < 0)
         return;
     const std::vector<Pane*> panes = overviewPanes();
-    if (index < int(panes.size()) && panes[std::size_t(index)] != m_overview.highlighted)
-        moveOverview(index);
+    if (*index < int(panes.size()) && panes[std::size_t(*index)] != m_overview.highlighted)
+        moveOverview(*index);
 }
 
 void TerminalWindow::layoutOtherTabs()
@@ -601,8 +570,16 @@ bool TerminalWindow::openOverview()
     // The cards of a previous open were drawn for other positions: a pick
     // that arrives from them says nothing about this open.
     m_overviewPick.reset();
+    m_overviewPickFresh = false;
     m_overviewPickPoint.reset();
+    m_overviewPickSerial = 0;
+    m_overviewAppliedSerial = 0;
+    m_overviewHoverPending = false;
+    m_overviewHoverSinceSerial = 0;
     m_overviewChooseAt.reset();
+    m_overviewChooseSerial = 0;
+    m_overviewWasMoving = false;
+    m_overviewLastPanes.clear();
     (void)m_renderer->takeOverviewCard();
     // Not laid out since a new tab, a split or the unzoom above: the current
     // tab's cards would have no rectangles, and the focused one none to find.
@@ -660,8 +637,10 @@ bool TerminalWindow::openOverview()
     updateKeyMode();
     // Opened from the keyboard: the pointer shows what a click does now.
     applyPointerShape();
-    // The pack says where the cards are: ask it for the one under the pointer.
-    requestOverviewCardPick();
+    // The pack says where the cards are: ask it for the one under the pointer
+    // without moving the initial keyboard highlight.
+    m_overviewLastPanes = panes;
+    requestOverviewCardPick(false, true);
     scheduleRender();
     return true;
 }
@@ -738,8 +717,16 @@ void TerminalWindow::closeOverview(Pane* chosen)
     // The pointer is no longer over a card: the packs drew the deck for the
     // cards of this open.
     m_overviewPick.reset();
+    m_overviewPickFresh = false;
     m_overviewPickPoint.reset();
+    m_overviewPickSerial = 0;
+    m_overviewAppliedSerial = 0;
+    m_overviewHoverPending = false;
+    m_overviewHoverSinceSerial = 0;
     m_overviewChooseAt.reset();
+    m_overviewChooseSerial = 0;
+    m_overviewWasMoving = false;
+    m_overviewLastPanes.clear();
     // A script key mode that drove the overview goes with it, so its next
     // key reaches the shell (a click closes the overview without the script).
     if (m_scriptKeyMode && m_scriptKeyMode->withOverview)
@@ -769,6 +756,9 @@ void TerminalWindow::moveOverview(int index, int direction)
     m_overview.movedFrom = m_overview.highlighted;
     m_overview.highlighted = panes[std::size_t(index)];
     m_overview.movedAt = std::chrono::steady_clock::now();
+    // The highlight changed (cards may lift or a carousel may turn), so the
+    // previous pick is no longer guaranteed fresh.
+    m_overviewPickFresh = false;
     scheduleRender();
 }
 
@@ -794,6 +784,9 @@ void TerminalWindow::rebaseOverview(const std::vector<Pane*>& before)
 
 void TerminalWindow::overviewKey(QKeyEvent* e)
 {
+    // A keyboard choice supersedes any in-flight hover pick.
+    m_overviewHoverPending = false;
+    m_overviewHoverSinceSerial = m_overviewPickSerial + 1;
     const auto panes = overviewPanes();
     const auto at = std::find(panes.begin(), panes.end(), m_overview.highlighted.data());
     const int current = at == panes.end() ? 0 : int(at - panes.begin());
@@ -883,7 +876,28 @@ void TerminalWindow::advanceOverview(bool& animating)
     }
     m_overview.amount.advance();
     m_overview.position.advance();
-    animating |= m_overview.amount.isAnimating() || m_overview.position.isAnimating();
+    const bool moving = m_overview.amount.isAnimating() || m_overview.position.isAnimating();
+    animating |= moving;
+    if (m_overview.open) {
+        const bool packAnimated = m_renderer->overviewAnimated();
+        const bool panesChanged = panes != m_overviewLastPanes;
+        if (panesChanged)
+            m_overviewLastPanes = panes;
+        const bool settled = m_overviewWasMoving && !moving;
+        if (moving || packAnimated || settled || panesChanged) {
+            m_overviewPickFresh = false;
+            // Refresh the card under a resting pointer while cards move (and
+            // unconditionally once motion settles or panes change), without
+            // moving the highlight so a turning carousel never chases the
+            // pointer.
+            if (!m_overviewChooseSerial && (settled || panesChanged || !m_renderer->overviewCardPickPending()))
+                requestOverviewCardPick(false, true);
+        }
+        m_overviewWasMoving = moving;
+    } else {
+        m_overviewWasMoving = false;
+        m_overviewLastPanes.clear();
+    }
     const bool showing = overviewShowing();
     if (m_overview.wasShowing && !showing) {
         // The close has finished: other tabs' cards are hidden again. Not
