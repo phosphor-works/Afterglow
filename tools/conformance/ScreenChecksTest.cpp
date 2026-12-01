@@ -98,10 +98,10 @@ TEST(ScreenChecks, ASizedBlockThatLostACellFails)
 {
     // A block of scale 2: two columns, two rows. Its last cell is plain.
     Screen s(10, 3, 10);
-    s.row(0).multicell = std::make_unique<AfterglowVt::MulticellMap>();
+    s.row(0).makeMulticell();
     AfterglowVt::MulticellParams params;
     params.scale = 2;
-    (*s.row(0).multicell)[3] = params;
+    (*s.row(0).multicell())[3] = params;
     s.row(0).cells[3].setCodepoint(U'a');
     for (int dy = 0; dy < 2; ++dy) {
         for (int dx = 0; dx < 2; ++dx) {
@@ -116,8 +116,8 @@ TEST(ScreenChecks, ASizedBlockThatLostACellFails)
 TEST(ScreenChecks, ACellOutsideItsBlockFails)
 {
     Screen s(10, 3, 10);
-    s.row(0).multicell = std::make_unique<AfterglowVt::MulticellMap>();
-    (*s.row(0).multicell)[0] = AfterglowVt::MulticellParams{}; // one cell
+    s.row(0).makeMulticell();
+    (*s.row(0).multicell())[0] = AfterglowVt::MulticellParams{}; // one cell
     s.row(0).cells[0].setMulticell(0, 0);
     s.row(0).cells[1].setMulticell(1, 0);
     EXPECT_EQ(failure(s), "screen: row 0 column 1: a cell outside the size of its block");

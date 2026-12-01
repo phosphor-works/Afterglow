@@ -1838,7 +1838,7 @@ void Terminal::setLineSize(LineSize size)
     // DECDWL / DECDHL / DECSWL. Blocks on the line cannot be doubled.
     Row& row = m_active->row(cursor().y);
     ++m_contentWrites; // the text of a double-width line is its left half
-    if (row.multicell) {
+    if (row.multicell()) {
         for (int x = 0; x < cols(); ++x) {
             if (row.cells[std::size_t(x)].isMulticell()) {
                 m_active->eraseMulticell(cursor().y, x);

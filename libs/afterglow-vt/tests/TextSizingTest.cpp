@@ -123,8 +123,8 @@ TEST(TextSizing, InsertAndDeleteShiftOneRowBlocksWhole)
     auto block = [](const Term& t, int x) {
         const Row& r = t.t.screen().row(0);
         const MulticellParams* p = t.t.screen().multicellParams(r, x);
-        return p && r.at(x).multicellDx() == 0 && p->columns() == 2 && r.at(x).codepoint() == U'x' && r.graphemes
-            && r.graphemes->count(std::uint16_t(x)) && r.graphemes->at(std::uint16_t(x)) == U"y";
+        return p && r.at(x).multicellDx() == 0 && p->columns() == 2 && r.at(x).codepoint() == U'x' && r.graphemes()
+            && r.graphemes()->count(std::uint16_t(x)) && r.graphemes()->at(std::uint16_t(x)) == U"y";
     };
     Term t(10, 4);
     t.feed("\x1b[1;4H\x1b]66;w=2;xy\x07"); // one block in columns 3 and 4
@@ -132,15 +132,15 @@ TEST(TextSizing, InsertAndDeleteShiftOneRowBlocksWhole)
     t.feed("\x1b[1;1H\x1b[2@");
     EXPECT_TRUE(block(t, 5));
     EXPECT_FALSE(t.at(3, 0).isMulticell());
-    ASSERT_TRUE(t.t.screen().row(0).multicell);
-    EXPECT_EQ(t.t.screen().row(0).multicell->count(3), 0u);
+    ASSERT_TRUE(t.t.screen().row(0).multicell());
+    EXPECT_EQ(t.t.screen().row(0).multicell()->count(3), 0u);
     t.feed("\x1b[1;1H\x1b[2P");
     EXPECT_TRUE(block(t, 3));
     EXPECT_FALSE(t.at(5, 0).isMulticell());
     // ICH at the block's second cell splits it.
     t.feed("\x1b[1;5H\x1b[@");
     EXPECT_FALSE(t.at(3, 0).isMulticell());
-    EXPECT_FALSE(t.t.screen().row(0).multicell && !t.t.screen().row(0).multicell->empty());
+    EXPECT_FALSE(t.t.screen().row(0).multicell() && !t.t.screen().row(0).multicell()->empty());
     // ICH that pushes it past the right edge.
     t.feed("\x1b[1;8H\x1b]66;w=2;xy\x07\x1b[1;1H\x1b[2@");
     for (int x = 0; x < 10; ++x)
