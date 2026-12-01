@@ -870,6 +870,27 @@ std::uint64_t WindowRenderer::pointerMapSerial() const
     return m_pointerMaps ? m_pointerMaps->serial() : 0;
 }
 
+bool WindowRenderer::hasOverviewCardMap() const
+{
+    return m_post && m_post->hasOverviewCard();
+}
+
+void WindowRenderer::requestOverviewCard(const QPointF& windowPixel)
+{
+    if (m_post)
+        m_post->requestOverviewCard(windowPixel);
+}
+
+std::optional<WindowRenderer::OverviewCardPick> WindowRenderer::takeOverviewCard()
+{
+    if (!m_post)
+        return std::nullopt;
+    const std::optional<PostChain::OverviewCardPick> pick = m_post->takeOverviewCard();
+    if (!pick)
+        return std::nullopt;
+    return OverviewCardPick{pick->point, pick->card};
+}
+
 FontResources& WindowRenderer::fonts()
 {
     return m_device.fontResources(m_window ? m_window->devicePixelRatio() : m_devicePixelRatio);
@@ -1051,9 +1072,13 @@ void WindowRenderer::setShaderChains(ShaderChains chains)
 bool WindowRenderer::animating() const
 {
     // A pointer map is read back when a later frame begins: frames come
-    // until it has arrived, and stop then.
-    return (m_post && (m_post->animated() || m_scrollbackSettling)) || overviewShowing() || transitionShowing()
-        || (paneEffectsShowing() && m_effects.moving) || (m_pointerMaps && m_pointerMaps->pending());
+    // until it has arrived, and stop then. The overview card pick is the
+    // same, but only while the overview shows: a pick left over from a
+    // closing deck is never needed.
+    return (m_post
+            && (m_post->animated() || m_scrollbackSettling || (overviewShowing() && m_post->overviewCardPickPending())))
+        || overviewShowing() || transitionShowing() || (paneEffectsShowing() && m_effects.moving)
+        || (m_pointerMaps && m_pointerMaps->pending());
 }
 
 bool WindowRenderer::overviewShowing() const
@@ -2700,6 +2725,9 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
     frame.endPass(target.finalUpdates ? target.finalUpdates() : nullptr);
     if (post) {
         m_post->finishFrame(cb);
+        // After the frame's passes, at the point that the host asked for: the
+        // pane block that this frame uploaded is the one it reads.
+        m_post->recordOverviewCardPick(frame, windowState, time);
     }
     // After the frame's passes: grids that this frame asked for.
     if (m_pointerMaps)

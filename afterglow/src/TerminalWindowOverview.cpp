@@ -175,14 +175,86 @@ int TerminalWindow::overviewCardAt(const QPointF& pos) const
     return found;
 }
 
+int TerminalWindow::overviewCardUnder(const QPointF& pos) const
+{
+    const QPointF pixel = pos * devicePixelRatio();
+    if (m_overviewPick && m_overviewPick->point == pixel)
+        return m_overviewPick->card;
+    return overviewCardAt(pos);
+}
+
+void TerminalWindow::requestOverviewCardPick()
+{
+    if (!m_overview.open || !m_renderer->hasOverviewCardMap() || m_pointer.x() < 0 || m_pointer.y() < 0)
+        return;
+    const QPointF pixel = m_pointer * devicePixelRatio();
+    if (m_overviewPickPoint && *m_overviewPickPoint == pixel)
+        return;
+    m_overviewPickPoint = pixel;
+    m_renderer->requestOverviewCard(pixel);
+}
+
+void TerminalWindow::pollOverviewCardPick()
+{
+    if (!m_overview.open)
+        return;
+    if (m_overviewChooseAt && !m_renderer->hasOverviewCardMap()) {
+        // A pack whose card test cannot be drawn answers nothing: the
+        // highlight is the choice, as a click on the backdrop.
+        m_overviewChooseAt.reset();
+        closeOverview(m_overview.highlighted.data());
+        return;
+    }
+    const auto pick = m_renderer->takeOverviewCard();
+    if (!pick)
+        return;
+    // A press waits for the card at its own point: an older answer is not
+    // its own.
+    if (m_overviewChooseAt) {
+        if (pick->point != *m_overviewChooseAt * devicePixelRatio())
+            return;
+        m_overviewChooseAt.reset();
+        if (pick->card >= 0)
+            moveOverview(pick->card);
+        // A press on the backdrop closes onto the highlight, as without a card.
+        closeOverview(m_overview.highlighted.data());
+        return;
+    }
+    // The pointer moved while the pick ran: a newer request is in flight, and
+    // this answer is for a place that the pointer left.
+    if (m_overviewPickPoint && pick->point != *m_overviewPickPoint)
+        return;
+    if (pick->point != m_pointer * devicePixelRatio())
+        return;
+    const bool changed = !m_overviewPick || m_overviewPick->card != pick->card;
+    m_overviewPick = OverviewPick{pick->point, pick->card};
+    if (changed)
+        applyPointerShape(); // the hand over a card
+    // The pointer is over no card: the highlight stays where it is.
+    if (pick->card < 0)
+        return;
+    const std::vector<Pane*> panes = overviewPanes();
+    if (pick->card < int(panes.size()) && panes[std::size_t(pick->card)] != m_overview.highlighted)
+        moveOverview(pick->card);
+}
+
 void TerminalWindow::hoverOverview(const QPointF& pos)
 {
     if (!m_overview.open || m_controller->wantsKeyboard())
         return;
+    // A press is waiting for the card at its own point: the highlight moves
+    // when it arrives, and the overview closes.
+    if (m_overviewChooseAt)
+        return;
     // A dock over the cards is its script's, as a press there.
     if (dockAt(pos) && !dividerTakesDock(pos))
         return;
-    const int index = overviewCardAt(pos);
+    // The pack says which card the pointer is on (pOverviewCard): its answer
+    // comes a frame or two later, and pollOverviewCardPick() moves the
+    // highlight then. A direction pack draws the flat layout, whose own test
+    // moves the highlight now.
+    requestOverviewCardPick();
+    const int index = overviewCardUnder(pos);
     if (index < 0)
         return;
     const std::vector<Pane*> panes = overviewPanes();
@@ -526,6 +598,12 @@ bool TerminalWindow::openOverview()
             tree->setZoomedPane(nullptr);
     }
     m_overview.open = true;
+    // The cards of a previous open were drawn for other positions: a pick
+    // that arrives from them says nothing about this open.
+    m_overviewPick.reset();
+    m_overviewPickPoint.reset();
+    m_overviewChooseAt.reset();
+    (void)m_renderer->takeOverviewCard();
     // Not laid out since a new tab, a split or the unzoom above: the current
     // tab's cards would have no rectangles, and the focused one none to find.
     ensureLayout();
@@ -582,6 +660,8 @@ bool TerminalWindow::openOverview()
     updateKeyMode();
     // Opened from the keyboard: the pointer shows what a click does now.
     applyPointerShape();
+    // The pack says where the cards are: ask it for the one under the pointer.
+    requestOverviewCardPick();
     scheduleRender();
     return true;
 }
@@ -655,6 +735,11 @@ void TerminalWindow::closeOverview(Pane* chosen)
     // (advanceOverview).
     m_overview.highlighted = target;
     m_overview.original = nullptr;
+    // The pointer is no longer over a card: the packs drew the deck for the
+    // cards of this open.
+    m_overviewPick.reset();
+    m_overviewPickPoint.reset();
+    m_overviewChooseAt.reset();
     // A script key mode that drove the overview goes with it, so its next
     // key reaches the shell (a click closes the overview without the script).
     if (m_scriptKeyMode && m_scriptKeyMode->withOverview)

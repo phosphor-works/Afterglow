@@ -150,8 +150,35 @@ PostChain::PostChain(GpuDevice& device)
     m_compositeShader = QShader::fromSerialized(composite.readAll());
 }
 
+/// One overview card pick: the point that waits for its frame, the readback
+/// in flight, and the result that the host has not taken. The readback lives
+/// on the heap: Qt holds its address until a frame completes it, also after a
+/// finish() that failed.
+struct PostChain::Pick
+{
+    std::optional<QPointF> wanted; ///< asked for, not drawn yet
+    QPointF point; ///< the point of the readback in flight
+    std::unique_ptr<QRhiReadbackResult> readback;
+    bool reading = false;
+    bool done = false;
+    bool broken = false; ///< no target could be made
+    std::optional<OverviewCardPick> ready;
+    std::unique_ptr<QRhiTexture> texture;
+    std::unique_ptr<QRhiTextureRenderTarget> target;
+    std::unique_ptr<QRhiRenderPassDescriptor> pass; ///< before the targets that use it
+};
+
 PostChain::~PostChain()
 {
+    // A readback still in flight finishes here, or is left to Qt when that
+    // fails (a lost device): its result outlives this object then.
+    if (m_pick && m_pick->reading) {
+        QRhi* rhi = m_device.rhi();
+        if (rhi && !rhi->isRecordingFrame())
+            rhi->finish();
+        if (!m_pick->done)
+            (void)m_pick->readback.release();
+    }
     release();
 }
 
@@ -252,6 +279,13 @@ void PostChain::setChains(ShaderChains chains)
     m_chains = std::move(chains);
     m_historyValid = false;
     m_hostHistoryRegions.clear();
+    // New packs draw the overview: their card tests are new too.
+    m_pickPipelines.clear();
+    m_failedPickPrograms.clear();
+    if (m_pick) {
+        m_pick->wanted.reset();
+        m_pick->ready.reset();
+    }
 }
 
 void PostChain::releaseTabImages()
@@ -316,6 +350,13 @@ void PostChain::release()
 {
     releaseTextures();
     m_pipelines.clear();
+    m_pickPipelines.clear();
+    if (m_pick) {
+        // A readback in flight keeps its texture: the pick target is one pixel,
+        // and Qt finishes the readback at a later frame's begin.
+        m_pick->wanted.reset();
+        m_pick->ready.reset();
+    }
     m_composite.reset();
     m_bufferPasses.clear();
     m_emptyTexture.reset();
@@ -781,6 +822,170 @@ QRhiGraphicsPipeline* PostChain::pipeline(const ShaderProgram& program, QRhiRend
         throw std::runtime_error("failed to create the pipeline for shader " + program.id().toStdString());
     }
     return slot.get();
+}
+
+QRhiGraphicsPipeline* PostChain::pickPipeline(const ShaderProgram& program)
+{
+    std::unique_ptr<QRhiGraphicsPipeline>& slot = m_pickPipelines[&program];
+    if (slot)
+        return slot.get();
+    if (!m_pick || !m_pick->pass || m_failedPickPrograms.contains(&program))
+        return nullptr;
+    slot.reset(m_device.rhi()->newGraphicsPipeline());
+    slot->setTopology(QRhiGraphicsPipeline::Triangles);
+    slot->setFlags(QRhiGraphicsPipeline::UsesScissor);
+    slot->setShaderStages(
+        {{QRhiShaderStage::Vertex, m_vertex}, {QRhiShaderStage::Fragment, program.overviewCardShader()}});
+    slot->setVertexInputLayout({});
+    slot->setShaderResourceBindings(bindings(0, 0));
+    slot->setRenderPassDescriptor(m_pick->pass.get());
+    if (!slot->create()) {
+        // A pack whose card test cannot be drawn keeps the keyboard and, for a
+        // direction pack, the host's own test.
+        qCWarning(lcRender) << "The overview card test of" << program.id() << "cannot be drawn";
+        m_failedPickPrograms.insert(&program);
+        slot.reset();
+        return nullptr;
+    }
+    return slot.get();
+}
+
+const ShaderProgram* PostChain::overviewCardProgram() const
+{
+    // A pick that cannot be drawn is no card test: the host keeps its own.
+    if (m_pick && m_pick->broken)
+        return nullptr;
+    // The last pack of the chain draws over the others: it says where the
+    // cards end up.
+    for (auto it = m_chains.overview.rbegin(); it != m_chains.overview.rend(); ++it) {
+        if (*it && (*it)->hasOverviewCard() && !m_failedPickPrograms.contains(it->get()))
+            return it->get();
+    }
+    return nullptr;
+}
+
+void PostChain::requestOverviewCard(const QPointF& windowPixel)
+{
+    if (!m_pick)
+        m_pick = std::make_unique<Pick>();
+    m_pick->wanted = windowPixel;
+}
+
+std::optional<PostChain::OverviewCardPick> PostChain::takeOverviewCard()
+{
+    if (!m_pick)
+        return std::nullopt;
+    return std::exchange(m_pick->ready, std::nullopt);
+}
+
+bool PostChain::overviewCardPickPending() const
+{
+    return m_pick && (m_pick->reading || m_pick->wanted.has_value());
+}
+
+void PostChain::collectOverviewCardPick()
+{
+    if (!m_pick || !m_pick->reading || !m_pick->done)
+        return;
+    m_pick->reading = false;
+    const QByteArray& data = m_pick->readback->data;
+    // The stage writes the card, plus one, into red, and 0 for none. The
+    // target holds floats: an 8-bit one would keep only 0 and 1.
+    const float value = data.size() >= int(sizeof(float)) ? reinterpret_cast<const float*>(data.constData())[0] : 0.0f;
+    OverviewCardPick pick;
+    pick.point = m_pick->point;
+    pick.card = std::isfinite(value) && value >= 0.5f ? int(std::lround(value)) - 1 : -1;
+    m_pick->ready = pick;
+    m_pick->readback.reset();
+    m_pick->done = false;
+}
+
+void PostChain::recordOverviewCardPick(RenderFrame& frame, const ShaderRegionState& window, const ShaderFrameTime& time)
+{
+    if (!m_pick)
+        return;
+    // A readback completes when a later frame begins: take it first, so the
+    // host sees it after this frame.
+    collectOverviewCardPick();
+    if (m_pick->broken || !m_pick->wanted || m_pick->reading)
+        return;
+    const ShaderProgram* program = overviewCardProgram();
+    if (!program) {
+        m_pick->wanted.reset();
+        return;
+    }
+    QRhi* rhi = m_device.rhi();
+    if (!rhi)
+        return;
+    if (!m_pick->texture) {
+        // One pixel: the pack's card test reads the pointer and the inputs
+        // that fill() writes, never a pane texture. Floats, for the card's
+        // number: an 8-bit target keeps only 0 and 1.
+        if (!rhi->isTextureFormatSupported(QRhiTexture::RGBA32F)) {
+            qCWarning(lcRender) << "The overview cards cannot be picked: the GPU cannot draw into float textures";
+            m_pick->broken = true;
+            m_pick->wanted.reset();
+            return;
+        }
+        m_pick->texture.reset(rhi->newTexture(QRhiTexture::RGBA32F, QSize(1, 1), 1,
+                                              QRhiTexture::RenderTarget | QRhiTexture::UsedAsTransferSource));
+        // The texture first: the target's compatible descriptor takes its
+        // format from it.
+        if (!m_pick->texture->create()) {
+            qCWarning(lcRender) << "The overview cards cannot be picked: no target";
+            m_pick->broken = true;
+            m_pick->wanted.reset();
+            return;
+        }
+        m_pick->target.reset(rhi->newTextureRenderTarget({m_pick->texture.get()}));
+        m_pick->pass.reset(m_pick->target->newCompatibleRenderPassDescriptor());
+        m_pick->target->setRenderPassDescriptor(m_pick->pass.get());
+        if (!m_pick->target->create()) {
+            qCWarning(lcRender) << "The overview cards cannot be picked: no target";
+            m_pick->broken = true;
+            m_pick->wanted.reset();
+            return;
+        }
+    }
+    QRhiGraphicsPipeline* pipeline = pickPipeline(*program);
+    if (!pipeline) {
+        m_pick->wanted.reset();
+        return;
+    }
+    // The pick stands where the window chain's region is, with the pointer at
+    // the point that was asked for: the pack's own inputs and parameters.
+    ShaderRegionState region = window;
+    region.mouse = *m_pick->wanted;
+    const int ubo = 0; // the frame's passes are recorded: this one comes after them
+    TerminalUniforms u;
+    fill(u, region, time, *program);
+    QRhiResourceUpdateBatch* updates = rhi->nextResourceUpdateBatch();
+    QRhiResourceUpdateBatch* read = updates ? rhi->nextResourceUpdateBatch() : nullptr;
+    if (!read) {
+        // The batch pool is spent this frame: the pick waits for the next.
+        if (updates)
+            updates->release();
+        return;
+    }
+    updates->updateDynamicBuffer(uniformBuffer(ubo), 0, sizeof u, &u);
+    auto* resources = bindings(ubo, 0, nullptr, program, nullptr, updates);
+    auto* cb = frame.commands();
+    frame.beginPass(m_pick->target.get(), Qt::transparent, {1.0f, 0}, updates);
+    cb->setGraphicsPipeline(pipeline);
+    cb->setViewport({0, 0, 1, 1});
+    cb->setScissor(QRhiScissor(0, 0, 1, 1));
+    cb->setShaderResources(resources);
+    cb->draw(3);
+    m_pick->point = *m_pick->wanted;
+    m_pick->wanted.reset();
+    m_pick->readback = std::make_unique<QRhiReadbackResult>();
+    m_pick->done = false;
+    m_pick->readback->completed = [raw = m_pick.get()] {
+        raw->done = true;
+    };
+    read->readBackTexture(QRhiReadbackDescription(m_pick->texture.get()), m_pick->readback.get());
+    frame.endPass(read);
+    m_pick->reading = true;
 }
 
 QRhiShaderResourceBindings* PostChain::compositeBindings(int ubo, int background, int text, int cursor, int other)

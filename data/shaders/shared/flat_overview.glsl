@@ -33,6 +33,11 @@
 //                                  and how far it reaches in pixels
 //                                  (default 0: none)
 //
+// This file also defines pOverviewCard(p), the card under a window pixel, so
+// that the mouse finds the cards of this layout: Afterglow's pick reads one
+// pixel of it. A pack that includes this file and returns flatOverview()
+// from pTerminal() gets the test with it.
+//
 // This file is part of each pack that includes it. Read no clock and no event
 // age here: the pack would then render continuously.
 
@@ -267,6 +272,36 @@ vec4 flatOverview(vec2 uv) {
         if (coverage > 0.0) color = mix(color, shade(i, rect, pixel, sd, focus, shown), coverage);
     }
     return color;
+}
+
+// The card under a window pixel, for the mouse: the card's index plus one, or
+// 0 where no card. Afterglow picks one pixel with it, so a hover or a click
+// finds the cards of this layout; it reads no pane texture. The cards that
+// the highlight lifts go last, as flatOverview() draws them over the others.
+float pOverviewCard(vec2 p) {
+    float a = overviewAmount();
+    int n = min(paneCount(), 32);
+    if (n == 0 || a <= 0.0005) return 0.0;
+    float shown = clamp(a, 0.0, 1.0);
+    Layout g = tabGrid(n);
+    Highlight h = highlight(n);
+    int found = -1;
+    for (int i = 0; i < n; ++i) {
+        if (i == h.from || i == h.to) continue;
+        vec4 rect;
+        float sd;
+        if (!cardAt(i, g, a, 0.0, shown, p, 0.0, rect, sd)) continue;
+        if (sd <= 0.0) found = i;
+    }
+    for (int k = 0; k < 2; ++k) {
+        int i = k == 0 ? h.to : h.from;
+        if (i < 0 || i >= n) continue;
+        vec4 rect;
+        float sd;
+        if (!cardAt(i, g, a, focusOf(i, h), shown, p, 0.0, rect, sd)) continue;
+        if (sd <= 0.0) found = i;
+    }
+    return found < 0 ? 0.0 : float(found + 1);
 }
 
 #endif // AFTERGLOW_FLAT_OVERVIEW_GLSL

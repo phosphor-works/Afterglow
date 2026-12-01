@@ -109,7 +109,7 @@ Native desktop tests use KDE Plasma and KWin. Other compositors and screen reade
 - Ctrl+Shift+Alt+= equalizes the splits of a tab. Ctrl++ and Ctrl+= make the font larger.
 - Animated splits whose motion takes any Phosphor curve, such as a spring or a cubic Bézier.
 - Phosphor curves for the cursor, scrolling, the visual bell and the quick terminal (`Animation.cursorCurve`, `scrollCurve`, `bellCurve` and `QuickTerminal.curve`).
-- A pane overview that shows each tab as a live picture of its panes to choose from, drawn by a replaceable shader pack. The arrow keys go to the pane in their direction.
+- A pane overview that shows each tab as a live picture of its panes to choose from, drawn by a replaceable shader pack. The arrow keys go to the pane in their direction. The pointer moves the highlight to the card under it, and a click chooses that card, in any layout that the pack draws.
 - Animated tab switches, drawn by a replaceable shader pack: the new tab slides in over the tab being left, or the two fade.
 - Panes that fade in as they split and fade out as they close, with a rim in the Phosphor spectrum that is bright at once and then fades.
 - A thin line at the edge of a pane whose shell moves to another host, user or container, in a color for each. The line is bright at the change and stays while the pane is away. `Animation.contextDuration` sets the time of the change.
@@ -155,6 +155,7 @@ Native desktop tests use KDE Plasma and KWin. Other compositors and screen reade
 - Bundled neutral packs, which take their colors from the theme: Plain Overview, Plain Tabs and Plain Panes, with the motion of the Phosphor packs and no gradient or glow, Overlay Fade, Bloom and Cursor Trail.
 - Example packs in the `examples/shaders` directory of the source repository: CRT Curve, Depth Trails, Feedback Glow, Mesh Reactor, Orrery, Pane Deck, Pane Effects, Tab Switch and Tilt.
 - Packs that move the content can define a pointer map (`pPointerMap`). Clicks, selections and links then reach the cell that the pack draws under the pointer.
+- Overview packs can define `pOverviewCard`, the card that the pack draws at a window pixel. The mouse in the overview then finds the cards of any layout, a carousel included, without Afterglow knowing its geometry.
 - Pane rectangles, every tab's pane pixels and overview state for window shaders, through `terminal_panes.glsl`.
 - The Phosphor and Glasshouse example scenes, in the `examples` directory of the source repository.
 

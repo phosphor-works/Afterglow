@@ -245,6 +245,40 @@ vec4 backdrop(vec2 uv, float a) {
     return blurred;
 }
 
+// The card under a window pixel, for the mouse: the nearest card that the
+// camera ray meets, by its index plus one, or 0 where the ray meets none.
+// Afterglow picks one pixel with it, so a hover or a click finds the card of
+// any ring position; it reads no pane texture.
+float pOverviewCard(vec2 p) {
+    float a = overviewAmount();
+    int n = min(paneCount(), 32);
+    if (n == 0 || a <= 0.0005) return 0.0;
+    float shown = clamp(a, 0.0, 1.0);
+    float widest = widestCard(n);
+    Camera cam = camera(shown);
+    vec2 q = p - iResolution * 0.5;
+    vec3 d = normalize(q.x * cam.right + q.y * cam.down + cam.focal * cam.forward);
+    Ring g = ring();
+    float near = 1e20;
+    int nearCard = -1;
+    for (int v = 0; v < n * g.rounds; ++v) {
+        Card c = card(v, a, widest, g);
+        float t;
+        vec2 local;
+        bool front;
+        if (!intersect(c, cam.eye, d, t, local, front)) continue;
+        // One pixel at this distance, as pTerminal() lets the edge cover it.
+        float pixel = t / cam.focal / max(abs(dot(d, c.normal)), 0.15);
+        if (sdRoundBox(local, c.halfSize, 0.0) > pixel) continue;
+        if (t < near) {
+            near = t;
+            nearCard = v;
+        }
+    }
+    // A copy of the ring is the card it repeats.
+    return nearCard < 0 ? 0.0 : float(nearCard % n + 1);
+}
+
 vec4 pTerminal(vec2 uv) {
     float a = overviewAmount();
     int n = min(paneCount(), 32);

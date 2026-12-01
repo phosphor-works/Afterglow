@@ -6070,6 +6070,73 @@ TEST_F(NativeWindow, PaneOverviewHoverAndClickChooseTheCardUnderThePointer)
     EXPECT_EQ(window->focusedPane(), first);
 }
 
+TEST_F(NativeWindow, AnOverviewPacksCardTestFindsTheCardUnderThePointer)
+{
+    // A test pack whose cards are the halves of the window: the side of the
+    // pointer names the card. Afterglow knows no geometry like this, so the
+    // highlight can follow the pointer only through the pack's own
+    // pOverviewCard, which is what the mouse uses for any layout.
+    const QString pack = QStringLiteral("half-overview");
+    const QString folder = directory.filePath(QStringLiteral("shaders/") + pack);
+    ASSERT_TRUE(QDir().mkpath(folder));
+    QFile fragment(folder + QStringLiteral("/effect.frag"));
+    ASSERT_TRUE(fragment.open(QIODevice::WriteOnly));
+    fragment.write(R"(// SPDX-License-Identifier: GPL-3.0-or-later
+#include <terminal_panes.glsl>
+
+vec4 pTerminal(vec2 uv) {
+    return terminalTexel(uv) * 0.5;
+}
+
+// The first card on the left half of the window, the second on the right.
+float pOverviewCard(vec2 p) {
+    if (overviewAmount() <= 0.0005 || paneCount() < 2) return 0.0;
+    return p.x < iResolution.x * 0.5 ? 1.0 : 2.0;
+}
+)");
+    fragment.close();
+    QFile metadata(folder + QStringLiteral("/metadata.json"));
+    ASSERT_TRUE(metadata.open(QIODevice::WriteOnly));
+    metadata.write(R"({"id":"half-overview","name":"Half Overview","category":"Overview",
+        "description":"A test overview whose cards are the halves of the window.","author":"afterglow",
+        "version":"1.0","fragmentShader":"effect.frag"})");
+    metadata.close();
+    restartApplication(QStringLiteral("half.conf"),
+                       testSettings({{QStringLiteral("Shaders"), QJsonObject{{QStringLiteral("overview"), pack}}}}),
+                       {QStringLiteral("cat")});
+    if (HasFatalFailure())
+        return;
+    auto* first = window->focusedPane();
+    PaneLaunchOptions launch;
+    launch.command = {QStringLiteral("cat")};
+    auto* second = window->splitPane(first, SplitTree::Direction::Right, launch, nullptr);
+    ASSERT_NE(second, nullptr);
+    window->revealPane(second);
+    ASSERT_TRUE(settleQueued());
+    ASSERT_TRUE(window->runAction(second, Action::PaneOverview));
+    ASSERT_TRUE(settleQueued());
+    ASSERT_TRUE(window->overviewOpen());
+    ASSERT_EQ(window->overviewHighlight(), second);
+    // The pack's pick arrives a frame or two after the pointer moves.
+    const QPointF left(window->width() * 0.25, window->height() / 2.0);
+    const QPointF right(window->width() * 0.75, window->height() / 2.0);
+    hoverAt(window, left);
+    ASSERT_TRUE(waitFor([&] {
+        return window->overviewHighlight() == first;
+    }));
+    hoverAt(window, right);
+    ASSERT_TRUE(waitFor([&] {
+        return window->overviewHighlight() == second;
+    }));
+    // A press chooses the card that the same pick found there.
+    pressLeft(window, left);
+    releaseLeft(window, left);
+    ASSERT_TRUE(waitFor([&] {
+        return !window->overviewOpen();
+    }));
+    EXPECT_EQ(window->focusedPane(), first);
+}
+
 TEST_F(NativeWindow, PaneOverviewSpansTabsAndSwitchesToTheChosenTab)
 {
     auto* first = window->focusedPane();
@@ -6174,6 +6241,67 @@ TEST_F(NativeWindow, AnOverviewOfCardsInARingStepsThroughThemAndJumpsBetweenTabs
     EXPECT_EQ(window->overviewHighlight(), second);
     ASSERT_TRUE(pressKey(window, Qt::Key_Escape));
     EXPECT_FALSE(window->overviewOpen());
+}
+
+TEST_F(NativeWindow, AnOverviewOfCardsInARingFindsTheCardUnderThePointer)
+{
+    // Pane Deck draws its cards round a carousel, and Afterglow knows no flat
+    // rectangle that holds them: only the pack's pOverviewCard finds a card
+    // under the pointer. The highlighted card faces the camera, so the cards
+    // either side of it are out to the left and right.
+    ASSERT_TRUE(installExamplePack(directory, QStringLiteral("pane-deck")));
+    restartApplication(QStringLiteral("deck-pointer.conf"),
+                       testSettings({{QStringLiteral("Shaders"),
+                                      QJsonObject{{QStringLiteral("overview"), QStringLiteral("pane-deck")}}}}),
+                       {QStringLiteral("cat")});
+    if (HasFatalFailure())
+        return;
+    auto* first = window->focusedPane();
+    ASSERT_TRUE(window->runAction(first, Action::NewTab));
+    ASSERT_TRUE(waitFor([&] {
+        return !window->tabSwitching();
+    }));
+    auto* second = window->focusedPane();
+    ASSERT_NE(second, first);
+    PaneLaunchOptions launch;
+    launch.command = {QStringLiteral("cat")};
+    auto* third = window->splitPane(second, SplitTree::Direction::Right, launch, nullptr);
+    ASSERT_NE(third, nullptr);
+    window->revealPane(second);
+    ASSERT_TRUE(settleQueued());
+    ASSERT_TRUE(window->runAction(second, Action::PaneOverview));
+    ASSERT_TRUE(settleQueued());
+    ASSERT_TRUE(window->overviewOpen());
+    ASSERT_EQ(window->overviewHighlight(), second);
+    // The deck eases from the flat window into its ring; the pointer finds
+    // the cards where the frames after that draw them.
+    drain(2000);
+    ASSERT_EQ(window->overviewHighlight(), second);
+    // The first card waits to the left of the front one, the third to the
+    // right. Hovering across the right half lands on the third: the deck
+    // turns it to the front.
+    QPointF found;
+    for (int step = 0; step < 12 && found.isNull(); ++step) {
+        const QPointF at(window->width() * (0.5 + 0.04 * step), window->height() / 2.0);
+        hoverAt(window, at);
+        if (waitFor(
+                [&] {
+                    return window->overviewHighlight() == third;
+                },
+                300))
+            found = at;
+    }
+    EXPECT_FALSE(found.isNull()) << "the pointer found no card in the ring";
+    if (found.isNull())
+        return;
+    // The pick for that point chose the third card: a press closes onto it,
+    // and not onto the card that the keyboard left highlighted.
+    pressLeft(window, found);
+    releaseLeft(window, found);
+    ASSERT_TRUE(waitFor([&] {
+        return !window->overviewOpen();
+    }));
+    EXPECT_EQ(window->focusedPane(), third);
 }
 
 TEST_F(NativeWindow, TabSwitchAnimatesAndSettles)

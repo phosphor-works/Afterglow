@@ -23,6 +23,9 @@
 //
 // The overview opens with the pane_overview action. Afterglow eases its
 // motion with Animation.overviewCurve, so shaders read positions, not ages.
+// An overview pack that draws cards of its own layout defines
+// pOverviewCard(p), the card under a window pixel: Afterglow picks one pixel
+// with it to find the card under the mouse. See docs/SHADER-API.md.
 //
 // A tab switch runs the tab transition shader (Shaders.tabTransition) over
 // the new tab while uTabTransition.w is 1. The tab being left keeps running:

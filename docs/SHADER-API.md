@@ -39,6 +39,7 @@ Afterglow adds `terminal_lib.glsl`, the parameter definitions and `main()`.
 | `vertexShader` | `vec4 pVertex(vec2 uv)` returns the clip position of the canvas quad's corner at `uv`. |
 | Mesh vertex shader | `vec4 pMesh()` returns the clip position of the current vertex. |
 | Final pass, optional | `vec2 pPointerMap(vec2 uv)` returns where the content shown at `uv` comes from. See [pointer maps](#pointer-maps). |
+| Overview pack, optional | `float pOverviewCard(vec2 p)` returns the card that the pack draws at a window pixel, plus one, or 0 for none. See [panes and the overview](#panes-and-the-overview). |
 
 A stage can define `main()` instead. Afterglow then adds only the parameter definitions.
 That stage must declare `#version 450`, its includes and its outputs.
@@ -465,7 +466,16 @@ Such a pack fades its highlight from `highlightOrigin()` to `highlightedPane()` 
 Tab and Shift+Tab step through the cards in order with both values.
 
 Input does not reach the panes while the overview is open.
-The highlighted pane is the one the user chooses, so a pack needs no hit testing.
+A press chooses the card under the pointer, so a pack with several cards needs a way to say which one is there.
+Define `pOverviewCard(vec2 p)` to do that: it returns the card that the pack draws at the window pixel `p`, plus one, or 0 where it draws none.
+`p` and `uWindowMouse.xy` are the same pixel while Afterglow picks, in window pixels like `paneRect()`.
+Afterglow renders one pixel with the function on the GPU and reads it back a frame or two later, so a hover moves the highlight to the pack's card, and a press chooses it.
+The function is optional, and it opts the pack in: there is no metadata key.
+It must use only the pane, overview and parameter inputs, and no `paneTexel()`: one pixel, with no pane image behind it.
+The highlight grows and lifts in `flat_overview.glsl`, so the pixels under a resting pointer can change: a pick runs when the pointer moves.
+A pack without `pOverviewCard` keeps the keyboard's highlight for the mouse too.
+A `direction` pack also keeps a flat rectangle test against `flat_overview.glsl`'s layout: Afterglow uses it before the first pick arrives, and for a pack that includes that layout without a card test.
+An `order` pack has no such test: it needs `pOverviewCard` for a click under the pointer.
 While the overview shows, other tabs use two more window-sized textures. Afterglow releases them when it closes.
 [The flat overview](../data/shaders/shared/flat_overview.glsl) of Phosphor Overview and Plain Overview lays the panes out flat, each tab as a picture of its layout.
 The example pack [Pane Deck](../examples/shaders/pane-deck/effect.frag) traces the panes as live cards on a carousel in one pass.
