@@ -106,6 +106,7 @@ A signal that the daemon gets as ignored stays ignored. As a result, `nohup afte
 | `afterglow mux rename [OLD] NEW` | Gives session `OLD` the name `NEW`. In a session pane, `OLD` defaults to the session that holds that pane. Option: `--ssh DESTINATION`, which needs `OLD`. See [rename a session](#rename-a-session). |
 | `afterglow mux ls` | Lists the sessions, with the columns `NAME`, `STATE`, `TABS`, `PANES`, `CREATED` and `AGENT`. `AGENT` is `yes` for an [agent session](#agent-sessions), or `yes, bound to N` when N connections bound it. For another session, it is `no`. Options: `--json`, `--ssh DESTINATION`. |
 | `afterglow mux kill NAME` | Ends a session and its programs. Options: `--force`, `--ssh DESTINATION`. |
+| `afterglow mux kill --all` | Ends every session of the daemon and their programs, agent sessions too. Options: `--force`, `--ssh DESTINATION`. |
 | `afterglow mux server` | Runs `aglow-mux` in the foreground |
 | `afterglow mux --help` | Prints the usage |
 
@@ -141,6 +142,9 @@ When `Terminal.confirmClose` is on and a program runs in the session, `afterglow
 It asks only when its standard input is a terminal.
 Without a terminal, it refuses and names `--force`.
 The command itself is not a running program when it runs in the foreground of a session pane of that session.
+With `--all`, it asks one question for the programs of all the sessions.
+In a session pane, `--all` ends the session of that pane last, because the command ends with it.
+A session that ends by itself while the command runs is no failure.
 `--force` ends the session without a question.
 
 ### Windows of a session
@@ -488,7 +492,7 @@ The usage errors include these:
 
 - No command, or an unknown command
 - An argument to `ls` or `server`
-- `afterglow mux kill` without a session name
+- `afterglow mux kill` without a session name or `--all`, or with both
 - `afterglow mux detach` without a session name, outside a session pane (`AFTERGLOW_SESSION` is not set)
 - `afterglow mux detach --ssh DESTINATION` without a session name, also in a session pane
 - `--ssh` without a destination, or `--ssh` more than once

@@ -440,6 +440,9 @@ function __afterglow_mux
             string match -q -- '-*' "$cur"
             and not contains -- --force $argv
             and set -a offer --force\t'End it without a question'
+            string match -q -- '-*' "$cur"
+            and not contains -- --all $argv
+            and set -a offer --all\t'End every session'
         case ls
             string match -q -- '-*' "$cur"
             and not contains -- --json $argv

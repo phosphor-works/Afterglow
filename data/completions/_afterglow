@@ -389,7 +389,7 @@ _afterglow_mux() {
         ;;
     kill)
         shift words; (( CURRENT-- ))
-        _arguments '--force[end it without a question]' "$ssh" ':session:'
+        _arguments '--force[end it without a question]' '--all[end every session]' "$ssh" '::session:'
         ;;
     attach)
         shift words; (( CURRENT-- ))
