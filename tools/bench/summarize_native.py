@@ -53,14 +53,16 @@ def summarize(environment, results):
         raise ValueError('The benchmark has not completed')
     groups = defaultdict(list)
     for result in results:
+        # The panes of the rendering cases are their snapshot panes too.
         key = (result.get('path', 'local'), result['width'], result['height'], result['case'],
-               result.get('history_rows', 0), result.get('snapshot_panes', 1))
+               result.get('variant'), result.get('history_rows', 0),
+               result.get('snapshot_panes', result.get('panes', 1)))
         groups[key].append(result)
     cases = []
     for key, runs in groups.items():
         if sorted(run['repeat'] for run in runs) != list(range(1, environment['repeats'] + 1)):
             raise ValueError(f'Missing or duplicate repeats: {key}')
-        case = dict(zip(('path', 'width', 'height', 'case', 'history_rows', 'snapshot_panes'), key))
+        case = dict(zip(('path', 'width', 'height', 'case', 'variant', 'history_rows', 'snapshot_panes'), key))
         case['repeats'] = len(runs)
         accounting(case, runs)
         if key[0] == 'detached':
@@ -68,12 +70,14 @@ def summarize(environment, results):
                 case[name] = spread([run.get(name) for run in runs])
             cases.append(case)
             continue
-        for name in ('cpu_percent_one_core', 'wall_ms', 'history_fill_ms', 'daemon_start_ms', 'session_new_ms'):
+        for name in ('cpu_percent_one_core', 'wall_ms', 'history_fill_ms', 'daemon_start_ms', 'session_new_ms',
+                     'window_new_ms'):
             case[name] = spread([run.get(name) for run in runs])
         for metric in ('frame_service', 'frame_intervals', 'terminal_gpu_elapsed',
                        'input_to_submitted_snapshot', 'input_key_to_program', 'input_program',
                        'input_program_to_content', 'input_key_to_content', 'input_content_to_submitted',
-                       'input_content_since_frame', 'operation', 'attach', 'attach_to_screen'):
+                       'input_content_since_frame', 'operation', 'attach', 'attach_to_screen',
+                       'overview_frame_service'):
             for run in runs:
                 data = run.get(metric, {'count': 0})
                 if len(data.get('samples_ms', [])) != data['count']:
@@ -97,7 +101,7 @@ def summarize(environment, results):
         samples = [sample for run in runs for sample in run['gpu_process_samples']]
         case['gpu_process_sample_count'] = len(samples)
         for metric in ('sm_percent', 'memory_activity_percent'):
-            case['gpu_' + metric] = spread([sample[metric] for sample in samples])
+            case['gpu_' + metric] = spread([sample.get(metric) for sample in samples])
         if key[3].startswith('input'):
             if any(run['input_to_submitted_snapshot']['count'] != environment['input_samples'] for run in runs):
                 raise ValueError(f'Missing input acknowledgements: {key}')
