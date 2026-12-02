@@ -179,6 +179,34 @@ bool shouldCompress(std::string_view path, TransferClientOptions::Compress strat
     return !compressed.contains(extension);
 }
 
+// Whether the bytes of the local file @p path compress: three samples of
+// 16 KiB (its start, middle and end) deflate to at most 90% of their size.
+// Auto sends a file whose name names no compressed format, but whose bytes
+// do not compress (an encrypted or a packed file, a disk image), as it is:
+// deflate of such a file took 77% of the CPU time of a transfer and gave
+// nothing. A file that cannot be read keeps the choice of its name, and
+// its read fails where it is sent.
+bool sampleCompresses(const std::string& path, std::uint64_t size)
+{
+    constexpr std::uint64_t Sample = 16 * 1024;
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return true;
+    }
+    std::string raw;
+    for (const std::uint64_t offset : {std::uint64_t(0), size / 2, size > Sample ? size - Sample : 0}) {
+        char buffer[Sample];
+        const ssize_t got = ::pread(fd, buffer, sizeof buffer, off_t(offset));
+        if (got < 0) {
+            ::close(fd);
+            return true;
+        }
+        raw.append(buffer, std::size_t(got));
+    }
+    ::close(fd);
+    return zlibCompress(raw).size() * 10 <= raw.size() * 9;
+}
+
 // The children of a directory, sorted as Go's os.ReadDir sorts them.
 bool listDirectory(const std::string& path, std::vector<std::string>& names, int& error)
 {
@@ -576,7 +604,8 @@ void Sender::addPath(const std::string& local, const std::string& remote, int& c
     const auto [end, ec] = std::to_chars(id, id + sizeof id, ++counter, 16);
     file.fid.assign(id, end);
     file.rsyncCapable = item.type == Type::Regular && item.size > SmallFile;
-    file.compress = item.type == Type::Regular && item.size > SmallFile && shouldCompress(local, m_options.compress);
+    file.compress = item.type == Type::Regular && item.size > SmallFile && shouldCompress(local, m_options.compress)
+        && (m_options.compress != TransferClientOptions::Compress::Auto || sampleCompresses(local, item.size));
     m_items.push_back(item);
     m_files.push_back(std::move(file));
     if (item.type != Type::Directory) {
