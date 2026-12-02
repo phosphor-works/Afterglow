@@ -159,7 +159,7 @@ When the window fails after it started, the session keeps running. `afterglow mu
 
 The window shows the screen and the scrollback of each pane, and sends what you type to its programs.
 The window measures each pane with its own font, and the daemon resizes the pane to that size.
-The Reset and Clear actions of a pane reset or clear the terminal of that pane in the daemon.
+The Reset, Clear and Clear Scrollback actions of a pane reset or clear the terminal of that pane in the daemon.
 
 | Event | Result |
 | --- | --- |

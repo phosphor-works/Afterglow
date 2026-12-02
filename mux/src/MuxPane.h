@@ -133,6 +133,8 @@ public:
     /// own: the window shows the result with the next frame.
     void reset();
     void clear();
+    /// The history of the pane's terminal goes, its screen stays.
+    void clearHistory();
     /// The answer of @p window to a DownloadBegin call, or its stop of the
     /// download that streams: the pane's output goes on. Nothing from a
     /// window that the download did not ask, nor an answer that fits no

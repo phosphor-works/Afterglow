@@ -176,6 +176,9 @@ enum class InputType : std::uint8_t {
     /// `row` (AfterglowVt::StateWriter::requestPage()). Its frames carry it,
     /// also while the pane does not show (ActionChannel only).
     Page = 17,
+    /// the user cleared the pane's history and kept its screen
+    /// (Action::ClearScrollback)
+    ClearHistory = 18,
 };
 
 /// What a DownloadAnswer says. A download of the pane that it does not fit

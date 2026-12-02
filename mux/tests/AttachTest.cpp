@@ -781,6 +781,32 @@ TEST(MuxAttach, ResetAndClearActOnTheSessionsTerminal)
     }));
 }
 
+// Clear Scrollback of a session pane: the daemon's terminal drops the
+// history and keeps the screen, and the window's replica follows.
+TEST(MuxAttach, ClearHistoryKeepsTheScreenOfTheSessionsTerminal)
+{
+    TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    ASSERT_TRUE(shellSession(daemon, "sh")) << daemon.lastError();
+    Window w;
+    ASSERT_EQ(w.attach(daemon, "sh"), "");
+    ASSERT_TRUE(w.until([&] {
+        return contains(w.screen(), "$ ");
+    }));
+    ASSERT_TRUE(w.type("i=0; while [ $i -lt 80 ]; do i=$((i+1)); echo row$i; done; echo end\n"));
+    ASSERT_TRUE(w.until([&] {
+        return contains(w.screen(), "\nend")
+            && contains(w.replica.text(AfterglowVt::Terminal::TextScope::All), "row1\n");
+    })) << w.screen();
+    ASSERT_TRUE(w.action(Attach::InputType::ClearHistory));
+    ASSERT_TRUE(w.until([&] {
+        return !contains(w.replica.text(AfterglowVt::Terminal::TextScope::All), "row1\n");
+    })) << w.replica.text(AfterglowVt::Terminal::TextScope::All);
+    // The rows of the screen end in blanks.
+    EXPECT_TRUE(contains(w.screen(), "\nrow80 ") && contains(w.screen(), "\nend ")) << w.screen();
+    EXPECT_EQ(w.replica.screen().historySize(), 0u);
+}
+
 TEST(MuxAttach, ASecondWindowTakesTheSessionOver)
 {
     TestDaemon daemon;

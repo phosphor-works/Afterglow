@@ -16,7 +16,7 @@ set -g __afterglow_actions swap_left swap_right swap_up swap_down rotate_panes_c
     goto_tab_1 goto_tab_2 goto_tab_3 goto_tab_4 goto_tab_5 goto_tab_6 goto_tab_7 goto_tab_8 goto_tab_9 \
     close_window toggle_fullscreen next_tab previous_tab last_tab show_hints show_last_output show_first_output_on_screen \
     show_last_visited_output copy_mode copy paste \
-    select_all clear_screen reset notify_on_finish focus_left focus_right focus_up focus_down equalize_splits \
+    select_all clear_screen clear_scrollback reset notify_on_finish focus_left focus_right focus_up focus_down equalize_splits \
     toggle_pane_zoom resize_left resize_right resize_up resize_down font_bigger font_smaller font_reset \
     scroll_page_up scroll_page_down scroll_top scroll_bottom jump_prompt_up jump_prompt_down search \
     command_palette reload_config open_config show_urls_open show_urls_copy unicode_input

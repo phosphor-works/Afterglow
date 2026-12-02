@@ -1740,6 +1740,13 @@ void MuxPane::clear()
     });
 }
 
+void MuxPane::clearHistory()
+{
+    change([this] {
+        m_terminal.clearHistory();
+    });
+}
+
 void MuxPane::resize(const PaneSize& size)
 {
     // The window needs the frame of the new size.

@@ -582,6 +582,28 @@ TEST(Terminal, ShellIntegrationCommands)
     EXPECT_FALSE(t.semanticRegions().back().exitCode.has_value());
 }
 
+// Clear Scrollback: the history goes, the screen and the cursor stay, also
+// under a full-screen program, whose screen keeps its text.
+TEST(Terminal, ClearHistoryKeepsTheScreen)
+{
+    RecordingHost host;
+    Terminal t(10, 3, host);
+    t.feed("one\r\ntwo\r\nthree\r\nfour\r\n$ ");
+    ASSERT_GT(t.screen().historySize(), 0u);
+    const std::string screen = t.text(Terminal::TextScope::Screen);
+    const auto cursor = std::pair{t.screen().cursor.x, t.screen().cursor.y};
+    t.clearHistory();
+    EXPECT_EQ(t.screen().historySize(), 0u);
+    EXPECT_EQ(t.text(Terminal::TextScope::Screen), screen);
+    EXPECT_EQ(t.text(Terminal::TextScope::All), screen);
+    EXPECT_EQ((std::pair{t.screen().cursor.x, t.screen().cursor.y}), cursor);
+    t.feed("a\r\nb\r\nc\r\nd\r\n\x1b[?1049hTUI");
+    t.clearHistory();
+    EXPECT_EQ(t.text(Terminal::TextScope::Screen), "\n\nTUI");
+    t.feed("\x1b[?1049l");
+    EXPECT_EQ(t.screen().historySize(), 0u);
+}
+
 TEST(Terminal, ClearScreenAndHistory)
 {
     RecordingHost host;

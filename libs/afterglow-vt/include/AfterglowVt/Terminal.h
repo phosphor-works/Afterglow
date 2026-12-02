@@ -886,6 +886,10 @@ public:
     /// protected with SPA stay, its background colour fills, and with origin
     /// mode on, home is the top left of its margins.
     void clearScreenAndHistory();
+    /// The user's Clear Scrollback: the history of the primary screen goes,
+    /// with the images in it, as ED 3 removes it. The screen stays, also
+    /// the alternate screen that shows.
+    void clearHistory();
 
 private:
     friend class Parser<Terminal>;

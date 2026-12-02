@@ -114,6 +114,7 @@ const ActionInfo Actions[] = {
     {Action::Paste, "paste", "Paste", OfPane | ReadsText | ThisComputer, {"Ctrl+Shift+V"}},
     {Action::SelectAll, "select_all", "Select All", OfPane | ReadsText | ThisComputer, {"Ctrl+Shift+A"}},
     {Action::ClearScreen, "clear_screen", "Clear Screen and Scrollback", OfPane, {"Ctrl+Shift+K"}},
+    {Action::ClearScrollback, "clear_scrollback", "Clear Scrollback", OfPane, {}},
     {Action::ResetTerminal, "reset", "Reset Terminal", OfPane, {}},
     {Action::NotifyOnFinish, "notify_on_finish", "Notify When the Next Command Finishes", OfPane, {}},
     {Action::FocusLeft, "focus_left", "Focus Pane Left", OfPane, {"Ctrl+Shift+Left"}},

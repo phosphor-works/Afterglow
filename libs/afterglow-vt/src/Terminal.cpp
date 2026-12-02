@@ -2720,6 +2720,13 @@ void Terminal::clearScreenAndHistory()
     touch();
 }
 
+void Terminal::clearHistory()
+{
+    m_primary->clearHistory();
+    dropGoneImages(m_graphics[0], *m_primary);
+    touch();
+}
+
 void Terminal::setSynchronizedOutput(bool on)
 {
     if (on && !m_modes.synchronizedOutput) {
