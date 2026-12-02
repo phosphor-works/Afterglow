@@ -119,7 +119,7 @@ SessionAttach sessionAttach(const Settings& settings, const QString& session, co
             settings.mux.remoteCommand,
             settings.sshControlPersist,
             settings.mux.eventQueue,
-            std::size_t(settings.terminal.maxScrollback),
+            settings.mux.windowRows(settings.terminal.maxScrollback),
             AfterglowMux::currentEnvironment()};
 }
 

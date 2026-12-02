@@ -764,18 +764,54 @@ void Screen::addPage(std::uint64_t first, std::vector<Row> rows)
     });
     m_pages.push_back(Page{first, std::move(rows)});
     if (m_pages.size() > MaxPages) {
+        // The pages near the view stay: those that it shows or is about to
+        // show (Screen::NearRows). Of the others, the page that came first
+        // goes: a reader that streams pages through the screen, such as a
+        // search, keeps the pages that it has not read yet. Only when every
+        // page is near does the farthest go.
         const std::uint64_t top = m_rowsDropped + viewportTop();
+        const std::uint64_t near = nearRows() + std::uint64_t(m_rowCount);
         const auto distance = [top](const Page& page) {
-            return page.first > top ? page.first - top : top - page.first;
+            const std::uint64_t last = page.first + page.rows.size();
+            return page.first > top ? page.first - top : last < top ? top - last : 0;
         };
-        const auto far = std::max_element(m_pages.begin(), m_pages.end(), [&](const Page& a, const Page& b) {
-            return distance(a) < distance(b);
+        auto gone = std::find_if(m_pages.begin(), m_pages.end(), [&](const Page& page) {
+            return distance(page) > near;
         });
-        for (Row& row : far->rows)
+        if (gone == m_pages.end()) {
+            gone = std::max_element(m_pages.begin(), m_pages.end(), [&](const Page& a, const Page& b) {
+                return distance(a) < distance(b);
+            });
+        }
+        for (Row& row : gone->rows)
             releaseRow(row);
-        m_pages.erase(far);
+        m_pages.erase(gone);
     }
     dropPages(false);
+}
+
+bool Screen::rowsPresent(std::size_t first, std::size_t last) const noexcept
+{
+    if (first >= m_absent || first > last)
+        return true;
+    last = std::min(last, m_absent - 1);
+    // More rows than the pages can hold: some are blank.
+    if (last - first >= MaxPages * PageRows)
+        return false;
+    for (std::size_t index = first; index <= last; ++index) {
+        if (!rowPresent(index))
+            return false;
+    }
+    return true;
+}
+
+void Screen::forgetAbsentRows()
+{
+    if (m_absent == 0)
+        return;
+    dropOldest(m_absent);
+    m_viewportOffset = std::min(m_viewportOffset, historySize());
+    ++m_contentSerial;
 }
 
 void Screen::dropPages(bool all)

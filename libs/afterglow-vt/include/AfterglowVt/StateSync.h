@@ -384,6 +384,10 @@ public:
     {
         return m_pagesWaiting.empty();
     }
+    /// The writer is gone (the session ended): the primary screen of @p t
+    /// forgets its absent rows (Screen::forgetAbsentRows()), and no request
+    /// of a page waits any more.
+    void forgetAbsentRows(Terminal& t);
     /// The last frame that applied brought a page.
     bool pageCame() const
     {

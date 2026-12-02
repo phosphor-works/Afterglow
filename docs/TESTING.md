@@ -628,6 +628,7 @@ The windows use scale 1.
 | `--sizes` | `1920x1080 3840x2160` | 720×480 to 7680×4320. Give each size only once. |
 | `--cases` | All workloads | See the [workloads](PERFORMANCE.md#workloads) |
 | `--paths` | `local mux ssh detached` | The paths of a pane. See [paths](#benchmark-paths). |
+| `--window-history` | The default of `Mux.windowHistory` | 0 to 1,000,000 rows. The history rows that the window keeps of a session pane on the `mux` and `ssh` paths. |
 
 A value outside these limits stops the runner with an error before the measurement starts.
 The test does not change your terminal configuration.

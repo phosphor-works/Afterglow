@@ -302,7 +302,7 @@ These are the workloads of the native benchmark.
 | --- | --- | --- |
 | Idle | `idle` | 75-character viewport rows, no output, static cursor |
 | Idle with blink | `idle-blink` | 75-character viewport rows, no output, blinking cursor |
-| Scroll | `scroll` | Repeated scrollbar traversal through 100,000 history rows, with a request every 16 ms |
+| Scroll | `scroll` | Repeated scrollbar traversal through 100,000 and 1,000,000 history rows, with a request every 16 ms |
 | Resize | `resize` | Width changes in 16-pixel steps across a 160-pixel range, and height changes in 8-pixel steps across 80 pixels, with a request every 50 ms |
 | History | `history` | Retain exactly 0, 100,000 or 1,000,000 rows, then measure idle memory |
 | Input | `input` | Send ASCII key events through Qt and the PTY and wait for a visible acknowledgment |
@@ -356,6 +356,7 @@ It does not measure effect application, real pane creation or a complete plugin 
 | Peak RSS | Largest resident allocation since process startup |
 | Input response | Synthetic Qt dispatch of the Return key until a submitted terminal snapshot contains the child acknowledgment |
 | Callback duration | ScriptHost's measured callback invocation time |
+| Frames with absent rows | Frames of a session pane whose view showed history rows that the window did not have yet, blank until their page came (`Mux.windowHistory`) |
 
 Frame service includes scheduling waits inside the event handler.
 It is not GPU-only execution time or physical display latency.

@@ -10,6 +10,7 @@
 #include "MuxStream.h"
 
 #include <AfterglowPty/Pty.h>
+#include <AfterglowVt/Selection.h>
 #include <AfterglowVt/StateSync.h>
 #include <AfterglowVt/Terminal.h>
 
@@ -276,6 +277,8 @@ public:
         bool trimmed = false;
         /// textSince(): the mark is of another Terminal::textEpoch().
         bool stale = false;
+        /// read() of a region: false when the terminal no longer has it.
+        bool available = true;
     };
     /// The text of @p scope, for `afterglow ctl get-text`. Nothing while an
     /// image decodes: the terminal is in the middle of a parse, whose lock
@@ -284,6 +287,9 @@ public:
     /// The most bytes of text(), textSince() and firstOutputOnScreen(), as
     /// the terminal reads by default and a window's pane reads.
     static constexpr std::size_t MaxText = 1024 * 1024;
+    /// The most bytes of a selection that read() gives a window: a copy of
+    /// many rows, within the 32 MiB that an answer can hold.
+    static constexpr std::size_t MaxSelection = std::size_t(16) << 20;
     // The most that Mcp.outputLimit takes is this limit.
     static_assert(MaxText == std::size_t(1) << 20);
     /// The first output with a row on the screen (kitty's
@@ -294,6 +300,30 @@ public:
     std::optional<Text> textSince(const AfterglowVt::TextMark& from, const AfterglowVt::TextFormat& format) const;
     /// Terminal::textMark(). Nothing while an image decodes, as text().
     std::optional<AfterglowVt::TextMark> textMark() const;
+    /// A read of the primary screen for a window whose replica does not keep
+    /// all of its rows (Fn::PaneText).
+    struct TextRead
+    {
+        enum class Scope {
+            Scrollback,
+            LastOutput,
+            Since,
+            Region,
+            Selection
+        };
+        Scope scope = Scope::Scrollback;
+        AfterglowVt::TextFormat format;
+        /// At most MaxText, but MaxSelection for a selection: a copy.
+        std::size_t limit = MaxText;
+        AfterglowVt::SelectionPoint since; ///< Since: the place of the mark
+        std::uint64_t region = 0; ///< Region: its id
+        /// Selection: anchor, head and mode. A word ends where the window's
+        /// does: the session has its Terminal.wordBoundaries.
+        AfterglowVt::Selection selection;
+    };
+    /// The text that @p read names. Nothing while an image decodes, as
+    /// text(). A region that is gone reads as an empty text.
+    std::optional<Text> read(const TextRead& read) const;
     /// The semantic regions whose id is larger than @p after, oldest
     /// first. Nothing while an image decodes, as text().
     std::optional<std::vector<AfterglowVt::SemanticRegion>> semanticRegions(std::uint64_t after) const;

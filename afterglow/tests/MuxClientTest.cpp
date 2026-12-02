@@ -666,11 +666,18 @@ TEST(MuxClient, AnAttachAsksForTheWindowsScrollbackUpToMaxHistory)
     EXPECT_TRUE(waitFor([&] {
         return replicaText(*large.pane).starts_with("1\n2\n3\n");
     })) << replicaText(*large.pane);
+    const std::size_t history = historyRows(*large.pane);
     // All 200 rows are in the daemon's terminal now: a window that keeps 3
-    // gets the newest 3, and no older one.
+    // gets the newest 3, and counts the older ones as rows that it does not
+    // keep (Mux.windowHistory).
     Attached small = attach(3);
     ASSERT_TRUE(small.client && small.pane);
-    EXPECT_EQ(historyRows(*small.pane), 3u) << replicaText(*small.pane);
+    EXPECT_EQ(historyRows(*small.pane), history) << replicaText(*small.pane);
+    EXPECT_EQ(small.pane->withTerminal([](AfterglowVt::Terminal& t) {
+        return t.primaryScreen().absentRows();
+    }),
+              history - 3);
+    EXPECT_FALSE(replicaText(*small.pane).starts_with("1\n2\n3\n"));
 }
 
 // A read of a pane whose Refresh got no answer in time does not wait again:
@@ -824,6 +831,238 @@ TEST(MuxClient, ASearchWaitsForTheHistoryOfASession)
     // The history came from the newest row back: the oldest came last.
     (void)pane.text(Terminal::TextScope::All, {}, &arriving);
     EXPECT_FALSE(arriving);
+}
+
+namespace {
+
+/// A session pane of a window that keeps some history rows of a session
+/// (showKept).
+struct KeptPane
+{
+    std::shared_ptr<MuxClient> client;
+    std::unique_ptr<Pane> pane;
+};
+
+/// Shows session @p name in a window that keeps @p kept history rows, and
+/// waits for the title "done", which its program prints last.
+KeptPane showKept(MuxTest::TestDaemon& daemon, const char* name, std::size_t kept, bool takeover = false)
+{
+    KeptPane shown;
+    QString error;
+    shown.client = MuxClient::attach(QString::fromLatin1(name), takeover, &error,
+                                     AfterglowMux::Route{daemon.sockets(), {}, {}}, std::size_t(1) << 20, kept);
+    EXPECT_TRUE(shown.client) << error.toStdString() << " " << daemon.errors();
+    if (!shown.client || shown.client->layout().panes().size() != 1)
+        return shown;
+    AfterglowVt::TerminalOptions options;
+    options.maxScrollback = 100000;
+    shown.pane = std::make_unique<Pane>(options);
+    shown.pane->showSession(shown.client, shown.client->layout().panes().front());
+    Pane& pane = *shown.pane;
+    EXPECT_TRUE(waitFor(
+        [&pane] {
+            return pane.title() == QStringLiteral("done");
+        },
+        30000))
+        << daemon.errors();
+    return shown;
+}
+
+/// The search statuses of @p pane, and a wait for the end of a search.
+struct SearchStatuses
+{
+    explicit SearchStatuses(Pane& pane)
+    {
+        QObject::connect(&pane, &Pane::searchStatusChanged, &listener, [this](const QString& status) {
+            statuses << status;
+        });
+    }
+    bool ended(int ms = 30000)
+    {
+        return waitFor(
+            [this] {
+                return !statuses.isEmpty() && statuses.last() != QStringLiteral("Searching…");
+            },
+            ms);
+    }
+    QObject listener;
+    QStringList statuses;
+};
+
+} // namespace
+
+// A window that keeps 50 history rows of a session pane reads the older ones
+// from the daemon: whole-history text, a selection, a search, which fetches
+// their pages, and a prompt jump, whose view fetches the pages that it shows.
+TEST(MuxClient, AWindowReadsTheHistoryRowsThatItDoesNotKeep)
+{
+    using AfterglowVt::Terminal;
+    MuxTest::TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    AfterglowMux::SessionOptions options = daemon.options(
+        {"/bin/sh", "-c",
+         "printf '\\033]133;A\\007first-prompt\\n'; seq 1 600; printf 'newest\\n\\033]2;done\\007'; exec cat"},
+        "kept");
+    ASSERT_TRUE(daemon.newSession(options)) << daemon.lastError();
+    KeptPane shown = showKept(daemon, "kept", 50);
+    ASSERT_TRUE(shown.pane);
+    Pane& pane = *shown.pane;
+    const auto facts = [&pane] {
+        return pane.withTerminal([](Terminal& t) {
+            const AfterglowVt::Screen& s = t.primaryScreen();
+            return std::pair{s.historySize(), s.absentRows()};
+        });
+    };
+    ASSERT_TRUE(waitFor([&] {
+        return facts().first > 550;
+    })) << facts().first;
+    const auto [history, absent] = facts();
+    EXPECT_EQ(absent, history - 50);
+    // The replica reads them as blank rows.
+    EXPECT_EQ(pane.withTerminal([](Terminal& t) {
+                      return t.text(Terminal::TextScope::All);
+                  })
+                  .find("first-prompt"),
+              std::string::npos);
+    // Reads of the whole history come from the daemon.
+    bool arriving = true;
+    const QString all = pane.text(Terminal::TextScope::All, {}, &arriving);
+    EXPECT_TRUE(all.startsWith(QStringLiteral("first-prompt\n1\n2\n"))) << all.left(40).toStdString();
+    EXPECT_FALSE(arriving);
+    const QVariantMap read = pane.readText(Terminal::TextScope::All, 1 << 20);
+    EXPECT_TRUE(read.value(QStringLiteral("available")).toBool());
+    EXPECT_TRUE(read.value(QStringLiteral("text")).toString().startsWith(QStringLiteral("first-prompt\n")));
+    pane.selectAll();
+    EXPECT_TRUE(pane.selectedText().startsWith(QStringLiteral("first-prompt\n1\n")));
+    pane.clearSelection();
+
+    // The prompt in a row that the window does not keep: the shell's regions
+    // name it. The view then shows rows that the window does not have: a
+    // frame shows them blank, and asks for their pages.
+    ASSERT_TRUE(pane.jumpToPrompt(-1));
+    EXPECT_EQ(pane.withTerminal([](Terminal& t) {
+        return t.screen().viewportTop();
+    }),
+              0u);
+    const std::uint64_t blank = pane.framesWithAbsentRows();
+    ASSERT_TRUE(pane.refreshSnapshot());
+    EXPECT_EQ(pane.framesWithAbsentRows(), blank + 1);
+    const auto viewPresent = [&pane] {
+        return pane.withTerminal([](Terminal& t) {
+            const AfterglowVt::Screen& s = t.screen();
+            return s.rowsPresent(s.viewportTop(), s.viewportTop() + std::size_t(s.rows()) - 1);
+        });
+    };
+    ASSERT_TRUE(waitFor(viewPresent)) << daemon.errors();
+    ASSERT_TRUE(pane.refreshSnapshot());
+    EXPECT_EQ(pane.framesWithAbsentRows(), blank + 1);
+    EXPECT_TRUE(pane.text(Terminal::TextScope::Screen).startsWith(QStringLiteral("first-prompt\n1\n")));
+
+    // A search fetches the pages of the rows that it reads.
+    SearchStatuses search(pane);
+    pane.search(QStringLiteral("^(first-prompt|599)$"), 0, true);
+    ASSERT_TRUE(search.ended()) << search.statuses.join(QLatin1Char('|')).toStdString();
+    EXPECT_EQ(search.statuses.last(), QStringLiteral("2 of 2")) << search.statuses.join(QLatin1Char('|')).toStdString();
+    pane.clearSearch();
+
+    // A new width reflows the history in the daemon: the window counts the
+    // rows of the new layout, and reads them as before.
+    const int cols = pane.withTerminal([](Terminal& t) {
+        return t.cols();
+    });
+    pane.resize(cols / 2, 20, 8, 16);
+    ASSERT_TRUE(waitFor([&] {
+        return pane.withTerminal([](Terminal& t) {
+            return t.cols();
+        }) == cols / 2
+            && facts().second == facts().first - 50;
+    })) << facts().first
+        << " " << facts().second;
+    EXPECT_TRUE(pane.text(Terminal::TextScope::All).startsWith(QStringLiteral("first-prompt\n1\n2\n")));
+    ASSERT_TRUE(pane.jumpToPrompt(-1) || pane.withTerminal([](Terminal& t) {
+        return t.screen().viewportTop() == 0;
+    }));
+    ASSERT_TRUE(pane.refreshSnapshot());
+    ASSERT_TRUE(waitFor(viewPresent)) << daemon.errors();
+    EXPECT_TRUE(pane.text(Terminal::TextScope::Screen).startsWith(QStringLiteral("first-prompt\n1\n")));
+
+    // Another window takes the session over: it counts and reads the rows
+    // that it does not keep, as this one did.
+    KeptPane again = showKept(daemon, "kept", 20, true);
+    ASSERT_TRUE(again.pane);
+    ASSERT_TRUE(waitFor([&] {
+        return again.pane->withTerminal([](Terminal& t) {
+            return t.primaryScreen().absentRows() + 20 == t.primaryScreen().historySize()
+                && t.primaryScreen().historySize() > 0;
+        });
+    }));
+    EXPECT_TRUE(again.pane->text(Terminal::TextScope::All).startsWith(QStringLiteral("first-prompt\n1\n2\n")));
+    // The window that lost the session forgot the rows that it did not keep.
+    EXPECT_TRUE(waitFor([&] {
+        return pane.leftSession() && facts().second == 0;
+    }));
+}
+
+// A search streams more pages through the replica than it keeps at once,
+// and a session that ends while a search waits for a page ends the wait: the
+// rows that the window did not keep leave its history.
+TEST(MuxClient, ASearchStreamsPagesAndEndsWithTheSession)
+{
+    using AfterglowVt::Terminal;
+    MuxTest::TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    ASSERT_GT(daemon.pid(), 0);
+    AfterglowMux::SessionOptions options = daemon.options(
+        {"/bin/sh", "-c", "echo oldest-marker; seq 1 12000; printf 'newest\\n\\033]2;done\\007'; exec cat"}, "stream");
+    options.terminal.maxScrollback = 100000;
+    ASSERT_TRUE(daemon.newSession(options)) << daemon.lastError();
+    KeptPane shown = showKept(daemon, "stream", 50);
+    ASSERT_TRUE(shown.pane);
+    Pane& pane = *shown.pane;
+    const auto rows = [&pane] {
+        return pane.withTerminal([](Terminal& t) {
+            const AfterglowVt::Screen& s = t.primaryScreen();
+            return std::pair{s.historySize(), s.absentRows()};
+        });
+    };
+    ASSERT_TRUE(waitFor([&] {
+        return rows().first > 11900;
+    })) << rows().first
+        << " " << rows().second << " " << pane.text(Terminal::TextScope::Screen).toStdString();
+    const std::size_t absent = pane.withTerminal([](Terminal& t) {
+        return t.primaryScreen().absentRows();
+    });
+    ASSERT_GT(absent, AfterglowVt::Screen::MaxPages * AfterglowVt::Screen::PageRows);
+    SearchStatuses search(pane);
+    pane.search(QStringLiteral("oldest-marker"), 0, false);
+    ASSERT_TRUE(search.ended()) << search.statuses.join(QLatin1Char('|')).toStdString();
+    EXPECT_EQ(search.statuses.last(), QStringLiteral("1 of 1")) << search.statuses.join(QLatin1Char('|')).toStdString();
+    // The replica held no more than its pages.
+    pane.withTerminal([](Terminal& t) {
+        const AfterglowVt::Screen& s = t.primaryScreen();
+        std::size_t present = 0;
+        for (std::size_t i = 0; i < s.absentRows(); ++i)
+            present += s.rowPresent(i) ? 1 : 0;
+        EXPECT_LE(present, AfterglowVt::Screen::MaxPages * AfterglowVt::Screen::PageRows);
+        return 0;
+    });
+
+    // The daemon stops: a new search reads the pages that the replica still
+    // has, and waits for the next one, which does not come.
+    pane.clearSearch();
+    ASSERT_TRUE(signalDaemon(daemon.pid(), SIGSTOP));
+    pane.search(QStringLiteral("no-such-line"), 0, false);
+    EXPECT_FALSE(search.ended(1000)) << search.statuses.join(QLatin1Char('|')).toStdString();
+    // The session ends meanwhile: the search goes on over the rows that the
+    // window keeps.
+    ASSERT_TRUE(signalDaemon(daemon.pid(), SIGKILL));
+    ASSERT_TRUE(search.ended()) << search.statuses.join(QLatin1Char('|')).toStdString();
+    EXPECT_EQ(search.statuses.last(), QStringLiteral("No matches"))
+        << search.statuses.join(QLatin1Char('|')).toStdString();
+    EXPECT_EQ(pane.withTerminal([](Terminal& t) {
+        return t.primaryScreen().absentRows();
+    }),
+              0u);
 }
 
 // The PaneOpened of a pane that newPaneLater() asked for can come before

@@ -2329,6 +2329,37 @@ TEST(MuxAttach, AWindowGetsNoMoreHistoryThanItKeeps)
     })) << all.replica.primaryScreen().historySize();
 }
 
+// The settings that a window sends after its attach, and at each change,
+// keep the history rows that it keeps (Mux.windowHistory), not its whole
+// scrollback.
+TEST(MuxAttach, TheSettingsOfAWindowKeepItsWindowHistory)
+{
+    TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    ASSERT_TRUE(shellSession(daemon, "sh")) << daemon.lastError();
+    Window w;
+    ASSERT_EQ(w.attach(daemon, "sh", true, {}, 10), "");
+    ASSERT_TRUE(w.until([&] {
+        return w.pane != 0 && contains(w.screen(), "$ ");
+    })) << w.screen();
+    SessionSettings settings;
+    settings.terminal.maxScrollback = 1000;
+    settings.windowHistory = 10;
+    ASSERT_TRUE(w.sendSettings(settings));
+    ASSERT_TRUE(w.type("seq 200; echo E''ND\n"));
+    ASSERT_TRUE(w.until([&] {
+        return contains(w.screen(), "\nEND");
+    })) << w.screen();
+    EXPECT_EQ(w.replica.primaryScreen().historySize(), 10u);
+    // A window that keeps more: the rows come.
+    settings.windowHistory = 1000;
+    ASSERT_TRUE(w.sendSettings(settings));
+    ASSERT_TRUE(w.type("echo M''ORE\n"));
+    EXPECT_TRUE(w.until([&] {
+        return contains(w.screen(), "\nMORE") && w.replica.primaryScreen().historySize() > 100;
+    })) << w.replica.primaryScreen().historySize();
+}
+
 // The daemon decodes a PNG (kitty f=100) and iTerm2 images in a process of
 // its own, and the window's replica gets their pixels, and the frames and
 // delays of an animation.
@@ -2646,6 +2677,73 @@ TEST(MuxAttach, ANewPaneHasTheSessionsEnvironmentAndItsOwnChanges)
     const auto job = daemon.call(Fn::PaneJob, Json::Array{"s", std::int64_t(*id)});
     ASSERT_TRUE(job) << daemon.lastError();
     EXPECT_EQ(job->toString(), "sleeper");
+}
+
+// A window whose replica does not keep every history row reads the text of
+// the others from the daemon (Fn::PaneText): the whole history, the text
+// since a row, a selection and an output region, within a limit.
+TEST(MuxAttach, PaneTextReadsThePrimaryScreenOfAPane)
+{
+    TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    ASSERT_TRUE(daemon.newSession(
+        daemon.options({"/bin/sh", "-c",
+                        "printf '\\033]133;A\\007$ \\033]133;B\\007first\\n\\033]133;C\\007'; seq 1 100; "
+                        "printf '\\033]133;D;0\\007E''ND\\n'; exec cat"},
+                       "t")))
+        << daemon.lastError();
+    const std::uint32_t id = firstPaneOf(daemon, "t");
+    ASSERT_NE(id, 0u);
+    const auto read = [&](Json::Object what, IpcConnection::Error* error = nullptr) {
+        return daemon.call(Fn::PaneText, Json::Array{"t", std::int64_t(id), Json::Value(std::move(what))}, error);
+    };
+    const auto text = [&](Json::Object what) {
+        const auto answer = read(std::move(what));
+        const Json::Value* value = answer && answer->isObject() ? answer->find("text") : nullptr;
+        return value && value->isString() ? value->toString() : std::string("(none)");
+    };
+    ASSERT_TRUE(waitFor([&] {
+        return contains(text({{"scope", "scrollback"}}), "\nEND");
+    })) << text({{"scope", "scrollback"}});
+    const std::string all = text({{"scope", "scrollback"}});
+    EXPECT_TRUE(all.starts_with("$ first\n1\n2\n")) << all;
+    // Within the limit, which it says it cut.
+    const auto cut = read({{"scope", "scrollback"}, {"limit", 5}});
+    ASSERT_TRUE(cut && cut->isObject()) << daemon.lastError();
+    EXPECT_LE(cut->find("text")->toString().size(), 5u);
+    EXPECT_TRUE(cut->find("truncated")->toBool());
+    // Row 0 is the prompt: the text since row 2 starts at the second number.
+    EXPECT_TRUE(text({{"scope", "since"}, {"row", 2}, {"col", 0}}).starts_with("2\n3\n"))
+        << text({{"scope", "since"}, {"row", 2}, {"col", 0}});
+    // The rows of a selection, in whole lines, as the window's selection
+    // names them.
+    EXPECT_TRUE(text({{"scope", "selection"},
+                      {"anchor", Json::Array{1, 0}},
+                      {"head", Json::Array{3, 0}},
+                      {"mode", std::int64_t(AfterglowVt::SelectionMode::Line)}})
+                    .starts_with("1\n2\n3"));
+    // The output of the command, and a region that is gone.
+    const std::string output = text({{"scope", "last-output"}});
+    EXPECT_TRUE(output.starts_with("1\n2\n") && contains(output, "\n100")) << output;
+    EXPECT_EQ(text({{"scope", "region"}, {"region", 999999}}), "");
+    const std::pair<Json::Array, std::string> bad[] = {
+        {Json::Array{"none", std::int64_t(id), Json::Object{{"scope", "scrollback"}}}, Error::NoSuchSession},
+        {Json::Array{"t", 999, Json::Object{{"scope", "scrollback"}}}, Error::NoSuchPane},
+        {Json::Array{"t", std::int64_t(id)}, IpcErrorCode::InvalidArg},
+        {Json::Array{"t", std::int64_t(id), Json::Object{{"scope", "screen"}}}, IpcErrorCode::InvalidArg},
+        {Json::Array{"t", std::int64_t(id), Json::Object{{"scope", "since"}}}, IpcErrorCode::InvalidArg},
+        {Json::Array{"t", std::int64_t(id), Json::Object{{"scope", "selection"}, {"anchor", Json::Array{0}}}},
+         IpcErrorCode::InvalidArg},
+        {Json::Array{"t", std::int64_t(id), Json::Object{{"scope", "scrollback"}, {"limit", -1}}},
+         IpcErrorCode::InvalidArg},
+        {Json::Array{"t", std::int64_t(id), Json::Object{{"scope", "scrollback"}, {"ansi", 1}}},
+         IpcErrorCode::InvalidArg},
+    };
+    for (const auto& [args, code] : bad) {
+        IpcConnection::Error error;
+        EXPECT_FALSE(daemon.call(Fn::PaneText, args, &error)) << Json::write(args);
+        EXPECT_EQ(error.code, code) << Json::write(args) << ": " << error.message;
+    }
 }
 
 TEST(MuxAttach, NewPanePaneJobAndPaneSessionRefuseBadCalls)

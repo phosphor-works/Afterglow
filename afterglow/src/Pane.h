@@ -34,6 +34,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -388,6 +389,13 @@ public:
     /// prompt the shell has not repainted yet.
     /// @p extraRows below the viewport are captured for fractional scrolling.
     bool refreshSnapshot(int extraRows = 0);
+    /// The frames that refreshSnapshot() gave while the view showed history
+    /// rows that a session pane's replica did not have yet: blank rows,
+    /// until their page came (Mux.windowHistory). For the benchmark.
+    std::uint64_t framesWithAbsentRows() const
+    {
+        return m_framesWithAbsentRows;
+    }
     /// While refreshSnapshot holds the previous frame: the milliseconds until
     /// that hold times out, when a frame must be drawn whatever the program
     /// does. 0 when the last refresh held nothing.
@@ -1102,9 +1110,24 @@ private:
         std::uint64_t epoch = 0, nextRow = 0, lastRow = 0;
         bool alt = false;
         bool partial = false; ///< history of the session was still on its way
+        /// The capture waits for pages of rows that the replica does not
+        /// keep (fetchSearchPages): a page that comes, or the end of the
+        /// session, takes it on.
+        bool waitsForPages = false;
+        std::u32string query;
+        bool regex = false;
     };
     std::shared_ptr<SearchJob> m_searchJob;
-    void captureSearch(const std::shared_ptr<SearchJob>& job, std::u32string query, bool regex);
+    void captureSearch(const std::shared_ptr<SearchJob>& job);
+    /// The pages that a search capture asks for at once, ahead of the row
+    /// that it waits for.
+    static constexpr std::size_t SearchPages = 8;
+    /// A search capture that waits for pages goes on, later on the GUI
+    /// thread.
+    void resumeSearch();
+    /// The session's end: the replica forgets the rows that it does not
+    /// keep (StateReader::forgetAbsentRows()). GUI thread.
+    void forgetSessionRows();
     bool m_searchRegex = false;
     std::uint64_t m_searchEpoch = 0;
     static constexpr std::uint64_t NoRow = std::numeric_limits<std::uint64_t>::max();
@@ -1172,6 +1195,66 @@ private:
     /// their way from the daemon (StateReader::received): blank places, or
     /// older rows that did not come yet. False for other panes. m_mutex held.
     bool rowsArrivingLocked(std::uint64_t first, std::uint64_t last) const;
+    /// A session pane's primary screen does not keep some of its rows from
+    /// @p first to @p last (stable row ids), and no page holds them
+    /// (Mux.windowHistory): a read of them asks the daemon (sessionText).
+    /// m_mutex held.
+    bool rowsAbsentLocked(std::uint64_t first, std::uint64_t last) const;
+    /// A read of the session's terminal for rows that the replica does not
+    /// keep (AfterglowMux::Fn::PaneText).
+    struct SessionTextRead
+    {
+        const char* scope = "scrollback"; ///< scrollback, last-output, since, region or selection
+        AfterglowVt::TextFormat format;
+        std::size_t limit = MaxText;
+        AfterglowVt::SelectionPoint since; ///< since: the place of the mark
+        std::uint64_t region = 0; ///< region: its id
+        AfterglowVt::Selection selection; ///< selection
+    };
+    struct SessionText
+    {
+        std::string text;
+        bool truncated = false;
+        bool trimmed = false;
+        bool stale = false;
+        bool available = true; ///< a region: false when the session no longer has it
+    };
+    /// The most bytes of a copy of a selection that the daemon reads
+    /// (AfterglowMux's MuxPane::MaxSelection).
+    static constexpr std::size_t MaxSessionCopy = std::size_t(16) << 20;
+    /// The rows of the selection that a read of its text takes, by stable
+    /// id, for rowsAbsentLocked(): a line or word selection also takes the
+    /// row above, whose wrap the replica does not know when it is absent.
+    std::pair<std::uint64_t, std::uint64_t> selectionRowsLocked() const;
+    /// Before a read of the screen: asks for the pages of the view that the
+    /// replica does not keep, and waits for them as a refresh does. GUI
+    /// thread, with no lock held.
+    void waitForViewPages();
+    /// The daemon's text of @p read, GUI thread, with no lock held. Nothing
+    /// when the daemon does not answer: the caller reads the replica.
+    std::optional<SessionText> sessionText(const SessionTextRead& read) const;
+    /// sessionText() of @p scope (All or LastOutput) when its rows include
+    /// rows that the replica does not keep, else nothing. GUI thread, with
+    /// no lock held.
+    std::optional<SessionText> absentScopeText(AfterglowVt::Terminal::TextScope scope,
+                                               const AfterglowVt::TextFormat& format, std::size_t limit) const;
+    /// Asks the daemon for the pages near the view that the replica does
+    /// not keep (StateReader::pageWanted()), before a snapshot. GUI thread.
+    void fetchViewPages();
+    /// jumpToPrompt() before it asks for the pages of the new view. It
+    /// takes m_mutex itself.
+    bool moveToPrompt(int direction);
+    /// What fetchViewPages() looked at last: it asks again only when the view
+    /// or the rows changed.
+    std::tuple<std::size_t, std::uint64_t, std::size_t, std::uint64_t> m_fetchedFor{};
+    /// The page starts of the absent rows from absolute @p first to @p last
+    /// of @p screen that no page holds, at most @p most, in order. m_mutex
+    /// held.
+    static void missingPages(const AfterglowVt::Screen& screen, std::size_t first, std::size_t last, std::size_t most,
+                             std::vector<std::uint64_t>& pages);
+    /// Frames that showed rows that the replica did not have yet
+    /// (framesWithAbsentRows()). GUI thread.
+    std::uint64_t m_framesWithAbsentRows = 0;
     QTimer m_animationTimer;
     bool m_seen = true; ///< setSeen()
     /// The state that setVisible() gave the terminal last, which only it
@@ -1197,8 +1280,13 @@ private:
         std::optional<std::string> text;
         bool truncated = false;
         bool arriving = false; ///< no text: the session pane still gets its rows
+        bool absent = false; ///< no text yet: the replica does not keep its rows (finishRegionRead)
     };
     RegionRead readRegionLocked(std::uint64_t id, std::size_t limit, const AfterglowVt::TextFormat& format) const;
+    /// Ends a read of readRegionLocked() whose rows the replica does not
+    /// keep: the daemon reads it. With no lock held.
+    void finishRegionRead(RegionRead& read, std::uint64_t id, std::size_t limit,
+                          const AfterglowVt::TextFormat& format) const;
     /// readRegion()'s answer, converted after the lock.
     static QVariantMap regionResult(RegionRead read);
     /// A session pane's primary screen misses history rows that are on their

@@ -134,6 +134,17 @@ public:
     /// The absent row at absolute @p index came in a page: it reads as the
     /// writer's row. True for every row that is not absent.
     bool rowPresent(std::size_t index) const noexcept;
+    /// rowPresent() for each row from absolute @p first to @p last.
+    bool rowsPresent(std::size_t first, std::size_t last) const noexcept;
+    /// The rows above and below the viewport whose pages stay when a new
+    /// page comes past MaxPages: three screens each way.
+    std::size_t nearRows() const noexcept
+    {
+        return 3 * std::size_t(m_rowCount);
+    }
+    /// The absent rows leave the history, with their pages: for a replica
+    /// whose writer is gone, which no page can come from any more.
+    void forgetAbsentRows();
 
     StyleTable& styles() noexcept
     {

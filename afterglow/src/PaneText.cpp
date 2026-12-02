@@ -2,11 +2,74 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "Pane.h"
+#include "mux/MuxClient.h"
+
+#include <AfterglowProto/Json.h>
+
+#include <QLoggingCategory>
 #include <QVariant>
 
 #include <algorithm>
 
+Q_DECLARE_LOGGING_CATEGORY(lcPane)
+
 namespace Afterglow {
+
+namespace Json = AfterglowProto::Json;
+
+bool Pane::rowsAbsentLocked(std::uint64_t first, std::uint64_t last) const
+{
+    if (!m_session || m_sessionGone)
+        return false;
+    const AfterglowVt::Screen& screen = m_terminal.primaryScreen();
+    const std::uint64_t dropped = screen.rowsDropped();
+    const std::uint64_t absentEnd = dropped + screen.absentRows();
+    if (last < first || last < dropped || first >= absentEnd)
+        return false;
+    first = std::max(first, dropped);
+    last = std::min(last, absentEnd - 1);
+    return !screen.rowsPresent(std::size_t(first - dropped), std::size_t(last - dropped));
+}
+
+std::optional<Pane::SessionText> Pane::sessionText(const SessionTextRead& read) const
+{
+    if (!m_session || m_sessionGone)
+        return std::nullopt;
+    Json::Object object{{"scope", read.scope},
+                        {"limit", std::int64_t(std::min(read.limit, MaxText))},
+                        {"ansi", read.format.ansi},
+                        {"cursor", read.format.cursor},
+                        {"wrap_markers", read.format.wrapMarkers},
+                        {"keep_end", read.format.keepEnd}};
+    const std::string_view scope = read.scope;
+    if (scope == "since") {
+        object.emplace_back("row", std::int64_t(read.since.row));
+        object.emplace_back("col", std::int64_t(read.since.col));
+    } else if (scope == "region") {
+        object.emplace_back("region", std::int64_t(read.region));
+    } else if (scope == "selection") {
+        const auto place = [](AfterglowVt::SelectionPoint point) {
+            return Json::Array{std::int64_t(point.row), std::int64_t(point.col)};
+        };
+        object.emplace_back("anchor", place(read.selection.anchor));
+        object.emplace_back("head", place(read.selection.head));
+        object.emplace_back("mode", std::int64_t(read.selection.mode));
+    }
+    QString error;
+    const auto answer = m_session->paneText(m_sessionPane, std::move(object), &error);
+    const Json::Value* text = answer && answer->isObject() ? answer->find("text") : nullptr;
+    if (!text || !text->isString()) {
+        qCDebug(lcPane) << "the daemon did not read the rows that the window does not keep:" << error;
+        return std::nullopt;
+    }
+    const auto flag = [&answer](const char* key) {
+        const Json::Value* value = answer->find(key);
+        return value && value->isBool() && value->toBool();
+    };
+    const Json::Value* available = answer->find("available");
+    return SessionText{text->toString(), flag("truncated"), flag("trimmed"), flag("stale"),
+                       !available || !available->isBool() || available->toBool()};
+}
 
 QVariantMap Pane::readSelection(std::size_t limit) const
 {
@@ -15,14 +78,33 @@ QVariantMap Pane::readSelection(std::size_t limit) const
     bool available = false;
     bool truncated = false;
     std::string text;
+    std::optional<SessionTextRead> remote;
     {
         std::lock_guard lock(m_mutex);
         available = selectionShown();
         // ScriptHost::MaxReadTextBytes checks the effect first: this only
         // bounds a direct caller.
-        if (available)
+        if (available && !m_selectionOnAltScreen
+            && rowsAbsentLocked(selectionRowsLocked().first, selectionRowsLocked().second)) {
+            remote.emplace();
+            remote->scope = "selection";
+            remote->limit = std::min(limit, MaxText);
+            remote->selection = m_selection;
+        } else if (available) {
             text = m_selection.text(m_terminal.screen(), m_terminal.options().wordBoundaries, std::min(limit, MaxText),
                                     &truncated);
+        }
+    }
+    if (remote) {
+        if (auto read = sessionText(*remote)) {
+            text = std::move(read->text);
+            truncated = read->truncated;
+        } else {
+            // The text that the window has, with blank rows.
+            std::lock_guard lock(m_mutex);
+            text = m_selection.text(m_terminal.screen(), m_terminal.options().wordBoundaries, std::min(limit, MaxText),
+                                    &truncated);
+        }
     }
     // Converted after the lock: the reader thread waits on it.
     return {{QStringLiteral("text"), QString::fromStdString(text)},
@@ -103,13 +185,14 @@ QVariantMap Pane::semanticRegions() const
 QString Pane::regionText(std::uint64_t id, const AfterglowVt::TextFormat& format) const
 {
     refreshSession();
-    std::optional<std::string> text;
+    RegionRead read;
     {
         std::lock_guard lock(m_mutex);
-        text = readRegionLocked(id, MaxText, format).text;
+        read = readRegionLocked(id, MaxText, format);
     }
+    finishRegionRead(read, id, MaxText, format);
     // Converted after the lock: the reader thread waits on it.
-    return text ? QString::fromStdString(*text) : QString();
+    return read.text ? QString::fromStdString(*read.text) : QString();
 }
 
 Pane::RegionRead Pane::readRegionLocked(std::uint64_t id, std::size_t limit,
@@ -122,8 +205,37 @@ Pane::RegionRead Pane::readRegionLocked(std::uint64_t id, std::size_t limit,
         read.arriving = true;
         return read;
     }
+    for (const AfterglowVt::SemanticRegion& region : m_terminal.semanticRegions()) {
+        if (region.id == id && rowsAbsentLocked(region.start.row, std::max(region.start.row, region.end.row))) {
+            read.absent = true;
+            return read;
+        }
+    }
     read.text = m_terminal.semanticRegionText(id, limit, &read.truncated, format);
     return read;
+}
+
+void Pane::finishRegionRead(RegionRead& read, std::uint64_t id, std::size_t limit,
+                            const AfterglowVt::TextFormat& format) const
+{
+    if (!read.absent)
+        return;
+    read.absent = false;
+    SessionTextRead what;
+    what.scope = "region";
+    what.format = format;
+    what.limit = limit;
+    what.region = id;
+    if (auto text = sessionText(what)) {
+        // A region that the session no longer has is not available.
+        if (text->available)
+            read.text = std::move(text->text);
+        read.truncated = text->truncated;
+        return;
+    }
+    // The text that the window has, with blank rows.
+    std::lock_guard lock(m_mutex);
+    read.text = m_terminal.semanticRegionText(id, limit, &read.truncated, format);
 }
 
 QVariantMap Pane::regionResult(RegionRead read)
@@ -143,6 +255,7 @@ QVariantMap Pane::readRegion(std::uint64_t id, std::size_t limit) const
         std::lock_guard lock(m_mutex);
         read = readRegionLocked(id, limit, {});
     }
+    finishRegionRead(read, id, limit, {});
     // Converted after the lock: the text can be many megabytes.
     return regionResult(std::move(read));
 }
@@ -155,6 +268,7 @@ QVariantMap Pane::readOutputRegion(OutputRegion which, std::size_t limit, const 
     // second read would ask the daemon again.
     refreshSession();
     RegionRead read;
+    std::uint64_t regionId = 0;
     {
         std::lock_guard lock(m_mutex);
         std::optional<std::uint64_t> id;
@@ -165,9 +279,12 @@ QVariantMap Pane::readOutputRegion(OutputRegion which, std::size_t limit, const 
             const std::uint64_t top = scr.rowsDropped() + scr.viewportTop();
             id = m_terminal.firstCommandOutputIn(top, top + std::uint64_t(std::max(1, scr.rows())) - 1);
         }
-        if (id)
+        if (id) {
             read = readRegionLocked(*id, limit, format);
+            regionId = *id;
+        }
     }
+    finishRegionRead(read, regionId, limit, format);
     if (arriving)
         *arriving = read.arriving;
     return regionResult(std::move(read));

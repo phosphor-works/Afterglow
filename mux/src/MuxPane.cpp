@@ -290,6 +290,52 @@ std::optional<MuxPane::Text> MuxPane::textSince(const AfterglowVt::TextMark& fro
     return text;
 }
 
+std::optional<MuxPane::Text> MuxPane::read(const TextRead& read) const
+{
+    std::lock_guard lock(m_mutex);
+    if (m_decoding)
+        return std::nullopt;
+    using Scope = TextRead::Scope;
+    const std::size_t limit = std::min(read.limit, read.scope == TextRead::Scope::Selection ? MaxSelection : MaxText);
+    Text text;
+    switch (read.scope) {
+    case Scope::Scrollback:
+    case Scope::LastOutput: {
+        // Both of the primary screen, which holds the rows that a replica
+        // can lack.
+        const AfterglowVt::Terminal::TextScope scope = read.scope == Scope::Scrollback
+            ? AfterglowVt::Terminal::TextScope::All
+            : AfterglowVt::Terminal::TextScope::LastOutput;
+        text.text = m_terminal.text(scope, limit, &text.truncated, read.format);
+        break;
+    }
+    case Scope::Since: {
+        // The window checked the mark against its replica's epoch: here it
+        // takes the terminal's own.
+        AfterglowVt::TextMark mark = m_terminal.textMark();
+        mark.row = read.since.row;
+        mark.col = read.since.col;
+        text.text = m_terminal.textSince(mark, limit, &text.truncated, &text.trimmed, &text.stale, read.format);
+        break;
+    }
+    case Scope::Region: {
+        auto region = m_terminal.semanticRegionText(read.region, limit, &text.truncated, read.format);
+        text.available = region.has_value();
+        text.text = std::move(region).value_or(std::string());
+        break;
+    }
+    case Scope::Selection: {
+        const AfterglowVt::Screen& screen = m_terminal.primaryScreen();
+        AfterglowVt::Selection selection = read.selection;
+        selection.active = true;
+        selection.layoutEpoch = screen.layoutEpoch();
+        text.text = selection.text(screen, m_terminal.options().wordBoundaries, limit, &text.truncated);
+        break;
+    }
+    }
+    return text;
+}
+
 std::optional<AfterglowVt::TextMark> MuxPane::textMark() const
 {
     std::lock_guard lock(m_mutex);

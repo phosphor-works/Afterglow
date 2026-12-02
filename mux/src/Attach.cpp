@@ -642,8 +642,9 @@ void Attachment::readInput(Session& session)
                 return;
             }
             session.applySettings(*settings);
-            // The window keeps as much history as its new scrollback.
-            m_replicaHistory = settings->terminal.maxScrollback;
+            // The window keeps the history rows that its settings name now
+            // (Mux.windowHistory), at most its scrollback.
+            m_replicaHistory = std::min(std::size_t(settings->windowHistory), settings->terminal.maxScrollback);
             for (auto& [id, link] : m_panes)
                 link.state.setReplicaHistory(m_replicaHistory);
             continue;

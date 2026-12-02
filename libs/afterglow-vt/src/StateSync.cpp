@@ -1913,6 +1913,15 @@ bool StateReader::pageWanted(std::uint64_t first)
     return true;
 }
 
+void StateReader::forgetAbsentRows(Terminal& t)
+{
+    m_pagesWaiting.clear();
+    if (t.m_primary->absentRows() == 0)
+        return;
+    t.m_primary->forgetAbsentRows();
+    t.touch();
+}
+
 void StateReader::keepView(Screen& s, ScreenState& st)
 {
     if (!st.keepView)
