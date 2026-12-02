@@ -994,6 +994,13 @@ void MuxClient::sendClear(std::uint32_t id)
     sendPaneInput(id, input);
 }
 
+void MuxClient::sendClearHistory(std::uint32_t id)
+{
+    Attach::Input input;
+    input.type = Attach::InputType::ClearHistory;
+    sendPaneInput(id, input);
+}
+
 void MuxClient::sendVisible(std::uint32_t id, bool visible)
 {
     // The pane drops the ticket of a Refresh that it asked before (Pane::

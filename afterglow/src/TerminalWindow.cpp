@@ -4391,6 +4391,12 @@ bool TerminalWindow::performAction(Action action)
             scheduleRender();
         }
         return true;
+    case Action::ClearScrollback:
+        if (target) {
+            target->clearScrollback();
+            scheduleRender();
+        }
+        return true;
     case Action::ResetTerminal:
         if (target) {
             target->resetTerminal();
@@ -5430,6 +5436,7 @@ void TerminalWindow::openContextMenu(const QPointF& pos, const LinkHover& link)
           << action(Action::Search, QStringLiteral("Find\u2026"), "edit-find") << notify
           << action(Action::CommandPalette, QStringLiteral("Command Palette\u2026"), "system-run") << separator
           << action(Action::ClearScreen, QStringLiteral("Clear"), "edit-clear-all", pane)
+          << action(Action::ClearScrollback, QStringLiteral("Clear Scrollback"), "edit-clear-history", pane)
           << action(Action::ResetTerminal, QStringLiteral("Reset"), "view-refresh", pane) << separator;
     items << submenu(QStringLiteral("Split"), "view-split-left-right",
                      {action(Action::RenamePane, QStringLiteral("Change Title\u2026"), "document-edit", pane),

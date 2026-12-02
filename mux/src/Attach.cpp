@@ -430,6 +430,9 @@ bool Attachment::deliver(Session* session, const Attach::Input& message, bool wi
     case Attach::InputType::Clear:
         pane->clear();
         break;
+    case Attach::InputType::ClearHistory:
+        pane->clearHistory();
+        break;
     case Attach::InputType::Visible:
         // Only while this window is the pane's: one that went, or failed,
         // says nothing about what the user sees now.
@@ -741,6 +744,7 @@ void Attachment::readLate(Session* session)
         case Attach::InputType::UploadAnswer:
         case Attach::InputType::Reset:
         case Attach::InputType::Clear:
+        case Attach::InputType::ClearHistory:
             // The answers of the calls that the window got, and what the user
             // typed, before it heard: nothing waits for a window that went.
             // Without the session, only for a pane that went to another one.

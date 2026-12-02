@@ -369,6 +369,8 @@ public:
     /// the session's terminal.
     void sendReset(std::uint32_t id);
     void sendClear(std::uint32_t id);
+    /// The window's Clear Scrollback.
+    void sendClearHistory(std::uint32_t id);
     /// The answer to a pane's DownloadBegin call, or the stop of the
     /// download whose data comes (Attach::InputType::DownloadAnswer). It
     /// goes on the action channel, past the input that waits for a program.

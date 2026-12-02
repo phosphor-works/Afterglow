@@ -311,6 +311,7 @@ A color in `Colors` and in `Mux.agentColor` has one of the forms of [color value
 | --- | --- |
 | `cancel_overlay` | `"Ctrl+Shift+Alt+Escape"` |
 | `clear_screen` | `"Ctrl+Shift+K"` |
+| `clear_scrollback` | `[]` |
 | `close_other_panes` | `[]` |
 | `close_other_tabs` | `[]` |
 | `close_pane` | `"Ctrl+Shift+W"` |

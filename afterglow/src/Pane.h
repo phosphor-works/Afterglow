@@ -146,6 +146,9 @@ public:
     /// At a shell prompt the shell redraws its prompt. A session pane's
     /// daemon does it, and the next frame shows it.
     void clearScreen();
+    /// Removes the history and keeps the screen. A session pane's daemon
+    /// does it, and the next frame shows it.
+    void clearScrollback();
     /// Resets the terminal: the action of Action::ResetTerminal.
     void resetTerminal();
     /// A state frame of the session (MuxClient, GUI thread). False when it

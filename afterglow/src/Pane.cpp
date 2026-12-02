@@ -2257,6 +2257,19 @@ void Pane::clearScreen()
         sendInput("\x0c");
 }
 
+void Pane::clearScrollback()
+{
+    clearSelection();
+    if (m_session) {
+        if (!m_sessionGone)
+            m_session->sendClearHistory(m_sessionPane);
+        return;
+    }
+    withTerminal([](AfterglowVt::Terminal& t) {
+        t.clearHistory();
+    });
+}
+
 void Pane::resetTerminal()
 {
     clearSelection();

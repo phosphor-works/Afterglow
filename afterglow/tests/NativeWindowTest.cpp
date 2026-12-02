@@ -2495,6 +2495,7 @@ TEST_F(NativeWindow, AccessiblePaneRunsThePaneActionsOfThePalette)
                                     Action::SelectAll,
                                     Action::Search,
                                     Action::ClearScreen,
+                                    Action::ClearScrollback,
                                     Action::ResetTerminal,
                                     Action::RenamePane,
                                     Action::NotifyOnFinish,
@@ -2540,7 +2541,7 @@ TEST_F(NativeWindow, AccessiblePaneRunsThePaneActionsOfThePalette)
         if (paneActions.contains(action))
             expected.append(Keybinds::title(action));
     expected.append(QAccessibleActionInterface::setFocusAction());
-    EXPECT_EQ(expected.size(), 47);
+    EXPECT_EQ(expected.size(), 48);
     EXPECT_EQ(actions->actionNames(), expected);
     EXPECT_EQ(actions->keyBindingsForAction(QStringLiteral("Copy")), QStringList{QStringLiteral("Ctrl+Shift+C")});
     // Titles only: the token of a pane action, and the title of an action
@@ -16410,6 +16411,63 @@ TEST_F(NativeWindow, SwitchSessionShowsTheChosenSessionInPlaceOfTheWindowsOwn)
     EXPECT_TRUE(plainGuard);
     EXPECT_EQ(windowOf(QStringLiteral("to")), to.data());
     EXPECT_TRUE(sessionDetached(daemon, "from"));
+}
+
+// Clear Scrollback drops the history of a pane and keeps its screen: in a
+// pane of this window, and in a session pane, whose daemon clears it. A key
+// or the palette, afterglow ctl action and afterglow.action reach it.
+TEST_F(NativeWindow, ClearScrollbackKeepsTheScreen)
+{
+    const auto all = [](Pane* pane) {
+        return pane->text(AfterglowVt::Terminal::TextScope::All);
+    };
+    const QString rows = QStringLiteral("i=0; while [ $i -lt 120 ]; do i=$((i+1)); echo row$i; done; echo end\n");
+    PaneLaunchOptions shell;
+    shell.command = {QStringLiteral("/bin/sh")};
+    QString error;
+    Pane* local = window->splitPane(window->focusedPane(), SplitTree::Direction::Right, shell, &error);
+    ASSERT_NE(local, nullptr) << error.toStdString();
+    ASSERT_TRUE(local->sendInput(rows.toStdString()));
+    ASSERT_TRUE(waitFor(
+        [&] {
+            return screenOf(local).contains(QStringLiteral("\nend")) && all(local).contains(QStringLiteral("row1\n"));
+        },
+        5000))
+        << all(local).toStdString();
+    ASSERT_TRUE(window->runAction(local, Action::ClearScrollback));
+    EXPECT_FALSE(all(local).contains(QStringLiteral("row1\n"))) << all(local).toStdString();
+    EXPECT_TRUE(screenOf(local).contains(QStringLiteral("row120\nend"))) << screenOf(local).toStdString();
+    // afterglow ctl action, again with history.
+    ASSERT_TRUE(local->sendInput(rows.toStdString()));
+    ASSERT_TRUE(waitFor([&] {
+        return all(local).contains(QStringLiteral("row1\n"));
+    }));
+    Control& control = application->control();
+    EXPECT_EQ(control.runClientAction(local->id(), QStringLiteral("clear_scrollback")), QString());
+    EXPECT_FALSE(all(local).contains(QStringLiteral("row1\n")));
+
+    // A session pane, through afterglow.action.
+    MuxTest::TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    ASSERT_TRUE(shellSession(daemon, "rows")) << daemon.lastError();
+    auto [shown, pane] = showSessionAtPrompt(*application, daemon, QStringLiteral("rows"), &error);
+    ASSERT_NE(pane, nullptr) << error.toStdString();
+    QPointer<TerminalWindow> session = shown;
+    const auto closeSession = qScopeGuard([&session] {
+        destroyWindow(session);
+    });
+    ASSERT_TRUE(pane->sendInput(rows.toStdString()));
+    ASSERT_TRUE(waitFor(
+        [&] {
+            return pane && screenOf(pane).contains(QStringLiteral("\nend"))
+                && all(pane).contains(QStringLiteral("row1\n"));
+        },
+        5000));
+    EXPECT_EQ(control.runScriptAction(pane->id(), QStringLiteral("clear_scrollback")), QString());
+    EXPECT_TRUE(waitFor([&] {
+        return pane && !all(pane).contains(QStringLiteral("row1\n"));
+    })) << all(pane).toStdString();
+    EXPECT_TRUE(screenOf(pane).contains(QStringLiteral("row120\nend"))) << screenOf(pane).toStdString();
 }
 
 // An image of a session's program shows in its window at its size: the

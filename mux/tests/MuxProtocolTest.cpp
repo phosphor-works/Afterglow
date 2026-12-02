@@ -72,7 +72,10 @@ TEST(MuxProtocol, SessionNames)
 // protocol: this list and ProtocolVersion change together.
 TEST(MuxProtocol, TheKeysBelongToTheProtocolVersion)
 {
-    ASSERT_EQ(ProtocolVersion, 38) << "a new protocol version: update the key lists and the calls of this test";
+    ASSERT_EQ(ProtocolVersion, 39) << "a new protocol version: update the key lists and the calls of this test";
+    // Version 39 added the ClearHistory input: Clear Scrollback of a session
+    // pane (AttachTest).
+    EXPECT_EQ(int(Attach::InputType::ClearHistory), 18);
     // Version 38 added the renameSession call, and the daemon's call
     // sessionRenamed to the window that shows the session (AttachTest).
     EXPECT_EQ(std::string(Fn::RenameSession), "renameSession");
@@ -332,7 +335,7 @@ TEST(MuxProtocol, TheKeysBelongToTheProtocolVersion)
     // The Visible input and the Refresh go on the action channel: neither
     // waits behind the input of a program, and nor does the answer to a
     // download, whose program reads no input until it comes, and nor does
-    // the request of a page of history rows. Each of the seventeen input
+    // the request of a page of history rows. Each of the eighteen input
     // types is on one channel or the other.
     for (const auto type :
          {Attach::InputType::Kill, Attach::InputType::ClosePane, Attach::InputType::Visible, Attach::InputType::Refresh,
@@ -340,8 +343,9 @@ TEST(MuxProtocol, TheKeysBelongToTheProtocolVersion)
         EXPECT_TRUE(Attach::isAction(type)) << int(type);
     for (const auto type :
          {Attach::InputType::Bytes, Attach::InputType::Resize, Attach::InputType::Reset, Attach::InputType::Clear,
-          Attach::InputType::Layout, Attach::InputType::ControlReply, Attach::InputType::Settings,
-          Attach::InputType::ControlReplyPart, Attach::InputType::UploadAnswerPart, Attach::InputType::UploadAnswer})
+          Attach::InputType::ClearHistory, Attach::InputType::Layout, Attach::InputType::ControlReply,
+          Attach::InputType::Settings, Attach::InputType::ControlReplyPart, Attach::InputType::UploadAnswerPart,
+          Attach::InputType::UploadAnswer})
         EXPECT_FALSE(Attach::isAction(type)) << int(type);
     // Version 36: the request of a page, by the stable id of its first row.
     for (const std::uint64_t row : {std::uint64_t(0), std::uint64_t(256), ~std::uint64_t(0) - 255}) {
@@ -551,6 +555,7 @@ TEST(MuxProtocol, TheKeysBelongToTheProtocolVersion)
     for (const auto& [type, bytes] : std::vector<std::pair<Attach::InputType, std::string>>{
              {Attach::InputType::Reset, std::string("\x03\x05", 2)},
              {Attach::InputType::Clear, std::string("\x04\x05", 2)},
+             {Attach::InputType::ClearHistory, std::string("\x12\x05", 2)},
              {Attach::InputType::Kill, std::string("\x05\x05", 2)}}) {
         Attach::Input input;
         input.type = type;
@@ -1417,8 +1422,8 @@ TEST(MuxProtocol, AttachInputRoundTripsAndClampsOnlyTheCellSize)
     EXPECT_EQ(back->type, Attach::InputType::Bytes);
     EXPECT_EQ(back->bytes, bytes.bytes);
     for (const auto type :
-         {Attach::InputType::Reset, Attach::InputType::Clear, Attach::InputType::Kill, Attach::InputType::ClosePane,
-          Attach::InputType::Refresh, Attach::InputType::PaneForgotten}) {
+         {Attach::InputType::Reset, Attach::InputType::Clear, Attach::InputType::ClearHistory, Attach::InputType::Kill,
+          Attach::InputType::ClosePane, Attach::InputType::Refresh, Attach::InputType::PaneForgotten}) {
         for (const std::uint32_t pane : {2u, 0xffffffffu}) {
             Attach::Input action;
             action.type = type;
