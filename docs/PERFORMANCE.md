@@ -303,7 +303,7 @@ These are the workloads of the native benchmark.
 | Idle | `idle` | 75-character viewport rows, no output, static cursor |
 | Idle with blink | `idle-blink` | 75-character viewport rows, no output, blinking cursor |
 | Scroll | `scroll` | Repeated scrollbar traversal through 100,000 and 1,000,000 history rows, with a request every 16 ms |
-| Wheel | `wheel` | Scrolls from the middle of 100,000 and 1,000,000 history rows, with a request every 16 ms. Each second in turn, a request scrolls up 3 rows, up 30 rows, down 3 rows and down 30 rows |
+| Wheel | `wheel` | Sends wheel events from the middle of 100,000 and 1,000,000 history rows, one every 16 ms. Each second in turn, an event is 1 notch up (3 rows), 10 notches up, 1 notch down and 10 notches down. It runs with `Animation.scroll` on (`eased`) and off (`immediate`), and records the rows that the view moved in each second and the rows that it trailed the events by |
 | Attach | `attach` | A session with 0, 100,000 or 1,000,000 history rows that a new window takes over again and again, with 100 ms between two attaches. Session paths only. The panes of the case draw nothing |
 | Resize | `resize` | Width changes in 16-pixel steps across a 160-pixel range, and height changes in 8-pixel steps across 80 pixels, with a request every 50 ms |
 | History | `history` | Retain exactly 0, 100,000 or 1,000,000 rows, then measure idle memory |
@@ -398,7 +398,7 @@ Application CPU time includes the bookkeeping of the benchmark.
 These workloads use no shaders, no audio, one visible terminal pane and scale 1.
 The scripts case changes only its synthetic state snapshot size.
 The tests do not measure physical keyboard latency, presentation latency, mixed-scale monitors or thermal stability.
-The scroll case traverses the scrollbar position. The wheel case moves the view by whole rows, with no scroll animation. Neither case reproduces the timing of real wheel or touchpad events.
+The scroll case traverses the scrollbar position. The wheel case sends its events at a fixed interval, through the window's wheel path. Neither case reproduces the timing of real wheel or touchpad events.
 The history case uses short ASCII rows. Images, styles and complex text change memory requirements.
 The input case does not represent every full-screen application or output pattern.
 The nested compositor shares the host GPU and normal power management.

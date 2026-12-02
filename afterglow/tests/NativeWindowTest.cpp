@@ -5021,6 +5021,27 @@ TEST_F(NativeWindow, ASelectionBeingDraggedTakesInTheRowsThatTheWheelScrolls)
     releaseLeft(window, cellCentre(window, pane, 6, 5));
 }
 
+TEST_F(NativeWindow, AWheelThatTurnsAtTheFrameRateScrollsWhileItTurns)
+{
+    // Animation.scroll (on by default) eases each notch. A wheel sends a
+    // notch about every 16 ms, and each one moves the easing's target on:
+    // the view follows while the wheel turns, not only after it stops.
+    Pane* pane = window->focusedPane();
+    fillHistory(pane, 2000);
+    waitIdle(window);
+    ASSERT_EQ(viewportOffset(pane), 0u);
+    const QPointF at = gridOf(window, pane).center();
+    constexpr int Notches = 30;
+    for (int i = 0; i < Notches; ++i) {
+        QThread::msleep(16);
+        wheelAt(window, at);
+        ASSERT_TRUE(nextFrame(window));
+    }
+    // The spring of the scroll follows a steady turn some notches behind.
+    EXPECT_GE(viewportOffset(pane), std::size_t(Notches * TestScrollLines / 2));
+    EXPECT_EQ(settledOffset(window, pane), std::size_t(Notches * TestScrollLines));
+}
+
 TEST_F(NativeWindow, AFingerOnATouchscreenTapsScrollsAndSelects)
 {
     restartWithKittysCoast();

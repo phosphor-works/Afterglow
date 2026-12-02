@@ -26,13 +26,16 @@
 #include <QSaveFile>
 #include <QScreen>
 #include <QTimer>
+#include <QWheelEvent>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <ctime>
 #include <cstdio>
 #include <cstring>
 #include <functional>
 #include <map>
+#include <numeric>
 #include <random>
 #include <string>
 #include <stdexcept>
@@ -233,9 +236,9 @@ int main(int argc, char** argv)
     // Not "session": QGuiApplication takes -session and --session out of the
     // arguments (X11 session management) before the parser sees them.
     for (const auto& name :
-         {"case",      "output",  "config",         "child",   "repo", "width",       "height",
-          "duration",  "history", "samples",        "panes",   "path", "mux-session", "mux-runtime",
-          "mux-state", "proxy",   "window-history", "shaders", "rate", "aglow",       "transfer-data"})
+         {"case",           "output",  "config", "child", "repo",          "width",           "height",    "duration",
+          "history",        "samples", "panes",  "path",  "mux-session",   "mux-runtime",     "mux-state", "proxy",
+          "window-history", "shaders", "rate",   "aglow", "transfer-data", "scroll-animation"})
         parser.addOption(
             QCommandLineOption(QString::fromLatin1(name), QString::fromLatin1(name), QStringLiteral("value")));
     const QCommandLineOption accountingOption(QStringLiteral("accounting"),
@@ -292,6 +295,9 @@ int main(int argc, char** argv)
         const int sampleCount = integer("samples", 100, 1, 1000), paneCount = integer("panes", 8, 1, 128);
         // The rows that each pane of the panes and overview cases writes in a second.
         const int rate = integer("rate", 60, 1, 100000);
+        // Animation.scroll: the wheel case runs with the scroll eased (1) and
+        // with the view moved by whole rows at once (0).
+        const bool scrollAnimation = integer("scroll-animation", 1, 0, 1) == 1;
         QJsonObject result{{QStringLiteral("case"), mode},
                            {QStringLiteral("pid"), double(getpid())},
                            {QStringLiteral("path"), path},
@@ -346,7 +352,7 @@ int main(int argc, char** argv)
             {QStringLiteral("Shaders"), noEventShaders},
             {QStringLiteral("Animation"),
              QJsonObject{{QStringLiteral("cursor"), true},
-                         {QStringLiteral("scroll"), true},
+                         {QStringLiteral("scroll"), scrollAnimation},
                          {QStringLiteral("splits"), true}}},
             {QStringLiteral("Audio"), QJsonObject{{QStringLiteral("enabled"), false}}},
             {QStringLiteral("Scripts"), QJsonObject{{QStringLiteral("enabled"), false}}}};
@@ -632,21 +638,63 @@ int main(int argc, char** argv)
             driver.start(16);
             waitMs(duration * 1000);
         } else if (mode == QLatin1String("wheel")) {
+            // The rows of history that the view showed before each request.
+            const auto offset = [&] {
+                return double(pane->readTerminal([](const AfterglowVt::Terminal& t) {
+                    return t.screen().viewportOffset();
+                }));
+            };
+            // By the kind of second (a notch or 10 notches a request, up or
+            // down): the rows that the view moved in it, and the rows that the
+            // view was behind the requests at its end. An eased view moves
+            // the rows of its second less the change in how far behind it is.
+            std::array<std::vector<double>, 4> moved, behind;
+            double phaseStart = offset(), requested = phaseStart;
+            const QPointF at(window->width() / 2.0, window->height() / 2.0);
             QObject::connect(&driver, &QTimer::timeout, [&] {
                 const double start = nowMs();
-                // Each second in turn: up 3 rows a request (a notch of the
-                // wheel), up 30 rows (a flick), then the same down. The pane
-                // moves its view at once, as for the scroll case: the
-                // window's scroll animation does not take part.
+                // Each second in turn: a wheel event of 1 notch (3 rows,
+                // Terminal.scrollLines) a request, of 10 notches (a flick),
+                // then the same down. The events take the window's path of a
+                // real wheel, with Animation.scroll.
                 const int phase = (operations / 62) % 4;
-                const long rows = phase % 2 == 0 ? 3 : 30;
-                pane->scrollViewport(phase < 2 ? rows : -rows);
-                window->requestUpdate();
+                if (operations > 0 && operations % 62 == 0) {
+                    const double now = offset();
+                    const int ended = (phase + 3) % 4;
+                    moved[ended].push_back(now - phaseStart);
+                    behind[ended].push_back(ended < 2 ? requested - now : now - requested);
+                    phaseStart = now;
+                }
+                const int notches = phase % 2 == 0 ? 1 : 10;
+                requested += (phase < 2 ? 3.0 : -3.0) * notches;
+                QWheelEvent wheel(at, window->mapToGlobal(at), QPoint(), QPoint(0, (phase < 2 ? 120 : -120) * notches),
+                                  Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+                QCoreApplication::sendEvent(window, &wheel);
                 ++operations;
                 operationTimes.push_back(nowMs() - start);
             });
             driver.start(16);
             waitMs(duration * 1000);
+            driver.stop();
+            const auto summary = [](const std::vector<double>& values) {
+                QJsonArray samples;
+                for (double v : values)
+                    samples.append(v);
+                const double sum = std::accumulate(values.begin(), values.end(), 0.0);
+                return QJsonObject{{QStringLiteral("count"), int(values.size())},
+                                   {QStringLiteral("mean"), values.empty() ? 0.0 : sum / values.size()},
+                                   {QStringLiteral("samples"), samples}};
+            };
+            // Each second asks for 186 rows (notches) or 1,860 (flicks).
+            const char* kinds[] = {"notch_up", "flick_up", "notch_down", "flick_down"};
+            QJsonObject rows, rowsBehind;
+            for (std::size_t i = 0; i < moved.size(); ++i) {
+                rows.insert(QLatin1String(kinds[i]), summary(moved[i]));
+                rowsBehind.insert(QLatin1String(kinds[i]), summary(behind[i]));
+            }
+            result.insert(QStringLiteral("wheel_rows_per_second"), rows);
+            result.insert(QStringLiteral("wheel_rows_behind"), rowsBehind);
+            result.insert(QStringLiteral("scroll_animation"), scrollAnimation);
         } else if (mode == QLatin1String("panes")) {
             // The panes write their rows: the window draws what they change.
             waitMs(duration * 1000);
