@@ -18,9 +18,10 @@ input OUTPUT DELAY: as input, but it waits DELAY milliseconds after it read the
 Return key before it writes. The frames that a terminal makes for the key itself
 then come before the acknowledgement (terminal_latency.py).
 
-stream RATE: writes RATE rows a second, in 60 parts a second, as a log that a
-program follows does, until its input ends. Each row has its number, so that
-each part changes the screen.
+stream RATE [away]: writes RATE rows a second, in 60 parts a second, as a log
+that a program follows does, until its input ends. Each row has its number, so
+that each part changes the screen. With away, it says first that its shell is
+on another host (OSC 1337 RemoteHost).
 
 image OUTPUT WIDTH HEIGHT: waits for OUTPUT.go, then sends a PNG of WIDTH x
 HEIGHT pixels with the Kitty graphics protocol again and again, as image 1 at
@@ -96,10 +97,14 @@ def fill(result_path, history):
         termios.tcsetattr(0, termios.TCSANOW, original)
 
 
-def stream(rate):
+def stream(rate, away=False):
     original = termios.tcgetattr(0)
     tty.setraw(0)
     try:
+        if away:
+            # The shell of the pane is on another host (iTerm2's RemoteHost):
+            # the window marks the pane in each frame.
+            write_all(b'\x1b]1337;RemoteHost=bench@elsewhere\x07')
         start = time.monotonic()
         sent = 0
         while True:
@@ -223,7 +228,7 @@ def main():
     if sys.argv[1:2] == ['fill']:
         return fill(sys.argv[2], int(sys.argv[3]))
     if sys.argv[1:2] == ['stream']:
-        return stream(int(sys.argv[2]))
+        return stream(int(sys.argv[2]), sys.argv[3:4] == ['away'])
     mode, result_path, *rest = sys.argv[1:]
     delay = float(rest[0]) / 1000 if rest else 0.0
     if mode not in ('input', 'input-load') or len(rest) > 1 or (delay and mode != 'input'):

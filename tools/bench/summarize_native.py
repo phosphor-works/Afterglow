@@ -85,7 +85,7 @@ def summarize(environment, results):
                        'input_to_submitted_snapshot', 'input_key_to_program', 'input_program',
                        'input_program_to_content', 'input_key_to_content', 'input_content_to_submitted',
                        'input_content_since_frame', 'operation', 'attach', 'attach_to_screen',
-                       'overview_frame_service'):
+                       'overview_frame_service', 'overview_gpu_elapsed'):
             for run in runs:
                 data = run.get(metric, {'count': 0})
                 if len(data.get('samples_ms', [])) != data['count']:

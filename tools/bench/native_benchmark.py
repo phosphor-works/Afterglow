@@ -456,6 +456,10 @@ SHADER_VARIANTS = {
 }
 # The packs of the overview case: Shaders.overview.
 OVERVIEW_PACKS = {'phosphor-overview': [], 'plain-overview': [], 'pane-deck': ['examples/shaders/pane-deck']}
+# The variants of the panes case: Shaders.paneEffects. Each pane says that its
+# shell is on another host, so that the pack marks every pane in each frame;
+# 'off' draws the same panes with no pane effects.
+PANE_EFFECTS = {'phosphor-panes': 'phosphor-panes', 'plain-panes': 'plain-panes', 'off': ''}
 # The variants of the wheel case: Animation.scroll on (the view eases) and off
 # (the view moves by whole rows at once).
 WHEEL_ANIMATION = {'eased': 1, 'immediate': 0}
@@ -465,8 +469,10 @@ def case_shaders(config, mode, variant):
     """The Shaders settings of a rendering case, after its example packs are in
     the shader folder beside the case's config.json in @p config. None for the
     other cases."""
-    if mode not in ('shader', 'overview'):
+    if mode not in ('shader', 'overview', 'panes'):
         return None
+    if mode == 'panes':
+        return {'paneEffects': PANE_EFFECTS[variant]}
     if mode == 'overview':
         shaders, folders = {'overview': variant}, OVERVIEW_PACKS[variant]
     else:
@@ -519,6 +525,8 @@ def run_window_case(binary, output, config_root, case, path, width, height, repe
         cmd += ['--transfer-data', variant]
     if mode == 'wheel':
         cmd += ['--scroll-animation', str(WHEEL_ANIMATION[variant])]
+    if mode == 'panes':
+        cmd += ['--pane-away']
     gpu = []
     samples_by_phase = {}
     start = time.monotonic()
@@ -641,6 +649,8 @@ def main():
                         help='The variants of the shader case')
     parser.add_argument('--transfer-data', nargs='+', choices=['random', 'text'], default=['random', 'text'],
                         help='The files of the transfer case: random bytes, or the rows of a log')
+    parser.add_argument('--pane-effects', nargs='+', choices=list(PANE_EFFECTS), default=list(PANE_EFFECTS),
+                        help='The Shaders.paneEffects of the panes case')
     parser.add_argument('--overview-packs', nargs='+', choices=list(OVERVIEW_PACKS), default=list(OVERVIEW_PACKS),
                         help='The packs of the overview case')
     parser.add_argument('--wheel-scroll', nargs='+', choices=list(WHEEL_ANIMATION), default=list(WHEEL_ANIMATION),
@@ -707,7 +717,7 @@ def main():
              ('wheel',100000,1),('wheel',1000000,1),('attach',0,1),('attach',100000,1),('attach',1000000,1),('resize',100000,1),
              ('history',0,1),('history',100000,1),('history',1000000,1),
              ('input',0,1),('input-load',0,1),('scripts',0,1),('scripts',0,8),('scripts',0,32),
-             ('shader',1000,1),('panes',0,1),('panes',0,4),('panes',0,16),('overview',0,4),('overview',0,16),
+             ('shader',1000,1),('panes',0,1),('panes',0,4),('panes',0,16),('panes',0,32),('overview',0,4),('overview',0,16),
              ('image',0,1),('transfer',0,1)]
     if args.cases:
         cases = [case for case in cases if case[0] in args.cases]
@@ -747,7 +757,7 @@ def main():
                         for path in window_paths:
                             for case in path_cases(path):
                                 variants = {'shader': args.shaders, 'overview': args.overview_packs,
-                                            'transfer': args.transfer_data,
+                                            'transfer': args.transfer_data, 'panes': args.pane_effects,
                                             'wheel': args.wheel_scroll}.get(case[0], [None])
                                 for variant in variants:
                                     record(run_window_case(binary,output,desktop_root,case,path,width,height,repeat,
