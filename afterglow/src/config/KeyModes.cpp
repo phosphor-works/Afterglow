@@ -82,6 +82,14 @@ KeyModes KeyModes::fromConfig(const QVariantMap& bindings, const QVariantMap& ta
     KeyModes result;
     result.m_sequenceTimeout = sequenceTimeout;
     result.m_tableTimeout = tableTimeout;
+    if (const QString trimmed = leader.trimmed(); !trimmed.isEmpty()) {
+        const QKeySequence seq = QKeySequence::fromString(trimmed, QKeySequence::PortableText);
+        bool valid = !seq.isEmpty();
+        for (int i = 0; i < seq.count(); ++i)
+            valid &= seq[i].key() != Qt::Key_unknown && seq[i].key() != 0;
+        if (valid)
+            result.m_leader = seq.toString(QKeySequence::NativeText);
+    }
     auto error = [&](const QString& text) {
         if (errors)
             errors->append(text);
@@ -285,6 +293,47 @@ QStringList KeyModes::bindingsOf(const QString& target) const
         for (qsizetype i = 0; i < binding.keys.size() && i < MaxSequenceKeys; ++i)
             keys[i] = binding.keys[i];
         out << QKeySequence(keys[0], keys[1], keys[2], keys[3]).toString(QKeySequence::NativeText);
+    }
+    return out;
+}
+
+QHash<QString, QStringList> KeyModes::scriptBindings() const
+{
+    auto formatKeys = [](const QList<int>& seq) {
+        int keys[MaxSequenceKeys] = {};
+        for (qsizetype i = 0; i < seq.size() && i < MaxSequenceKeys; ++i)
+            keys[i] = seq[i];
+        return QKeySequence(keys[0], keys[1], keys[2], keys[3]).toString(QKeySequence::NativeText);
+    };
+    QHash<QString, QStringList> out;
+    auto record = [&out](const QString& target, const QString& text) {
+        if (text.isEmpty() || !target.startsWith(Keybinds::ScriptPrefix))
+            return;
+        const QString cmd = target.mid(Keybinds::ScriptPrefix.size());
+        auto& list = out[cmd];
+        if (!list.contains(text))
+            list.append(text);
+    };
+    const auto rootBindings = m_tables.value(QString());
+    for (const auto& binding : rootBindings) {
+        if (binding.target.startsWith(Keybinds::ScriptPrefix)) {
+            record(binding.target, formatKeys(binding.keys));
+        }
+    }
+    for (const auto& rootBinding : rootBindings) {
+        if (!rootBinding.target.startsWith(Keybinds::TablePrefix))
+            continue;
+        const QString tableName = rootBinding.target.mid(Keybinds::TablePrefix.size());
+        const QString prefix = formatKeys(rootBinding.keys);
+        if (prefix.isEmpty())
+            continue;
+        for (const auto& entry : m_tables.value(tableName)) {
+            if (!entry.target.startsWith(Keybinds::ScriptPrefix))
+                continue;
+            const QString suffix = formatKeys(entry.keys);
+            if (!suffix.isEmpty())
+                record(entry.target, prefix + QStringLiteral(", ") + suffix);
+        }
     }
     return out;
 }

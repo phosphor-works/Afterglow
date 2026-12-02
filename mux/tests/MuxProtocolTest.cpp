@@ -72,7 +72,10 @@ TEST(MuxProtocol, SessionNames)
 // protocol: this list and ProtocolVersion change together.
 TEST(MuxProtocol, TheKeysBelongToTheProtocolVersion)
 {
-    ASSERT_EQ(ProtocolVersion, 41) << "a new protocol version: update the key lists and the calls of this test";
+    ASSERT_EQ(ProtocolVersion, 42) << "a new protocol version: update the key lists and the calls of this test";
+    // Version 42 added the OSC 7501 status counts blocked, working, done and
+    // error, and attentionText, to a session in the list of sessions (the key
+    // list below).
     // Version 41 added the key used of a session in the list of sessions
     // (the key list below).
     // Version 40 added the keys tabs and created of a session in the list
@@ -582,7 +585,8 @@ TEST(MuxProtocol, TheKeysBelongToTheProtocolVersion)
                             ambiguousWide, bidi, cursorShape, cursorBlink, allowScreenReadback, graphicsQuota,
                             graphicsFileTransfer] = fields.terminal;
     SessionInfo info;
-    [[maybe_unused]] auto& [infoName, attached, panes, jobs, agent, bound, infoTabs, created, used] = info;
+    [[maybe_unused]] auto& [infoName, attached, panes, jobs, agent, bound, infoTabs, created, used, blocked, working,
+                            done, error, attentionText] = info;
 
     const Json::Value options = toJson(SessionOptions{});
     EXPECT_EQ(keys(options),
@@ -601,9 +605,9 @@ TEST(MuxProtocol, TheKeysBelongToTheProtocolVersion)
                                   "selectionForeground", "selectionBackground", "boldIsBright", "minimumContrast",
                                   "wordBoundaries", "ambiguousWide", "bidi", "cursorShape", "cursorBlink",
                                   "allowScreenReadback", "graphicsQuota", "graphicsFileTransfer"}));
-    EXPECT_EQ(
-        keys(toJson(SessionInfo{})),
-        (std::vector<std::string>{"name", "attached", "panes", "jobs", "agent", "bound", "tabs", "created", "used"}));
+    EXPECT_EQ(keys(toJson(SessionInfo{})),
+              (std::vector<std::string>{"name", "attached", "panes", "jobs", "agent", "bound", "tabs", "created",
+                                        "used", "blocked", "working", "done", "error", "attentionText"}));
 }
 
 namespace {

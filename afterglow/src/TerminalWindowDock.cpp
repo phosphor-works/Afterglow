@@ -537,9 +537,9 @@ void TerminalWindow::moveDockDrag(const QPointF& pos)
         return;
     }
     const DockArea& dock = *found;
-    // A pane's area that stopped showing (its tab went to the background, a
-    // zoom hid its pane, the overview opened) has nothing under the pointer.
-    if (dock.pane() && !showsDock(&dock)) {
+    // A dock that stopped showing (its tab went to the background, a
+    // zoom hid its pane, or the overview opened over it) has nothing under the pointer.
+    if (!showsDock(&dock)) {
         endDockDrag(false);
         return;
     }
@@ -689,6 +689,8 @@ DockArea* TerminalWindow::dockAt(const QPointF& logical) const
     // the window chain and the pane's chain: where their maps send the point.
     const QPoint pixel = dockPixel(logical);
     for (const auto& dock : m_docks) {
+        if (m_overview.open && dock->hidesInOverview())
+            continue;
         if (dock->rect().contains(pixel))
             return dock.get();
     }
@@ -731,7 +733,7 @@ QList<const DockArea*> TerminalWindow::accessibleDocks() const
 {
     QList<const DockArea*> shown;
     for (const auto& dock : m_docks) {
-        if (!dock->rect().isEmpty())
+        if (!dock->rect().isEmpty() && !(m_overview.open && dock->hidesInOverview()))
             shown.append(dock.get());
     }
     firstShownPaneDock([&shown](DockArea* d) {
@@ -747,7 +749,7 @@ bool TerminalWindow::showsDock(const DockArea* dock) const
     if (std::any_of(m_docks.begin(), m_docks.end(), [dock](const auto& d) {
             return d.get() == dock;
         }))
-        return !dock->rect().isEmpty();
+        return !dock->rect().isEmpty() && !(m_overview.open && dock->hidesInOverview());
     return firstShownPaneDock([dock](DockArea* d) {
                return d == dock;
            })

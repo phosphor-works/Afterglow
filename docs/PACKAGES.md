@@ -113,11 +113,14 @@ The entry module must export `run_command(command, ev)`.
 ## Configuration and assets
 
 An optional `config.json` beside the manifest adds or replaces top-level `config` values.
-`on_load(ev)` receives `ev.package` and `ev.storage`.
+Users can also override top-level options for any package (including system-installed packages) or single-file script in Afterglow's main configuration under `Scripts.config.<id>`, which merges over `package.json` and any `config.json` beside it and updates live through `on_config_changed(ev)`.
+`on_load(ev)` receives `ev.package`, `ev.config`, `ev.keybinds` and `ev.storage`.
 
 | Object | Contents |
 | --- | --- |
-| `ev.package` | ID, version, API version, user home directory (`home`), configuration and asset paths |
+| `ev.package` | ID, version, API version, user home directory (`home`), effective configuration (`config`) and asset paths |
+| `ev.config` | Effective configuration object (`package.json` `config`, overlaid with sibling `config.json` and `Scripts.config.<id>`) |
+| `ev.keybinds` | Formatted `Keybinds.leader` (`leader`) and this package's bound commands (`commands`: command name to list of key strings) |
 | `ev.storage` | Stored value, schema version and revision |
 
 Assets can be themes, shader presets or images.
@@ -253,6 +256,14 @@ Replacement, removal and process exit remove that memory.
 Only explicit disk state survives these operations.
 Package removal cancels tasks and removes UI contributions.
 The stored data remains available for a later installation.
+
+## Bundled packages
+
+Afterglow installs standard packages from `data/packages/` into `<datadir>/phosphor-works/afterglow/scripts/`:
+
+| Package | Function |
+| --- | --- |
+| [Agent Fleet](../data/packages/agent-fleet/README.md) | Multi-session agent sidebar, top attention bar, bottom hint/hover footer, per-pane status headers, triage & overview key modes, worktree spawner, MCP commands, and reactive Vulkan rim & overview shaders |
 
 ## Example packages
 

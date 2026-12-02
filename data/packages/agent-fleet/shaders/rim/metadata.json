@@ -1,0 +1,88 @@
+{
+    "id": "agent-fleet.rim",
+    "name": "Agent Fleet Rim",
+    "category": "Status",
+    "description": "Draws a reactive edge rim and soft inner glow around each pane based on its agent state signal (working, blocked, done, error). Bright on state change, then settles smoothly with zero idle GPU burn.",
+    "author": "afterglow",
+    "version": "1.0",
+    "fragmentShader": "effect.frag",
+    "settleSeconds": 3.0,
+    "parameters": [
+        {
+            "id": "rimWidth",
+            "name": "Rim width",
+            "group": "Rim",
+            "type": "float",
+            "default": 1.5,
+            "min": 0.5,
+            "max": 8.0,
+            "unit": "px"
+        },
+        {
+            "id": "glowReach",
+            "name": "Inner glow reach",
+            "group": "Rim",
+            "type": "float",
+            "default": 16.0,
+            "min": 4.0,
+            "max": 96.0,
+            "unit": "px"
+        },
+        {
+            "id": "strength",
+            "name": "Strength",
+            "group": "Rim",
+            "type": "float",
+            "default": 0.75,
+            "min": 0.0,
+            "max": 2.0
+        },
+        {
+            "id": "followTheme",
+            "name": "Follow terminal palette",
+            "group": "Colors",
+            "type": "bool",
+            "default": false
+        },
+        {
+            "id": "workingColor",
+            "name": "Working color",
+            "group": "Colors",
+            "type": "color",
+            "default": "#38BDF8"
+        },
+        {
+            "id": "blockedColor",
+            "name": "Blocked / needs input color",
+            "group": "Colors",
+            "type": "color",
+            "default": "#F59E0B"
+        },
+        {
+            "id": "doneColor",
+            "name": "Done / ready color",
+            "group": "Colors",
+            "type": "color",
+            "default": "#34D399"
+        },
+        {
+            "id": "errorColor",
+            "name": "Error color",
+            "group": "Colors",
+            "type": "color",
+            "default": "#FB7185"
+        }
+    ],
+    "presets": {
+        "Subtle": {
+            "rimWidth": 1.5,
+            "glowReach": 12.0,
+            "strength": 0.45
+        },
+        "Vivid": {
+            "rimWidth": 3.5,
+            "glowReach": 36.0,
+            "strength": 1.25
+        }
+    }
+}

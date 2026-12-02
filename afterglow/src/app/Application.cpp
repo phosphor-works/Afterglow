@@ -792,8 +792,10 @@ TerminalWindow* Application::sessionWindow(const QString& session, const QString
 void Application::raiseForLaunch(TerminalWindow* window, const QVariantMap& options)
 {
     withActivationToken(options, [window] {
+        if (window->windowStates() & Qt::WindowMinimized)
+            window->setWindowStates(window->windowStates() & ~Qt::WindowMinimized);
         if (!window->isVisible())
-            window->show();
+            window->setVisible(true);
         window->raise();
         window->requestActivate();
     });

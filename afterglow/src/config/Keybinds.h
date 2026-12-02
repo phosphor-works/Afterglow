@@ -206,6 +206,9 @@ public:
     QStringList bindingsOf(Action action) const;
     /// The same for a script command ("<script id>.<command>", as matchScript returns it).
     QStringList bindingsOfScript(const QString& command) const;
+    /// Every bound script command ("<script id>.<command>") to its human-readable
+    /// single-key bindings, in binding order.
+    QHash<QString, QStringList> scriptBindings() const;
 
     bool operator==(const Keybinds&) const = default;
 

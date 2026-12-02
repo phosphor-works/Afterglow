@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Phosphor Works Team
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "TerminalWindow.h"
+#include "DockArea.h"
 #include "KeyMapping.h"
 #include "audio/AudioController.h"
 #include "chrome/ChromeController.h"
+#include "desktop/Accessibility.h"
 #include <PhosphorAnimation/CurveRegistry.h>
 #include <PhosphorAnimation/Spring.h>
 #include <QKeyEvent>
@@ -229,6 +231,25 @@ void TerminalWindow::hoverOverview(const QPointF& pos)
     const std::vector<Pane*> panes = overviewPanes();
     if (*index < int(panes.size()) && panes[std::size_t(*index)] != m_overview.highlighted)
         moveOverview(*index);
+}
+
+QRectF TerminalWindow::overviewCardRect(const Pane* pane) const
+{
+    if (!m_overview.open || !m_overviewByDirection || !pane)
+        return {};
+    const auto panes = overviewPanes();
+    const auto cards = overviewLayout();
+    if (panes.empty() || cards.size() != panes.size())
+        return {};
+    const auto at = std::find(panes.begin(), panes.end(), pane);
+    if (at == panes.end())
+        return {};
+    const int index = int(at - panes.begin());
+    const double focus = pane == m_overview.highlighted.data() ? 1.0 : 0.0;
+    const QRectF px = Afterglow::overviewCardRect(cards, index, windowPixels(), m_currentTab, m_overview.amount.value(),
+                                                  focus, m_overviewLayoutParams);
+    const qreal dpr = devicePixelRatio();
+    return QRectF(px.x() / dpr, px.y() / dpr, px.width() / dpr, px.height() / dpr);
 }
 
 void TerminalWindow::layoutOtherTabs()
@@ -634,13 +655,20 @@ bool TerminalWindow::openOverview()
         m_overview.position.start(now, m_overview.positionTarget, spec);
     }
     m_overview.changedAt = m_overview.movedAt = std::chrono::steady_clock::now();
+    m_controller->setOverviewOpen(true);
     updateKeyMode();
+    updateDockHover();
+    if (std::any_of(m_docks.begin(), m_docks.end(), [](const auto& d) {
+            return d->hidesInOverview();
+        }))
+        windowAccessibilityChanged(this);
     // Opened from the keyboard: the pointer shows what a click does now.
     applyPointerShape();
     // The pack says where the cards are: ask it for the one under the pointer
     // without moving the initial keyboard highlight.
     m_overviewLastPanes = panes;
     requestOverviewCardPick(false, true);
+    Q_EMIT overviewChanged(m_id, overviewState());
     scheduleRender();
     return true;
 }
@@ -690,7 +718,10 @@ void TerminalWindow::closeOverview(Pane* chosen)
                     if (!m_quickShown)
                         toggleQuick();
                 } else {
-                    show();
+                    if (windowStates() & Qt::WindowMinimized)
+                        setWindowStates(windowStates() & ~Qt::WindowMinimized);
+                    if (!isVisible())
+                        setVisible(true);
                 }
                 raise();
                 requestActivate();
@@ -711,8 +742,9 @@ void TerminalWindow::closeOverview(Pane* chosen)
     }
     m_overview.changedAt = std::chrono::steady_clock::now();
     // The card it closes onto stays highlighted until the close ends
-    // (advanceOverview).
+    // (advanceOverview), with no stale origin card trailing over it.
     m_overview.highlighted = target;
+    m_overview.movedFrom = nullptr;
     m_overview.original = nullptr;
     // The pointer is no longer over a card: the packs drew the deck for the
     // cards of this open.
@@ -731,9 +763,17 @@ void TerminalWindow::closeOverview(Pane* chosen)
     // key reaches the shell (a click closes the overview without the script).
     if (m_scriptKeyMode && m_scriptKeyMode->withOverview)
         m_scriptKeyMode.reset();
+    m_keyMode = {};
+    m_controller->setOverviewOpen(false);
     updateKeyMode();
+    updateDockHover();
+    if (std::any_of(m_docks.begin(), m_docks.end(), [](const auto& d) {
+            return d->hidesInOverview();
+        }))
+        windowAccessibilityChanged(this);
     updatePaneVisibility();
     applyPointerShape();
+    Q_EMIT overviewChanged(m_id, overviewState());
     scheduleRender();
 }
 
@@ -790,26 +830,64 @@ void TerminalWindow::overviewKey(QKeyEvent* e)
     const auto panes = overviewPanes();
     const auto at = std::find(panes.begin(), panes.end(), m_overview.highlighted.data());
     const int current = at == panes.end() ? 0 : int(at - panes.begin());
+    const bool noMods = (e->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) == Qt::NoModifier;
     const Action action = m_settings.settings().keybinds.match(e, bindingBaseKey(e));
-    if (e->key() == Qt::Key_Escape || action == Action::PaneOverview) {
+
+    if (e->key() == Qt::Key_Escape) {
+        if (m_keyMode.active()) {
+            cancelKeyMode();
+            return;
+        }
         closeOverview(nullptr);
-    } else if (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter || e->key() == Qt::Key_Space) {
+        return;
+    }
+    if (action == Action::PaneOverview) {
+        cancelKeyMode();
+        closeOverview(nullptr);
+        return;
+    }
+    // Allow Leader/sequence chords (such as "pane_overview": "Leader, D") to
+    // toggle overview closed without swallowing plain navigation keys.
+    {
+        KeyModes::State probe = m_keyMode;
+        const auto res = m_settings.settings().keyModes.press(e, probe, m_keyModeClock.elapsed(), bindingBaseKey(e));
+        if (res.consumed) {
+            if (res.target == Keybinds::token(Action::PaneOverview)) {
+                closeOverview(nullptr);
+                return;
+            }
+            if (res.target.isEmpty() && probe.active()) {
+                m_keyMode = probe;
+                updateKeyMode();
+                return;
+            }
+            if (m_keyMode.active()) {
+                cancelKeyMode();
+                return;
+            }
+        } else if (m_keyMode.active()) {
+            cancelKeyMode();
+        }
+    }
+    if (noMods && (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter || e->key() == Qt::Key_Space)) {
         closeOverview(m_overview.highlighted);
     } else if (e->key() == Qt::Key_Backtab) {
         moveOverview(current - 1, -1);
-    } else if (e->key() == Qt::Key_Tab) {
+    } else if (noMods && e->key() == Qt::Key_Tab) {
         moveOverview(current + 1, 1);
-    } else if (const auto direction = overviewDirection(e->key()); direction && m_overviewByDirection) {
+    } else if (const auto direction = noMods ? overviewDirection(e->key()) : std::nullopt;
+               direction && m_overviewByDirection) {
         // The pack draws the panes where they are in their tabs: an arrow
         // goes to the pane that shows in its direction, and stays when there
         // is none. The highlight takes the short way there in the count.
         if (const int index = overviewNeighbor(overviewLayout(), current, *direction, paneArea().size()); index >= 0)
             moveOverview(index);
-    } else if (e->key() == Qt::Key_Left || e->key() == Qt::Key_H) {
+    } else if (noMods && (e->key() == Qt::Key_Left || e->key() == Qt::Key_H)) {
         moveOverview(current - 1, -1);
-    } else if (e->key() == Qt::Key_Right || e->key() == Qt::Key_L) {
+    } else if (noMods && (e->key() == Qt::Key_Right || e->key() == Qt::Key_L)) {
         moveOverview(current + 1, 1);
-    } else if ((e->key() == Qt::Key_Up || e->key() == Qt::Key_K || e->key() == Qt::Key_Down || e->key() == Qt::Key_J)
+    } else if (noMods
+               && (e->key() == Qt::Key_Up || e->key() == Qt::Key_K || e->key() == Qt::Key_Down || e->key() == Qt::Key_J)
                && !panes.empty()) {
         // The first pane of the previous or next tab, wrapping round.
         const bool down = e->key() == Qt::Key_Down || e->key() == Qt::Key_J;
@@ -828,11 +906,11 @@ void TerminalWindow::overviewKey(QKeyEvent* e)
         while (index > 0 && tabOf(panes[std::size_t(index - 1)]) == tab)
             --index;
         moveOverview(index, down ? 1 : -1);
-    } else if (e->key() == Qt::Key_Home) {
+    } else if (noMods && e->key() == Qt::Key_Home) {
         moveOverview(0);
-    } else if (e->key() == Qt::Key_End) {
+    } else if (noMods && e->key() == Qt::Key_End) {
         moveOverview(int(panes.size()) - 1);
-    } else if (e->key() >= Qt::Key_1 && e->key() <= Qt::Key_9 && e->key() - Qt::Key_1 < int(panes.size())) {
+    } else if (noMods && e->key() >= Qt::Key_1 && e->key() <= Qt::Key_9 && e->key() - Qt::Key_1 < int(panes.size())) {
         closeOverview(panes[std::size_t(e->key() - Qt::Key_1)]);
     }
 }

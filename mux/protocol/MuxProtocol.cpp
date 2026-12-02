@@ -602,7 +602,9 @@ Json::Value toJson(const SessionInfo& info)
         {"panes", info.panes}, {"jobs", Json::Array(info.jobs.begin(), info.jobs.end())},
         {"agent", info.agent}, {"bound", info.bound},
         {"tabs", info.tabs},   {"created", info.created},
-        {"used", info.used},
+        {"used", info.used},   {"blocked", info.blocked},
+        {"working", info.working}, {"done", info.done},
+        {"error", info.error}, {"attentionText", info.attentionText},
     };
 }
 
@@ -629,6 +631,15 @@ std::optional<SessionInfo> sessionInfo(const Json::Value& value)
         info.created = *n;
     if (const auto n = r.integer("used", 0, std::numeric_limits<std::int64_t>::max()))
         info.used = *n;
+    if (const auto n = r.integer("blocked", 0, 1 << 20))
+        info.blocked = int(*n);
+    if (const auto n = r.integer("working", 0, 1 << 20))
+        info.working = int(*n);
+    if (const auto n = r.integer("done", 0, 1 << 20))
+        info.done = int(*n);
+    if (const auto n = r.integer("error", 0, 1 << 20))
+        info.error = int(*n);
+    r.string("attentionText", info.attentionText);
     r.noOtherKeys();
     if (r.failed())
         return std::nullopt;

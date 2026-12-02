@@ -242,6 +242,9 @@ private:
     /// pumpWatch() for the watched session @p it at @p now, which it erases
     /// when its watch ends.
     void pumpWatchOf(std::map<std::uint64_t, SessionWatch>::iterator it, std::chrono::steady_clock::time_point now);
+    std::string subscribeSessions(const AfterglowProto::IpcRequest& request,
+                                  AfterglowProto::IpcServerConnection& connection);
+    void pumpSessionWatch(std::chrono::steady_clock::time_point now);
 
     // The command clients of session panes (`aglow run`), which the window
     // of the session serves, in DaemonCommands.cpp.
@@ -471,6 +474,8 @@ private:
     const std::string m_statsFile; ///< empty: no counts
     FrameStats m_frameStats;
     std::vector<Subscription> m_subscriptions;
+    std::string m_lastSessionsSnapshot;
+    std::chrono::steady_clock::time_point m_lastSessionsBroadcast{};
     std::uint64_t m_lastSessionSerial = 0;
     std::map<std::uint64_t, SessionWatch> m_watches; ///< by Session::serial()
     /// A pass dropped a window that failed after the reads: no poll would

@@ -555,6 +555,8 @@ std::string Daemon::answer(const IpcRequest& request, pid_t caller, IpcServerCon
         return unsubscribe(request, connection);
     if (request.target == ControlTarget)
         return control(request, connection, caller);
+    if (request.type == "subscribe" && request.target == Target)
+        return subscribeSessions(request, connection);
     if (request.type != "call") {
         return ipcError(request.id, IpcErrorCode::MalformedRequest,
                         "the mux daemon answers only calls, not '" + request.type + "'");

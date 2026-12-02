@@ -425,6 +425,8 @@ struct Settings
     /// Bytes of UTF-8 standard output and standard error of one command run (the setting is in KiB).
     qint64 scriptCommandOutputLimit = qint64(16384) << 10;
     int scriptCpuBudget = 250; ///< ms of handler CPU time of one script in each second
+    /// Scripts.config: script/package id -> { option: value }.
+    QVariantMap scriptConfigs;
     QString pager = QStringLiteral("less -R");
     /// Terminal.pagerOutputLimit: bytes of a command's output that the pager
     /// gets (the last output, the first on the screen, the last visited, or

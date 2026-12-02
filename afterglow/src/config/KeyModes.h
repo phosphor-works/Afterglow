@@ -39,9 +39,18 @@ public:
     Result press(const QKeyEvent* event, State& state, qint64 now, char32_t base = 0) const;
     /// Drops a prefix that timed out, and leaves a table that stayed idle too long.
     static void expire(State& state, qint64 now);
+    /// Formatted Keybinds.leader (NativeText), or empty when unset/invalid.
+    QString leader() const
+    {
+        return m_leader;
+    }
     /// The root sequences bound to @p target ("new_tab", "script:a.b"), for
     /// menus and the palette, in the order the config lists them.
     QStringList bindingsOf(const QString& target) const;
+    /// Every bound script command ("<script id>.<command>") reachable via a root
+    /// sequence or via a root table entry plus a sequence inside that table,
+    /// in binding order.
+    QHash<QString, QStringList> scriptBindings() const;
     bool operator==(const KeyModes&) const = default;
 
 private:
@@ -52,6 +61,7 @@ private:
         bool operator==(const Binding&) const = default;
     };
     QHash<QString, QList<Binding>> m_tables;
+    QString m_leader;
     int m_sequenceTimeout = DefaultSequenceTimeout;
     int m_tableTimeout = DefaultTableTimeout;
 };

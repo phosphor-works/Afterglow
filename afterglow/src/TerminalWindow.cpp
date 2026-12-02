@@ -339,6 +339,8 @@ TerminalWindow::TerminalWindow(Services& services, const WindowOptions& options)
     });
     connect(&m_scripts, &ScriptHost::commandsChanged, this, &TerminalWindow::updatePaletteActions);
     connect(m_controller, &ChromeController::historyRequested, this, [this](double position) {
+        if (overviewShowing())
+            return;
         // Hint labels sit on the rows the view had, as in scrollPane.
         Pane* target = inputPane(m_focused);
         if (target && m_urlMode.active && m_urlMode.pane == target)
@@ -3426,8 +3428,9 @@ void TerminalWindow::renderNow()
         chrome = m_chrome->texture();
     }
     std::vector<AfterglowRender::WindowRenderer::Pane> docks;
+    const bool hidingOverviewDocks = overviewShowing();
     for (const auto& dock : m_docks) {
-        if (dock->rect().isEmpty())
+        if (dock->rect().isEmpty() || (hidingOverviewDocks && dock->hidesInOverview()))
             continue;
         AfterglowRender::WindowRenderer::Pane wp;
         wp.snapshot = &dock->snapshot();
@@ -4176,7 +4179,9 @@ void TerminalWindow::cancelKeyMode()
 
 void TerminalWindow::updateKeyMode()
 {
-    m_controller->setKeyMode(m_scriptKeyMode          ? m_scriptKeyMode->label
+    m_controller->setKeyMode(m_scriptKeyMode ? m_scriptKeyMode->label
+                                 : m_overview.open && m_keyMode.active()
+                                 ? tr("Panes · %1 · Esc to cancel").arg(m_keyMode.label())
                                  : m_overview.open    ? tr("Panes · arrows choose · Enter or 1–9 focus · Esc to cancel")
                                  : m_copyPane         ? tr("Copy · arrows/hjkl · v select · y copy · Esc to cancel")
                                  : m_keyMode.active() ? tr("%1 · Esc to cancel").arg(m_keyMode.label())
@@ -5137,7 +5142,12 @@ void TerminalWindow::revealPane(Pane* pane)
         if (!m_quickShown)
             toggleQuick();
     } else {
-        show();
+        // Avoid QWindow::show() on an already-visible window: Qt maps show()
+        // to AutomaticVisibility, which clears WindowMaximized and WindowFullScreen.
+        if (windowStates() & Qt::WindowMinimized)
+            setWindowStates(windowStates() & ~Qt::WindowMinimized);
+        if (!isVisible())
+            setVisible(true);
     }
     raise();
     requestActivate();
@@ -6206,6 +6216,29 @@ void TerminalWindow::applyShaders()
     });
     m_overviewAvailable = !chains.overview.empty();
     m_overviewByDirection = m_overviewAvailable && chains.overview.front()->overviewByDirection();
+    m_overviewLayoutParams = {};
+    if (m_overviewByDirection) {
+        const auto& program = *chains.overview.front();
+        const auto& packed = program.params();
+        for (const QVariant& item : m_shaders.parameters(program.id())) {
+            const QVariantMap p = item.toMap();
+            if (!p.value(QStringLiteral("supported")).toBool()
+                || p.value(QStringLiteral("type")) != QLatin1String("float"))
+                continue;
+            const int slot = p.value(QStringLiteral("slot")).toInt();
+            if (slot < 0 || slot >= int(packed.size()))
+                continue;
+            const QString id = p.value(QStringLiteral("id")).toString();
+            if (id == QLatin1String("margin"))
+                m_overviewLayoutParams.margin = double(packed[std::size_t(slot)]);
+            else if (id == QLatin1String("tabGap"))
+                m_overviewLayoutParams.tabGap = double(packed[std::size_t(slot)]);
+            else if (id == QLatin1String("gap"))
+                m_overviewLayoutParams.gap = double(packed[std::size_t(slot)]);
+            else if (id == QLatin1String("lift"))
+                m_overviewLayoutParams.lift = double(packed[std::size_t(slot)]);
+        }
+    }
     m_tabTransitionAvailable = !chains.tabTransition.empty();
     m_paneEffectsAvailable = !chains.paneEffects.empty();
     m_overlayTransitionAvailable = !chains.overlayTransition.empty();

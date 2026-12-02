@@ -12,6 +12,9 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLocalSocket>
 
 #include <algorithm>
 #include <unistd.h>
@@ -606,5 +609,255 @@ void Control::chooseSession(Pane* pane, const std::vector<AfterglowMux::SessionI
                                      {QStringLiteral("title"), QStringLiteral("Switch session")},
                                      {QStringLiteral("items"), items}},
                                     chosen));
+}
+
+void Control::ensureMuxWatch()
+{
+    if (m_muxWatch && m_muxWatch->state() != QLocalSocket::UnconnectedState)
+        return;
+    const AfterglowProto::MuxSockets sockets = AfterglowProto::muxSockets();
+    QString path;
+    for (const AfterglowProto::MuxSocket& candidate : sockets.candidates) {
+        if (QFileInfo::exists(QString::fromStdString(candidate.path))) {
+            path = QString::fromStdString(candidate.path);
+            break;
+        }
+    }
+    if (path.isEmpty())
+        return;
+    auto* sock = new QLocalSocket(this);
+    m_muxWatch = sock;
+    m_muxWatchBuf.clear();
+    connect(sock, &QLocalSocket::connected, this, [sock] {
+        sock->write("{\"type\":\"subscribe\",\"id\":1,\"target\":\"mux\",\"signal\":\"sessionsChanged\"}\n");
+    });
+    connect(sock, &QLocalSocket::readyRead, this, [this, sock] {
+        m_muxWatchBuf.append(sock->readAll());
+        if (m_muxWatchBuf.size() > (2 << 20)) {
+            sock->close();
+            return;
+        }
+        while (true) {
+            const qsizetype nl = m_muxWatchBuf.indexOf('\n');
+            if (nl < 0)
+                break;
+            const QByteArray line = m_muxWatchBuf.left(nl);
+            m_muxWatchBuf.remove(0, nl + 1);
+            const QJsonDocument doc = QJsonDocument::fromJson(line);
+            if (!doc.isObject())
+                continue;
+            const QJsonObject obj = doc.object();
+            if (obj.value(QStringLiteral("type")).toString() != QLatin1String("event"))
+                continue;
+            const QJsonArray args = obj.value(QStringLiteral("args")).toArray();
+            if (args.isEmpty() || !args[0].isArray())
+                continue;
+            QVariantList sessions;
+            for (const QJsonValue& v : args[0].toArray()) {
+                const QJsonObject s = v.toObject();
+                QStringList jobs;
+                for (const QJsonValue& j : s.value(QStringLiteral("jobs")).toArray())
+                    jobs << j.toString();
+                sessions.append(QVariantMap{
+                    {QStringLiteral("name"), s.value(QStringLiteral("name")).toString()},
+                    {QStringLiteral("attached"), s.value(QStringLiteral("attached")).toBool()},
+                    {QStringLiteral("panes"), s.value(QStringLiteral("panes")).toInt()},
+                    {QStringLiteral("jobs"), jobs},
+                    {QStringLiteral("agent"), s.value(QStringLiteral("agent")).toBool()},
+                    {QStringLiteral("bound"), s.value(QStringLiteral("bound")).toInt()},
+                    {QStringLiteral("blocked"), s.value(QStringLiteral("blocked")).toInt()},
+                    {QStringLiteral("working"), s.value(QStringLiteral("working")).toInt()},
+                    {QStringLiteral("done"), s.value(QStringLiteral("done")).toInt()},
+                    {QStringLiteral("error"), s.value(QStringLiteral("error")).toInt()},
+                    {QStringLiteral("attention_text"), s.value(QStringLiteral("attentionText")).toString()},
+                });
+            }
+            Q_EMIT muxSessionsChanged(sessions);
+        }
+    });
+    connect(sock, &QLocalSocket::disconnected, sock, &QObject::deleteLater);
+    connect(sock, &QLocalSocket::errorOccurred, sock, &QObject::deleteLater);
+    sock->connectToServer(path);
+}
+
+void Control::listMuxSessions(MuxReply done)
+{
+    const LocalDaemon daemon = localDaemon(m_settings.settings());
+    struct Listed
+    {
+        QString error;
+        std::vector<AfterglowMux::SessionInfo> sessions;
+    };
+    const QString unstarted = offThread<Listed>(
+        [daemon] {
+            Listed out;
+            std::string error;
+            auto reached = AfterglowMux::connectAny(daemon.sockets, &error);
+            if (!reached.connection) {
+                if (!error.empty())
+                    out.error = QString::fromStdString(error);
+                return out;
+            }
+            const auto list = daemonSessions(*reached.connection, &error);
+            if (!list) {
+                out.error = QString::fromStdString(error);
+                return out;
+            }
+            out.sessions = std::move(*list);
+            return out;
+        },
+        [self = QPointer<Control>(this), done](Listed listed) {
+            if (!listed.error.isEmpty())
+                return done(listed.error, {});
+            QVariantList sessions;
+            for (const AfterglowMux::SessionInfo& s : listed.sessions) {
+                QStringList jobs;
+                for (const std::string& j : s.jobs)
+                    jobs << QString::fromStdString(j);
+                sessions.append(QVariantMap{
+                    {QStringLiteral("name"), QString::fromStdString(s.name)},
+                    {QStringLiteral("attached"), s.attached},
+                    {QStringLiteral("panes"), s.panes},
+                    {QStringLiteral("jobs"), jobs},
+                    {QStringLiteral("agent"), s.agent},
+                    {QStringLiteral("bound"), s.bound},
+                    {QStringLiteral("blocked"), s.blocked},
+                    {QStringLiteral("working"), s.working},
+                    {QStringLiteral("done"), s.done},
+                    {QStringLiteral("error"), s.error},
+                    {QStringLiteral("attention_text"), QString::fromStdString(s.attentionText)},
+                });
+            }
+            if (self && !sessions.isEmpty())
+                self->ensureMuxWatch();
+            done({}, {{QStringLiteral("sessions"), sessions}});
+        });
+    if (!unstarted.isEmpty())
+        done(unstarted, {});
+}
+
+void Control::newMuxSession(const QString& name, const QString& cwd, const QStringList& command, bool agent,
+                            bool detach, MuxReply done)
+{
+    if (!name.isEmpty() && !AfterglowMux::validSessionName(name.toStdString())) {
+        return done(QStringLiteral("session name must be %1").arg(QLatin1String(AfterglowMux::SessionNameRule)), {});
+    }
+    QString dir = cwd;
+    if (const QString error = localDirectory(dir); !error.isEmpty())
+        return done(error, {});
+    if (dir.isEmpty())
+        dir = QDir::homePath();
+    const Settings current = m_settings.settings();
+    const LocalDaemon daemon = localDaemon(current);
+    AfterglowMux::SessionOptions options = localSessionOptions(current, dir, command, name);
+    options.agent = agent;
+    struct Created
+    {
+        QString error;
+        QString name;
+        std::uint32_t pane = 0;
+    };
+    const QString unstarted = offThread<Created>(
+        [daemon, options = std::move(options)] {
+            Created out;
+            out.name = newLocalSession(daemon, options, &out.error, &out.pane);
+            return out;
+        },
+        [self = QPointer<Control>(this), detach, done](Created created) {
+            if (!created.error.isEmpty())
+                return done(created.error, {});
+            QVariantMap data{{QStringLiteral("name"), created.name}, {QStringLiteral("pane_id"), created.pane}};
+            if (detach || !self)
+                return done({}, data);
+            self->attachMuxSession(created.name,
+                                   [data, done](const QString& error, const QVariantMap& attached) mutable {
+                                       if (!error.isEmpty())
+                                           return done(error, {});
+                                       for (auto it = attached.constBegin(); it != attached.constEnd(); ++it)
+                                           data.insert(it.key(), it.value());
+                                       done({}, data);
+                                   });
+        });
+    if (!unstarted.isEmpty())
+        done(unstarted, {});
+}
+
+void Control::attachMuxSession(const QString& name, MuxReply done)
+{
+    if (!AfterglowMux::validSessionName(name.toStdString())) {
+        return done(QStringLiteral("session name must be %1").arg(QLatin1String(AfterglowMux::SessionNameRule)), {});
+    }
+    if (TerminalWindow* existing = sessionWindow(name)) {
+        if (existing->focusedPane())
+            focus(existing->focusedPane()->id());
+        return done({},
+                    {{QStringLiteral("name"), name},
+                     {QStringLiteral("window_id"), existing->id()},
+                     {QStringLiteral("reused"), true}});
+    }
+    if (!m_openSessionWindow)
+        return done(QStringLiteral("this process cannot open session windows"), {});
+    m_openSessionWindow(name, {}, [self = QPointer<Control>(this), name, done](const QString& error) {
+        if (!self)
+            return;
+        if (!error.isEmpty())
+            return done(error, {});
+        TerminalWindow* shown = self->sessionWindow(name);
+        if (!shown)
+            return done(QStringLiteral("no window shows session %1").arg(name), {});
+        if (shown->focusedPane())
+            self->focus(shown->focusedPane()->id());
+        done({},
+             {{QStringLiteral("name"), name},
+              {QStringLiteral("window_id"), shown->id()},
+              {QStringLiteral("reused"), false}});
+    });
+}
+
+void Control::detachMuxSession(const QString& name, MuxReply done)
+{
+    if (!AfterglowMux::validSessionName(name.toStdString())) {
+        return done(QStringLiteral("session name must be %1").arg(QLatin1String(AfterglowMux::SessionNameRule)), {});
+    }
+    const LocalDaemon daemon = localDaemon(m_settings.settings());
+    const QString unstarted = offThread<QString>(
+        [daemon, name = name.toStdString()] {
+            std::string error;
+            auto reached = AfterglowMux::connectAny(daemon.sockets, &error);
+            if (!reached.connection)
+                return error.empty() ? QStringLiteral("no mux daemon is running") : QString::fromStdString(error);
+            AfterglowProto::IpcConnection::Error callErr;
+            if (!reached.connection->call(AfterglowMux::Target, AfterglowMux::Fn::Detach,
+                                          AfterglowProto::Json::Array{name}, AfterglowMux::CallTimeoutMs, &callErr)) {
+                return QString::fromStdString(callFailure(callErr, AfterglowMux::Fn::Detach));
+            }
+            return QString{};
+        },
+        [name, done](QString error) {
+            if (!error.isEmpty())
+                return done(error, {});
+            done({}, {{QStringLiteral("name"), name}});
+        });
+    if (!unstarted.isEmpty())
+        done(unstarted, {});
+}
+
+void Control::killMuxSession(const QString& name, MuxReply done)
+{
+    if (!AfterglowMux::validSessionName(name.toStdString())) {
+        return done(QStringLiteral("session name must be %1").arg(QLatin1String(AfterglowMux::SessionNameRule)), {});
+    }
+    const LocalDaemon daemon = localDaemon(m_settings.settings());
+    const QString unstarted = offThread<bool>(
+        [daemon, name] {
+            return killLocalSession(daemon, name);
+        },
+        [name, done](bool killed) {
+            if (!killed)
+                return done(QStringLiteral("cannot end session %1").arg(name), {});
+            done({}, {{QStringLiteral("name"), name}});
+        });
+    if (!unstarted.isEmpty())
+        done(unstarted, {});
 }
 } // namespace Afterglow

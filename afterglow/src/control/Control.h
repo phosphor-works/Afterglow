@@ -23,6 +23,8 @@
 #include <QStringList>
 #include <QVariantMap>
 
+class QLocalSocket;
+
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -63,6 +65,9 @@ struct PaneInfo
     bool focused = false; ///< the focused pane of the active window
     /// Where the shell runs when not here as you ("root", "deploy@prod-1").
     QString context;
+    /// Newest OSC 7501 program status ("idle", "working", "blocked", "done", "error") and its text.
+    QString status = QStringLiteral("idle");
+    QString statusText;
     quint32 tabId = 0; ///< stable within this process, unlike the tab's position (tab)
     /// The facts below are known: listPanes gathers them, with a read of
     /// /proc for each pane, and the other users of a pane's map do not.
@@ -471,6 +476,13 @@ public:
     static bool readsPaneText(const QString& action);
 
     using ScriptReply = std::function<void(QString, QVariantMap)>;
+    using MuxReply = std::function<void(const QString& error, const QVariantMap& data)>;
+    void listMuxSessions(MuxReply done);
+    void newMuxSession(const QString& name, const QString& cwd, const QStringList& command, bool agent, bool detach,
+                       MuxReply done);
+    void attachMuxSession(const QString& name, MuxReply done);
+    void detachMuxSession(const QString& name, MuxReply done);
+    void killMuxSession(const QString& name, MuxReply done);
     QString scriptDialog(const QString& owner, quint32 pane, const QVariantMap& effect, ScriptReply reply);
     QString scriptAppearance(const QString& owner, quint32 pane, const QVariantMap& effect);
     /// A dock effect, in the window of @p pane. An undock acts there too when
@@ -530,7 +542,7 @@ public:
     /// the keyboard.
     QString overview(const QString& owner, quint32 pane, const QString& operation, QVariantMap& result,
                      QString* code = nullptr);
-    QString overviewMove(quint32 pane, quint32 target, int step, QVariantMap& result);
+    QString overviewMove(quint32 pane, quint32 target, int step, const QString& direction, QVariantMap& result);
     QString pulse(quint32 pane, int effect, int durationMs, int color);
     /// Where a pane split from: {"split_from": pane ID, "edge": 1-4}, empty when it did not.
     QVariantMap paneOrigin(quint32 pane) const;
@@ -587,6 +599,10 @@ Q_SIGNALS:
                          bool limited);
     /// A window's current tab changed; @p pane is the new tab's focused pane.
     void tabSwitched(quint32 pane, quint32 fromTab, quint32 toTab, int direction);
+    /// The local aglow-mux daemon's session list or aggregate status changed.
+    void muxSessionsChanged(const QVariantList& sessions);
+    /// A window's pane overview opened or closed.
+    void overviewChanged(quint32 windowId, const QVariantMap& overview);
 
 private:
     static QString noPane(quint32 id);
@@ -620,6 +636,10 @@ private:
                           const LaunchExtras* extras, quint32& created);
     /// The window that shows mux session @p session of this computer, or nullptr.
     TerminalWindow* sessionWindow(const QString& session) const;
+    /// Subscribes lazily to mux.sessionsChanged on the local daemon when running.
+    void ensureMuxWatch();
+    QPointer<QLocalSocket> m_muxWatch;
+    QByteArray m_muxWatchBuf;
     /// openProject() into a mux session named @p name: its window, or a new
     /// window of the session that runs, or a new session.
     void openProjectSession(const QString& name, const QJsonObject& document, bool newInstance, ProjectOpened done);

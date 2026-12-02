@@ -552,6 +552,19 @@ QStringList Keybinds::bindingsOfScript(const QString& command) const
     return out;
 }
 
+QHash<QString, QStringList> Keybinds::scriptBindings() const
+{
+    QHash<QString, QStringList> out;
+    for (int combo : m_order) {
+        if (const auto it = m_scriptByKey.constFind(combo); it != m_scriptByKey.constEnd()) {
+            const QString text = QKeySequence(QKeyCombination::fromCombined(combo)).toString(QKeySequence::NativeText);
+            if (!text.isEmpty())
+                out[*it].append(text);
+        }
+    }
+    return out;
+}
+
 QStringList Keybinds::bindingsOf(Action action) const
 {
     QStringList out;

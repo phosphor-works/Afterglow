@@ -1,0 +1,103 @@
+-- SPDX-FileCopyrightText: 2026 Phosphor Works Team
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- One-chord Fleet command mode: bind `script:agent-fleet.menu` to a single chord
+-- (e.g. "Leader, F" or "Leader") to dispatch every Fleet action with one key.
+local M = {}
+
+export type MenuState = {
+    active: boolean,
+    window_id: number?,
+    pane_id: number?,
+}
+
+M.LABEL = "Fleet · a Triage · d Overview · g Spawn · b Sidebar · v Diff · n Next · 1-9 Pane · Esc"
+
+function M.new(): MenuState
+    return {
+        active = false,
+        window_id = nil,
+        pane_id = nil,
+    }
+end
+
+function M.open(menu: MenuState, pane: any): { any }
+    menu.active = true
+    menu.window_id = pane.window
+    menu.pane_id = pane.id
+    return { afterglow.key_mode(pane, M.LABEL) }
+end
+
+function M.close(menu: MenuState)
+    menu.active = false
+    menu.window_id = nil
+    menu.pane_id = nil
+end
+
+-- Returns panes belonging to windowId in tab-index order, then pane ID order
+-- (matching the Fleet Sidebar numbering so 1-9 jumps predictably).
+function M.windowPanesOrdered(terminal: any, windowId: number): { any }
+    local tabIndex: { [number]: number } = {}
+    for _, tab in ipairs(terminal.tabs or {}) do
+        if tab.window == windowId then
+            tabIndex[tab.id] = tab.index
+        end
+    end
+    local panes = {}
+    for _, pane in ipairs(terminal.panes or {}) do
+        if pane.window == windowId then
+            table.insert(panes, pane)
+        end
+    end
+    table.sort(panes, function(a, b)
+        local ia = tabIndex[a.tab_id] or a.tab or 0
+        local ib = tabIndex[b.tab_id] or b.tab or 0
+        if ia ~= ib then
+            return ia < ib
+        end
+        return a.id < b.id
+    end)
+    return panes
+end
+
+-- Resolves an on_key event inside Fleet Menu mode into an action name and optional pane index.
+function M.resolveAction(ev: any): (string, number?)
+    if not ev or not ev.key then
+        return "cancel", nil
+    end
+    local key = ev.key
+    if key == "Escape" or key == "q" or key == "Q" then
+        return "cancel", nil
+    end
+    -- Ignore modified chords except Shift on letters; any Ctrl/Alt/Meta cancels cleanly.
+    if ev.ctrl or ev.alt or ev.meta then
+        return "cancel", nil
+    end
+    local lower = string.lower(key)
+    if lower == "a" then
+        return "triage", nil
+    elseif lower == "d" or lower == "o" then
+        return "overview", nil
+    elseif lower == "g" or lower == "s" then
+        return "spawn", nil
+    elseif lower == "b" then
+        return "toggle-sidebar", nil
+    elseif lower == "f" then
+        return "toggle-footer", nil
+    elseif lower == "t" then
+        return "toggle-topbar", nil
+    elseif lower == "h" then
+        return "toggle-headers", nil
+    elseif lower == "v" then
+        return "diff", nil
+    elseif lower == "n" or key == "Tab" then
+        return "next-attention", nil
+    end
+    local digit = string.match(key, "^([1-9])$")
+    if digit then
+        return "focus-pane", tonumber(digit)
+    end
+    return "cancel", nil
+end
+
+return M

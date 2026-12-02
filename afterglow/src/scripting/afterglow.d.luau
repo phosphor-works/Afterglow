@@ -52,6 +52,28 @@ export type Pane = {
     rows: number,
     focused: boolean,
     context: string, -- where the shell runs when not here as you ("root", "deploy@prod-1"), else ""
+    status: string, -- newest OSC 7501 status: "idle", "working", "blocked", "done" or "error"
+    status_text: string, -- text of the newest OSC 7501 status, else ""
+    shell: string, -- OSC 133 shell state: "none", "prompt", "continuation" or "running"
+    input: boolean, -- whether the shell prompt currently has typed text
+    last_exit: number?, -- exit code of the last OSC 133 command, if any
+    session: string?, -- mux session name for a session pane
+    session_host: string?, -- ssh destination of that session's daemon, "" for this computer
+    session_pane: number?, -- daemon's stable pane ID for a session pane
+}
+
+export type MuxSession = {
+    name: string,
+    attached: boolean,
+    panes: number,
+    jobs: { string },
+    agent: boolean,
+    bound: number,
+    blocked: number,
+    working: number,
+    done: number,
+    error: number,
+    attention_text: string,
 }
 
 -- The pane overview: cards are the pane IDs of every tab in tab order while it is open, else the current tab's.
@@ -90,7 +112,22 @@ export type CommandFinishedEvent = {
     terminal: State,
 }
 export type StatusEvent = { pane: Pane, state: string, text: string, terminal: State }
+export type KeybindsInfo = {
+    leader: string, -- formatted Keybinds.leader (e.g. "Ctrl+Space"), or "" when unset
+    commands: {[string]: { string }}, -- this script's command name -> formatted keybindings
+}
 export type HostEvent = { pane: Pane?, terminal: State } -- the targeted pane, if any
+export type LoadEvent = {
+    pane: Pane?,
+    terminal: State,
+    config: {[string]: any}, -- Scripts.config[<id>] (for packages, merged over package.json and config.json)
+    keybinds: KeybindsInfo,
+}
+export type ConfigChangedEvent = {
+    terminal: State,
+    config: {[string]: any},
+    keybinds: KeybindsInfo,
+}
 -- A command run. A run from the palette, a key, the menu or `afterglow ctl action` has
 -- no arguments. It ends when the handler returns, also after it waited.
 export type CommandEvent = {
@@ -128,6 +165,7 @@ export type DockSpec = {
     edge: "top" | "bottom" | "left" | "right",
     size: number?, -- rows (top, bottom: 1-8) or columns (left, right: 1-80); default 1
     tab_bar: boolean?, -- top, window scope only: drawn in place of the tab bar; default false
+    hide_in_overview: boolean?, -- window scope only: hidden while the pane overview shows without resizing panes; default false
     -- "window" (default): at the window's edge, the panes get what is left. "pane": at the pane's
     -- edge, part of the pane (its shaders, overview card, transitions); its text gets what is left.
     scope: ("window" | "pane")?,
@@ -221,6 +259,8 @@ export type OperationData = {
     -- Project listing and launch/restore results. session: the mux session that a project opened into.
     names: { string }?, cwd: string?, reused: boolean?, session: string?,
     pane_ids: {[string]: number}?, tab_ids: {[string]: number}?, warnings: { string }?,
+    -- Local aglow-mux session listing (afterglow.mux_sessions).
+    sessions: { MuxSession }?,
 }
 export type ResultEvent = {
     request_id: string,
@@ -259,8 +299,10 @@ export type Effects = Effect | { Effect }
 --   run_command(command: string, ev: CommandEvent)
 -- Packages receive on_load(ev: PackageLoadEvent); migrate(value, oldVersion, newVersion)
 -- returns a new state object. Migration/init failures retain the old instance.
---   on_load(ev: HostEvent)             on_unload(ev: HostEvent) -- returns state_write and log only
---   on_config_changed(ev: HostEvent)
+--   on_load(ev: LoadEvent)             on_unload(ev: HostEvent) -- returns state_write and log only
+--   on_config_changed(ev: ConfigChangedEvent)
+--   on_mux_changed(ev: { sessions: { MuxSession }, terminal: State })
+--   on_overview_changed(ev: { window: number, open: boolean, highlighted: number, cards: { number }, terminal: State })
 --   on_timer(ev: HostEvent & { name: string })
 --   on_file_changed(ev: HostEvent & { name: string, path: string, exists: boolean })
 --   on_result(ev: ResultEvent) -- for effects with a request_id: afterglow.request, exec and read_file
@@ -269,6 +311,8 @@ export type PackageLoadEvent = {
     terminal: State,
     package: { id: string, version: string, api_version: number, home: string,
         config: {[string]: any}, assets: {[string]: string} },
+    config: {[string]: any},
+    keybinds: KeybindsInfo,
     storage: { version: number, revision: number, value: {[string]: any} },
 }
 -- Package modules expose tables through local require("declared-module") or require("@dependency").
@@ -379,8 +423,14 @@ declare afterglow: {
     end_key_mode: () -> Effect,
     -- Result data: the Overview.
     overview: (pane: PaneRef, operation: ("open" | "close" | "choose")?) -> Effect,
-    overview_move: (pane: PaneRef, step: number?, target: PaneRef?) -> Effect,
+    overview_move: (pane: PaneRef, step_or_dir: (number | "left" | "right" | "up" | "down")?, target: PaneRef?) -> Effect,
     -- Plays over the pane in Shaders.paneEffects. duration_ms: a whole number from 50 to 10000
     -- (default 600). color is a palette index (default 4).
     pulse: (pane: PaneRef, effect: ("portal" | "flash" | "shake" | string | number), options: { duration_ms: number?, color: number? }?) -> Effect,
+    -- Multi-session fleet helpers for the local aglow-mux daemon.
+    mux_sessions: () -> Effect,
+    mux_new: (options: { name: string?, cwd: string?, command: (string | { string })?, agent: boolean?, detach: boolean? }?) -> Effect,
+    mux_attach: (name: string) -> Effect,
+    mux_detach: (name: string) -> Effect,
+    mux_kill: (name: string) -> Effect,
 }

@@ -89,6 +89,7 @@ struct ScriptHost::Script
     QByteArray source;
     bool package = false;
     QList<ScriptPackage::Module> modules; ///< a package's module files, for error positions
+    QVariantMap baseConfig; ///< package.json config + sibling config.json (before Scripts.config overrides)
     QVariantMap packageInfo;
     QString shaderDirectory;
     QVariantMap suggests;
@@ -271,9 +272,9 @@ QString checkDock(const QVariantMap& raw, QVariantMap& effect)
     // The helper passes the spec through whole, so a misspelled field is
     // refused here, as a misspelled run field is, instead of being dropped.
     static constexpr QLatin1String Fields[] = {
-        QLatin1String("kind"),  QLatin1String("pane"), QLatin1String("request_id"), QLatin1String("id"),
-        QLatin1String("edge"),  QLatin1String("size"), QLatin1String("tab_bar"),    QLatin1String("fill"),
-        QLatin1String("lines"), QLatin1String("scope")};
+        QLatin1String("kind"), QLatin1String("pane"),  QLatin1String("request_id"), QLatin1String("id"),
+        QLatin1String("edge"), QLatin1String("size"),  QLatin1String("tab_bar"),    QLatin1String("hide_in_overview"),
+        QLatin1String("fill"), QLatin1String("lines"), QLatin1String("scope")};
     for (auto it = raw.keyBegin(); it != raw.keyEnd(); ++it) {
         if (std::none_of(std::begin(Fields), std::end(Fields), [&](QLatin1String field) {
                 return *it == field;
@@ -295,6 +296,11 @@ QString checkDock(const QVariantMap& raw, QVariantMap& effect)
         return QStringLiteral("Only a top dock can replace the tab bar");
     if (tabBar.toBool() && raw.value(QStringLiteral("scope")) == QLatin1String("pane"))
         return QStringLiteral("Only a window dock can replace the tab bar");
+    const QVariant hideInOverview = raw.value(QStringLiteral("hide_in_overview"), false);
+    if (hideInOverview.typeId() != QMetaType::Bool)
+        return QStringLiteral("hide_in_overview must be a boolean");
+    if (hideInOverview.toBool() && raw.value(QStringLiteral("scope")) == QLatin1String("pane"))
+        return QStringLiteral("Only a window dock can set hide_in_overview");
     bool ok = true;
     const QVariant fill = dockColor(raw.value(QStringLiteral("fill")), ok);
     if (!ok)
@@ -378,6 +384,7 @@ QString checkDock(const QVariantMap& raw, QVariantMap& effect)
     effect.insert(QStringLiteral("edge"), edge);
     effect.insert(QStringLiteral("size"), size.toInt());
     effect.insert(QStringLiteral("tab_bar"), tabBar.toBool());
+    effect.insert(QStringLiteral("hide_in_overview"), hideInOverview.toBool());
     if (fill.isValid())
         effect.insert(QStringLiteral("fill"), fill);
     effect.insert(QStringLiteral("lines"), checkedLines);
@@ -522,7 +529,7 @@ const EffectKind Kinds[] = {
     {"overview", true, false, {"operation"}, false},
     {"tab_menu", true, false, {}, false},
     {"move_tab", true, false, {}, false, {"index"}},
-    {"overview_move", true, false, {}, false, {"target", "step"}},
+    {"overview_move", true, false, {"direction"}, false, {"target", "step"}},
     {"pulse", true, false, {"effect"}, false, {"duration_ms", "color"}},
     {"shaders", true, false, {}, false},
     {"shader_presets", true, false, {"instance"}, false},
@@ -532,6 +539,11 @@ const EffectKind Kinds[] = {
     {"shader_parameters", true, false, {"instance", "scope"}, false},
     {"push_shader", true, false, {"pack", "chain"}, false},
     {"release_shader", true, false, {"instance"}, false},
+    {"mux_sessions", false, false, {}, false},
+    {"mux_new", false, true, {"name", "cwd"}, true},
+    {"mux_attach", false, true, {"name"}, false},
+    {"mux_detach", false, true, {"name"}, false},
+    {"mux_kill", false, true, {"name"}, false},
 };
 
 /// Kinds outside the effect budget. A sleep is bounded by MaxSleeping and its
@@ -949,7 +961,10 @@ QStringList ScriptHost::performScan(const QStringList& directories)
                 applyResult(script, effects, 0);
                 m_call = outer;
             } else {
-                emitOwned(script, QStringLiteral("on_load"), {}, 0);
+                emitOwned(script, QStringLiteral("on_load"),
+                          QVariantMap{{QStringLiteral("config"), effectiveConfig(*script)},
+                                      {QStringLiteral("keybinds"), scriptKeybinds(script->id)}},
+                          0);
             }
         }
     }
@@ -1097,10 +1112,12 @@ ScriptHost::ScriptPtr ScriptHost::load(const QString& path, const QByteArray& so
         script->suggests = package->suggests;
         script->pulses = package->pulses;
         script->stateVersion = package->stateVersion;
+        script->baseConfig = package->config;
+        const QVariantMap mergedConfig = effectiveConfig(*script);
         script->packageInfo = {
             {QStringLiteral("id"), package->id},        {QStringLiteral("version"), package->version},
             {QStringLiteral("api_version"), 1},         {QStringLiteral("assets"), package->assets},
-            {QStringLiteral("home"), QDir::homePath()}, {QStringLiteral("config"), package->config}};
+            {QStringLiteral("home"), QDir::homePath()}, {QStringLiteral("config"), mergedConfig}};
         error = ScriptState(m_stateDirectory).read(script->id, script->storage);
         if (error.isEmpty() && script->storage.version > script->stateVersion)
             error = QStringLiteral("Stored state is newer than this package");
@@ -1132,11 +1149,14 @@ ScriptHost::ScriptPtr ScriptHost::load(const QString& path, const QByteArray& so
                 {QStringLiteral("value"), script->storage.value},
                 {QStringLiteral("version"), script->stateVersion},
                 {QStringLiteral("revision"), script->storage.revision + (script->migrateState ? 1 : 0)}};
-            const auto initialized = script->invoke(QStringLiteral("on_load"),
-                                                    {QVariantMap{{QStringLiteral("terminal"), state()},
-                                                                 {QStringLiteral("package"), script->packageInfo},
-                                                                 {QStringLiteral("storage"), storage}}},
-                                                    CommandCallTimeoutMs, &script->initialFlowsBefore);
+            const auto initialized =
+                script->invoke(QStringLiteral("on_load"),
+                               {QVariantMap{{QStringLiteral("terminal"), state()},
+                                            {QStringLiteral("package"), script->packageInfo},
+                                            {QStringLiteral("config"), mergedConfig},
+                                            {QStringLiteral("keybinds"), scriptKeybinds(script->id)},
+                                            {QStringLiteral("storage"), storage}}},
+                               CommandCallTimeoutMs, &script->initialFlowsBefore);
             if (initialized.status != LuauEngine::CallStatus::Ok)
                 error = QStringLiteral("Initialization failed: ")
                     + ScriptPackage::locate(package->modules, initialized.message);
@@ -1556,6 +1576,7 @@ void ScriptHost::dispatch(const QString& handler, quint32 pane, QVariantMap even
         return;
     }
     const bool closedPane = event.contains(QStringLiteral("pane")); // a record the sender keeps
+    const bool configChanged = handler == QLatin1String("on_config_changed");
     event.insert(QStringLiteral("terminal"), state());
     if (pane && !closedPane) {
         event.insert(QStringLiteral("pane"), eventPane(pane));
@@ -1564,19 +1585,31 @@ void ScriptHost::dispatch(const QString& handler, quint32 pane, QVariantMap even
         // An earlier call can disable or replace a later script.
         if (s->disabled || s->retiring)
             continue;
+        QVariantMap scriptEvent = event;
+        if (configChanged) {
+            scriptEvent.insert(QStringLiteral("config"), effectiveConfig(*s));
+            scriptEvent.insert(QStringLiteral("keybinds"), scriptKeybinds(s->id));
+        }
         // Behind what waits for the script's CPU time, in order. An event
         // that waited gets the state of when its handler starts.
-        defer(s, [this, weak = std::weak_ptr<Script>(s), handler, event, pane, closedPane](bool waited) mutable {
-            const ScriptPtr s = weak.lock();
-            if (!s || s->disabled || s->retiring || std::find(m_scripts.begin(), m_scripts.end(), s) == m_scripts.end())
-                return;
-            if (waited) {
-                event.insert(QStringLiteral("terminal"), state());
-                if (pane && !closedPane)
-                    event.insert(QStringLiteral("pane"), eventPane(pane));
-            }
-            call(s, handler, {event}, EventTimeoutMs, pane);
-        });
+        defer(s,
+              [this, weak = std::weak_ptr<Script>(s), handler, event = std::move(scriptEvent), pane, closedPane,
+               configChanged](bool waited) mutable {
+                  const ScriptPtr s = weak.lock();
+                  if (!s || s->disabled || s->retiring
+                      || std::find(m_scripts.begin(), m_scripts.end(), s) == m_scripts.end())
+                      return;
+                  if (waited) {
+                      event.insert(QStringLiteral("terminal"), state());
+                      if (pane && !closedPane)
+                          event.insert(QStringLiteral("pane"), eventPane(pane));
+                      if (configChanged) {
+                          event.insert(QStringLiteral("config"), effectiveConfig(*s));
+                          event.insert(QStringLiteral("keybinds"), scriptKeybinds(s->id));
+                      }
+                  }
+                  call(s, handler, {event}, EventTimeoutMs, pane);
+              });
     }
 }
 
@@ -1722,6 +1755,34 @@ QVariantMap ScriptHost::state() const
         }
     }
     return snapshot;
+}
+
+QVariantMap ScriptHost::effectiveConfig(const Script& script) const
+{
+    QVariantMap merged = script.baseConfig;
+    const QVariantMap overrides = m_scriptConfigs.value(script.id).toMap();
+    for (auto it = overrides.cbegin(); it != overrides.cend(); ++it)
+        merged.insert(it.key(), it.value());
+    return merged;
+}
+
+QVariantMap ScriptHost::scriptKeybinds(const QString& scriptId) const
+{
+    const QString prefix = scriptId + QLatin1Char('.');
+    QVariantMap commands;
+    for (auto it = m_keybinds.scripts.cbegin(); it != m_keybinds.scripts.cend(); ++it) {
+        if (!it.key().startsWith(prefix))
+            continue;
+        const QString cmd = it.key().mid(prefix.size());
+        if (cmd.isEmpty() || it.value().isEmpty())
+            continue;
+        QVariantList list;
+        list.reserve(it.value().size());
+        for (const QString& binding : it.value())
+            list.append(binding);
+        commands.insert(cmd, list);
+    }
+    return QVariantMap{{QStringLiteral("leader"), m_keybinds.leader}, {QStringLiteral("commands"), commands}};
 }
 
 void ScriptHost::retire(const ScriptPtr& script)
@@ -2088,6 +2149,10 @@ void ScriptHost::applyEffect(const ScriptPtr& script, const QVariantMap& raw, qu
             if (v.isValid())
                 effect.insert(QLatin1String(key), v.toDouble());
         }
+        if (kind == QLatin1String("mux_new")) {
+            effect.insert(QStringLiteral("agent"), raw.value(QStringLiteral("agent")).toBool());
+            effect.insert(QStringLiteral("detach"), raw.value(QStringLiteral("detach"), true).toBool());
+        }
         // A package names its packs' pulse effects.
         if (kind == QLatin1String("pulse")) {
             if (const int number = script->pulses.value(str(effect, "effect")); number > 0)
@@ -2374,6 +2439,11 @@ void ScriptHost::applyEffect(const ScriptPtr& script, const QVariantMap& raw, qu
                    && !QStringList{QStringLiteral("open"), QStringLiteral("close"), QStringLiteral("choose")}.contains(
                        str(effect, "operation"))) {
             error = QStringLiteral("overview operation must be open, close or choose");
+        } else if (kind == QLatin1String("overview_move") && !str(effect, "direction").isEmpty()
+                   && !QStringList{QStringLiteral("left"), QStringLiteral("right"), QStringLiteral("up"),
+                                   QStringLiteral("down")}
+                           .contains(str(effect, "direction"))) {
+            error = QStringLiteral("overview_move direction must be left, right, up or down");
         } else if (kind == QLatin1String("overview_move")
                    && !(
                        integer(effect.value(QStringLiteral("step"), 0), -32, 32)
