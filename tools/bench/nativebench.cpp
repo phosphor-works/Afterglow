@@ -238,9 +238,9 @@ int main(int argc, char** argv)
     };
     try {
         const QString mode = str("case"), out = str("output");
-        const QStringList modes{QStringLiteral("idle"),       QStringLiteral("idle-blink"), QStringLiteral("scroll"),
-                                QStringLiteral("resize"),     QStringLiteral("history"),    QStringLiteral("input"),
-                                QStringLiteral("input-load"), QStringLiteral("scripts")};
+        const QStringList modes{QStringLiteral("idle"),  QStringLiteral("idle-blink"), QStringLiteral("scroll"),
+                                QStringLiteral("wheel"), QStringLiteral("resize"),     QStringLiteral("history"),
+                                QStringLiteral("input"), QStringLiteral("input-load"), QStringLiteral("scripts")};
         if (!modes.contains(mode) || out.isEmpty() || str("config").isEmpty())
             throw std::runtime_error("Missing or invalid case/output/config");
         // The way to the pane's terminal: its own PTY (local), a session of
@@ -393,10 +393,15 @@ int main(int argc, char** argv)
         phase(out, QStringLiteral("before"), accounting);
         muxAt[QStringLiteral("before")] = muxStats;
         result.insert(QStringLiteral("memory_before"), memory());
-        if (mode == QLatin1String("history") || mode == QLatin1String("scroll") || mode == QLatin1String("resize")) {
+        if (mode == QLatin1String("history") || mode == QLatin1String("scroll") || mode == QLatin1String("wheel")
+            || mode == QLatin1String("resize")) {
             const QJsonObject filled = fill(pane, out, retained);
             result.insert(QStringLiteral("fill"), filled);
             result.insert(QStringLiteral("history_fill_ms"), filled.value(QStringLiteral("window_ms")));
+            // The wheel scrolls from the middle of the history: on a session
+            // path, rows that the window does not keep (Mux.windowHistory).
+            if (mode == QLatin1String("wheel"))
+                pane->scrollHistory(0.5);
             window->requestUpdate();
             waitMs(1000);
             result.insert(QStringLiteral("history_rows"), double(retained));
@@ -418,6 +423,22 @@ int main(int argc, char** argv)
                 const double start = nowMs();
                 // Repeated scrollbar traversal, including near-oldest and newest rows.
                 pane->scrollHistory(double((operations * 37) % 1000) / 1000.0);
+                window->requestUpdate();
+                ++operations;
+                operationTimes.push_back(nowMs() - start);
+            });
+            driver.start(16);
+            waitMs(duration * 1000);
+        } else if (mode == QLatin1String("wheel")) {
+            QObject::connect(&driver, &QTimer::timeout, [&] {
+                const double start = nowMs();
+                // Each second in turn: up 3 rows a request (a notch of the
+                // wheel), up 30 rows (a flick), then the same down. The pane
+                // moves its view at once, as for the scroll case: the
+                // window's scroll animation does not take part.
+                const int phase = (operations / 62) % 4;
+                const long rows = phase % 2 == 0 ? 3 : 30;
+                pane->scrollViewport(phase < 2 ? rows : -rows);
                 window->requestUpdate();
                 ++operations;
                 operationTimes.push_back(nowMs() - start);
