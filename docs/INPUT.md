@@ -88,6 +88,7 @@ A held key also runs these actions once:
 - `move_pane_to_tab`
 - `move_pane_to_window`
 - `detach_tab`
+- `detach_session`
 - `show_last_output`
 - `show_first_output_on_screen`
 - `show_last_visited_output`

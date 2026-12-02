@@ -447,7 +447,8 @@ TerminalWindow::TerminalWindow(Services& services, const WindowOptions& options)
         } else {
             constexpr std::array windowItems{Action::CommandPalette, Action::RenameTab,    Action::NewTab,
                                              Action::CloseTab,       Action::NewWindow,    Action::CloseWindow,
-                                             Action::OpenConfig,     Action::ReloadConfig, Action::RenameSession};
+                                             Action::OpenConfig,     Action::ReloadConfig, Action::RenameSession,
+                                             Action::DetachSession};
             if (std::find(windowItems.begin(), windowItems.end(), Action(id)) != windowItems.end())
                 performAction(Action(id));
         }
@@ -1166,6 +1167,21 @@ void TerminalWindow::askSessionName()
     m_titleTab = 0;
     m_titleSession = true;
     m_controller->askTitle(QStringLiteral("Session name"), sessionName());
+}
+
+void TerminalWindow::detachSession()
+{
+    if (!m_session)
+        return;
+    const QString name = sessionName();
+    // The answer comes later: the window may have gone.
+    const auto failed = [window = QPointer<TerminalWindow>(this), name](const QString& error) {
+        if (!error.isEmpty())
+            NotificationCenter::instance().showNotice(window ? window->m_focused.data() : nullptr,
+                                                      tr("Could not detach session %1").arg(name), error);
+    };
+    if (const QString refused = m_session->detachLater(failed); !refused.isEmpty())
+        failed(refused);
 }
 
 void TerminalWindow::sessionRenamed(const QString& previous)
@@ -4127,6 +4143,7 @@ bool TerminalWindow::handleShortcut(QKeyEvent* e)
                                               Action::MovePaneToTab,
                                               Action::MovePaneToWindow,
                                               Action::DetachTab,
+                                              Action::DetachSession,
                                               Action::ShowLastOutput,
                                               Action::ShowFirstOutputOnScreen,
                                               Action::ShowLastVisitedOutput,
@@ -4346,6 +4363,11 @@ bool TerminalWindow::performAction(Action action)
         if (!m_session)
             return false;
         askSessionName();
+        return true;
+    case Action::DetachSession:
+        if (!m_session)
+            return false;
+        detachSession();
         return true;
     case Action::MoveTabLeft:
         moveTab(m_currentTab, m_currentTab - 1);
@@ -4711,7 +4733,7 @@ void TerminalWindow::updatePaletteActions()
         }
         if (a == Action::CancelOverlay && !(m_focused && m_focused->overlay()))
             continue;
-        if (a == Action::RenameSession && !m_session)
+        if ((a == Action::RenameSession || a == Action::DetachSession) && !m_session)
             continue;
         // The panes of a session's window that cannot leave it.
         if ((a == Action::MovePaneToWindow || a == Action::DetachTab)
@@ -5362,7 +5384,8 @@ void TerminalWindow::openContextMenu(const QPointF& pos, const LinkHover& link)
                       action(Action::CloseTab, QStringLiteral("Close Tab"), "tab-close")});
     if (m_session) {
         items << submenu(tr("Session %1").arg(sessionName()), "view-list-tree",
-                         {action(Action::RenameSession, QStringLiteral("Rename Session\u2026"), "document-edit")});
+                         {action(Action::RenameSession, QStringLiteral("Rename Session\u2026"), "document-edit"),
+                          action(Action::DetachSession, QStringLiteral("Detach Session"), "view-restore")});
     }
     items << submenu(QStringLiteral("Window"), "window-new",
                      {action(Action::NewWindow, QStringLiteral("New Window"), "window-new"),

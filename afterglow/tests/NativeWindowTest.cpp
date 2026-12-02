@@ -16110,6 +16110,58 @@ TEST_F(NativeWindow, AMuxSessionsWindowRenamesItsSession)
     destroyWindow(shown);
 }
 
+// Detach Session closes the window of a session, which runs on, from each
+// entry point: a key or the palette, afterglow ctl action and
+// afterglow.action. A window outside a session offers no Detach Session.
+TEST_F(NativeWindow, AMuxSessionsWindowDetachesItsSession)
+{
+    MuxTest::TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    for (const char* name : {"by-key", "by-control", "by-script"})
+        ASSERT_TRUE(shellSession(daemon, name)) << daemon.lastError();
+    const auto offers = [](TerminalWindow* window) {
+        auto* chrome = window->findChild<ChromeController*>();
+        const QVariantList actions = chrome ? chrome->actions() : QVariantList();
+        return std::any_of(actions.begin(), actions.end(), [](const QVariant& a) {
+            return a.toMap().value(QStringLiteral("id")).toInt() == int(Action::DetachSession);
+        });
+    };
+    auto* plain = application->newWindow({});
+    ASSERT_NE(plain, nullptr);
+    EXPECT_FALSE(offers(plain));
+    EXPECT_FALSE(plain->runAction(plain->focusedPane(), Action::DetachSession));
+    Control& control = application->control();
+    EXPECT_EQ(control.runClientAction(plain->focusedPane()->id(), QStringLiteral("detach_session")),
+              QStringLiteral("action detach_session is unavailable here"));
+    destroyWindow(plain);
+
+    QString error;
+    for (const std::string name : {"by-key", "by-control", "by-script"}) {
+        SCOPED_TRACE(name);
+        auto [shown, pane] = showSessionAtPrompt(*application, daemon, QString::fromStdString(name), &error);
+        ASSERT_NE(pane, nullptr) << error.toStdString();
+        QPointer<TerminalWindow> window = shown;
+        EXPECT_TRUE(offers(shown));
+        const int panes = sessionPaneCount(daemon, name);
+        ASSERT_GT(panes, 0);
+        if (name == "by-key")
+            ASSERT_TRUE(shown->runAction(pane, Action::DetachSession));
+        else if (name == "by-control")
+            ASSERT_EQ(control.runClientAction(pane->id(), QStringLiteral("detach_session")), QString());
+        else
+            ASSERT_EQ(control.runScriptAction(pane->id(), QStringLiteral("detach_session")), QString());
+        EXPECT_TRUE(waitDeleting(
+            [&] {
+                return !window;
+            },
+            5000));
+        EXPECT_TRUE(waitFor([&] {
+            return sessionDetached(daemon, name);
+        }));
+        EXPECT_EQ(sessionPaneCount(daemon, name), panes);
+    }
+}
+
 // An image of a session's program shows in its window at its size: the
 // daemon decodes and parses it, and the window draws the replica's copy.
 TEST_F(NativeWindow, AMuxSessionsImageShowsInTheWindow)

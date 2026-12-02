@@ -1183,6 +1183,48 @@ TEST(MuxClient, RenameLaterGivesTheSessionANewName)
     EXPECT_EQ(renames, (QStringList{QStringLiteral("old>new"), QStringLiteral("new>other")}));
 }
 
+// detachLater() detaches the session from the client that shows it: the
+// daemon lets the window go, its panes leave the session, and the session
+// runs on with them. The caller hears no failure, also when the answer comes
+// after the client is gone.
+TEST(MuxClient, DetachLaterLetsTheSessionRunOn)
+{
+    MuxTest::TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    Shown shown = show(daemon, "kept");
+    ASSERT_TRUE(shown.client && shown.first);
+    struct Outcome
+    {
+        bool called = false;
+        QString error;
+    };
+    auto outcome = std::make_shared<Outcome>();
+    const QString refused = shown.client->detachLater([outcome](const QString& error) {
+        outcome->called = true;
+        outcome->error = error;
+    });
+    ASSERT_TRUE(refused.isEmpty()) << refused.toStdString();
+    EXPECT_TRUE(waitFor([&] {
+        return shown.first->leftSession();
+    })) << daemon.errors();
+    EXPECT_FALSE(shown.client->showing());
+    ASSERT_TRUE(waitFor([&] {
+        for (const AfterglowMux::SessionInfo& s : daemon.sessions()) {
+            if (s.name == "kept")
+                return !s.attached && s.panes == 1;
+        }
+        return false;
+    })) << daemon.errors();
+    // The window closes with the detach: its client goes, maybe before the
+    // answer.
+    shown.first.reset();
+    shown.client.reset();
+    EXPECT_TRUE(waitFor([&] {
+        return outcome->called;
+    })) << daemon.errors();
+    EXPECT_EQ(outcome->error, QString());
+}
+
 // A pane that newPaneLater() gave and that the window does not place (it
 // closed while the daemon started the program): its program ends, and the
 // session keeps only the panes that the window shows.

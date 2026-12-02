@@ -315,6 +315,7 @@ A color in `Colors` and in `Mux.agentColor` has one of the forms of [color value
 | `command_palette` | `"Ctrl+Shift+P"` |
 | `copy` | `"Ctrl+Shift+C"` |
 | `copy_mode` | `"Ctrl+Shift+Space"` |
+| `detach_session` | `[]` |
 | `detach_tab` | `[]` |
 | `end_script_key_mode` | `"Ctrl+Shift+Escape"` |
 | `equalize_splits` | `"Ctrl+Shift+Alt+="` |

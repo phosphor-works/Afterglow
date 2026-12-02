@@ -61,6 +61,7 @@ _afterglow_actions() {
         'save_project:save project'
         'switch_project:switch project'
         'rename_session:rename session'
+        'detach_session:detach session'
         'end_script_key_mode:end script key mode'
         'cancel_overlay:cancel overlay'
         'split_right:split right'

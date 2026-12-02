@@ -783,6 +783,9 @@ private:
     void renameTab(int index);
     /// Asks for a new name of the session that the window shows.
     void askSessionName();
+    /// Detaches the session that the window shows: the window closes, and
+    /// the session runs on. A failure shows as a notice.
+    void detachSession();
     /// The session got another name in place of @p previous.
     void sessionRenamed(const QString& previous);
     /// The menu of the tab at @p index, at @p pos (logical pixels).

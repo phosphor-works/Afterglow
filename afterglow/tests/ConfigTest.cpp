@@ -1481,7 +1481,8 @@ TEST_F(ConfigTest, ActionTraitsGateTextReadsSessionsAndPaneActions)
     for (Action a : {Action::NewWindow, Action::OpenConfig, Action::ReloadConfig, Action::UsePackageShaders,
                      Action::SaveProject, Action::SwitchProject, Action::EndScriptKeyMode, Action::CancelOverlay})
         EXPECT_TRUE(Keybinds::reachesThisComputer(a)) << Keybinds::token(a).toStdString();
-    for (Action a : {Action::SplitRight, Action::NewTab, Action::CommandPalette, Action::DetachTab, Action::None})
+    for (Action a : {Action::SplitRight, Action::NewTab, Action::CommandPalette, Action::DetachTab,
+                     Action::DetachSession, Action::None})
         EXPECT_FALSE(Keybinds::reachesThisComputer(a)) << Keybinds::token(a).toStdString();
     for (Action a : {Action::Copy, Action::SplitRight, Action::NewTab, Action::NewWindow, Action::ShowLastVisitedOutput,
                      Action::MovePaneToWindow})

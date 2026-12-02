@@ -452,6 +452,7 @@ TEST(ControlActions, AStructuralActionIsFoundByItsName)
 {
     EXPECT_TRUE(Control::isStructuralAction(QStringLiteral("split_right")));
     EXPECT_TRUE(Control::isStructuralAction(QStringLiteral("switch_project")));
+    EXPECT_TRUE(Control::isStructuralAction(QStringLiteral("detach_session")));
     EXPECT_FALSE(Control::isStructuralAction(QStringLiteral("copy")));
     EXPECT_FALSE(Control::isStructuralAction(QStringLiteral("no_such_action")));
     EXPECT_FALSE(Control::isStructuralAction(QString()));

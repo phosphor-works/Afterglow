@@ -163,6 +163,7 @@ The Reset and Clear actions of a pane reset or clear the terminal of that pane i
 | You close the window, or its last pane or tab | `Mux.onClose`: `kill` (the default) ends the session and its programs, as in a window outside a session. `detach` keeps the session running, with its tabs and splits. A window that a [project](PROJECTS.md#projects-and-mux-sessions) opened into its session always keeps it, also with `--new`. A save under a project name does not change this. A window of an [agent session](#agent-sessions) always keeps it too. |
 | You quit Afterglow | The session keeps running, whatever `Mux.onClose` says. When a window stops the quit with a question, `Mux.onClose` applies again to the windows that stay open. At your last logout, the daemon can end too (see [start](#start)). |
 | `afterglow mux detach NAME` | The window closes. The session keeps running. In a session pane, `NAME` defaults to the session that holds that pane (see [detach in a session pane](#detach-in-a-session-pane)). With `--ssh`, `NAME` is necessary. |
+| Detach Session (`detach_session`) | The window closes. The session keeps running. See [detach from the window](#detach-from-the-window). |
 | Another window shows the session (`afterglow mux attach`) | The window closes, with a notice. The session keeps running. |
 | The window crashes, or its connection to the daemon breaks | The session keeps running. A window that still runs closes, with a notice. |
 | The program of a pane exits | The pane shows the last output of the program, then closes as a pane does in a window outside a session. After the last program of the session, the session ends. |
@@ -171,6 +172,20 @@ The Reset and Clear actions of a pane reset or clear the terminal of that pane i
 With `Mux.onClose` at `detach`, closing the window, or its last tab or pane, asks nothing about the programs of the session.
 The same is true for a window that a project opened into its session.
 They keep running. `Terminal.confirmClose` still asks about the programs of overlays, which end.
+
+### Detach from the window
+
+The action Detach Session (`detach_session`) closes the window of a session and keeps the session running, with its tabs and splits.
+`Mux.onClose` does not apply to it.
+Show the session again with `afterglow mux attach NAME`.
+A window outside a session does not offer the action.
+
+| Entry point | How |
+| --- | --- |
+| Shell | `afterglow mux detach`, in a session pane or with the name of the session |
+| Window | Detach Session in the context menu, under the name of the session, or in the command palette. The action has no default key. Bind one in `Keybinds.bindings`. |
+| `afterglow ctl` | `afterglow ctl action detach_session` |
+| Scripts | `afterglow.action(pane, "detach_session")` |
 
 ### Rename a session
 
