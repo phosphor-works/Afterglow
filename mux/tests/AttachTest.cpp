@@ -597,6 +597,33 @@ TEST(MuxAttach, AWindowSeesTheScreenAndTypes)
 // With AGLOW_MUX_STATS, SIGUSR1 writes what the daemon sent to its windows,
 // and the daemon goes on. The programs of its sessions do not get the
 // variable.
+// The window asks for a page of history rows (InputType::Page) also for a
+// pane that it does not show: the frames bring the answer. Here the window
+// keeps the whole history, so the page has no row, and the request ends.
+TEST(MuxAttach, APageThatTheWindowAsksForComesAlsoForAHiddenPane)
+{
+    TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    ASSERT_TRUE(shellSession(daemon, "sh")) << daemon.lastError();
+    Window w;
+    ASSERT_EQ(w.attach(daemon, "sh"), "");
+    ASSERT_TRUE(w.until([&] {
+        return w.pane != 0 && contains(w.screen(), "$ ");
+    })) << w.screen();
+    ASSERT_TRUE(w.show(w.pane, false));
+    ASSERT_TRUE(w.roundTrip());
+    ASSERT_TRUE(w.reader.pageWanted(0));
+    ASSERT_FALSE(w.reader.pagesArrived());
+    Attach::Input page;
+    page.type = Attach::InputType::Page;
+    page.pane = w.pane;
+    page.row = 0;
+    ASSERT_TRUE(w.send(page));
+    ASSERT_TRUE(w.until([&] {
+        return w.reader.pagesArrived();
+    }));
+}
+
 TEST(MuxAttach, TheDaemonWritesItsFrameCountsOnSigusr1)
 {
     TestDaemon daemon;

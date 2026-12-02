@@ -2408,6 +2408,172 @@ TEST(StateSync, AReplicaThatKeepsLessHistoryGetsNoOlderRows)
     EXPECT_LT(limited * 4, all);
 }
 
+namespace {
+
+/// Asks for every page of the replica's absent rows, a few at a time, and
+/// applies the frames that bring them.
+bool fetchAllPages(Pair& p, std::string* error)
+{
+    const Screen& s = p.replica.primaryScreen();
+    for (std::size_t index = 0; index < s.absentRows();) {
+        const std::uint64_t id = s.rowsDropped() + index;
+        const std::uint64_t first = id - id % Screen::PageRows;
+        if (p.reader.pageWanted(first))
+            p.writer.requestPage(first);
+        if (!p.sync(error))
+            return false;
+        if (!p.reader.pagesArrived()) {
+            *error = "a page did not come";
+            return false;
+        }
+        index = std::size_t(first + Screen::PageRows - s.rowsDropped());
+    }
+    return true;
+}
+
+} // namespace
+
+// The window keeps fewer history rows than the daemon: the replica counts
+// the others as absent rows, with the writer's stable ids, and they come in
+// pages when the window asks.
+TEST(StateSync, AReplicaCountsTheRowsThatItDoesNotKeepAndFetchesTheirPages)
+{
+    Pair p(20, 4, 1000);
+    p.writer.setReplicaHistory(10);
+    p.reader.setFetchesPages(true);
+    for (int i = 0; i < 700; ++i)
+        p.source.feed("\x1b[3" + std::to_string(i % 8) + "mrow " + std::to_string(i) + "\x1b[0m\r\n");
+    std::string error;
+    ASSERT_TRUE(p.sync(&error)) << error;
+    const Screen& source = p.source.primaryScreen();
+    const Screen& replica = p.replica.primaryScreen();
+    ASSERT_EQ(replica.historySize(), source.historySize());
+    ASSERT_EQ(replica.rowsDropped(), source.rowsDropped());
+    EXPECT_EQ(replica.absentRows(), source.historySize() - 10);
+    EXPECT_FALSE(replica.rowPresent(0));
+    EXPECT_EQ(replica.absoluteRow(0).size(), 0);
+    // The rows that it keeps are the writer's.
+    for (std::size_t i = replica.absentRows(); i < replica.totalRows(); ++i)
+        ASSERT_EQ(rowText(replica, replica.absoluteRow(i)), rowText(source, source.absoluteRow(i))) << i;
+    // A request waits for its answer: the same page is not asked twice.
+    ASSERT_TRUE(p.reader.pageWanted(256));
+    EXPECT_FALSE(p.reader.pageWanted(256));
+    p.writer.requestPage(256);
+    ASSERT_TRUE(p.sync(&error)) << error;
+    EXPECT_TRUE(p.reader.pagesArrived());
+    for (std::size_t id = 256; id < 512; ++id) {
+        const auto index = std::size_t(id - replica.rowsDropped());
+        ASSERT_TRUE(replica.rowPresent(index)) << id;
+        ASSERT_EQ(rowText(replica, replica.absoluteRow(index)), rowText(source, source.absoluteRow(index))) << id;
+    }
+    // With every page, the replica is the writer's terminal, the styles of
+    // its rows too.
+    ASSERT_TRUE(fetchAllPages(p, &error)) << error;
+    EXPECT_EQ(differs(p.source, p.replica), "");
+}
+
+// A replica that fetches no pages, such as a restored pane, starts its
+// history at the oldest row that the writer sends: it has no absent rows.
+TEST(StateSync, AReplicaThatFetchesNoPagesHasNoAbsentRows)
+{
+    Pair p(20, 4, 1000);
+    p.writer.setReplicaHistory(10);
+    for (int i = 0; i < 700; ++i)
+        p.source.feed("row " + std::to_string(i) + "\r\n");
+    std::string error;
+    ASSERT_TRUE(p.sync(&error)) << error;
+    const Screen& replica = p.replica.primaryScreen();
+    EXPECT_EQ(replica.historySize(), 10u);
+    EXPECT_EQ(replica.absentRows(), 0u);
+    EXPECT_EQ(replica.rowsDropped() + 10,
+              p.source.primaryScreen().rowsDropped() + p.source.primaryScreen().historySize());
+}
+
+// The newest rows that the replica keeps become absent rows as the output
+// goes on, and the rows that the writer drops leave the replica, with the
+// pages that held them.
+TEST(StateSync, KeptRowsBecomeAbsentAndDroppedRowsLeaveWithTheirPages)
+{
+    Pair p(20, 4, 600);
+    p.writer.setReplicaHistory(50);
+    p.reader.setFetchesPages(true);
+    for (int i = 0; i < 400; ++i)
+        p.source.feed("row " + std::to_string(i) + "\r\n");
+    std::string error;
+    ASSERT_TRUE(p.sync(&error)) << error;
+    ASSERT_TRUE(fetchAllPages(p, &error)) << error;
+    for (int i = 400; i < 1000; ++i)
+        p.source.feed("row " + std::to_string(i) + "\r\n");
+    ASSERT_TRUE(p.sync(&error)) << error;
+    const Screen& source = p.source.primaryScreen();
+    const Screen& replica = p.replica.primaryScreen();
+    ASSERT_EQ(replica.historySize(), 600u);
+    ASSERT_EQ(replica.rowsDropped(), source.rowsDropped());
+    EXPECT_EQ(replica.absentRows(), 550u);
+    // No page of the rows before is left: they all went.
+    for (std::size_t i = 0; i < replica.absentRows(); ++i)
+        ASSERT_FALSE(replica.rowPresent(i)) << i;
+    ASSERT_TRUE(fetchAllPages(p, &error)) << error;
+    EXPECT_EQ(differs(p.source, p.replica), "");
+}
+
+// A request whose screen starts over before its answer: the answer fills
+// the rows of the new layout, which the replica numbers as the writer does,
+// and the replica asks again for what it wants.
+TEST(StateSync, APageAskedBeforeAResizeFillsTheRowsOfTheNewLayout)
+{
+    Pair p(20, 4, 1000);
+    p.writer.setReplicaHistory(10);
+    p.reader.setFetchesPages(true);
+    for (int i = 0; i < 700; ++i)
+        p.source.feed("row " + std::to_string(i) + " of a long line\r\n");
+    std::string error;
+    ASSERT_TRUE(p.sync(&error)) << error;
+    ASSERT_TRUE(p.reader.pageWanted(0));
+    p.writer.requestPage(0);
+    // A new width rewraps the rows: the stable ids name other rows now.
+    p.source.resize(30, 4, 0, 0);
+    ASSERT_TRUE(p.sync(&error)) << error;
+    EXPECT_TRUE(p.reader.pagesArrived());
+    const Screen& source = p.source.primaryScreen();
+    const Screen& replica = p.replica.primaryScreen();
+    ASSERT_EQ(replica.rowsDropped(), source.rowsDropped());
+    for (std::size_t i = 0; i < replica.totalRows(); ++i) {
+        if (replica.rowPresent(i)) {
+            ASSERT_EQ(rowText(replica, replica.absoluteRow(i)), rowText(source, source.absoluteRow(i))) << i;
+        }
+    }
+    ASSERT_TRUE(fetchAllPages(p, &error)) << error;
+    EXPECT_EQ(differs(p.source, p.replica), "");
+}
+
+// A screen holds at most Screen::MaxPages pages: the one farthest from the
+// view goes, and its rows read as blank rows again.
+TEST(StateSync, TheReplicaKeepsTheNearestPages)
+{
+    Pair p(20, 4, 20000);
+    p.writer.setReplicaHistory(10);
+    p.reader.setFetchesPages(true);
+    for (int i = 0; i < 12000; ++i)
+        p.source.feed("row " + std::to_string(i) + "\r\n");
+    std::string error;
+    ASSERT_TRUE(p.sync(&error)) << error;
+    const Screen& replica = p.replica.primaryScreen();
+    const std::size_t pages = Screen::MaxPages + 8;
+    for (std::size_t page = 0; page < pages; ++page) {
+        ASSERT_TRUE(p.reader.pageWanted(page * Screen::PageRows));
+        p.writer.requestPage(page * Screen::PageRows);
+        ASSERT_TRUE(p.sync(&error)) << error;
+    }
+    std::size_t present = 0;
+    for (std::size_t i = 0; i < pages * Screen::PageRows; ++i)
+        present += replica.rowPresent(i) ? 1 : 0;
+    EXPECT_EQ(present, Screen::MaxPages * Screen::PageRows);
+    // The view is at the bottom: the oldest pages went.
+    EXPECT_FALSE(replica.rowPresent(0));
+    EXPECT_TRUE(replica.rowPresent(pages * Screen::PageRows - 1));
+}
+
 TEST(StateSync, ThePromptRedrawOfAResizeReachesTheReplica)
 {
     Pair p(30, 5, 100);
@@ -2763,8 +2929,8 @@ TEST(StateSync, TheFramesKeepTheirBytes)
         ASSERT_TRUE(p.sync(&error)) << "seed " << seed << ": " << error;
         EXPECT_EQ(differs(p.source, p.replica), "") << "seed " << seed;
     }
-    EXPECT_EQ(bytes, 537210u);
-    EXPECT_EQ(digest, 4891278675393920119u);
+    EXPECT_EQ(bytes, 537345u);
+    EXPECT_EQ(digest, 17133181283757626659u);
 }
 
 TEST(StateSync, ARowThatLostItsGraphemesIsNotSentAgain)

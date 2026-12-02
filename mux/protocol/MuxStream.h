@@ -171,6 +171,11 @@ enum class InputType : std::uint8_t {
     /// next window asks again for an answer that the program did not get.
     UploadAnswerPart = 15,
     UploadAnswer = 16,
+    /// The window asks for a page of the pane's history rows that its
+    /// replica counts and does not keep: the page that starts at stable id
+    /// `row` (AfterglowVt::StateWriter::requestPage()). Its frames carry it,
+    /// also while the pane does not show (ActionChannel only).
+    Page = 17,
 };
 
 /// What a DownloadAnswer says. A download of the pane that it does not fit
@@ -203,13 +208,15 @@ struct Input
     PaneSize size;
     bool visible = false;
     DownloadReply download = DownloadReply::Refuse; ///< DownloadAnswer
+    std::uint64_t row = 0; ///< Page
 };
 
 /// The inputs that come on ActionChannel, and never on the control channel.
 constexpr bool isAction(InputType type)
 {
     return type == InputType::Kill || type == InputType::ClosePane || type == InputType::Visible
-        || type == InputType::Refresh || type == InputType::PaneForgotten || type == InputType::DownloadAnswer;
+        || type == InputType::Refresh || type == InputType::PaneForgotten || type == InputType::DownloadAnswer
+        || type == InputType::Page;
 }
 
 std::string encode(const Input& input);
