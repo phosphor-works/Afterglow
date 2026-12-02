@@ -76,6 +76,7 @@ The change rebuilds the chains, so it resets buffer history and expires instance
 
 The pane overview (`pane_overview`, Ctrl+Shift+D) shows the panes of every tab.
 The default overview pack is Phosphor Overview. Each tab becomes a small picture of its panes, each pane in its real place.
+The cards keep clear of the tab bar, the key-mode badge and the docks that stay over the overview.
 The highlighted pane lifts a little, and its rim carries the Phosphor spectrum.
 Set `Shaders.overview` to another pack ID, or to an empty string to turn the overview off.
 When the overview closes, the chosen pane stays highlighted until the close ends. A pane in another tab shows its tab as the overview closes.

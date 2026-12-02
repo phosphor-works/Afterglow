@@ -2511,6 +2511,15 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
         paneBlock.uOverview[1] = m_overview.position;
         paneBlock.uOverview[2] = age(m_overview.changedAt);
         paneBlock.uOverview[3] = age(m_overview.movedAt);
+        const auto setArea = [&px](float (&to)[4], const QRect& given) {
+            const QRect r = given.isEmpty() ? QRect(QPoint(), px) : given;
+            to[0] = float(r.x());
+            to[1] = float(r.y());
+            to[2] = float(r.width());
+            to[3] = float(r.height());
+        };
+        setArea(paneBlock.uPaneArea, m_overview.paneArea);
+        setArea(paneBlock.uOverviewArea, m_overview.cardArea);
         m_post->uploadPanes(updates, paneBlock);
     }
 

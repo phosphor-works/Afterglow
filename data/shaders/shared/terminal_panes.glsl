@@ -80,7 +80,11 @@ layout(std140, binding = 19) uniform TerminalPanes {
                            //              started, 1 done, .y the effect: 0 none, 1 portal, 2 flash,
                            //              3 shake, 4-255 for packs to define, .z a palette index;
                            //              .w the pane's context before its last change (as uPaneLife.w)
-};                         // total 2656 bytes
+    vec4 uPaneArea;        // offset 2656  where each tab lays out its panes, in window px (x, y, w, h)
+    vec4 uOverviewArea;    // offset 2672  where the overview can draw its cards, in window px: the window
+                           //              less the tab bar, the docks that stay over the overview and the
+                           //              strip of the bottom badges
+};                         // total 2688 bytes
 
 // A window-sized image, laid out like the window. In the overview, the
 // highlighted card's tab when it is not current. In a tab transition, the tab
@@ -97,6 +101,20 @@ int paneCount() {
 
 vec4 paneRect(int pane) {
     return uPaneRect[clamp(pane, 0, 31)];
+}
+
+// Every tab lays its panes out in this rectangle, so a card's paneRect() is
+// inside it. The window docks and the tab bar are outside it.
+vec4 paneArea() {
+    return uPaneArea;
+}
+
+// The part of the window where the overview can draw its cards: the tab
+// bar, the window docks that stay over the overview and the bottom badges
+// (the key-mode badge) are outside it. The docks that hide in the overview
+// are inside it.
+vec4 overviewArea() {
+    return uOverviewArea;
 }
 
 int paneTab(int pane) {

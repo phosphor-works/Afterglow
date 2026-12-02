@@ -383,6 +383,8 @@ Panes after the 32nd, in tab order, do not appear in the overview.
 | `paneCount()` | The number of cards. |
 | `paneRect(i)` | Card `i`'s pane in window pixels: x, y, width and height, in its own tab's layout. |
 | `paneTab(i)`, `currentTab()` | The card's tab index and the current tab's index. |
+| `paneArea()` | The rectangle in window pixels where every tab lays out its panes. The tab bar and the window docks are outside it. |
+| `overviewArea()` | The rectangle in window pixels where an overview pack can draw its cards. See below. |
 | `paneInCurrentTab(i)` | True for a pane of the current tab. |
 | `paneTexel(i, uv)` | The card's pixels at `uv`, from (0, 0) at its top-left corner to (1, 1). |
 | `focusedPane()` | The focused card, or -1. |
@@ -459,11 +461,16 @@ With `direction`, an arrow key goes to the pane in that direction, and stays whe
 A pack with `direction` must draw each tab as a picture of its layout, with each pane at its `paneRect()` in the tab.
 It must draw the tabs in a grid in tab order, with the last row centered.
 The number of columns is the smallest whole number whose square holds the tabs.
-`flat_overview.glsl` draws this layout.
+`flat_overview.glsl` draws this layout. It centers the grid in `overviewArea()`, and each tab's picture shows its `paneArea()`.
 In a tab, the key goes where the `focus_left` action and its like go. At the edge of a tab, it goes on to the nearest pane of another tab in that direction.
 The highlight then can go to a card that is not next in the count. `highlightPosition()` still counts the short way through the cards between them.
 Such a pack fades its highlight from `highlightOrigin()` to `highlightedPane()` and lights no card between them.
 Tab and Shift+Tab step through the cards in order with both values.
+
+`overviewArea()` is the window less the tab bar, the window docks that stay over the overview and a strip at its foot.
+The key-mode badge of the overview shows in that strip. The strip is as tall as the badge with a 12 px margin above and below it, in logical pixels.
+Window docks with `hide_in_overview` do not show while the overview shows, so their place is in `overviewArea()`.
+`paneArea()` and `overviewArea()` are in window pixels, so they follow the device pixel ratio.
 
 Input does not reach the panes while the overview is open.
 A press chooses the card under the pointer, so a pack with several cards needs a way to say which one is there.
@@ -581,7 +588,7 @@ Its `pTerminal` returns the function of the file. Afterglow looks for `pTerminal
 
 | File | Function | Macros | Packs |
 | --- | --- | --- | --- |
-| `flat_overview.glsl` | `flatOverview(uv)` | `OVERVIEW_TINT(t)`, and optionally `OVERVIEW_GLOW` and `OVERVIEW_REACH` | `phosphor-overview`, `plain-overview` |
+| `flat_overview.glsl` | `flatOverview(uv)` | `OVERVIEW_TINT(t)`, and optionally `OVERVIEW_GLOW`, `OVERVIEW_REACH`, `OVERVIEW_CHIP(focus)`, `OVERVIEW_DIGIT(focus)` and `OVERVIEW_NUMBER_BOTTOM` | `phosphor-overview`, `plain-overview`, `agent-fleet.overview` |
 | `flat_tabs.glsl` | `flatTabs(uv)` | Optionally `TAB_SEAM_TINT(t)` | `phosphor-tabs`, `plain-tabs` |
 | `flat_panes.glsl` | `flatPanes(uv)` | `PANE_CONTEXT_TINT(context)`, and optionally `PANE_EDGE_TINT(pixel, r)`, `PANE_RIM`, `PANE_GLOW`, `PANE_REACH`, `PANE_HALO` and `PANE_SETTLED` | `phosphor-panes`, `plain-panes` |
 

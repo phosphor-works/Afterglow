@@ -358,6 +358,8 @@ TerminalWindow::TerminalWindow(Services& services, const WindowOptions& options)
         scheduleRender();
     });
     connect(m_controller, &ChromeController::paletteOpenChanged, this, &TerminalWindow::scheduleRender);
+    // The overview lays its cards out above the badges.
+    connect(m_controller, &ChromeController::badgeStripChanged, this, &TerminalWindow::scheduleRender);
     connect(m_controller, &ChromeController::contextMenuChanged, this, &TerminalWindow::scheduleRender);
     connect(m_controller, &ChromeController::titlePromptChanged, this, &TerminalWindow::scheduleRender);
     // The window stays the focus object while the chrome takes the keyboard,
@@ -3328,7 +3330,9 @@ void TerminalWindow::renderNow()
                                                        m_overview.changedAt,
                                                        m_overview.movedAt,
                                                        m_currentTab,
-                                                       {}};
+                                                       {},
+                                                       paneArea(),
+                                                       overviewCardArea()};
     if (overviewShowing()) {
         const auto cards = overviewPanes();
         for (int tab = 0; tab < int(m_tabs.size()); ++tab) {

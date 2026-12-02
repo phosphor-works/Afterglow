@@ -12,6 +12,7 @@
 #include <QThread>
 #include <QSet>
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <cstdio>
 #include <fcntl.h>
 #include <functional>
@@ -418,7 +419,8 @@ int main(int argc, char** argv)
     qputenv("XDG_DATA_DIRS", config.filePath(QStringLiteral("data-dirs")).toUtf8());
     // The bundled packs, and the packs of the example scenes.
     const QStringList roots{QStringLiteral(AFTERGLOW_SHADER_DATA_DIR), QStringLiteral(AFTERGLOW_EXAMPLES_DIR)};
-    const QString packages = QStringLiteral(AFTERGLOW_EXAMPLES_DIR "/packages/");
+    const QStringList packages{QStringLiteral(AFTERGLOW_SHADER_DATA_DIR "/packages/"),
+                               QStringLiteral(AFTERGLOW_EXAMPLES_DIR "/packages/")};
     const QString shared = config.filePath(QStringLiteral("phosphor-works/afterglow/shaders/shared"));
     if (!QDir().mkpath(shared))
         return 1;
@@ -427,7 +429,9 @@ int main(int argc, char** argv)
         while (packs.hasNext()) {
             const QFileInfo metadata(packs.next());
             // Package packs load only through their package, as "<package>.<pack>".
-            if (metadata.absoluteFilePath().startsWith(packages))
+            if (std::any_of(packages.begin(), packages.end(), [&](const QString& package) {
+                    return metadata.absoluteFilePath().startsWith(package);
+                }))
                 continue;
             const QDir source = metadata.dir();
             copiedPacks.insert(source.dirName());
@@ -1198,6 +1202,27 @@ TEST(ShaderLibraryPackages, PackagePacksAnswerOnlyToTheirNamespacedId)
     EXPECT_EQ(build(QStringLiteral("phosphor-overview")), 1u);
     library.setPackageShaders({});
     EXPECT_EQ(build(QStringLiteral("scripted-overview.wall")), 0u);
+}
+
+// The bundled Agent Fleet package: its rim builds as a pane pack and its
+// overview as the overview pack, each by its namespaced id. The overview
+// draws the flat overview, so it defines the card test that the pointer
+// uses to find a card.
+TEST(ShaderLibraryPackages, TheAgentFleetPacksBuildByTheirPackageIds)
+{
+    ShaderLibrary library;
+    library.setPackageShaders(
+        {{QStringLiteral("agent-fleet"), QStringLiteral(AFTERGLOW_SHADER_DATA_DIR "/packages/agent-fleet/shaders")}});
+    ShaderLibrary::Refs refs;
+    refs.pane = {QStringLiteral("agent-fleet.rim")};
+    refs.overview = QStringLiteral("agent-fleet.overview");
+    const ShaderChains chains = library.build(refs, {});
+    ASSERT_EQ(chains.pane.size(), 1u);
+    EXPECT_TRUE(chains.pane.front()->shader().isValid());
+    ASSERT_EQ(chains.overview.size(), 1u);
+    EXPECT_TRUE(chains.overview.front()->shader().isValid());
+    EXPECT_TRUE(chains.overview.front()->hasOverviewCard());
+    library.setPackageShaders({});
 }
 
 // Shaders.overlayTransition fills its own chain, and only that one, with a

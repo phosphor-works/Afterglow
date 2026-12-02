@@ -315,6 +315,14 @@ int run(QGuiApplication& app)
                       QStringLiteral("n")});
     parser.addOption({QStringLiteral("overview-closing"),
                       QStringLiteral("The overview is closing onto the --highlight card, at --overview-amount.")});
+    parser.addOption(
+        {QStringLiteral("overview-badges"),
+         QStringLiteral("With --overview: the height of the strip that the window keeps at the foot of the "
+                        "overview for its bottom badges, in logical px (default 0)."),
+         QStringLiteral("px")});
+    parser.addOption({QStringLiteral("hide-docks"),
+                      QStringLiteral("With --overview: the --dock docks hide in the overview, as hide_in_overview "
+                                     "makes them, and the cards can go where they were.")});
     parser.addOption({QStringLiteral("highlight-from"),
                       QStringLiteral("The pane that the overview's highlight left, counting every tab (default none): "
                                      "with --overview-position, how far the highlight has gone from it."),
@@ -543,6 +551,7 @@ int run(QGuiApplication& app)
                           {"hover-link-id", 1, 1000000, true},
                           {"overview-amount", 0, 1, false},
                           {"overview-position", -1000, 1000, false},
+                          {"overview-badges", 0, 1000, false},
                           {"highlight", 0, AfterglowRender::MaxShaderPanes - 1, true},
                           {"highlight-from", 0, AfterglowRender::MaxShaderPanes - 1, true},
                           {"tabs", 1, AfterglowRender::MaxShaderPanes, true},
@@ -581,17 +590,27 @@ int run(QGuiApplication& app)
         const char* option;
         std::initializer_list<const char*> any;
     };
-    for (const Needs& rule :
-         {Needs{"open-edge", {"open-progress"}}, Needs{"context-progress", {"context"}},
-          Needs{"previous-context", {"context"}}, Needs{"overview-amount", {"overview"}},
-          Needs{"highlight", {"overview"}}, Needs{"highlight-from", {"overview"}},
-          Needs{"overview-closing", {"overview"}}, Needs{"overview-position", {"overview"}},
-          Needs{"tabs", {"overview"}}, Needs{"current-tab", {"overview"}}, Needs{"overview-age", {"overview"}},
-          Needs{"highlight-age", {"overview"}}, Needs{"transition-progress", {"tab-transition"}},
-          Needs{"transition-direction", {"tab-transition"}}, Needs{"transition-age", {"tab-transition"}},
-          Needs{"search-current", {"search"}}, Needs{"wake-age", {"wake-from"}},
-          Needs{"unfocused-dim", {"split", "grid"}},
-          Needs{"pane-effects", {"open-progress", "context", "pulse", "close-progress"}}}) {
+    for (const Needs& rule : {Needs{"open-edge", {"open-progress"}},
+                              Needs{"context-progress", {"context"}},
+                              Needs{"previous-context", {"context"}},
+                              Needs{"overview-amount", {"overview"}},
+                              Needs{"highlight", {"overview"}},
+                              Needs{"highlight-from", {"overview"}},
+                              Needs{"overview-closing", {"overview"}},
+                              Needs{"overview-position", {"overview"}},
+                              Needs{"tabs", {"overview"}},
+                              Needs{"current-tab", {"overview"}},
+                              Needs{"overview-age", {"overview"}},
+                              Needs{"highlight-age", {"overview"}},
+                              Needs{"overview-badges", {"overview"}},
+                              Needs{"hide-docks", {"overview"}},
+                              Needs{"transition-progress", {"tab-transition"}},
+                              Needs{"transition-direction", {"tab-transition"}},
+                              Needs{"transition-age", {"tab-transition"}},
+                              Needs{"search-current", {"search"}},
+                              Needs{"wake-age", {"wake-from"}},
+                              Needs{"unfocused-dim", {"split", "grid"}},
+                              Needs{"pane-effects", {"open-progress", "context", "pulse", "close-progress"}}}) {
         if (!parser.isSet(QLatin1String(rule.option)))
             continue;
         if (std::any_of(rule.any.begin(), rule.any.end(), [&](const char* other) {
@@ -1366,6 +1385,16 @@ int run(QGuiApplication& app)
             ? parser.value(QStringLiteral("overview-position")).toFloat()
             : float(highlight);
         overview->currentTab = currentTab;
+        // As the window lays them out: the panes inside the docks, and the
+        // cards inside the docks that stay, above the badges.
+        overview->paneArea = QRect(QPoint(), frameSize).marginsRemoved(dockInset);
+        overview->cardArea =
+            parser.isSet(QStringLiteral("hide-docks")) ? QRect(QPoint(), frameSize) : overview->paneArea;
+        const int badges = int(std::lround(parser.value(QStringLiteral("overview-badges")).toDouble()
+                                           * parser.value(QStringLiteral("dpr")).toDouble()));
+        overview->cardArea.setBottom(std::max(overview->cardArea.top(), overview->cardArea.bottom() - badges));
+        if (parser.isSet(QStringLiteral("hide-docks")))
+            docks.clear();
         for (int tab = 0; tab < tabCount; ++tab) {
             if (tab == currentTab)
                 continue;

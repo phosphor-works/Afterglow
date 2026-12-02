@@ -4,13 +4,16 @@
 // A flat pane overview, for the overview packs that Afterglow installs
 // (Phosphor Overview, Plain Overview) and for packs that want the same
 // layout. The window steps back, and each tab becomes a small picture of its
-// layout, with every pane in its real place and its live pixels. The tabs
-// sit in a grid, in tab order: the smallest square grid that holds them,
-// with the last row centred. Nothing turns: every card is a flat rectangle,
-// so a pixel finds its cards with rectangle tests and no rays.
+// pane area (paneArea()), with every pane in its real place and its live
+// pixels. The tabs sit in a grid, in tab order: the smallest square grid
+// that holds them, with the last row centered. The grid is centered in
+// overviewArea(), which keeps the cards off the tab bar, the docks that stay
+// over the overview and the bottom badges. Nothing turns: every card is a
+// flat rectangle, so a pixel finds its cards with rectangle tests and no
+// rays.
 //
 // The highlighted pane grows into the gap round it and its rim takes a
-// colour. When the highlight moves, the rim fades from the pane that it left
+// color. When the highlight moves, the rim fades from the pane that it left
 // (highlightOrigin()) to the pane that it is on, by how far
 // highlightPosition() has gone, which Afterglow eases. It lights no pane
 // between the two. A pack with this layout sets "overviewNavigation":
@@ -19,19 +22,27 @@
 //
 // At overviewAmount() 0 every card is exactly where its pane is, with other
 // tabs one window width per tab to the side, so opening and closing start
-// and end on the window.
+// and end on the window. The cards of other tabs fade in as the overview
+// opens and out as it closes.
 //
 // A pack declares the parameters margin, tabGap, gap, corner, lift,
 // otherBrightness, outline, numbers, backdropDim, rim and rimWidth, defines
 // these macros, includes this file, and returns flatOverview(uv) from its
 // pTerminal(). Afterglow looks for pTerminal() in the pack's own file, so
 // this file cannot define it. The macros:
-//   OVERVIEW_TINT(t)               the colour of the highlighted pane's rim,
+//   OVERVIEW_TINT(t)               the color of the highlighted pane's rim,
 //                                  from its left edge (0) to its right (1)
 //                                  (required)
 //   OVERVIEW_GLOW, OVERVIEW_REACH  the strength of the halo round that pane,
 //                                  and how far it reaches in pixels
 //                                  (default 0: none)
+//   OVERVIEW_CHIP(focus)           the number chip's color (rgb) and opacity
+//                                  (a), for a card's focus from 0 to 1
+//                                  (default black at 0.72)
+//   OVERVIEW_DIGIT(focus)          the number's color, for a card's focus
+//                                  (default the foreground, lightened)
+//   OVERVIEW_NUMBER_BOTTOM         when defined, the number chip goes in the
+//                                  bottom corner of the card, not the top
 //
 // This file also defines pOverviewCard(p), the card under a window pixel, so
 // that the mouse finds the cards of this layout: Afterglow's pick reads one
@@ -53,6 +64,12 @@
 #ifndef OVERVIEW_REACH
 #define OVERVIEW_REACH 1.0
 #endif
+#ifndef OVERVIEW_CHIP
+#define OVERVIEW_CHIP(focus) vec4(0.0, 0.0, 0.0, 0.72)
+#endif
+#ifndef OVERVIEW_DIGIT
+#define OVERVIEW_DIGIT(focus) mix(uForegroundColor.rgb, vec3(1.0), 0.5)
+#endif
 
 // The grid of tabs: the same for every card, so computed once a pixel.
 struct Layout {
@@ -60,9 +77,9 @@ struct Layout {
     int columns;
     int rows;
     vec2 cell;       // one tab's place, in window px
-    float scale;     // a tab's picture against the pane area
-    vec2 areaCenter; // center of the laid-out pane area, in window px
-    vec2 gridCenter; // center of the tab grid, clearing the bottom key-mode badge
+    float scale;     // a tab's picture against its pane area
+    vec2 areaCenter; // the center of the pane area, in window px
+    vec2 gridCenter; // the center of the tab grid: the center of overviewArea()
 };
 
 float sdRoundBox(vec2 p, vec2 b, float r) {
@@ -71,33 +88,20 @@ float sdRoundBox(vec2 p, vec2 b, float r) {
 }
 
 Layout tabGrid(int n) {
-    vec2 res = iResolution;
-    // Bounding box of the first tab's panes, so hidden window docks do not
-    // skew card centering or shrink cards.
-    vec2 bmin = vec2(1e9);
-    vec2 bmax = vec2(-1e9);
-    int firstTab = paneTab(0);
-    for (int i = 0; i < n; ++i) {
-        if (paneTab(i) == firstTab) {
-            vec4 r = paneRect(i);
-            bmin = min(bmin, r.xy);
-            bmax = max(bmax, r.xy + r.zw);
-        }
-    }
-    vec2 areaSize = max(bmax - bmin, vec2(1.0));
+    vec4 area = overviewArea();
+    vec4 panes = paneArea();
     Layout g;
-    g.tabs = max(paneTab(n - 1) - firstTab + 1, 1);
+    g.tabs = max(paneTab(n - 1) - paneTab(0) + 1, 1);
     // The smallest square grid that holds the tabs, in whole numbers: a
     // sqrt() that is a little high would add a column at 4 or 9 tabs.
     g.columns = 1;
     while (g.columns * g.columns < g.tabs) ++g.columns;
     g.rows = (g.tabs + g.columns - 1) / g.columns;
-    float badgePad = min(40.0, res.y * 0.06);
-    vec2 usable = vec2(res.x * (1.0 - 2.0 * p_margin), max(1.0, res.y * (1.0 - 2.0 * p_margin) - badgePad));
-    g.cell = usable / vec2(float(g.columns), float(g.rows));
-    g.scale = min(g.cell.x / areaSize.x, g.cell.y / areaSize.y) * (g.tabs > 1 ? 1.0 - p_tabGap : 1.0);
-    g.areaCenter = (bmin + bmax) * 0.5;
-    g.gridCenter = vec2(res.x * 0.5, res.y * 0.5 - badgePad * 0.5);
+    g.cell = max(area.zw * (1.0 - 2.0 * p_margin), vec2(1.0)) / vec2(float(g.columns), float(g.rows));
+    vec2 size = max(panes.zw, vec2(1.0));
+    g.scale = min(g.cell.x / size.x, g.cell.y / size.y) * (g.tabs > 1 ? 1.0 - p_tabGap : 1.0);
+    g.areaCenter = panes.xy + panes.zw * 0.5;
+    g.gridCenter = area.xy + area.zw * 0.5;
     return g;
 }
 
@@ -114,11 +118,11 @@ Highlight highlight(int n) {
     Highlight h;
     h.to = -1;
     h.toAmount = 0.0;
-    // With no highlighted card, the focused pane has it. While closing, lock
-    // straight onto the chosen card so previous cards never ghost on top.
+    // With no highlighted card, the focused pane has it. While the overview
+    // closes, a fade toward the card it closes onto goes on.
     int target = highlightedPane();
     h.from = target >= 0 ? target : focusedPane();
-    if (target < 0 || n < 2 || !overviewOpen()) return h;
+    if (target < 0 || n < 2) return h;
     // The highlight keeps counting past the last card when it wraps around.
     float position = mod(highlightPosition(), float(n));
     int origin = highlightOrigin();
@@ -158,7 +162,7 @@ vec4 cardRect(int i, Layout g, float a, float focus) {
     // Flat: where the pane is in its tab, with other tabs to the side.
     vec4 inWindow = vec4(r.x + float(paneTab(i) - currentTab()) * res.x, r.yzw);
     // In the overview: the pane's place in its tab's picture. The last row
-    // of tabs is centred when it is not full.
+    // of tabs is centered when it is not full.
     int tab = paneTab(i) - paneTab(0);
     int row = tab / g.columns;
     int inRow = row == g.rows - 1 ? g.tabs - row * g.columns : g.columns;
@@ -189,7 +193,7 @@ float digit(vec2 p, int value, float aa) {
     return clamp(0.5 - d / aa, 0.0, 1.0);
 }
 
-// The card's colour at a window pixel inside it. sd is the pixel's distance
+// The card's color at a window pixel inside it. sd is the pixel's distance
 // from the card's edge, negative inside.
 vec4 shade(int i, vec4 rect, vec2 pixel, float sd, float focus, float shown) {
     vec2 cardUv = (pixel - rect.xy) / rect.zw;
@@ -215,15 +219,20 @@ vec4 shade(int i, vec4 rect, vec2 pixel, float sd, float focus, float shown) {
     color.rgb *= mix(1.0, mix(p_otherBrightness, 1.0, focus), shown);
 
     if (p_numbers > 0.5 && i < 9) {
-        // The card's number, which selects it: a dark chip in the top corner.
+        // The card's number, which selects it: a chip in the right corner.
         float size = clamp(rect.w * 0.09, 14.0, 30.0);
+#ifdef OVERVIEW_NUMBER_BOTTOM
+        vec2 chip = vec2(rect.x + rect.z - size * 0.9, rect.y + rect.w - size * 0.9);
+#else
         vec2 chip = vec2(rect.x + rect.z - size * 0.9, rect.y + size * 0.9);
+#endif
         float disc = clamp(0.5 - (sdRoundBox(pixel - chip, vec2(size * 0.5), size * 0.22)), 0.0, 1.0) * shown;
         if (disc > 0.0) {
             float cell = size * 0.42;
             float glyph = digit((pixel - chip) / cell + vec2(0.5, 0.9), i + 1, 1.0 / cell);
-            color = mix(color, vec4(vec3(0.0), 1.0), disc * 0.72);
-            color = mix(color, vec4(mix(uForegroundColor.rgb, vec3(1.0), 0.5), 1.0), glyph * disc);
+            vec4 chipColor = OVERVIEW_CHIP(focus);
+            color = mix(color, vec4(chipColor.rgb, 1.0), disc * chipColor.a);
+            color = mix(color, vec4(OVERVIEW_DIGIT(focus), 1.0), glyph * disc);
         }
     }
 
@@ -248,6 +257,14 @@ bool cardAt(int i, Layout g, float a, float focus, float shown, vec2 pixel, floa
     return true;
 }
 
+// How much of card i shows: the cards of other tabs fade in as the
+// overview opens and out as it closes, so that they do not cross the window
+// at full strength. The same for both, so a close that starts while the
+// overview still opens goes on from where it is.
+float cardAlpha(int i, float shown) {
+    return paneTab(i) == currentTab() ? 1.0 : smoothstep(0.15, 0.90, shown);
+}
+
 vec4 flatOverview(vec2 uv) {
     float a = overviewAmount();
     int n = min(paneCount(), 32);
@@ -256,13 +273,23 @@ vec4 flatOverview(vec2 uv) {
     vec2 pixel = terminalPixel(uv);
     Layout g = tabGrid(n);
 
-    // Use pure background colour behind the cards so the newly-selected tab in
-    // terminalTexel(uv) never ghosts at full scale behind the zooming cards.
-    vec4 baseBg = vec4(uBackgroundColor.rgb, 1.0) * uBackgroundColor.a;
+    // Behind the cards, the window fades to a dark backdrop. Where a pane of
+    // the current tab is, the window starts from its plain background: that
+    // pane's card shows its pixels, and the window would show them again at
+    // full size behind the moving cards. Elsewhere (the dividers, the
+    // padding) it is the window, so nothing there jumps as the overview
+    // starts to open or ends its close.
+    bool onPane = false;
+    for (int i = 0; i < n; ++i) {
+        vec4 r = paneRect(i);
+        if (paneTab(i) == currentTab() && all(greaterThanEqual(pixel, r.xy)) && all(lessThan(pixel, r.xy + r.zw))) {
+            onPane = true;
+            break;
+        }
+    }
+    vec4 window = onPane ? vec4(uBackgroundColor.rgb, 1.0) * uBackgroundColor.a : terminalTexel(uv);
     vec4 deep = vec4(uBackgroundColor.rgb * (1.0 - p_backdropDim), 1.0) * uBackgroundColor.a;
-    vec4 color = mix(baseBg, deep, shown);
-
-    float otherCloseFade = overviewOpen() ? 1.0 : smoothstep(0.15, 0.90, shown);
+    vec4 color = mix(window, deep, shown);
 
     // A card covers what is behind it. Cards never overlap when the overview
     // is open, and cross only while it opens. The highlighted card, and the
@@ -273,20 +300,21 @@ vec4 flatOverview(vec2 uv) {
     for (int i = 0; i < n; ++i) {
         vec4 rect;
         float sd;
+        float alpha = cardAlpha(i, shown);
+        if (alpha <= 0.001) continue;
         if (i == h.from || i == h.to) {
             float focus = focusOf(i, h);
             if (!cardAt(i, g, a, focus, shown, pixel, OVERVIEW_REACH * 6.0, rect, sd)) continue;
             vec3 tint = OVERVIEW_TINT((pixel.x - rect.x) / max(rect.z, 1.0));
-            halo += tint * exp(-max(sd, 0.0) / OVERVIEW_REACH) * OVERVIEW_GLOW * focus * shown;
+            halo += tint * exp(-max(sd, 0.0) / OVERVIEW_REACH) * OVERVIEW_GLOW * focus * shown * alpha;
             continue;
         }
-        float cardAlpha = paneTab(i) == currentTab() ? 1.0 : otherCloseFade;
-        if (cardAlpha <= 0.001) continue;
         if (!cardAt(i, g, a, 0.0, shown, pixel, 1.0, rect, sd)) continue;
-        float coverage = clamp(0.5 - sd, 0.0, 1.0) * cardAlpha;
+        float coverage = clamp(0.5 - sd, 0.0, 1.0) * alpha;
         if (coverage > 0.0) color = mix(color, shade(i, rect, pixel, sd, 0.0, shown), coverage);
     }
     color = addLight(color, halo * max(color.a, 0.5));
+    // The card that the highlight moves to goes last, over the one it left.
     for (int k = 0; k < 2; ++k) {
         int i = k == 0 ? h.from : h.to;
         if (i < 0 || i >= n) continue;
@@ -294,7 +322,7 @@ vec4 flatOverview(vec2 uv) {
         vec4 rect;
         float sd;
         if (!cardAt(i, g, a, focus, shown, pixel, 1.0, rect, sd)) continue;
-        float coverage = clamp(0.5 - sd, 0.0, 1.0);
+        float coverage = clamp(0.5 - sd, 0.0, 1.0) * cardAlpha(i, shown);
         if (coverage > 0.0) color = mix(color, shade(i, rect, pixel, sd, focus, shown), coverage);
     }
     return color;
@@ -302,8 +330,9 @@ vec4 flatOverview(vec2 uv) {
 
 // The card under a window pixel, for the mouse: the card's index plus one, or
 // 0 where no card. Afterglow picks one pixel with it, so a hover or a click
-// finds the cards of this layout; it reads no pane texture. The cards that
-// the highlight lifts go last, as flatOverview() draws them over the others.
+// finds the cards of this layout. It reads no pane texture. The cards that
+// the highlight lifts go last, in the order that flatOverview() draws them
+// over the others.
 float pOverviewCard(vec2 p) {
     float a = overviewAmount();
     int n = min(paneCount(), 32);
@@ -313,15 +342,15 @@ float pOverviewCard(vec2 p) {
     Highlight h = highlight(n);
     int found = -1;
     for (int i = 0; i < n; ++i) {
-        if (i == h.from || i == h.to) continue;
+        if (i == h.from || i == h.to || cardAlpha(i, shown) <= 0.001) continue;
         vec4 rect;
         float sd;
         if (!cardAt(i, g, a, 0.0, shown, p, 0.0, rect, sd)) continue;
         if (sd <= 0.0) found = i;
     }
     for (int k = 0; k < 2; ++k) {
-        int i = k == 0 ? h.to : h.from;
-        if (i < 0 || i >= n) continue;
+        int i = k == 0 ? h.from : h.to;
+        if (i < 0 || i >= n || cardAlpha(i, shown) <= 0.001) continue;
         vec4 rect;
         float sd;
         if (!cardAt(i, g, a, focusOf(i, h), shown, p, 0.0, rect, sd)) continue;

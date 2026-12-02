@@ -31,6 +31,10 @@ class ChromeController : public QObject
     /// Where the overview's cards show, in logical pixels: the window less
     /// the tab bar and the window docks that stay over the overview.
     Q_PROPERTY(QRectF overviewArea READ overviewArea NOTIFY overviewAreaChanged)
+    /// The height of the strip that the bottom badges take at the foot of
+    /// overviewArea, in logical pixels. Chrome.qml sets it from the key-mode
+    /// badge, and the overview keeps its cards above it.
+    Q_PROPERTY(qreal badgeStrip READ badgeStrip WRITE setBadgeStrip NOTIFY badgeStripChanged)
     Q_PROPERTY(QStringList tabTitles READ tabTitles NOTIFY tabsChanged)
     Q_PROPERTY(QVariantList tabStatus READ tabStatus NOTIFY tabStatusChanged)
     Q_PROPERTY(QVariantList tabContexts READ tabContexts NOTIFY tabContextsChanged)
@@ -157,6 +161,17 @@ public:
         if (m_overviewArea != area) {
             m_overviewArea = area;
             Q_EMIT overviewAreaChanged();
+        }
+    }
+    qreal badgeStrip() const
+    {
+        return m_badgeStrip;
+    }
+    void setBadgeStrip(qreal height)
+    {
+        if (m_badgeStrip != height) {
+            m_badgeStrip = height;
+            Q_EMIT badgeStripChanged();
         }
     }
 
@@ -448,6 +463,7 @@ Q_SIGNALS:
     void syncInputChanged();
     void overviewShowingChanged();
     void overviewAreaChanged();
+    void badgeStripChanged();
     void unicodeInputChanged();
     void clipboardPromptChanged();
     void clipboardAnswered(int answer);
@@ -487,6 +503,7 @@ private:
     bool m_syncInput = false;
     bool m_overviewShowing = false;
     QRectF m_overviewArea;
+    qreal m_badgeStrip = 0;
     QStringList m_tabTitles;
     QVariantList m_tabStatus;
     QVariantList m_tabContexts;

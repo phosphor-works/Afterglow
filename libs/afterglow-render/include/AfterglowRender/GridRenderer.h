@@ -362,6 +362,13 @@ public:
         /// into a tile of the atlas; the highlighted pane's tab keeps the full
         /// image.
         std::vector<OverviewTab> otherTabs;
+        /// Where each tab lays out its panes, in px (terminal_panes.glsl's
+        /// paneArea()). Empty for the whole window.
+        QRect paneArea;
+        /// Where the overview can draw its cards, in px: the window less the
+        /// tab bar, the docks that stay over the overview and the strip of
+        /// the bottom badges (overviewArea()). Empty for the whole window.
+        QRect cardArea;
     };
     void setOverview(Overview overview);
     /// Areas that scripts dock at the window's edges, drawn like panes in

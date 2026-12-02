@@ -156,8 +156,10 @@ struct alignas(16) TerminalPaneUniforms
     float uClosed[4]{1.0f, 0.0f, 0.0f, 0.0f}; ///< closing progress, showing
     float uPanePulse[MaxShaderPanes]
                     [4]{}; ///< pulse progress, effect, palette colour; the context before the last change
+    float uPaneArea[4]{}; ///< where each tab lays out its panes, window px
+    float uOverviewArea[4]{}; ///< where the overview can draw its cards, window px
 };
-static_assert(sizeof(TerminalPaneUniforms) == 2656);
+static_assert(sizeof(TerminalPaneUniforms) == 2688);
 // The std140 offsets of terminal_panes.glsl: a reorder that keeps the size fails here.
 static_assert(offsetof(TerminalPaneUniforms, uOverview) == 16);
 static_assert(offsetof(TerminalPaneUniforms, uTabState) == 32);
@@ -169,6 +171,8 @@ static_assert(offsetof(TerminalPaneUniforms, uPaneLife) == 1600);
 static_assert(offsetof(TerminalPaneUniforms, uClosedRect) == 2112);
 static_assert(offsetof(TerminalPaneUniforms, uClosed) == 2128);
 static_assert(offsetof(TerminalPaneUniforms, uPanePulse) == 2144);
+static_assert(offsetof(TerminalPaneUniforms, uPaneArea) == 2656);
+static_assert(offsetof(TerminalPaneUniforms, uOverviewArea) == 2672);
 struct ShaderGeometry
 {
     QByteArray vertexCode; ///< defines `vec4 pMesh()`, the Vulkan clip position, or its own main()
