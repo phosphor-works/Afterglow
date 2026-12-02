@@ -1273,6 +1273,25 @@ QString MuxClient::renameLater(const QString& name, std::function<void(const QSt
     return callLater(work, std::move(call));
 }
 
+QString MuxClient::detachLater(std::function<void(const QString& error)> done)
+{
+    WaitingCall call;
+    call.finish = [done](DaemonAnswer answer) {
+        done(answer.result ? QString() : answer.error);
+    };
+    // The Detached event closes the window, and this object with it, often
+    // before the answer: the detach happened, so that is no failure.
+    call.abandon = [done](const QString&) {
+        done({});
+    };
+    const auto work = [](const AfterglowMux::Route& route, const QString& session,
+                         const AfterglowMux::Environment& environment) {
+        return callRoute(route, session, AfterglowMux::Fn::Detach, Json::Array{session.toStdString()},
+                         AfterglowMux::CallTimeoutMs, environment);
+    };
+    return callLater(work, std::move(call));
+}
+
 QString MuxClient::newPaneLater(const AfterglowMux::Launch& launch, const AfterglowMux::PaneSize& size,
                                 PaneStarted done, std::optional<std::uint32_t> directoryOf)
 {

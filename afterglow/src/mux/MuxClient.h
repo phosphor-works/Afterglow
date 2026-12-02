@@ -274,6 +274,12 @@ public:
     /// session() changes when the daemon's sessionRenamed call comes
     /// (sessionRenamed()), which can be before @p done.
     QString renameLater(const QString& name, std::function<void(const QString& error)> done);
+    /// Detaches the session from this window (Fn::Detach), off the GUI
+    /// thread: a refusal at once, else empty, and @p done gets the daemon's
+    /// words for a failure, or empty, later on this thread, once. The window
+    /// closes when the daemon's Detached event comes, which can be before
+    /// @p done.
+    QString detachLater(std::function<void(const QString& error)> done);
     /// The window binds no pane to @p id, which newPaneLater() gave (it
     /// closes, or its tab went): its program ends, and the clients of its
     /// program that wait for it find no pane. Nothing for a pane that is
