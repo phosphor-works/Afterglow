@@ -121,6 +121,9 @@ ScriptHost::Callbacks scriptCallbacks(Control& control)
             if (kind == QLatin1String("set_title")) {
                 return control.setTitle(pane, s("title"));
             }
+            if (kind == QLatin1String("set_window_title")) {
+                return control.setWindowTitle(pane, s("title"));
+            }
             if (kind == QLatin1String("copy")) {
                 return control.copy(s("text"));
             }

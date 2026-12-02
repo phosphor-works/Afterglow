@@ -48,7 +48,7 @@ Group names and key names are case-sensitive.
 | `-o Group.key=value` | Changes one setting for this launch |
 | `--config` | Reads another configuration file. Its directory then holds the `themes`, `shaders`, `shader-presets` and `scripts` directories |
 | `--class` | Sets the Wayland application ID for window rules |
-| `--title` | Sets a fixed window title |
+| `--title` | Sets a fixed window title. Change Window Title (`rename_window`) and `afterglow ctl set-window-title` change it later. |
 | `--hold` | Keeps the window open after an `-e` program stops |
 | `-e`, `--execute` | Runs the rest of the command line instead of the shell |
 | `-d`, `--working-directory` | Starts in the given directory |

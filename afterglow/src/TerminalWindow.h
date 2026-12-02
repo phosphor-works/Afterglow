@@ -154,6 +154,13 @@ public:
     QString scrollFromControl(Pane* pane, const QString& unit, qint64 amount);
     /// The user's title of the tab of @p pane: empty follows the focused pane.
     void setTabTitle(Pane* pane, const QString& title);
+    /// The user's title of the window, which the title of the focused pane
+    /// does not replace: empty follows the focused pane again.
+    void setFixedTitle(const QString& title);
+    QString fixedTitle() const
+    {
+        return m_fixedTitle;
+    }
     /// Gives the focus back to @p pane after a launch that took it, in its
     /// tab, which shows.
     void keepFocus(Pane* pane);
@@ -1886,6 +1893,7 @@ private:
     quint32 m_titleTab = 0;
     bool m_titleSession = false; ///< the title prompt asks for the session's name
     quint32 m_lastTab = 0; ///< Tab::id of the tab shown before the current one, for Action::LastTab
+    bool m_titleWindow = false; ///< the title prompt asks for the window's title
     /// Panes that notify when their next command finishes.
     QSet<const Pane*> m_notifyOnFinish;
     QByteArray m_pendingPaste;

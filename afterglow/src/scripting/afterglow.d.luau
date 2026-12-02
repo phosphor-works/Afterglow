@@ -340,6 +340,7 @@ declare afterglow: {
     focus: (pane: PaneRef) -> Effect,
     close: (pane: PaneRef) -> Effect,
     set_title: (pane: PaneRef, title: string) -> Effect, -- "" returns to the program's title
+    set_window_title: (pane: PaneRef, title: string) -> Effect, -- the pane's window; "" returns to the pane's title
     copy: (text: string) -> Effect,
     open_url: (url: string) -> Effect, -- http, https and mailto
     -- A keybind action: split_right, new_tab... Not a script command (script:<id>.<command>).

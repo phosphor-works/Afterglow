@@ -392,6 +392,9 @@ public:
     QString scroll(quint32 pane, const QString& unit, double amount);
     static constexpr qint64 MaxScrollAmount = 1'000'000'000;
     QString setTabTitle(quint32 pane, const QString& title);
+    /// The title of @p pane's window, which the pane titles do not replace:
+    /// empty follows the focused pane again.
+    QString setWindowTitle(quint32 pane, const QString& title);
     /// Gives the mux session of @p pane's window the name @p name: a refusal
     /// at once, else empty, and @p done gets the daemon's words for a
     /// failure, or empty, later, once.

@@ -58,6 +58,7 @@ enum class Action {
     ResetTerminal,
     RenamePane,
     RenameTab,
+    RenameWindow,
     CloseWindow,
     NotifyOnFinish,
     MoveTabLeft,

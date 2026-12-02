@@ -136,6 +136,7 @@ any target of the socket. They take no --session or --pane:
                                         to the Nth prompt below (above when negative), or to an end
   set-title TITLE...                    set the pane's title ("" to clear)
   set-tab-title TITLE...                set the title of the pane's tab ("" to clear)
+  set-window-title TITLE...             set the title of the pane's window ("" to clear)
   colors [--json]                       print the pane's colors: foreground, background,
                                         cursor, selection_foreground, selection_background,
                                         color0 to color255
@@ -810,6 +811,7 @@ const QStringList Commands = {
     QStringLiteral("send-key"),
     QStringLiteral("scroll"),
     QStringLiteral("set-tab-title"),
+    QStringLiteral("set-window-title"),
     QStringLiteral("colors"),
     QStringLiteral("set-colors"),
     QStringLiteral("set-font-size"),
@@ -929,11 +931,11 @@ int runCtl(int argc, char** argv)
         args = args.mid(0, dash);
     }
     // Only these read words after "--": elsewhere they would be dropped unseen.
-    static const QStringList TakesTrailing = {QStringLiteral("new-window"),    QStringLiteral("split"),
-                                              QStringLiteral("new-tab"),       QStringLiteral("send-text"),
-                                              QStringLiteral("paste"),         QStringLiteral("set-title"),
-                                              QStringLiteral("notify"),        QStringLiteral("overlay"),
-                                              QStringLiteral("set-tab-title"), QStringLiteral("run")};
+    static const QStringList TakesTrailing = {
+        QStringLiteral("new-window"), QStringLiteral("split"),           QStringLiteral("new-tab"),
+        QStringLiteral("send-text"),  QStringLiteral("paste"),           QStringLiteral("set-title"),
+        QStringLiteral("notify"),     QStringLiteral("overlay"),         QStringLiteral("set-tab-title"),
+        QStringLiteral("run"),        QStringLiteral("set-window-title")};
     if (!trailing.isEmpty() && !TakesTrailing.contains(command)) {
         return usage(QStringLiteral("unexpected argument %1").arg(trailing.first()));
     }
@@ -1969,6 +1971,12 @@ int runCtl(int argc, char** argv)
             return usage(*error);
         act = [&, title = (args + trailing).join(QLatin1Char(' '))](qint64 pane) {
             return run(QStringLiteral("setTabTitle"), {pane, title});
+        };
+    } else if (command == QLatin1String("set-window-title")) {
+        if (const auto error = extra(-1))
+            return usage(*error);
+        act = [&, title = (args + trailing).join(QLatin1Char(' '))](qint64 pane) {
+            return run(QStringLiteral("setWindowTitle"), {pane, title});
         };
     } else if (command == QLatin1String("detach-tab") || command == QLatin1String("focus")
                || command == QLatin1String("close")) {

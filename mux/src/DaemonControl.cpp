@@ -95,21 +95,21 @@ bool among(std::string_view fn, std::initializer_list<std::string_view> names)
 /// The calls whose first argument is a pane.
 bool takesPane(std::string_view fn)
 {
-    return among(fn, {"sendText",     "getText",       "split",          "newTab",        "focus",        "close",
-                      "setTitle",     "signal",        "notify",         "runAction",     "movePane",     "detachTab",
-                      "saveProject",  "overlay",       "screenshot",     "focusNeighbor", "resizePane",   "sendKeys",
-                      "scroll",       "setTabTitle",   "getColors",      "setColors",     "setFontSize",  "setOpacity",
-                      "setUserVar",   "signalProgram", "setWindowState", "mark",          "shellRegions", "paste",
-                      "renameSession"});
+    return among(fn, {"sendText",      "getText",       "split",          "newTab",        "focus",        "close",
+                      "setTitle",      "signal",        "notify",         "runAction",     "movePane",     "detachTab",
+                      "saveProject",   "overlay",       "screenshot",     "focusNeighbor", "resizePane",   "sendKeys",
+                      "scroll",        "setTabTitle",   "getColors",      "setColors",     "setFontSize",  "setOpacity",
+                      "setUserVar",    "signalProgram", "setWindowState", "mark",          "shellRegions", "paste",
+                      "renameSession", "setWindowTitle"});
 }
 
 /// The calls that only a window answers.
 bool windowCall(std::string_view fn)
 {
-    return among(fn,
-                 {"setTitle", "signal", "notify", "runAction", "newWindow", "openDirectory", "projects", "saveProject",
-                  "openProject", "scriptDiagnostics", "overlay", "overlayInput", "screenshot", "resizePane", "scroll",
-                  "setTabTitle", "setFontSize", "setOpacity", "setWindowState"});
+    return among(fn, {"setTitle",      "signal",         "notify",      "runAction",   "newWindow",
+                      "openDirectory", "projects",       "saveProject", "openProject", "scriptDiagnostics",
+                      "overlay",       "overlayInput",   "screenshot",  "resizePane",  "scroll",
+                      "setTabTitle",   "setWindowTitle", "setFontSize", "setOpacity",  "setWindowState"});
 }
 
 /// The longest name of a user variable, in bytes: as OSC 1337 SetUserVar

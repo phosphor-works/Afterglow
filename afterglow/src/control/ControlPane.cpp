@@ -175,6 +175,15 @@ QString Control::setTabTitle(quint32 id, const QString& title)
     return {};
 }
 
+QString Control::setWindowTitle(quint32 id, const QString& title)
+{
+    TerminalWindow* w = nullptr;
+    if (!find(id, &w))
+        return noPane(id);
+    w->setFixedTitle(sanitizedLine(title, 256));
+    return {};
+}
+
 QString Control::renameSession(quint32 id, const QString& name, std::function<void(const QString& error)> done)
 {
     TerminalWindow* w = nullptr;

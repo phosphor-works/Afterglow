@@ -495,6 +495,9 @@ afterglow = {
     set_title = function(pane, title)
         return { kind = "set_title", pane = paneId(pane), title = tostring(title or "") }
     end,
+    set_window_title = function(pane, title)
+        return { kind = "set_window_title", pane = paneId(pane), title = tostring(title or "") }
+    end,
     copy = function(text)
         return { kind = "copy", text = required(text, "afterglow.copy", "text") }
     end,

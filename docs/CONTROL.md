@@ -375,6 +375,7 @@ When the current directory no longer exists, `afterglow ctl` refuses a relative 
 | `send-key KEY...` | `sendKeys` | Types the keys of the [key names](#key-names). |
 | `scroll LINES`, `scroll --pages N`, `scroll --prompt N`, `scroll --top`, `scroll --bottom` | `scroll` | Scrolls down, or up with a negative count. Give one of these forms. |
 | `set-tab-title TITLE...` | `setTabTitle` | Sets the title of the pane's tab. `""` gives the title back to the focused pane of the tab. |
+| `set-window-title TITLE...` | `setWindowTitle` | Sets the title of the pane's window, as Change Window Title (`rename_window`) does. The title of the focused pane does not replace it. `""` gives the title back to the focused pane. The title loses control characters and keeps its first 256 UTF-16 units. |
 | `colors [--json]` | `getColors` | Prints one `name #rrggbb` line for each color, as `kitten @ get-colors` does. With `--json`, it prints the object of the call. |
 | `set-colors [--all] [--reset] [THEME] [NAME=COLOR...]` | `setColors` | Sets the colors of a theme, then the `NAME=COLOR` words. `--reset` first gives back the configured colors. |
 | `set-font-size [+\|-]N` | `setFontSize` | Sets the font size in points, or N points more or fewer. |

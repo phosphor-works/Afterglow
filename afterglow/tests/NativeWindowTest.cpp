@@ -16470,6 +16470,68 @@ TEST_F(NativeWindow, ClearScrollbackKeepsTheScreen)
     EXPECT_TRUE(screenOf(pane).contains(QStringLiteral("row120\nend"))) << screenOf(pane).toStdString();
 }
 
+// Change Window Title fixes the title of the window, which the title of the
+// focused pane no longer replaces, and an empty title gives it back to the
+// pane. The prompt, afterglow ctl set-window-title (Control, also through
+// the daemon of a session) and afterglow.set_window_title set it.
+TEST_F(NativeWindow, ChangeWindowTitleFixesTheTitleUntilItIsEmpty)
+{
+    MuxTest::TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    ASSERT_TRUE(shellSession(daemon, "titled")) << daemon.lastError();
+    QString error;
+    auto [shown, pane] = showSessionAtPrompt(*application, daemon, QStringLiteral("titled"), &error);
+    ASSERT_NE(pane, nullptr) << error.toStdString();
+    QPointer<TerminalWindow> window = shown;
+    const auto closeWindow = qScopeGuard([&window] {
+        destroyWindow(window);
+    });
+    auto* chrome = window->findChild<ChromeController*>();
+    ASSERT_NE(chrome, nullptr);
+    ASSERT_TRUE(pane->sendInput("printf '\\033]2;%s\\007' prog\n"));
+    ASSERT_TRUE(waitFor([&] {
+        return window && window->title().startsWith(QStringLiteral("prog"));
+    })) << (window ? window->title().toStdString() : std::string());
+
+    // The prompt starts empty, and its answer stays over a new pane title.
+    ASSERT_TRUE(window->runAction(pane, Action::RenameWindow));
+    ASSERT_TRUE(chrome->titlePromptOpen());
+    EXPECT_EQ(chrome->titlePrompt().value(QStringLiteral("text")).toString(), QString());
+    chrome->answerTitle(QStringLiteral("Build"));
+    EXPECT_EQ(window->title(), QStringLiteral("Build"));
+    ASSERT_TRUE(pane->sendInput("printf '\\033]2;%s\\007' other\n"));
+    ASSERT_TRUE(waitFor([&] {
+        return pane && pane->title() == QLatin1String("other");
+    }));
+    EXPECT_EQ(window->title(), QStringLiteral("Build"));
+    // The prompt shows the fixed title. An empty answer gives the title back.
+    ASSERT_TRUE(window->runAction(pane, Action::RenameWindow));
+    EXPECT_EQ(chrome->titlePrompt().value(QStringLiteral("text")).toString(), QStringLiteral("Build"));
+    chrome->answerTitle(QString());
+    EXPECT_TRUE(window->title().startsWith(QStringLiteral("other"))) << window->title().toStdString();
+
+    // afterglow ctl set-window-title and afterglow.set_window_title, which
+    // cuts a control character out.
+    Control& control = application->control();
+    EXPECT_EQ(control.setWindowTitle(pane->id(), QStringLiteral("By\u0007 control")), QString());
+    EXPECT_EQ(window->title(), QStringLiteral("By control"));
+    EXPECT_EQ(window->fixedTitle(), QStringLiteral("By control"));
+    EXPECT_EQ(control.setWindowTitle(pane->id(), QString()), QString());
+    EXPECT_TRUE(window->fixedTitle().isEmpty());
+
+    // afterglow ctl --session: the daemon passes the call to the window.
+    SessionCtl ctl(daemon, "titled");
+    ASSERT_TRUE(ctl.ready()) << ctl.failure().message;
+    ASSERT_TRUE(waitFor([&] {
+        return pane && pane->sessionPaneId() != 0;
+    }));
+    ASSERT_TRUE(ctl.call("setWindowTitle", MuxTest::Json::Array{std::int64_t(pane->sessionPaneId()), "Remote"}))
+        << ctl.failure().message;
+    EXPECT_TRUE(waitFor([&] {
+        return window && window->title() == QLatin1String("Remote");
+    })) << (window ? window->title().toStdString() : std::string());
+}
+
 // An image of a session's program shows in its window at its size: the
 // daemon decodes and parses it, and the window draws the replica's copy.
 TEST_F(NativeWindow, AMuxSessionsImageShowsInTheWindow)

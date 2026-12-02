@@ -382,6 +382,12 @@ void ControlApi::setTabTitle(double pane, const QString& title)
         failed(m_control.setTabTitle(*id, title));
 }
 
+void ControlApi::setWindowTitle(double pane, const QString& title)
+{
+    if (const auto id = paneId(pane))
+        failed(m_control.setWindowTitle(*id, title));
+}
+
 QVariantMap ControlApi::getColors(double pane)
 {
     QVariantMap colors;

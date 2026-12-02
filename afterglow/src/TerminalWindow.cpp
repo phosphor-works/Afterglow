@@ -388,6 +388,11 @@ TerminalWindow::TerminalWindow(Services& services, const WindowOptions& options)
         });
     }
     connect(m_controller, &ChromeController::titleAnswered, this, [this](const QString& title) {
+        if (std::exchange(m_titleWindow, false)) {
+            // An empty answer gives the title back to the focused pane.
+            setFixedTitle(title);
+            return;
+        }
         if (std::exchange(m_titleSession, false)) {
             // An empty answer keeps the name, as a cancel does.
             if (title.isEmpty() || title == sessionName())
@@ -448,7 +453,8 @@ TerminalWindow::TerminalWindow(Services& services, const WindowOptions& options)
             constexpr std::array windowItems{Action::CommandPalette, Action::RenameTab,     Action::NewTab,
                                              Action::CloseTab,       Action::NewWindow,     Action::CloseWindow,
                                              Action::OpenConfig,     Action::ReloadConfig,  Action::RenameSession,
-                                             Action::DetachSession,  Action::SwitchSession, Action::CloseOtherTabs};
+                                             Action::DetachSession,  Action::SwitchSession, Action::CloseOtherTabs,
+                                             Action::RenameWindow};
             if (std::find(windowItems.begin(), windowItems.end(), Action(id)) != windowItems.end())
                 performAction(Action(id));
         }
@@ -1168,6 +1174,7 @@ void TerminalWindow::askSessionName()
     m_titlePane = nullptr;
     m_titleTab = 0;
     m_titleSession = true;
+    m_titleWindow = false;
     m_controller->askTitle(QStringLiteral("Session name"), sessionName());
 }
 
@@ -2688,6 +2695,7 @@ void TerminalWindow::renameTab(int index)
     }
     m_titlePane = nullptr;
     m_titleSession = false;
+    m_titleWindow = false;
     m_titleTab = m_tabs[std::size_t(index)]->id;
     m_controller->askTitle(QStringLiteral("Tab title"), m_tabs[std::size_t(index)]->title);
 }
@@ -3011,6 +3019,12 @@ void TerminalWindow::setFocusedPane(Pane* pane)
 QString TerminalWindow::agentLabel() const
 {
     return showsAgentSession() ? m_settings.settings().mux.agentLabel : QString();
+}
+
+void TerminalWindow::setFixedTitle(const QString& title)
+{
+    m_fixedTitle = title;
+    updateTitle();
 }
 
 void TerminalWindow::updateTitle()
@@ -4408,11 +4422,19 @@ bool TerminalWindow::performAction(Action action)
             m_titlePane = m_focused;
             m_titleTab = 0;
             m_titleSession = false;
+            m_titleWindow = false;
             m_controller->askTitle(QStringLiteral("Split title"), m_focused->userTitle());
         }
         return true;
     case Action::RenameTab:
         renameTab(m_currentTab);
+        return true;
+    case Action::RenameWindow:
+        m_titlePane = nullptr;
+        m_titleTab = 0;
+        m_titleSession = false;
+        m_titleWindow = true;
+        m_controller->askTitle(QStringLiteral("Window title"), m_fixedTitle);
         return true;
     case Action::RenameSession:
         if (!m_session)
@@ -5463,6 +5485,7 @@ void TerminalWindow::openContextMenu(const QPointF& pos, const LinkHover& link)
     }
     items << submenu(QStringLiteral("Window"), "window-new",
                      {action(Action::NewWindow, QStringLiteral("New Window"), "window-new"),
+                      action(Action::RenameWindow, QStringLiteral("Change Window Title\u2026"), "document-edit"),
                       action(Action::CloseWindow, QStringLiteral("Close Window"), "window-close")});
     m_menuCommands.clear();
     QVariantList scripts;
