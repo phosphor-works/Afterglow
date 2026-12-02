@@ -25,6 +25,14 @@ def accounting(case, runs):
     case['role_cpu_percent_one_core'] = {
         role: spread([run['accounting'].get('cpu_percent_one_core', {}).get(role, 0) for run in runs])
         for role in roles}
+    case['role_system_cpu_percent_one_core'] = {
+        role: spread([run['accounting'].get('system_cpu_percent_one_core', {}).get(role) for run in runs])
+        for role in roles}
+    case['role_context_switches_per_second'] = {
+        role: {kind: spread([run['accounting'].get('context_switches_per_second', {}).get(role, {}).get(kind)
+                             for run in runs])
+               for kind in ('voluntary_ctxt_switches', 'nonvoluntary_ctxt_switches')}
+        for role in roles}
     phases = sorted({phase for run in runs for phase in run.get('accounting', {}).get('phases', {})})
     case['role_memory_mib'] = {
         phase: {

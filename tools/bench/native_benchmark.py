@@ -128,7 +128,8 @@ PATH_CASES['ssh'] = PATH_CASES['mux']
 
 
 def processes():
-    """Each process of this user: its parent, its name and its CPU time in milliseconds."""
+    """Each process of this user: its parent, its name and its CPU time in milliseconds, all of it and in the
+    kernel (system calls such as the reads and writes of sockets and PTYs, and the copies that they make)."""
     table = {}
     for entry in Path('/proc').iterdir():
         if not entry.name.isdigit():
@@ -141,7 +142,8 @@ def processes():
         name = text[text.index('(') + 1:text.rindex(')')]
         fields = text[text.rindex(')') + 2:].split()
         table[int(entry.name)] = {'ppid': int(fields[1]), 'name': name,
-                                  'cpu_ms': (int(fields[11]) + int(fields[12])) * TICK_MS}
+                                  'cpu_ms': (int(fields[11]) + int(fields[12])) * TICK_MS,
+                                  'system_ms': int(fields[12]) * TICK_MS}
     return table
 
 
@@ -170,6 +172,27 @@ def rollup(pid):
     return values
 
 
+def switches(pid):
+    """The context switches of a process: each time that it waited (voluntary), as for a socket or a PTY with
+    nothing to read, and each time that the scheduler took the CPU from it."""
+    values = {}
+    try:
+        tasks = list(Path(f'/proc/{pid}/task').iterdir())
+    except OSError:
+        return values
+    # Each thread counts its own.
+    for task in tasks:
+        try:
+            lines = (task / 'status').read_text().splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            if line.startswith(('voluntary_ctxt_switches:', 'nonvoluntary_ctxt_switches:')):
+                name, value = line.split(':')
+                values[name] = values.get(name, 0) + int(value)
+    return values
+
+
 def account(roots):
     """The processes of a path by role: window (the benchmark and its helpers),
     daemon (aglow-mux and its helpers), transport (ssh, sshd, the login shell
@@ -191,7 +214,7 @@ def account(roots):
                 kind = role
             else:
                 kind = 'workload'
-            sample['processes'][str(pid)] = dict(info, role=kind, **rollup(pid))
+            sample['processes'][str(pid)] = dict(info, role=kind, **rollup(pid), **switches(pid))
     return sample
 
 
@@ -209,13 +232,21 @@ def accounting_summary(samples, first, last):
         result['phases'][name] = {'roles': roles, 'loadavg': sample['loadavg']}
     if start and end:
         wall = (end['monotonic_s'] - start['monotonic_s']) * 1000
-        cpu = {}
+        cpu, system, waits = {}, {}, {}
         for pid, info in end['processes'].items():
-            before = start['processes'].get(pid, {}).get('cpu_ms', 0)
-            cpu[info['role']] = cpu.get(info['role'], 0) + info['cpu_ms'] - before
+            earlier = start['processes'].get(pid, {})
+            role = info['role']
+            cpu[role] = cpu.get(role, 0) + info['cpu_ms'] - earlier.get('cpu_ms', 0)
+            system[role] = system.get(role, 0) + info.get('system_ms', 0) - earlier.get('system_ms', 0)
+            for key in ('voluntary_ctxt_switches', 'nonvoluntary_ctxt_switches'):
+                counts = waits.setdefault(role, {})
+                counts[key] = counts.get(key, 0) + info.get(key, 0) - earlier.get(key, 0)
         result['wall_ms'] = wall
         result['cpu_ms'] = cpu
         result['cpu_percent_one_core'] = {role: 100 * value / wall for role, value in cpu.items()} if wall else {}
+        result['system_cpu_percent_one_core'] = {role: 100 * value / wall for role, value in system.items()} if wall else {}
+        result['context_switches_per_second'] = {
+            role: {key: value * 1000 / wall for key, value in counts.items()} for role, counts in waits.items()} if wall else {}
     # The frames that the daemon sent between each two phases that follow.
     names = list(samples)
     frames = {}

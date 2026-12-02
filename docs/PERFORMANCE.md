@@ -355,6 +355,8 @@ It does not measure effect application, real pane creation or a complete plugin 
 | Metric | Meaning |
 | --- | --- |
 | CPU percent | Application process CPU time divided by elapsed time. 100% means one full CPU core |
+| System CPU percent | The part of the CPU percent of a role that ran in the kernel: the system calls (reads and writes of sockets and PTYs, with their copies) and page faults |
+| Context switches | Each second, how often the threads of a role waited (voluntary), as for a socket with nothing to read, and how often the scheduler took the CPU from them (nonvoluntary) |
 | Frame service | Elapsed time inside a Qt update or expose event that submits a terminal frame |
 | Frame interval | Time between the starts of consecutive submitted frame events |
 | GPU elapsed | Asynchronous terminal command-buffer elapsed time reported by Qt |
