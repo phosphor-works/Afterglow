@@ -435,6 +435,12 @@ function __afterglow_mux
             string match -q -- '-*' "$cur"
             and not contains -- --no-takeover $argv
             and set -a offer --no-takeover\t'Refuse when another window shows the session'
+            string match -q -- '-*' "$cur"
+            and not contains -- --index $argv
+            and set -a offer --index\t'The Nth session of ls, from 0'
+            string match -q -- '-*' "$cur"
+            and not contains -- --last $argv
+            and set -a offer --last\t'The session that a window showed last'
         case kill
             # An empty word is the name of the session.
             string match -q -- '-*' "$cur"

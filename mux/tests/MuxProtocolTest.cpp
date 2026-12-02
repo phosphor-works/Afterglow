@@ -72,7 +72,9 @@ TEST(MuxProtocol, SessionNames)
 // protocol: this list and ProtocolVersion change together.
 TEST(MuxProtocol, TheKeysBelongToTheProtocolVersion)
 {
-    ASSERT_EQ(ProtocolVersion, 40) << "a new protocol version: update the key lists and the calls of this test";
+    ASSERT_EQ(ProtocolVersion, 41) << "a new protocol version: update the key lists and the calls of this test";
+    // Version 41 added the key used of a session in the list of sessions
+    // (the key list below).
     // Version 40 added the keys tabs and created of a session in the list
     // of sessions (the key list below).
     // Version 39 added the ClearHistory input: Clear Scrollback of a session
@@ -580,7 +582,7 @@ TEST(MuxProtocol, TheKeysBelongToTheProtocolVersion)
                             ambiguousWide, bidi, cursorShape, cursorBlink, allowScreenReadback, graphicsQuota,
                             graphicsFileTransfer] = fields.terminal;
     SessionInfo info;
-    [[maybe_unused]] auto& [infoName, attached, panes, jobs, agent, bound, infoTabs, created] = info;
+    [[maybe_unused]] auto& [infoName, attached, panes, jobs, agent, bound, infoTabs, created, used] = info;
 
     const Json::Value options = toJson(SessionOptions{});
     EXPECT_EQ(keys(options),
@@ -599,8 +601,9 @@ TEST(MuxProtocol, TheKeysBelongToTheProtocolVersion)
                                   "selectionForeground", "selectionBackground", "boldIsBright", "minimumContrast",
                                   "wordBoundaries", "ambiguousWide", "bidi", "cursorShape", "cursorBlink",
                                   "allowScreenReadback", "graphicsQuota", "graphicsFileTransfer"}));
-    EXPECT_EQ(keys(toJson(SessionInfo{})),
-              (std::vector<std::string>{"name", "attached", "panes", "jobs", "agent", "bound", "tabs", "created"}));
+    EXPECT_EQ(
+        keys(toJson(SessionInfo{})),
+        (std::vector<std::string>{"name", "attached", "panes", "jobs", "agent", "bound", "tabs", "created", "used"}));
 }
 
 namespace {
@@ -1162,13 +1165,48 @@ TEST(MuxProtocol, TheFirstErrorIsTheOneReported)
     EXPECT_NE(error.find("'size.cols'"), std::string::npos) << error;
 }
 
+// afterglow mux attach: a whole name before the start of one, an index of
+// the daemon's list, and the session that no window shows and that a window
+// showed last.
+TEST(MuxProtocol, AttachPicksASessionByNameIndexOrLastUse)
+{
+    auto session = [](std::string name, bool attached, std::int64_t used) {
+        SessionInfo info;
+        info.name = std::move(name);
+        info.attached = attached;
+        info.used = used;
+        return info;
+    };
+    const std::vector<SessionInfo> list{session("work", false, 10), session("w", false, 30), session("web", true, 50),
+                                        session("build", false, 30)};
+    EXPECT_EQ(pickSessionNamed(list, "w").name, "w");
+    EXPECT_EQ(pickSessionNamed(list, "wo").name, "work");
+    EXPECT_EQ(pickSessionNamed(list, "b").name, "build");
+    const SessionPick many = pickSessionNamed({session("work", false, 0), session("web", false, 0)}, "w");
+    EXPECT_TRUE(many.name.empty());
+    EXPECT_EQ(many.error, "more than one session has a name that starts with 'w': work, web");
+    EXPECT_EQ(pickSessionNamed(list, "x").error, "no session is named 'x' or has a name that starts with it");
+    EXPECT_EQ(pickSessionAt(list, 0).name, "work");
+    EXPECT_EQ(pickSessionAt(list, 3).name, "build");
+    EXPECT_EQ(pickSessionAt(list, 4).error, "no session has index 4: the indexes are 0 to 3");
+    EXPECT_EQ(pickSessionAt({}, 0).error, "no session runs");
+    // "web" shows in a window. Of the two used at 30, the first in the list.
+    EXPECT_EQ(pickLastSession(list).name, "w");
+    EXPECT_EQ(pickLastSession({session("a", false, 5), session("b", false, 6)}).name, "b");
+    EXPECT_EQ(pickLastSession({session("a", true, 5)}).error, "every session shows in a window");
+    EXPECT_EQ(pickLastSession({}).error, "no session runs");
+}
+
 TEST(MuxProtocol, SessionInfoRoundTrip)
 {
-    SessionInfo info{"2", true, 3, {"vim", "make"}, true, 2, 2, 1796180787};
+    SessionInfo info{"2", true, 3, {"vim", "make"}, true, 2, 2, 1796180787, 1796180900};
     const auto back = sessionInfo(toJson(info));
     ASSERT_TRUE(back);
     EXPECT_EQ(back->tabs, 2);
     EXPECT_EQ(back->created, 1796180787);
+    EXPECT_EQ(back->used, 1796180900);
+    EXPECT_FALSE(sessionInfo(with(toJson(info), "used", -1)));
+    EXPECT_FALSE(sessionInfo(without(toJson(info), "used")));
     EXPECT_FALSE(sessionInfo(with(toJson(info), "tabs", -1)));
     EXPECT_FALSE(sessionInfo(with(toJson(info), "created", -1)));
     EXPECT_FALSE(sessionInfo(without(toJson(info), "created")));

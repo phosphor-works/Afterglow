@@ -48,6 +48,7 @@ Session::Session(std::string name, SessionOptions options, long fileLimit, Image
     , m_images(images)
     , m_created(
           std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count())
+    , m_used(m_created)
 {
     // An agent session reads its text from the start (applySettings).
     if (m_options.agent)
@@ -323,6 +324,7 @@ SessionInfo Session::info(pid_t caller) const
     info.agent = m_options.agent;
     info.tabs = int(m_layout.tabs.size());
     info.created = m_created;
+    info.used = m_used;
     for (const auto& pane : m_panes) {
         if (std::string job = pane->foregroundJob(caller);
             !job.empty() && std::find(info.jobs.begin(), info.jobs.end(), job) == info.jobs.end()) {

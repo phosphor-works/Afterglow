@@ -625,6 +625,8 @@ def mux_cases(commands, options):
     yield 'afterglow mux kill --force -', options['kill'] - {'--force'}
     yield 'afterglow mux attach -', options['attach']
     yield 'afterglow mux attach --no-takeover -', options['attach'] - {'--no-takeover'}
+    # The word after --index is a number: nothing to offer.
+    yield 'afterglow mux attach --index ', set()
     # The session names are the daemon's: nothing to offer, not files.
     yield 'afterglow mux attach ', lambda got: 'adir' not in got
     yield 'afterglow mux detach -', options['detach']

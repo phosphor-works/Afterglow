@@ -422,6 +422,8 @@ private:
     /// The attachment that shows the session @p name, connected or not;
     /// not one that finishes.
     Attachment* shown(const std::string& name) const;
+    /// Marks the sessions that windows show as used now (SessionInfo::used).
+    void markShownUsed();
     /// shown(), once its window shows the session (Attachment::showing()).
     Attachment* showing(const std::string& name) const;
     /// The refusal of a pane for @p session, which has MaxSessionPanes.

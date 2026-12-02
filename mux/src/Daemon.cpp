@@ -38,6 +38,13 @@ namespace IpcErrorCode = AfterglowProto::IpcErrorCode;
 
 namespace {
 
+/// The time in seconds since the Unix epoch, as SessionInfo has it.
+std::int64_t unixNow()
+{
+    return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
 // ControlSocket::Target of the application. `afterglow ctl` in a session
 // pane calls it here, and `aglow run` calls AfterglowProto::Run::Target:
 // AFTERGLOW_SOCKET of the pane names this daemon.
@@ -270,6 +277,9 @@ Daemon::Exit Daemon::run()
         for (std::size_t i = 0; i < m_attachments.size(); ++i) {
             attached.emplace_back(m_attachments[i].get(), fds[firstAttachment + i].revents);
         }
+        // Before anything below finishes a window: the session of a window
+        // that goes now was used now (afterglow mux attach --last).
+        markShownUsed();
         if (fds[signalIndex].revents & POLLIN) {
             bool report = false;
             const int signal = takeSignals(m_signalFd, m_statsFile.empty() ? 0 : SIGUSR1, &report);
@@ -699,6 +709,8 @@ std::string Daemon::listSessions(const IpcRequest& request, pid_t caller)
         // come: until its connect wait ends, an attach without a takeover is
         // refused (attach()).
         info.attached = shown(session->name()) != nullptr;
+        if (info.attached)
+            info.used = std::max(info.used, unixNow());
         if (const auto bound = m_bound.find(session->serial()); bound != m_bound.end())
             info.bound = int(bound->second.size());
         sessions.push_back(toJson(info));
@@ -1380,6 +1392,19 @@ void Daemon::pumpAttachments()
                       })
         > 0)
         m_again = true;
+}
+
+void Daemon::markShownUsed()
+{
+    if (m_attachments.empty())
+        return;
+    const std::int64_t now = unixNow();
+    for (const auto& attachment : m_attachments) {
+        if (attachment->finishing())
+            continue;
+        if (const auto session = find(attachment->session()); session != m_sessions.end())
+            (*session)->markUsed(now);
+    }
 }
 
 Attachment* Daemon::shown(const std::string& name) const

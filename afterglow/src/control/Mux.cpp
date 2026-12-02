@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -30,6 +31,7 @@
 #include <iostream>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include <sys/stat.h>
@@ -65,8 +67,12 @@ Commands:
                               --session NAME with Mcp.endSessionOnExit on
                               binds it, and the session ends when that
                               server exits.
-  attach [NAME] [--no-takeover]
-                              Show a session in a window. Without NAME, the
+  attach [NAME | --index N | --last] [--no-takeover]
+                              Show a session in a window. NAME is a name, or
+                              the start of one name, as in tmux. --index N
+                              is the Nth session that ls lists, from 0.
+                              --last is the session that no window shows and
+                              that a window showed last. Without these, the
                               only session, or a new one when none runs.
                               The window of the session elsewhere closes,
                               unless --no-takeover refuses the attach.
@@ -499,64 +505,97 @@ int listSessions(int argc, char** argv)
 int attachSession(int argc, char** argv)
 {
     std::optional<std::string> name;
+    std::optional<std::size_t> index;
+    bool last = false;
     bool takeover = true;
     std::optional<std::string> host;
     std::string problem;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
-        if (arg == "--no-takeover")
+        if (arg == "--no-takeover") {
             takeover = false;
-        else if (takeSsh(argc, argv, i, host, &problem)) {
+        } else if (arg == "--last") {
+            if (last)
+                return usage("--last is given more than once");
+            last = true;
+        } else if (arg == "--index") {
+            if (i + 1 == argc)
+                return usage("--index needs a number");
+            if (index)
+                return usage("--index is given more than once");
+            const std::string value = argv[++i];
+            std::size_t n = 0;
+            const auto [end, ec] = std::from_chars(value.data(), value.data() + value.size(), n);
+            if (value.empty() || ec != std::errc() || end != value.data() + value.size())
+                return usage("--index takes a whole number of 0 or more, not " + printable(value));
+            index = n;
+        } else if (takeSsh(argc, argv, i, host, &problem)) {
             if (!problem.empty())
                 return usage(problem);
         } else if (!takeName(arg, name)) {
             return usage("unknown argument of attach: " + printable(arg));
         }
     }
+    if (int(name.has_value()) + int(index.has_value()) + int(last) > 1)
+        return usage("attach takes one of NAME, --index N and --last");
     if (const auto problem = nameProblem("attach", name))
         return *problem;
     if (const std::string problem = displayProblem(); !problem.empty())
         return fail("attach", problem);
-    if (!name) {
-        std::string error;
-        Reached reached = reachDaemon(host, &error);
-        if (!reached.connection && !error.empty())
-            return fail("attach", error);
-        std::optional<std::vector<AfterglowMux::SessionInfo>> list;
-        if (reached.connection) {
-            list = daemonSessions(*reached.connection, &error);
-            if (!list)
-                return fail("attach", error);
-        }
-        // No session: a new one, in a window.
-        if (!list || list->empty()) {
-            reached = {};
-            std::vector<std::string> words{"new"};
-            if (host)
-                words.insert(words.end(), {"--ssh", *host});
-            std::vector<char*> newArgv;
-            for (std::string& word : words)
-                newArgv.push_back(word.data());
-            newArgv.push_back(nullptr);
-            return newSession(int(words.size()), newArgv.data(), "attach");
-        }
-        if (list->size() > 1) {
-            std::string names;
-            for (const auto& s : *list)
-                names += (names.empty() ? "" : ", ") + printable(s.name);
-            return fail("attach", "more than one session runs: name one of " + names);
-        }
-        name = list->front().name;
-    } else if (host) {
-        // The terminal signs in, which the window cannot: Afterglow's own
-        // connection to the host, which the window's proxy then joins. The
-        // connection and its proxy end before afterglow takes this process.
+    if (name || index || last) {
+        // The session comes from the list: a name may be the start of one.
         std::string error;
         Reached reached = reachDaemon(host, &error);
         if (!reached.connection)
-            return fail("attach", error.empty() ? "no mux daemon runs on " + printable(*host) : error);
+            return fail("attach",
+                        !error.empty() ? error
+                            : host     ? "no mux daemon runs on " + printable(*host)
+                                       : std::string("no session runs"));
+        const auto list = daemonSessions(*reached.connection, &error);
+        if (!list)
+            return fail("attach", error);
+        const AfterglowMux::SessionPick pick = name ? AfterglowMux::pickSessionNamed(*list, *name)
+            : index                                 ? AfterglowMux::pickSessionAt(*list, *index)
+                                                    : AfterglowMux::pickLastSession(*list);
+        if (pick.name.empty())
+            return fail("attach", printable(pick.error));
+        // The connection and its proxy end before afterglow takes this
+        // process: for another host, the window's proxy joins Afterglow's
+        // own ssh connection, which the terminal signed in.
+        reached = {};
+        return openWindow("attach", pick.name, takeover, host);
     }
-    return openWindow("attach", *name, takeover, host);
+    // Without NAME: the only session, or a new one when none runs.
+    std::string error;
+    Reached reached = reachDaemon(host, &error);
+    if (!reached.connection && !error.empty())
+        return fail("attach", error);
+    std::optional<std::vector<AfterglowMux::SessionInfo>> list;
+    if (reached.connection) {
+        list = daemonSessions(*reached.connection, &error);
+        if (!list)
+            return fail("attach", error);
+    }
+    // No session: a new one, in a window.
+    if (!list || list->empty()) {
+        reached = {};
+        std::vector<std::string> words{"new"};
+        if (host)
+            words.insert(words.end(), {"--ssh", *host});
+        std::vector<char*> newArgv;
+        for (std::string& word : words)
+            newArgv.push_back(word.data());
+        newArgv.push_back(nullptr);
+        return newSession(int(words.size()), newArgv.data(), "attach");
+    }
+    if (list->size() > 1) {
+        std::string names;
+        for (const auto& s : *list)
+            names += (names.empty() ? "" : ", ") + printable(s.name);
+        return fail("attach", "more than one session runs: name one, or give --index N or --last: " + names);
+    }
+    reached = {};
+    return openWindow("attach", list->front().name, takeover, host);
 }
 
 /// The session that holds the pane of AFTERGLOW_PANE_ID now, in a session

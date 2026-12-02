@@ -86,7 +86,7 @@ When the unit is gone, the command starts the unit again one time, in the same 5
 A daemon of another build of Afterglow can speak another protocol.
 Then `afterglow mux new`, `attach`, `detach`, `ls` and `kill` stop with exit status 1, and no window opens.
 The message is `aglow-mux speaks protocol N, and this program speaks M: end its sessions with the afterglow that started it, or wait until they end`.
-`afterglow mux attach NAME` writes it after `afterglow: `, and the other commands after `afterglow mux COMMAND: `.
+The commands write it after `afterglow mux COMMAND: `.
 
 ### End
 
@@ -101,7 +101,7 @@ A signal that the daemon gets as ignored stays ignored. As a result, `nohup afte
 | Command | Function |
 | --- | --- |
 | `afterglow mux new` | Creates a session and shows it in a window. Options: `--name NAME`, `--cwd DIR`, `--detach`, `--agent`, `--ssh DESTINATION`, `-- COMMAND...`. With `--agent`, an [agent session](#agent-sessions). |
-| `afterglow mux attach [NAME]` | Shows a session in a window. Options: `--no-takeover`, `--ssh DESTINATION`. |
+| `afterglow mux attach [NAME]` | Shows a session in a window. Options: `--index N`, `--last`, `--no-takeover`, `--ssh DESTINATION`. |
 | `afterglow mux detach [NAME]` | Closes the window of the session. The session keeps running. Option: `--ssh DESTINATION`. |
 | `afterglow mux rename [OLD] NEW` | Gives session `OLD` the name `NEW`. In a session pane, `OLD` defaults to the session that holds that pane. Option: `--ssh DESTINATION`, which needs `OLD`. See [rename a session](#rename-a-session). |
 | `afterglow mux ls` | Lists the sessions, with the columns `NAME`, `STATE`, `TABS`, `PANES`, `CREATED` and `AGENT`. `AGENT` is `yes` for an [agent session](#agent-sessions), or `yes, bound to N` when N connections bound it. For another session, it is `no`. Options: `--json`, `--ssh DESTINATION`. |
@@ -133,6 +133,7 @@ Without sessions, it prints `[]` and no message.
 | `attached` | `true` when a window shows the session |
 | `tabs`, `panes` | The number of tabs and panes |
 | `created` | When the daemon created the session, in seconds since 1970-01-01 00:00 UTC |
+| `used` | When a window showed the session last, in the same unit. It is the time of the list while a window shows the session, and `created` while no window showed it yet. `afterglow mux attach --last` reads it. |
 | `jobs` | The names of the programs in the foreground of its panes: a program that a shell runs, or the command that a pane started with. A shell at its prompt is not in the list. |
 | `agent` | `true` for an [agent session](#agent-sessions) |
 | `bound` | The number of connections that the session ends with |
@@ -154,8 +155,16 @@ Each pane of the window is a pane of the session, a session pane.
 The window opens in the Afterglow that runs on your display, as the window of any launch.
 When a window of that Afterglow shows the session already, that window comes to the front with the tab that it shows.
 No new window opens then.
+`NAME` can also be the start of the name of one session, as in tmux: `afterglow mux attach wo` shows session `work`.
+A name that is the whole name of a session comes first.
+When the start fits more than one session, the command stops and names them.
 Without `NAME`, the command shows the only session. When no session runs, it creates one, as `afterglow mux new` does.
 When more than one session runs, it stops and names them.
+
+| Option | Session that it shows |
+| --- | --- |
+| `--index N` | The session in row N of `afterglow mux ls`, where 0 is the first row. The list is in the order that the daemon created the sessions. |
+| `--last` | Of the sessions that no window shows, the one that a window showed last. A session that no window showed yet counts from the time when the daemon created it. When every session shows in a window, the command stops. |
 
 When no Afterglow runs on your display, the command becomes that Afterglow.
 It then stays in the foreground of its terminal until you close its last window, and its exit status is the status of Afterglow.

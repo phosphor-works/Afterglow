@@ -396,7 +396,9 @@ _afterglow_mux() {
         ;;
     attach)
         shift words; (( CURRENT-- ))
-        _arguments '--no-takeover[refuse when another window shows the session]' "$ssh" ':session:'
+        _arguments '--no-takeover[refuse when another window shows the session]' \
+            '(--last :)--index[the Nth session of ls, from 0]:index:' \
+            '(--index :)--last[the session that a window showed last]' "$ssh" ':session:'
         ;;
     detach)
         shift words; (( CURRENT-- ))

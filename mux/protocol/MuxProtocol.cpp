@@ -602,6 +602,7 @@ Json::Value toJson(const SessionInfo& info)
         {"panes", info.panes}, {"jobs", Json::Array(info.jobs.begin(), info.jobs.end())},
         {"agent", info.agent}, {"bound", info.bound},
         {"tabs", info.tabs},   {"created", info.created},
+        {"used", info.used},
     };
 }
 
@@ -626,10 +627,57 @@ std::optional<SessionInfo> sessionInfo(const Json::Value& value)
         info.tabs = int(*n);
     if (const auto n = r.integer("created", 0, std::numeric_limits<std::int64_t>::max()))
         info.created = *n;
+    if (const auto n = r.integer("used", 0, std::numeric_limits<std::int64_t>::max()))
+        info.used = *n;
     r.noOtherKeys();
     if (r.failed())
         return std::nullopt;
     return info;
+}
+
+SessionPick pickSessionNamed(const std::vector<SessionInfo>& sessions, const std::string& name)
+{
+    for (const auto& s : sessions) {
+        if (s.name == name)
+            return {s.name, {}};
+    }
+    std::vector<std::string> matches;
+    for (const auto& s : sessions) {
+        if (s.name.starts_with(name))
+            matches.push_back(s.name);
+    }
+    if (matches.size() == 1)
+        return {matches.front(), {}};
+    if (matches.empty())
+        return {{}, "no session is named '" + name + "' or has a name that starts with it"};
+    std::string names;
+    for (const auto& match : matches)
+        names += (names.empty() ? "" : ", ") + match;
+    return {{}, "more than one session has a name that starts with '" + name + "': " + names};
+}
+
+SessionPick pickSessionAt(const std::vector<SessionInfo>& sessions, std::size_t index)
+{
+    if (index < sessions.size())
+        return {sessions[index].name, {}};
+    if (sessions.empty())
+        return {{}, "no session runs"};
+    return {{},
+            "no session has index " + std::to_string(index) + ": the indexes are 0 to "
+                + std::to_string(sessions.size() - 1)};
+}
+
+SessionPick pickLastSession(const std::vector<SessionInfo>& sessions)
+{
+    const SessionInfo* last = nullptr;
+    // The first of equal times: the one that afterglow mux ls lists first.
+    for (const auto& s : sessions) {
+        if (!s.attached && (!last || s.used > last->used))
+            last = &s;
+    }
+    if (last)
+        return {last->name, {}};
+    return {{}, sessions.empty() ? "no session runs" : "every session shows in a window"};
 }
 
 std::string notAtPrompt(std::uint32_t pane, AfterglowVt::ShellState state)
