@@ -902,7 +902,7 @@ std::optional<WindowRenderer::OverviewCardPick> WindowRenderer::takeOverviewCard
 
 FontResources& WindowRenderer::fonts()
 {
-    return m_device.fontResources(m_window ? m_window->devicePixelRatio() : m_devicePixelRatio);
+    return m_device.fontResources(m_window ? m_window->devicePixelRatio() : m_devicePixelRatio, m_fontPoints);
 }
 
 QSize WindowRenderer::pixelSize() const

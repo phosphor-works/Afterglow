@@ -146,7 +146,8 @@ any target of the socket. They take no --session or --pane:
                                         set colors of the pane (of every pane with --all) as
                                         its program would: those of a theme name or file, then
                                         NAME=COLOR. --reset first gives back the configured ones
-  set-font-size [+|-]N                  set the font size in points, or N points more or fewer
+  set-font-size [--all] [+|-]N          set the font size of the pane's window in points, or N
+                                        points more or fewer; --all: of every window
   set-opacity N                         set the window's background opacity (0 to 1) until
                                         Window.backgroundOpacity changes
   set-user-var NAME=VALUE...            set user variables of the pane, as OSC 1337 SetUserVar
@@ -1889,14 +1890,15 @@ int runCtl(int argc, char** argv)
             return status;
         };
     } else if (command == QLatin1String("set-font-size")) {
+        const bool all = takeFlag(QStringLiteral("--all"));
         if (const auto error = extra(1))
             return usage(*error);
         bool ok = false;
         const double points = args.value(0).toDouble(&ok);
         if (args.size() != 1 || !ok || !std::isfinite(points))
             return usage(QStringLiteral("set-font-size takes a size in points, or +N or -N"));
-        act = [&, size = args.value(0)](qint64 pane) {
-            return run(QStringLiteral("setFontSize"), {pane, size});
+        act = [&, size = args.value(0), all](qint64 pane) {
+            return run(QStringLiteral("setFontSize"), all ? QJsonArray{pane, size, true} : QJsonArray{pane, size});
         };
     } else if (command == QLatin1String("set-opacity")) {
         if (const auto error = extra(1))

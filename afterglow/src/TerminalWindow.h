@@ -168,10 +168,24 @@ public:
     /// for this window until the setting changes.
     double backgroundOpacity() const;
     void setOpacityOverride(double opacity);
-    /// The font size in points, as font_bigger and font_smaller change it:
-    /// @p points itself, or added to the size with @p relative. For every
-    /// window, which share one font. Font.size comes back with font_reset.
+    /// The font size of this window in points, as font_bigger and
+    /// font_smaller change it: @p points itself, or added to the window's
+    /// size with @p relative. The other windows keep theirs, and
+    /// resetFontSize() gives the window the size of all windows again.
     void setFontSize(double points, bool relative);
+    /// font_reset: the window takes the size of all windows again.
+    void resetFontSize();
+    /// The size of all windows, as font_bigger_all and font_smaller_all
+    /// change it: @p points itself, which every window takes, or added to
+    /// the size of each window with @p relative. A new window takes the
+    /// new size of all windows. The device's font is the size of all.
+    void setFontSizeOfAll(double points, bool relative);
+    /// font_reset_all: Font.size for every window.
+    void resetFontSizeOfAll();
+    /// The font size of this window in points.
+    float fontPoints() const;
+    /// The window has a font size of its own (setFontSize()).
+    bool hasOwnFontSize() const;
     /// `afterglow ctl window`: @p state fullscreen, maximized, normal or
     /// empty, then a size of @p cols x @p rows cells for one pane when both
     /// are above 0. The reason when it cannot, else empty.
@@ -1424,6 +1438,7 @@ private:
     QSize m_layoutSize;
     double m_layoutDpr = 0;
     std::uint64_t m_layoutFontEpoch = 0;
+    float m_layoutFontPoints = 0; ///< WindowRenderer::fontPoints() of the last layout
     QPoint m_lastMouseCell{-1, -1};
     QPointer<Pane> m_lastMousePane; ///< the pane m_lastMouseCell is in
     bool m_windowFocused = false;

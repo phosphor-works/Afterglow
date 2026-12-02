@@ -419,8 +419,13 @@ void ControlApi::setColors(double pane, const QVariantMap& colors, bool reset)
 
 void ControlApi::setFontSize(double pane, const QString& size)
 {
+    setFontSize(pane, size, false);
+}
+
+void ControlApi::setFontSize(double pane, const QString& size, bool all)
+{
     if (const auto id = paneId(pane))
-        failed(m_control.setFontSize(*id, size));
+        failed(m_control.setFontSize(*id, size, all));
 }
 
 void ControlApi::setOpacity(double pane, double opacity)

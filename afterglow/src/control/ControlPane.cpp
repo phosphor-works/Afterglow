@@ -71,7 +71,7 @@ QString Control::setColors(quint32 id, const QVariantMap& colors, bool reset, QS
 const QString Control::SessionPaneColors =
     QStringLiteral("the colors of a pane of a mux session are its daemon's: use afterglow ctl --session");
 
-QString Control::setFontSize(quint32 id, const QString& text)
+QString Control::setFontSize(quint32 id, const QString& text, bool all)
 {
     TerminalWindow* w = nullptr;
     if (!find(id, &w))
@@ -85,7 +85,10 @@ QString Control::setFontSize(quint32 id, const QString& text)
     if (!ok || !std::isfinite(points) || (!relative && (points < min || points > max))
         || (relative && std::abs(points) > max))
         return QStringLiteral("a font size is %1 to %2 points, or +N or -N points more or fewer").arg(min).arg(max);
-    w->setFontSize(points, relative);
+    if (all)
+        w->setFontSizeOfAll(points, relative);
+    else
+        w->setFontSize(points, relative);
     return {};
 }
 

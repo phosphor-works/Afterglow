@@ -275,7 +275,8 @@ MuxClient::ControlAnswer answerNow(Control& control, TerminalWindow& window, con
         return {};
     }
     if (fn == QLatin1String("setFontSize")) {
-        if (const QString error = control.setFontSize(id, args.at(1).toString()); !error.isEmpty())
+        const bool all = args.size() > 2 && args.at(2).toBool();
+        if (const QString error = control.setFontSize(id, args.at(1).toString(), all); !error.isEmpty())
             return failed(error);
         return {};
     }

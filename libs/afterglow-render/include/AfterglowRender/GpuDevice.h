@@ -78,11 +78,12 @@ public:
         return m_sampler.get();
     }
 
-    /// The resources for @p devicePixelRatio, made on first use. A set no
-    /// window has asked for in FontResourcesUnusedFor is freed by
-    /// pruneUnused(); a window compares FontSet::identity(), not the
-    /// address, to see that it changed.
-    FontResources& fontResources(double devicePixelRatio);
+    /// The resources for @p devicePixelRatio at @p sizePoints, the size of
+    /// fontSpec() when 0, made on first use: a window with a font size of
+    /// its own asks for its size. A set no window has asked for in
+    /// FontResourcesUnusedFor is freed by pruneUnused(); a window compares
+    /// FontSet::identity(), not the address, to see that it changed.
+    FontResources& fontResources(double devicePixelRatio, float sizePoints = 0);
     static constexpr std::chrono::seconds FontResourcesUnusedFor{30};
     /// Creates or grows the atlas textures and records pending glyph uploads.
     void prepareAtlases(FontResources& res, QRhiResourceUpdateBatch* updates);
@@ -159,7 +160,8 @@ private:
     std::unordered_map<const AfterglowVt::ImageFrame*, ImageTexture> m_imageTextures;
     bool m_imageLimitWarned = false;
     bool m_imageFormatWarned = false;
-    std::map<int, std::unique_ptr<FontResources>> m_fonts; // keyed by dpr * 100
+    // Keyed by dpr * 100 and points * 100.
+    std::map<std::pair<int, int>, std::unique_ptr<FontResources>> m_fonts;
     std::uint64_t m_textureSerial = 0;
     std::uint64_t m_fontEpoch = 1;
 };

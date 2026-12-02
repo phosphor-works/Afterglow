@@ -121,6 +121,9 @@ _afterglow_actions() {
         'font_bigger:increase font size'
         'font_smaller:decrease font size'
         'font_reset:reset font size'
+        'font_bigger_all:increase font size in all windows'
+        'font_smaller_all:decrease font size in all windows'
+        'font_reset_all:reset font size in all windows'
         'scroll_page_up:scroll page up'
         'scroll_page_down:scroll page down'
         'scroll_top:scroll to top'
@@ -320,7 +323,7 @@ _afterglow_ctl() {
     # --all sets every pane: no --pane with it.
     set-colors) _arguments -S '(--all)--pane[the pane]:pane ID:' '(--pane)--all[every pane]' '--reset[the configured colors first]' \
             '*:theme or NAME=COLOR:' ;;
-    set-font-size) _arguments $pane '1:points, or +N or -N:' ;;
+    set-font-size) _arguments $pane '--all[every window]' '1:points, or +N or -N:' ;;
     set-opacity) _arguments $pane '1:opacity from 0 to 1:' ;;
     set-user-var) _arguments -S $pane '*:NAME=VALUE:' ;;
     signal-program) _arguments $pane '1:signal:(INT TERM HUP KILL QUIT USR1 USR2 STOP CONT TSTP WINCH)' ;;

@@ -3165,6 +3165,7 @@ void TerminalWindow::relayout()
     m_layoutSize = px;
     m_layoutDpr = dpr;
     m_layoutFontEpoch = m_device.fontEpoch();
+    m_layoutFontPoints = m_renderer->fontPoints();
     // A split, a zoom, a divider or a tab switch: each lays the panes out.
     scheduleSessionLayout();
 }
@@ -3172,7 +3173,7 @@ void TerminalWindow::relayout()
 bool TerminalWindow::layoutStale() const
 {
     return m_layoutSize.isEmpty() || m_renderer->pixelSize() != m_layoutSize || devicePixelRatio() != m_layoutDpr
-        || m_device.fontEpoch() != m_layoutFontEpoch;
+        || m_device.fontEpoch() != m_layoutFontEpoch || m_renderer->fontPoints() != m_layoutFontPoints;
 }
 
 void TerminalWindow::ensureLayout()
@@ -4651,13 +4652,22 @@ bool TerminalWindow::performAction(Action action)
         scheduleRender();
         return true;
     case Action::FontBigger:
-        m_device.adjustFontSize(float(m_settings.settings().fontSizeStep));
+        setFontSize(m_settings.settings().fontSizeStep, true);
         return true;
     case Action::FontSmaller:
-        m_device.adjustFontSize(-float(m_settings.settings().fontSizeStep));
+        setFontSize(-m_settings.settings().fontSizeStep, true);
         return true;
     case Action::FontReset:
-        m_device.setFontSpec(m_settings.settings().font);
+        resetFontSize();
+        return true;
+    case Action::FontBiggerAll:
+        setFontSizeOfAll(m_settings.settings().fontSizeStep, true);
+        return true;
+    case Action::FontSmallerAll:
+        setFontSizeOfAll(-m_settings.settings().fontSizeStep, true);
+        return true;
+    case Action::FontResetAll:
+        resetFontSizeOfAll();
         return true;
     case Action::ScrollPageUp:
         return scroll(page);

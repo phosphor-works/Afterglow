@@ -83,6 +83,21 @@ Terminal fonts and colors have separate settings.
 
 If the family is not installed, fontconfig selects the nearest match.
 Without a desktop font setting, Afterglow uses the `monospace` alias at 11 points.
+
+### Font size of a window
+
+The font size actions change one window, as in Kitty, Ghostty and WezTerm. Separate actions change every window.
+
+| Action | Default keys | Result |
+| --- | --- | --- |
+| `font_bigger`, `font_smaller` | Ctrl+= or Ctrl++, Ctrl+- | Changes the size of the focused window by `Font.sizeStep` points |
+| `font_reset` | Ctrl+0 | Gives the focused window the size of all windows again |
+| `font_bigger_all`, `font_smaller_all` | Ctrl+Alt+= or Ctrl+Alt++, Ctrl+Alt+- | Changes the size of every window by `Font.sizeStep` points. A window that opens later takes the new size. |
+| `font_reset_all` | Ctrl+Alt+0 | Gives every window `Font.size` again |
+
+A window that you did not change follows the size of all windows.
+A change of `Font.size` in the configuration file changes the size of all windows, and a window with a size of its own keeps that size.
+`afterglow ctl set-font-size` changes the window of a pane, and `afterglow ctl set-font-size --all` changes every window.
 Afterglow draws the characters in the table below itself, so that they fill the cell and join the next cell.
 `Font.symbolMap` does not change these characters.
 The font draws the other characters of these blocks, such as the pictures and the digits.

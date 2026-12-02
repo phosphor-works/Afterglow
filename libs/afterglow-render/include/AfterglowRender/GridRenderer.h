@@ -285,6 +285,16 @@ public:
     {
         m_devicePixelRatio = dpr;
     }
+    /// The font size of this window in points, or 0 for the size of the
+    /// device's FontSpec. fonts() gives the resources of this size.
+    void setFontPoints(float points)
+    {
+        m_fontPoints = points;
+    }
+    float fontPoints() const noexcept
+    {
+        return m_fontPoints;
+    }
     ~WindowRenderer();
 
     WindowRenderer(const WindowRenderer&) = delete;
@@ -686,6 +696,7 @@ private:
     std::unordered_map<const AfterglowVt::ImageFrame*, std::pair<QRhiTexture*, std::uint64_t>> m_pendingImages;
     std::uint64_t m_boundTextureGeneration = 0;
     std::uint64_t m_fontEpoch = 0;
+    float m_fontPoints = 0;
     bool m_hasSwapChain = false;
     bool m_translucent = false;
 

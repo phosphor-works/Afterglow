@@ -135,6 +135,10 @@ const ActionInfo Actions[] = {
     {Action::FontBigger, "font_bigger", "Increase Font Size", 0, {"Ctrl+=", "Ctrl++"}},
     {Action::FontSmaller, "font_smaller", "Decrease Font Size", 0, {"Ctrl+-"}},
     {Action::FontReset, "font_reset", "Reset Font Size", 0, {"Ctrl+0"}},
+    // The size of every window, and of the windows that open later.
+    {Action::FontBiggerAll, "font_bigger_all", "Increase Font Size in All Windows", 0, {"Ctrl+Alt+=", "Ctrl+Alt++"}},
+    {Action::FontSmallerAll, "font_smaller_all", "Decrease Font Size in All Windows", 0, {"Ctrl+Alt+-"}},
+    {Action::FontResetAll, "font_reset_all", "Reset Font Size in All Windows", 0, {"Ctrl+Alt+0"}},
     {Action::ScrollPageUp, "scroll_page_up", "Scroll Page Up", OfPane, {"Shift+PgUp"}},
     {Action::ScrollPageDown, "scroll_page_down", "Scroll Page Down", OfPane, {"Shift+PgDown"}},
     {Action::ScrollTop, "scroll_top", "Scroll to Top", OfPane, {"Shift+Home"}},
