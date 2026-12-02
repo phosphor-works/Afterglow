@@ -2986,6 +2986,9 @@ void TerminalWindow::updateTitle()
         if (const QString context = m_focused ? m_focused->contextLabel() : QString(); !context.isEmpty()) {
             t = QLatin1Char('[') + context + QStringLiteral("] ") + t;
         }
+        // Which session the window shows, as tmux's status line says.
+        if (m_session && m_settings.settings().mux.sessionInTitle)
+            t += QStringLiteral(" \u2014 ") + sessionName();
     }
     // An agent drives this window's session: first, before all else, also
     // before a title that the command line fixed. The tab bar, which can be

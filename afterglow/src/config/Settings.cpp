@@ -1050,6 +1050,10 @@ PhosphorConfig::Schema buildSchema()
         colorKey(QStringLiteral("agentColor"), {},
                  QStringLiteral("The color of the badge of an agent session. An empty value uses color 13 of the "
                                 "palette, which is bright magenta. The theme or Colors.palette sets that color.")),
+        {QStringLiteral("sessionInTitle"), d.mux.sessionInTitle, QMetaType::Bool,
+         QStringLiteral("Add the name of the mux session to the end of the title of a window that shows a "
+                        "session, as in vim \u2014 work. A title that the afterglow --title option sets stays as "
+                        "it is.")},
     };
     schema.groups[McpGroup] = {
         intKey(QStringLiteral("waitTimeout"), d.mcp.waitTimeout, McpSettings::MinTimeout, McpSettings::MaxTimeout,
@@ -2548,6 +2552,7 @@ Settings SettingsStore::read()
     s.mux.agentLabel = textPrefix(label, MuxSettings::MaxAgentLabel).trimmed();
     if (const QString agent = st.read<QString>(MuxGroup, QStringLiteral("agentColor")); !agent.isEmpty())
         s.mux.agentColor = toRgb(agent, {});
+    s.mux.sessionInTitle = st.read<bool>(MuxGroup, QStringLiteral("sessionInTitle"));
 
     // Mcp: afterglow mcp reads them once, at its start.
     s.mcp.maxWaitTimeout = st.read<int>(McpGroup, QStringLiteral("maxWaitTimeout"));

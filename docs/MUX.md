@@ -147,6 +147,10 @@ When another window shows the session, the first window closes, and the session 
 With `--no-takeover`, the command refuses instead, with exit status 1.
 A window of the same Afterglow does not count. That window comes to the front, also with `--no-takeover`.
 
+The title of the window ends with the name of the session, such as `vim — work`, also after a rename.
+Set `Mux.sessionInTitle` to `false` to show the title without it.
+A title that the `--title` option of `afterglow` sets stays as it is.
+
 `afterglow mux attach` and `afterglow mux new` without `--detach` need a Wayland display.
 The display is `WAYLAND_DISPLAY`, by default `wayland-0`, as a socket in `XDG_RUNTIME_DIR` unless it is a path.
 When that socket does not exist, or `QT_QPA_PLATFORM` names a platform that is not Wayland, they stop with exit status 1 and create no session.
