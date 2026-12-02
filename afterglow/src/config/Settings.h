@@ -228,6 +228,11 @@ struct MuxSettings
     /// the window fetches them when it needs them (StateReader pages). The
     /// default is here only: the schema takes it from this value.
     int windowHistory = 5000;
+    /// The most milliseconds that a session pane waits to draw history rows
+    /// that its view shows and that the window does not keep yet, for their
+    /// pages (Pane::refreshSnapshot). Meanwhile the pane shows its last
+    /// frame. 0 draws them blank at once.
+    int historyWait = 50;
     /// The history rows that a window keeps of a session pane, which the
     /// window names in its attach (AfterglowMux::AttachOption::History).
     std::size_t windowRows(std::size_t scrollback) const

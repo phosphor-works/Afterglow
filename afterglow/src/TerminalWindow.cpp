@@ -962,6 +962,7 @@ Pane* TerminalWindow::createPane(const QString& workingDirectory, const QRect& a
     AfterglowPty::SpawnOptions opts = prepareLaunch(m_settings.settings(), workingDirectory, command, environment);
     preparePaneScope(m_settings.settings(), opts);
     pane->setScrollPolicy(m_settings.settings().scrollOnOutput, m_settings.settings().scrollOnInput);
+    pane->setHistoryWait(m_settings.settings().mux.historyWait);
     // Before the program starts: a quick one may exit at once.
     pane->setHold(std::exchange(m_holdNextPane, false));
     opts.input = std::exchange(m_inputNextPane, std::nullopt);
@@ -1015,6 +1016,7 @@ Pane* TerminalWindow::createSessionPane(const std::shared_ptr<MuxClient>& sessio
     bindPane(pane);
     applySearchColors(pane);
     pane->setScrollPolicy(m_settings.settings().scrollOnOutput, m_settings.settings().scrollOnInput);
+    pane->setHistoryWait(m_settings.settings().mux.historyWait);
     // Its size goes to the daemon as a Resize each time the window lays it
     // out (Pane::resize): a new pane's first size went with newPane.
     pane->showSession(session, id, launched);
@@ -6070,6 +6072,10 @@ void TerminalWindow::applySettings(const Settings& previous)
         for (Pane* p : findChildren<Pane*>()) {
             p->setScrollPolicy(now.scrollOnOutput, now.scrollOnInput);
         }
+    }
+    if (now.mux.historyWait != previous.mux.historyWait) {
+        for (Pane* p : findChildren<Pane*>())
+            p->setHistoryWait(now.mux.historyWait);
     }
     m_blinkTimer.setInterval(now.cursorBlinkInterval);
     m_textBlinkTimer.setInterval(now.textBlinkInterval);

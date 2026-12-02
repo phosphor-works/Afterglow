@@ -998,6 +998,12 @@ PhosphorConfig::Schema buildSchema()
                    "session keeps the lines of Terminal.scrollback, and the window gets the older ones from the "
                    "session when it shows, searches or copies them. A value of Terminal.scrollback or more keeps "
                    "every line in the window too. A change applies at once to the sessions that the window shows.")),
+        intKey(QStringLiteral("historyWait"), d.mux.historyWait, 0, 1000,
+               QStringLiteral(
+                   "Most milliseconds that a pane of a session waits for the lines of history that its view shows "
+                   "and that the window does not keep (Mux.windowHistory). Meanwhile the pane shows what it showed "
+                   "before. After this time, the lines show blank until they come. A value of 0 shows them blank at "
+                   "once.")),
         {QStringLiteral("updateEnvironment"), stringList(d.mux.updateEnvironment), QMetaType::QVariantList,
          QStringLiteral(
              "Environment variables that a session of this computer takes from Afterglow when a window shows "
@@ -2503,6 +2509,7 @@ Settings SettingsStore::read()
     s.mux.onClose = readEnum(st, MuxGroup, QStringLiteral("onClose"), MuxCloseChoices, s.mux.onClose);
     s.mux.eventQueue = std::size_t(st.read<int>(MuxGroup, QStringLiteral("eventQueue"))) << 20;
     s.mux.windowHistory = st.read<int>(MuxGroup, QStringLiteral("windowHistory"));
+    s.mux.historyWait = st.read<int>(MuxGroup, QStringLiteral("historyWait"));
     s.mux.updateEnvironment.clear();
     for (const QString& name : strings(MuxGroup, QStringLiteral("updateEnvironment"))) {
         static const QRegularExpression VariableName(QStringLiteral("^[A-Za-z_][A-Za-z0-9_]*$"));
