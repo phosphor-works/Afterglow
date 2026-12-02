@@ -7,6 +7,7 @@
 #include "MuxPane.h"
 #include "MuxProtocol.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -214,6 +215,11 @@ public:
     /// What listSessions says of the session to @p caller, the process of
     /// the client that asks (0 when unknown): see MuxPane::foregroundJob.
     SessionInfo info(pid_t caller) const;
+    /// A window showed it at @p now (SessionInfo::used).
+    void markUsed(std::int64_t now)
+    {
+        m_used = std::max(m_used, now);
+    }
 
 private:
     std::vector<std::uint32_t> paneIds() const;
@@ -235,6 +241,7 @@ private:
     std::vector<std::unique_ptr<MuxPane>> m_panes;
     Layout m_layout;
     std::int64_t m_created; ///< SessionInfo::created
+    std::int64_t m_used; ///< SessionInfo::used
 };
 
 } // namespace AfterglowMux

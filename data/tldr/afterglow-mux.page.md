@@ -27,6 +27,10 @@
 
 `afterglow mux attach {{name}}`
 
+- Show the session that a window showed last:
+
+`afterglow mux attach --last`
+
 - Attach but refuse to take over a window that already shows it:
 
 `afterglow mux attach {{name}} --no-takeover`

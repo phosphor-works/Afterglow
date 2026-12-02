@@ -401,10 +401,12 @@ _afterglow_mux()
             _afterglow_hosts
             return
         fi
+        # The index is a number: nothing to offer.
+        [[ $prev == --index ]] && return
         if [[ $cur == -* ]]; then
             case ${words[2]} in
             kill) _afterglow_unused --force --all --ssh ;;
-            attach) _afterglow_unused --no-takeover --ssh ;;
+            attach) _afterglow_unused --no-takeover --index --last --ssh ;;
             ls) _afterglow_unused --json --ssh ;;
             *) _afterglow_unused --ssh ;;
             esac

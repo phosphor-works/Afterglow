@@ -31,7 +31,7 @@ namespace AfterglowMux {
 /// frames in it (AfterglowVt::StateCodec, StateSync.h) change with it.
 /// MuxProtocolTest pins the keys of the options to this number, so that a
 /// new key changes it too.
-inline constexpr int ProtocolVersion = 40;
+inline constexpr int ProtocolVersion = 41;
 
 /// The phosphor-ipc target of the daemon's calls.
 inline constexpr const char* Target = "mux";
@@ -479,9 +479,27 @@ struct SessionInfo
     /// When the daemon created it, in seconds since the Unix epoch. A
     /// rename keeps it.
     std::int64_t created = 0;
+    /// When a window showed it last, or created while no window showed it
+    /// yet, in seconds since the Unix epoch: now while a window shows it.
+    std::int64_t used = 0;
 };
 
 AfterglowProto::Json::Value toJson(const SessionInfo& info);
 std::optional<SessionInfo> sessionInfo(const AfterglowProto::Json::Value& value);
+
+/// The session that `afterglow mux attach` shows from @p sessions, in the
+/// daemon's order: a name, else an error for the user.
+struct SessionPick
+{
+    std::string name;
+    std::string error;
+};
+/// The session named @p name, else the only one whose name starts with it,
+/// as tmux attach -t does.
+SessionPick pickSessionNamed(const std::vector<SessionInfo>& sessions, const std::string& name);
+/// The session at @p index of the list, from 0, as afterglow mux ls lists it.
+SessionPick pickSessionAt(const std::vector<SessionInfo>& sessions, std::size_t index);
+/// Of the sessions that no window shows, the one used last (SessionInfo::used).
+SessionPick pickLastSession(const std::vector<SessionInfo>& sessions);
 
 } // namespace AfterglowMux

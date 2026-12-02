@@ -870,6 +870,15 @@ TEST_F(MuxCommandTest, UsageErrorsAndCommandsThatNeedADisplay)
             // An empty word is a name too, which the rule refuses.
             {{"attach", ""}, 2, "afterglow mux attach: " + nameRule},
             {{"attach", "a", "b"}, 2, "afterglow mux: unknown argument of attach: b\n"},
+            {{"attach", "--index"}, 2, "afterglow mux: --index needs a number\n"},
+            {{"attach", "--index", "x"}, 2, "afterglow mux: --index takes a whole number of 0 or more, not x\n"},
+            {{"attach", "--index", "-1"}, 2, "afterglow mux: --index takes a whole number of 0 or more, not -1\n"},
+            {{"attach", "--index", "1", "--index", "2"}, 2, "afterglow mux: --index is given more than once\n"},
+            {{"attach", "--last", "--last"}, 2, "afterglow mux: --last is given more than once\n"},
+            {{"attach", "a", "--last"}, 2, "afterglow mux: attach takes one of NAME, --index N and --last\n"},
+            {{"attach", "--index", "0", "--last"},
+             2,
+             "afterglow mux: attach takes one of NAME, --index N and --last\n"},
             // No display: refused before ssh runs.
             {{"attach", "--ssh", "host"}, 1, "afterglow mux attach: no Wayland display shows a window here: "},
             {{"detach"}, 2, "afterglow mux: detach takes the name of a session, outside a session pane\n"},
@@ -910,6 +919,76 @@ TEST_F(MuxCommandTest, UsageErrorsAndCommandsThatNeedADisplay)
         EXPECT_TRUE(r.err.starts_with(message)) << r.err;
     }
     EXPECT_TRUE(daemons().empty());
+}
+
+// attach picks a session from the daemon's list by the start of a name, by
+// its row of ls or as the session that a window showed last, and says why
+// when none fits. The daemon tells when a window showed a session last.
+TEST_F(MuxCommandTest, AttachPicksASessionByTheStartOfItsNameItsIndexOrItsLastUse)
+{
+    ASSERT_NO_FATAL_FAILURE(fakeDisplay());
+    // No daemon: no session to pick, and none starts.
+    for (const std::vector<std::string>& args :
+         {std::vector<std::string>{"attach", "work"}, std::vector<std::string>{"attach", "--index", "0"},
+          std::vector<std::string>{"attach", "--last"}}) {
+        const Result r = mux(args);
+        EXPECT_EQ(r.status, 1) << args[1];
+        EXPECT_EQ(r.err, "afterglow mux attach: no session runs\n") << args[1];
+    }
+    EXPECT_TRUE(daemons().empty());
+    for (const char* name : {"work", "web"}) {
+        const Result created = mux(newWaiting(name));
+        ASSERT_EQ(created.status, 0) << created.err;
+    }
+    for (const auto& [args, message] : std::vector<std::pair<std::vector<std::string>, std::string>>{
+             {{"attach", "w"}, "more than one session has a name that starts with 'w': work, web\n"},
+             {{"attach", "x"}, "no session is named 'x' or has a name that starts with it\n"},
+             {{"attach", "--index", "2"}, "no session has index 2: the indexes are 0 to 1\n"},
+             {{"attach"}, "more than one session runs: name one, or give --index N or --last: work, web\n"},
+         }) {
+        const Result r = mux(args);
+        EXPECT_EQ(r.status, 1) << args.back();
+        EXPECT_EQ(r.err, "afterglow mux attach: " + message);
+    }
+
+    auto usedOf = [this](const std::string& name) -> std::optional<AfterglowMux::SessionInfo> {
+        const Result json = mux({"ls", "--json"});
+        const auto parsed = AfterglowProto::Json::parse(json.out);
+        if (!parsed || !parsed->isArray())
+            return std::nullopt;
+        for (const auto& item : parsed->toArray()) {
+            if (auto info = AfterglowMux::sessionInfo(item); info && info->name == name)
+                return info;
+        }
+        return std::nullopt;
+    };
+    const auto web = usedOf("web");
+    ASSERT_TRUE(web);
+    // No window showed it yet: its creation counts.
+    EXPECT_EQ(web->used, web->created);
+    // A window shows "web" for more than the second of the time, then goes.
+    auto window = attachWindow("web");
+    ASSERT_TRUE(window);
+    ASSERT_TRUE(waitFor([this] {
+        return stateOf("web") == "attached";
+    }));
+    const auto shown = usedOf("web");
+    ASSERT_TRUE(shown);
+    EXPECT_GE(shown->used, web->created);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+    window.reset();
+    ASSERT_TRUE(waitFor([this] {
+        return stateOf("web") == "detached";
+    }));
+    const auto left = usedOf("web");
+    const auto work = usedOf("work");
+    ASSERT_TRUE(left && work);
+    // The time of its window's end, after that of the other session, which
+    // ls lists first: attach --last takes "web".
+    EXPECT_GT(left->used, work->used);
+    EXPECT_GT(left->used, left->created);
+    const std::vector<AfterglowMux::SessionInfo> list{*work, *left};
+    EXPECT_EQ(AfterglowMux::pickLastSession(list).name, "web");
 }
 
 // In a session pane, detach without a name finds the session of the pane by
