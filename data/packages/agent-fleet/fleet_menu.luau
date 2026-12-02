@@ -1,8 +1,8 @@
 -- SPDX-FileCopyrightText: 2026 Phosphor Works Team
 -- SPDX-License-Identifier: GPL-3.0-or-later
 
--- One-chord Fleet command mode: bind `script:agent-fleet.menu` to a single chord
--- (e.g. "Leader, F" or "Leader") to dispatch every Fleet action with one key.
+-- The fleet menu: a key mode that runs each action of the fleet with one key.
+-- Bind `script:agent-fleet.menu` to one chord, such as "Leader, F".
 local M = {}
 
 export type MenuState = {
@@ -11,7 +11,7 @@ export type MenuState = {
     pane_id: number?,
 }
 
-M.LABEL = "Fleet · a Triage · d Overview · g Spawn · b Sidebar · v Diff · n Next · 1-9 Pane · Esc"
+M.LABEL = "Fleet · a Triage · d Overview · g Spawn · v Diff · n Next · b Sidebar · t Top bar · f Footer · h Headers · 1-9 Pane · Esc"
 
 function M.new(): MenuState
     return {
@@ -34,8 +34,8 @@ function M.close(menu: MenuState)
     menu.pane_id = nil
 end
 
--- Returns panes belonging to windowId in tab-index order, then pane ID order
--- (matching the Fleet Sidebar numbering so 1-9 jumps predictably).
+-- The panes of a window in the order of their tabs, then of their IDs: the
+-- order of the keys 1 to 9 of the menu.
 function M.windowPanesOrdered(terminal: any, windowId: number): { any }
     local tabIndex: { [number]: number } = {}
     for _, tab in ipairs(terminal.tabs or {}) do
@@ -60,7 +60,7 @@ function M.windowPanesOrdered(terminal: any, windowId: number): { any }
     return panes
 end
 
--- Resolves an on_key event inside Fleet Menu mode into an action name and optional pane index.
+-- The action of a key in the menu, and the pane number for the keys 1 to 9.
 function M.resolveAction(ev: any): (string, number?)
     if not ev or not ev.key then
         return "cancel", nil
@@ -69,7 +69,7 @@ function M.resolveAction(ev: any): (string, number?)
     if key == "Escape" or key == "q" or key == "Q" then
         return "cancel", nil
     end
-    -- Ignore modified chords except Shift on letters; any Ctrl/Alt/Meta cancels cleanly.
+    -- Ctrl, Alt or Meta with a key closes the menu. Shift does not change the action.
     if ev.ctrl or ev.alt or ev.meta then
         return "cancel", nil
     end

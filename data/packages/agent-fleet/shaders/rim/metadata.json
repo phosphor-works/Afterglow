@@ -42,7 +42,7 @@
             "name": "Signal channel of the agent state",
             "group": "Signal",
             "type": "int",
-            "default": 0,
+            "default": 6,
             "min": 0,
             "max": 7
         },

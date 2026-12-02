@@ -1,9 +1,9 @@
 -- SPDX-FileCopyrightText: 2026 Phosphor Works Team
 -- SPDX-License-Identifier: GPL-3.0-or-later
 
--- Bottom Window Dock: dynamic keybind hints (leader-aware), Fleet command menu bar,
--- and live hover preview for sidebar items.
--- Automatically hides while Pane Overview is open so there is no duplicate mode text.
+-- The footer: a window dock at the bottom with the keys of the fleet's commands,
+-- the keys of the fleet menu while it is open, and the details of the sidebar
+-- item under the pointer. It hides while the pane overview shows.
 local st = require("state")
 local T = st.THEME
 
@@ -136,7 +136,7 @@ function M.build(
         local meta = activePane and panesMeta[activePane.id] or nil
         local stateName = activePane and st.paneState(activePane, meta) or "blocked"
         local palette = st.COLORS[stateName] or st.COLORS.blocked
-        local label = activePane and st.paneLabel(activePane, meta, terminal) or "agent"
+        local label = activePane and st.truncate(st.paneLabel(activePane, meta, terminal), 32) or "agent"
         local badge = " " .. (st.ICON[stateName] or "▲") .. " " .. label .. " "
         local effDetail = st.effectiveDetail(meta)
         local detail = effDetail ~= "" and effDetail or (activePane and activePane.cwd or "Reviewing attention queue")
@@ -145,16 +145,16 @@ function M.build(
         table.insert(runs, { spacer = true, bg = T.bar_bg })
     elseif sidebarHover then
         local paneIdStr = string.match(sidebarHover, "^pane:(%d+)$")
-        local subPaneStr, subId = string.match(sidebarHover, "^subagent:(%d+):(.+)$")
-        local muxName = string.match(sidebarHover, "^mux:(.+)$")
-        if subPaneStr and subId then
+        local subPaneStr, subHandle = string.match(sidebarHover, "^sub:(%d+):(%d+)$")
+        local muxHandle = tonumber(string.match(sidebarHover, "^mux:(%d+)$") or "")
+        if subPaneStr and subHandle then
             local paneId = tonumber(subPaneStr)
             local p = paneId and afterglow.panes(terminal, "pane", paneId)[1] or nil
             local meta = paneId and panesMeta[paneId] or nil
-            local sa = meta and meta.subagents and meta.subagents[subId] or nil
+            local sa = st.subagentByHandle(meta, tonumber(subHandle))
             if p and sa then
                 local palette = st.COLORS[sa.state] or st.COLORS.idle
-                local badge = " " .. (st.ICON[sa.state] or "○") .. " " .. st.paneLabel(p, meta, terminal) .. " › " .. sa.name .. " "
+                local badge = " " .. (st.ICON[sa.state] or "○") .. " " .. st.truncate(st.paneLabel(p, meta, terminal), 24) .. " › " .. st.truncate(sa.name, 32) .. " "
                 table.insert(runs, { text = badge, fg = palette.fg, bg = palette.bg, bold = true })
                 local msg = sa.text ~= "" and sa.text or (st.LABEL[sa.state] or "WORKING")
                 local rightHint = " L:Focus Parent · R:Menu "
@@ -170,7 +170,7 @@ function M.build(
             if p then
                 local stateName = st.paneState(p, meta)
                 local palette = st.COLORS[stateName] or st.COLORS.idle
-                local badge = " " .. (st.ICON[stateName] or "○") .. " " .. st.paneLabel(p, meta, terminal) .. " "
+                local badge = " " .. (st.ICON[stateName] or "○") .. " " .. st.truncate(st.paneLabel(p, meta, terminal), 32) .. " "
                 table.insert(runs, { text = badge, fg = palette.fg, bg = palette.bg, bold = true })
                 local effDetail = st.effectiveDetail(meta)
                 local activeSubs = st.activeSubagentCount(meta)
@@ -184,20 +184,18 @@ function M.build(
                 table.insert(runs, { spacer = true, bg = T.bar_bg })
                 table.insert(runs, { text = rightHint, fg = T.text_subtle, bg = T.bar_bg })
             end
-        elseif muxName then
-            for _, sess in ipairs(muxSessions) do
-                if sess.name == muxName then
-                    local badge = " ◆ mux:" .. sess.name .. " "
-                    table.insert(runs, { text = badge, fg = T.mux_fg, bg = T.mux_bg, bold = true })
-                    local detail = sess.attention_text ~= "" and sess.attention_text
-                        or string.format("%d panes · %d working · %d blocked · %d done", sess.panes, sess.working, sess.blocked, sess.done)
-                    local rightHint = " L:Attach · R:Menu · M:Kill "
-                    local msgBudget = math.max(10, cols - st.displayWidth(badge) - st.displayWidth(rightHint) - 4)
-                    table.insert(runs, { text = "  " .. st.truncate(detail, msgBudget), fg = T.text, bg = T.bar_bg })
-                    table.insert(runs, { spacer = true, bg = T.bar_bg })
-                    table.insert(runs, { text = rightHint, fg = T.text_subtle, bg = T.bar_bg })
-                    break
-                end
+        elseif muxHandle then
+            local sess = st.muxByHandle(muxSessions, muxHandle)
+            if sess then
+                local badge = " ◆ mux:" .. st.truncate(sess.name, 32) .. " "
+                table.insert(runs, { text = badge, fg = T.mux_fg, bg = T.mux_bg, bold = true })
+                local detail = sess.attention_text ~= "" and sess.attention_text
+                    or string.format("%d panes · %d working · %d blocked · %d done", sess.panes, sess.working, sess.blocked, sess.done)
+                local rightHint = " L:Attach · R:Menu · M:Kill "
+                local msgBudget = math.max(10, cols - st.displayWidth(badge) - st.displayWidth(rightHint) - 4)
+                table.insert(runs, { text = "  " .. st.truncate(detail, msgBudget), fg = T.text, bg = T.bar_bg })
+                table.insert(runs, { spacer = true, bg = T.bar_bg })
+                table.insert(runs, { text = rightHint, fg = T.text_subtle, bg = T.bar_bg })
             end
         end
     end
