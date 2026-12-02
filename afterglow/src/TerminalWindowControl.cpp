@@ -152,16 +152,70 @@ double TerminalWindow::backgroundOpacity() const
     return m_opacityOverride.value_or(m_settings.settings().window.backgroundOpacity);
 }
 
+namespace {
+
+float clampedPoints(double points)
+{
+    return std::clamp(float(points), AfterglowRender::FontSpec::MinPoints, AfterglowRender::FontSpec::MaxPoints);
+}
+
+} // namespace
+
+float TerminalWindow::fontPoints() const
+{
+    return hasOwnFontSize() ? m_renderer->fontPoints() : m_device.fontSpec().sizePoints;
+}
+
+bool TerminalWindow::hasOwnFontSize() const
+{
+    return m_renderer->fontPoints() > 0;
+}
+
 void TerminalWindow::setFontSize(double points, bool relative)
 {
+    const float size = clampedPoints(relative ? double(fontPoints()) + points : points);
+    if (hasOwnFontSize() && size == m_renderer->fontPoints())
+        return;
+    // The renderer asks the device for fonts of this size, and the next
+    // layout gives the panes their new cells (layoutStale()).
+    m_renderer->setFontPoints(size);
+    scheduleRender();
+}
+
+void TerminalWindow::resetFontSize()
+{
+    if (!hasOwnFontSize())
+        return;
+    m_renderer->setFontPoints(0);
+    scheduleRender();
+}
+
+void TerminalWindow::setFontSizeOfAll(double points, bool relative)
+{
+    for (TerminalWindow* window : windows()) {
+        if (!window->hasOwnFontSize())
+            continue;
+        if (relative)
+            window->setFontSize(points, true);
+        else
+            window->resetFontSize();
+    }
+    // The windows without a size of their own follow the device's
+    // (GpuDevice::fontsChanged).
     if (relative) {
         m_device.adjustFontSize(float(points));
         return;
     }
     AfterglowRender::FontSpec spec = m_device.fontSpec();
-    spec.sizePoints =
-        std::clamp(float(points), AfterglowRender::FontSpec::MinPoints, AfterglowRender::FontSpec::MaxPoints);
+    spec.sizePoints = clampedPoints(points);
     m_device.setFontSpec(spec);
+}
+
+void TerminalWindow::resetFontSizeOfAll()
+{
+    for (TerminalWindow* window : windows())
+        window->resetFontSize();
+    m_device.setFontSpec(m_settings.settings().font);
 }
 
 void TerminalWindow::setOpacityOverride(double opacity)

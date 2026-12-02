@@ -17,7 +17,7 @@ set -g __afterglow_actions swap_left swap_right swap_up swap_down rotate_panes_c
     close_window toggle_fullscreen next_tab previous_tab last_tab show_hints show_last_output show_first_output_on_screen \
     show_last_visited_output copy_mode copy paste \
     select_all clear_screen clear_scrollback save_scrollback reset notify_on_finish focus_left focus_right focus_up focus_down equalize_splits \
-    toggle_pane_zoom toggle_sync_input resize_left resize_right resize_up resize_down font_bigger font_smaller font_reset \
+    toggle_pane_zoom toggle_sync_input resize_left resize_right resize_up resize_down font_bigger font_smaller font_reset font_bigger_all font_smaller_all font_reset_all \
     scroll_page_up scroll_page_down scroll_top scroll_bottom jump_prompt_up jump_prompt_down search \
     command_palette reload_config open_config choose_theme show_urls_open show_urls_copy unicode_input
 
@@ -330,6 +330,8 @@ function __afterglow_ctl
             contains -- --direction $argv; or set -a offer --direction\t'Focus the pane on that side'
         case colors
             contains -- --json $argv; or set -a offer --json\t'Print JSON'
+        case set-font-size
+            contains -- --all $argv; or set -a offer --all\t'Every window'
         case set-colors
             contains -- --all $argv; or contains -- --pane $argv; or set -a offer --all\t'Every pane'
             contains -- --reset $argv; or set -a offer --reset\t'The configured colors first'

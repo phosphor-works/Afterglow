@@ -411,8 +411,10 @@ public:
     /// The error code of that refusal, by which set-colors --all of
     /// afterglow ctl passes over session panes.
     static constexpr const char* SessionPaneCode = "session_pane";
-    /// @p size: points, or "+N" and "-N" points more or fewer.
-    QString setFontSize(quint32 pane, const QString& size);
+    /// @p size: points, or "+N" and "-N" points more or fewer. For the
+    /// window of @p pane, or with @p all for every window and the windows
+    /// that open later (TerminalWindow::setFontSizeOfAll).
+    QString setFontSize(quint32 pane, const QString& size, bool all = false);
     QString setOpacity(quint32 pane, double opacity);
     QString setUserVar(quint32 pane, const QString& name, const QString& value);
     /// @p signal: a name such as INT or SIGTERM, or a number.

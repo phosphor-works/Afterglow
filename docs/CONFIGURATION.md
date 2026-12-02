@@ -330,8 +330,11 @@ A color in `Colors` and in `Mux.agentColor` has one of the forms of [color value
 | `focus_right` | `"Ctrl+Shift+Right"` |
 | `focus_up` | `"Ctrl+Shift+Up"` |
 | `font_bigger` | `["Ctrl+=", "Ctrl++"]` |
+| `font_bigger_all` | `["Ctrl+Alt+=", "Ctrl+Alt++"]` |
 | `font_reset` | `"Ctrl+0"` |
+| `font_reset_all` | `"Ctrl+Alt+0"` |
 | `font_smaller` | `"Ctrl+-"` |
+| `font_smaller_all` | `"Ctrl+Alt+-"` |
 | `goto_tab_1` | `"Alt+1"` |
 | `goto_tab_2` | `"Alt+2"` |
 | `goto_tab_3` | `"Alt+3"` |

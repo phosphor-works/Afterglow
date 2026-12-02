@@ -16752,6 +16752,82 @@ TEST_F(NativeWindow, ChooseThemeWritesTheChosenThemeToTheConfigFile)
     chrome->answerScriptDialog(false, {});
 }
 
+// The font size actions change one window, and their _all twins change
+// every window and the windows that open later. font_reset gives a window
+// the size of all windows again, and font_reset_all gives back Font.size.
+TEST_F(NativeWindow, FontSizeActionsChangeOneWindowOrAll)
+{
+    Pane* pane = window->focusedPane();
+    ASSERT_NE(pane, nullptr);
+    QPointer<TerminalWindow> other = application->newWindow({});
+    ASSERT_NE(other, nullptr);
+    const auto closeOther = qScopeGuard([&other] {
+        destroyWindow(other);
+    });
+    QPointer<Pane> otherPane = other->focusedPane();
+    ASSERT_NE(otherPane, nullptr);
+    ASSERT_TRUE(waitFor([&] {
+        return otherPane && otherPane->cols() > 0;
+    }));
+    const float start = window->fontPoints();
+    const int cols = pane->cols();
+    const int otherCols = otherPane->cols();
+    // Font.sizeStep, which the fixture leaves at its default.
+    const double step = Settings{}.fontSizeStep;
+
+    // One window: the other keeps its size and its cells.
+    ASSERT_TRUE(window->runAction(pane, Action::FontBigger));
+    EXPECT_FLOAT_EQ(window->fontPoints(), start + float(step));
+    EXPECT_TRUE(window->hasOwnFontSize());
+    EXPECT_FLOAT_EQ(other->fontPoints(), start);
+    EXPECT_TRUE(waitFor([&] {
+        return pane->cols() < cols;
+    })) << cols
+        << " " << pane->cols();
+    EXPECT_EQ(otherPane->cols(), otherCols);
+
+    // Every window, each from its own size.
+    ASSERT_TRUE(window->runAction(pane, Action::FontBiggerAll));
+    EXPECT_FLOAT_EQ(window->fontPoints(), start + float(2 * step));
+    EXPECT_FLOAT_EQ(other->fontPoints(), start + float(step));
+    EXPECT_FALSE(other->hasOwnFontSize());
+    EXPECT_TRUE(waitFor([&] {
+        return otherPane && otherPane->cols() < otherCols;
+    })) << otherCols
+        << " " << (otherPane ? otherPane->cols() : 0);
+    // A new window takes the size of all windows.
+    TerminalWindow* fresh = application->newWindow({});
+    ASSERT_NE(fresh, nullptr);
+    EXPECT_FLOAT_EQ(fresh->fontPoints(), start + float(step));
+    destroyWindow(fresh);
+
+    // font_reset: the size of all windows again.
+    ASSERT_TRUE(window->runAction(pane, Action::FontReset));
+    EXPECT_FALSE(window->hasOwnFontSize());
+    EXPECT_FLOAT_EQ(window->fontPoints(), start + float(step));
+
+    // afterglow ctl set-font-size: one window, or every window with --all.
+    Control& control = application->control();
+    ASSERT_EQ(control.setFontSize(otherPane->id(), QStringLiteral("20")), QString());
+    EXPECT_FLOAT_EQ(other->fontPoints(), 20.0f);
+    EXPECT_FLOAT_EQ(window->fontPoints(), start + float(step));
+    ASSERT_EQ(control.setFontSize(pane->id(), QStringLiteral("14"), true), QString());
+    EXPECT_FLOAT_EQ(window->fontPoints(), 14.0f);
+    EXPECT_FLOAT_EQ(other->fontPoints(), 14.0f);
+    EXPECT_FALSE(other->hasOwnFontSize());
+
+    // font_reset_all: Font.size in every window.
+    ASSERT_TRUE(window->runAction(pane, Action::FontBigger));
+    ASSERT_TRUE(other->runAction(otherPane, Action::FontResetAll));
+    EXPECT_FLOAT_EQ(window->fontPoints(), start);
+    EXPECT_FLOAT_EQ(other->fontPoints(), start);
+    EXPECT_FALSE(window->hasOwnFontSize());
+    EXPECT_TRUE(waitFor([&] {
+        return pane->cols() == cols && otherPane && otherPane->cols() == otherCols;
+    })) << cols
+        << " " << pane->cols();
+}
+
 // Change Window Title fixes the title of the window, which the title of the
 // focused pane no longer replaces, and an empty title gives it back to the
 // pane. The prompt, afterglow ctl set-window-title (Control, also through

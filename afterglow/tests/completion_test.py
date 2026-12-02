@@ -758,6 +758,7 @@ def cases(ctl_commands, paneless, actions, options, run, overlay, screenshot, mu
     yield 'afterglow ctl move-tab -', {'--pane'}
     yield 'afterglow ctl colors -', ctl('colors')
     yield 'afterglow ctl set-colors -', ctl('set-colors')
+    yield 'afterglow ctl set-font-size -', ctl('set-font-size') | {'--pane'}
     # --all sets every pane: it takes no --pane.
     yield 'afterglow ctl set-colors --all -', ctl('set-colors') - {'--pane', '--all'}
     yield 'afterglow ctl set-colors --pane 3 -', ctl('set-colors') - {'--pane', '--all'}

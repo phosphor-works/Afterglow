@@ -109,8 +109,10 @@ public:
     /// Sets colours by those names, as the program would, after the
     /// configured ones come back with @p reset.
     Q_INVOKABLE void setColors(double pane, const QVariantMap& colors, bool reset);
-    /// @p size: points, or "+N" and "-N".
+    /// @p size: points, or "+N" and "-N", for the window of the pane, or
+    /// with @p all for every window.
     Q_INVOKABLE void setFontSize(double pane, const QString& size);
+    Q_INVOKABLE void setFontSize(double pane, const QString& size, bool all);
     Q_INVOKABLE void setOpacity(double pane, double opacity);
     Q_INVOKABLE void setUserVar(double pane, const QString& name, const QString& value);
     /// @p signal: a name such as INT or SIGTERM, or a number.

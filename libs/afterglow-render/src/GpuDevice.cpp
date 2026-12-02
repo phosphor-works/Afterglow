@@ -197,14 +197,18 @@ void GpuDevice::pruneUnused()
     }
 }
 
-FontResources& GpuDevice::fontResources(double devicePixelRatio)
+FontResources& GpuDevice::fontResources(double devicePixelRatio, float sizePoints)
 {
-    const int key = int(std::lround(devicePixelRatio * 100.0));
+    FontSpec spec = m_fontSpec;
+    if (sizePoints > 0)
+        spec.sizePoints = std::clamp(sizePoints, FontSpec::MinPoints, FontSpec::MaxPoints);
+    const std::pair<int, int> key{int(std::lround(devicePixelRatio * 100.0)),
+                                  int(std::lround(spec.sizePoints * 100.0f))};
     auto& slot = m_fonts[key];
     if (!slot) {
         // Stored only once the fonts loaded: a throw leaves no half-made entry.
         auto made = std::make_unique<FontResources>();
-        made->fonts = std::make_unique<FontSet>(m_fontSpec, devicePixelRatio);
+        made->fonts = std::make_unique<FontSet>(spec, devicePixelRatio);
         slot = std::move(made);
     }
     slot->lastUsed = std::chrono::steady_clock::now();
