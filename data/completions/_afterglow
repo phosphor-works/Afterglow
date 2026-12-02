@@ -92,6 +92,7 @@ _afterglow_actions() {
         'toggle_fullscreen:toggle fullscreen'
         'next_tab:next tab'
         'previous_tab:previous tab'
+        'last_tab:go to the tab shown before this one'
         'show_hints:select text or file reference'
         'show_last_output:view last command output in pager'
         'show_first_output_on_screen:view first command output on screen in pager'

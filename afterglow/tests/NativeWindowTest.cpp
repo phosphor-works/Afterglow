@@ -7842,6 +7842,42 @@ TEST_F(NativeWindow, CloseOtherPanesAndTabsKeepTheirOwn)
     EXPECT_FALSE(window->runAction(second, Action::CloseOtherTabs));
 }
 
+// Last Used Tab goes back to the tab shown before, and again to the one
+// after, as tmux's last-window. A key or the palette, afterglow ctl action
+// and afterglow.action reach it. With no such tab open, it is unavailable.
+TEST_F(NativeWindow, LastTabGoesBackToTheTabShownBefore)
+{
+    Pane* first = window->focusedPane();
+    ASSERT_NE(first, nullptr);
+    EXPECT_FALSE(window->runAction(first, Action::LastTab));
+    QString error;
+    QPointer<Pane> second = window->openTab({}, &error);
+    ASSERT_NE(second, nullptr) << error.toStdString();
+    QPointer<Pane> third = window->openTab({}, &error);
+    ASSERT_NE(third, nullptr) << error.toStdString();
+    const auto shown = [&] {
+        return window->focusedPane();
+    };
+    ASSERT_EQ(shown(), third.data());
+    window->revealPane(first);
+    ASSERT_EQ(shown(), first);
+    ASSERT_TRUE(window->runAction(first, Action::LastTab));
+    EXPECT_EQ(shown(), third.data());
+    Control& control = application->control();
+    EXPECT_EQ(control.runClientAction(third->id(), QStringLiteral("last_tab")), QString());
+    EXPECT_EQ(shown(), first);
+    EXPECT_EQ(control.runScriptAction(first->id(), QStringLiteral("last_tab")), QString());
+    EXPECT_EQ(shown(), third.data());
+    // The tab shown before closes: nothing to go back to.
+    window->revealPane(second);
+    ASSERT_TRUE(window->runAction(third, Action::CloseTab));
+    ASSERT_TRUE(waitFor([&] {
+        return window->tabs().size() == 2u;
+    }));
+    EXPECT_FALSE(window->runAction(second, Action::LastTab));
+    EXPECT_EQ(shown(), second.data());
+}
+
 TEST_F(NativeWindow, ATabThatClosesTakesItsTabMenuWithIt)
 {
     PaneLaunchOptions launch;

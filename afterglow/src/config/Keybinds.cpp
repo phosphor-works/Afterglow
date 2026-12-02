@@ -92,6 +92,7 @@ const ActionInfo Actions[] = {
     {Action::ToggleFullscreen, "toggle_fullscreen", "Toggle Fullscreen", 0, {"F11"}},
     {Action::NextTab, "next_tab", "Next Tab", 0, {"Ctrl+Tab", "Ctrl+PgDown"}},
     {Action::PreviousTab, "previous_tab", "Previous Tab", 0, {"Ctrl+Shift+Tab", "Ctrl+PgUp"}},
+    {Action::LastTab, "last_tab", "Last Used Tab", 0, {}},
     {Action::ShowHints, "show_hints", "Select Text or File Reference", OfPane, {"Ctrl+Shift+H"}},
     {Action::ShowLastOutput,
      "show_last_output",

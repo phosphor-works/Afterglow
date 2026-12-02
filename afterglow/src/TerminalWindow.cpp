@@ -2550,8 +2550,10 @@ void TerminalWindow::switchTab(int index)
     setFocusedPane(tab.focused);
     m_layoutSize = QSize();
     Q_EMIT tabsChanged();
-    if (leaving)
+    if (leaving) {
+        m_lastTab = leaving;
         Q_EMIT tabSwitched(leaving, tab.id, direction);
+    }
     scheduleRender();
 }
 
@@ -4511,6 +4513,15 @@ bool TerminalWindow::performAction(Action action)
         }
         switchTab((m_currentTab + int(m_tabs.size()) - 1) % int(m_tabs.size()));
         return true;
+    case Action::LastTab:
+        // The tab shown before this one, while it is open.
+        for (std::size_t i = 0; i < m_tabs.size(); ++i) {
+            if (m_tabs[i]->id == m_lastTab && int(i) != m_currentTab) {
+                switchTab(int(i));
+                return true;
+            }
+        }
+        return false;
     case Action::ShowHints:
         // The overview and a script's key mode keep the keys that the labels need.
         if (m_overview.open || m_scriptKeyMode)
