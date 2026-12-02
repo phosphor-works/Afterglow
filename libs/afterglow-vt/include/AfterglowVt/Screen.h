@@ -90,28 +90,50 @@ public:
         return m_rowCount;
     }
 
+    /// The history rows, also those that a replica does not keep (absentRows()).
     std::size_t historySize() const noexcept
     {
-        return m_rows.size() - std::size_t(m_rowCount);
+        return m_absent + m_rows.size() - std::size_t(m_rowCount);
     }
     std::size_t totalRows() const noexcept
     {
-        return m_rows.size();
+        return m_absent + m_rows.size();
     }
 
     Row& row(int y) noexcept
     {
-        return m_rows[historySize() + std::size_t(y)];
+        return m_rows[storedHistory() + std::size_t(y)];
     }
     const Row& row(int y) const noexcept
     {
-        return m_rows[historySize() + std::size_t(y)];
+        return m_rows[storedHistory() + std::size_t(y)];
     }
-    /// Row by absolute index: 0 is the oldest history row.
+    /// Row by absolute index: 0 is the oldest history row. An absent row
+    /// (absentRows()) that no page holds reads as a blank row.
     const Row& absoluteRow(std::size_t index) const noexcept
     {
-        return m_rows[index];
+        return index < m_absent ? absentRow(index) : m_rows[index - m_absent];
     }
+
+    // Absent rows (a replica of the mux only) ---------------------------------
+
+    /// The rows of a page, which a replica fetches as one: those whose stable
+    /// ids divided by PageRows are the same.
+    static constexpr std::size_t PageRows = 256;
+    /// The most pages that a screen holds. Past it, the page farthest from
+    /// the viewport goes.
+    static constexpr std::size_t MaxPages = 32;
+    /// The oldest history rows of a replica that the replica does not keep:
+    /// they count in the history, and read as blank rows until a page with
+    /// them came (StateReader). A terminal that parses its own output has
+    /// none.
+    std::size_t absentRows() const noexcept
+    {
+        return m_absent;
+    }
+    /// The absent row at absolute @p index came in a page: it reads as the
+    /// writer's row. True for every row that is not absent.
+    bool rowPresent(std::size_t index) const noexcept;
 
     StyleTable& styles() noexcept
     {
@@ -250,7 +272,7 @@ public:
     /// Absolute index for a stable id, or -1 if that row is gone.
     long long absoluteIndexOf(std::uint64_t stableId) const noexcept
     {
-        if (stableId < m_rowsDropped || stableId - m_rowsDropped >= m_rows.size()) {
+        if (stableId < m_rowsDropped || stableId - m_rowsDropped >= totalRows()) {
             return -1;
         }
         return static_cast<long long>(stableId - m_rowsDropped);
@@ -265,6 +287,25 @@ private:
     void clearVacatedSpan(Row& row, int left, int right, std::uint32_t fillStyleId);
     // The mux reader installs rows and history rows in a replica (StateSync.h).
     friend class StateReader;
+
+    /// The history rows that m_rows holds.
+    std::size_t storedHistory() const noexcept
+    {
+        return m_rows.size() - std::size_t(m_rowCount);
+    }
+    /// absoluteRow() of an absent row: its page's row, else a blank row.
+    const Row& absentRow(std::size_t index) const noexcept;
+    /// Turns the oldest stored history rows into absent rows, down to
+    /// @p stored stored rows, and releases them.
+    void makeAbsent(std::size_t stored);
+    /// Drops the @p n oldest history rows, absent ones first.
+    void dropOldest(std::size_t n);
+    /// Takes the rows of the page that starts at stable id @p first: those
+    /// that are absent stay, and the others are released. The page farthest
+    /// from the viewport goes past MaxPages.
+    void addPage(std::uint64_t first, std::vector<Row> rows);
+    /// Releases the pages, or those that hold no absent row any more.
+    void dropPages(bool all);
 
     /// Turns blocks into plain text at their top-left cell (before reflow).
     void flattenMulticells();
@@ -302,6 +343,14 @@ private:
                       std::vector<int>* trackedColumns);
 
     std::deque<Row> m_rows;
+    /// The oldest history rows that m_rows does not hold (absentRows()).
+    std::size_t m_absent = 0;
+    struct Page
+    {
+        std::uint64_t first = 0; ///< the stable id of rows[0]
+        std::vector<Row> rows;
+    };
+    std::vector<Page> m_pages;
     int m_cols;
     int m_rowCount;
     std::size_t m_maxScrollback;

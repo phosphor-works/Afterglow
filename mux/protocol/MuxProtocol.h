@@ -31,7 +31,7 @@ namespace AfterglowMux {
 /// frames in it (AfterglowVt::StateCodec, StateSync.h) change with it.
 /// MuxProtocolTest pins the keys of the options to this number, so that a
 /// new key changes it too.
-inline constexpr int ProtocolVersion = 35;
+inline constexpr int ProtocolVersion = 36;
 
 /// The phosphor-ipc target of the daemon's calls.
 inline constexpr const char* Target = "mux";

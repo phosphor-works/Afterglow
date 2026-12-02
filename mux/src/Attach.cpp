@@ -448,6 +448,11 @@ bool Attachment::deliver(Session* session, const Attach::Input& message, bool wi
         if (const auto link = m_panes.find(message.pane); link != m_panes.end() && !link->second.closed)
             ++link->second.refreshes;
         break;
+    case Attach::InputType::Page:
+        // As a Refresh: only a pane whose frames the window reads.
+        if (const auto link = m_panes.find(message.pane); link != m_panes.end() && !link->second.closed)
+            link->second.state.requestPage(message.row);
+        break;
     case Attach::InputType::Kill:
     case Attach::InputType::ClosePane:
     case Attach::InputType::PaneForgotten:
@@ -752,6 +757,7 @@ void Attachment::readLate(Session* session)
         case Attach::InputType::DownloadAnswer:
         case Attach::InputType::Visible:
         case Attach::InputType::Refresh:
+        case Attach::InputType::Page:
         case Attach::InputType::Kill:
         case Attach::InputType::ClosePane:
         case Attach::InputType::PaneForgotten:
@@ -926,7 +932,9 @@ bool Attachment::sendFrame(PaneLink& l, MuxPane& pane)
     // its host calls, which follow the text before them, and before the
     // exit, so that the window has the screen that the program left, and
     // for a read of its text (Refresh).
-    l.screens = l.shown || l.closed || l.refreshes > 0 || l.marked > 0 || pane.callsWaiting(m_serial);
+    // So does a page that the window asked for: the frames carry it.
+    l.screens =
+        l.shown || l.closed || l.refreshes > 0 || l.marked > 0 || l.state.pagesWanted() || pane.callsWaiting(m_serial);
     // A read of the text needs the rows as they are now: this frame takes
     // them, also when nothing changed.
     const bool marking = l.refreshes > 0;

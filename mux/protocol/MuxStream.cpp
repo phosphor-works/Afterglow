@@ -102,6 +102,8 @@ std::string encode(const Input& input)
         out.push_back(input.visible ? 1 : 0);
     } else if (input.type == InputType::DownloadAnswer) {
         out.push_back(char(input.download));
+    } else if (input.type == InputType::Page) {
+        varint(out, input.row);
     }
     return out;
 }
@@ -144,6 +146,13 @@ std::optional<Input> decodeInput(std::string_view frame)
             input.visible = value == 1;
         else
             input.download = DownloadReply(value);
+        return input;
+    }
+    if (type == std::uint8_t(InputType::Page)) {
+        input.type = InputType::Page;
+        input.row = r.varint(~std::uint64_t(0));
+        if (!r.ok() || !r.done())
+            return std::nullopt;
         return input;
     }
     if (type != std::uint8_t(InputType::Resize))

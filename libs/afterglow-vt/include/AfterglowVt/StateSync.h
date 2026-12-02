@@ -134,10 +134,26 @@ public:
     /// they are then. Empty when none of those sections changed.
     std::string updateHeld(const Terminal& terminal);
     /// The most history rows that the replica keeps: the writer sends no
-    /// older ones. 0 sends none.
+    /// older ones. 0 sends none. The replica still counts the older rows of
+    /// the primary screen, as absent rows (Screen::absentRows()), and asks
+    /// for their pages (requestPage()).
     void setReplicaHistory(std::size_t rows)
     {
         m_replicaHistory = rows;
+    }
+    /// The replica asks for the page of its primary screen that starts at
+    /// stable id @p first, a multiple of Screen::PageRows: its rows that the
+    /// replica counts and does not keep. The next update()s carry it after
+    /// the history (PageTag), with only the rows that are still absent on
+    /// the replica then, also none: the answer ends the request
+    /// (StateReader::pageWanted()). At most Screen::MaxPages requests wait:
+    /// past them, a request goes unanswered, which a reader that keeps its
+    /// own count of requests never reaches.
+    void requestPage(std::uint64_t first);
+    /// Requests of pages wait for an update().
+    bool pagesWanted() const
+    {
+        return !m_pageRequests.empty();
     }
     /// The writer starts over, as a new one does: for a new replica. The
     /// next frame carries everything that it carries (an updateHeld() all
@@ -195,6 +211,7 @@ private:
         std::uint64_t from = 0;
         std::uint64_t to = 0;
         std::uint64_t oldestSent = ~std::uint64_t(0); ///< the oldest id that the last history section named
+        std::uint64_t knownSent = ~std::uint64_t(0); ///< the writer's oldest row that the last history section named
         std::uint64_t totalSent = ~std::uint64_t(0); ///< the id of the first visible row that it named
         /// A hash of each visible row as the replica has it; 0 for a row
         /// that it does not have.
@@ -220,6 +237,8 @@ private:
                    bool changed);
     /// The history rows that the replica lacks, within @p budget.
     void writeHistory(std::string& out, const Terminal& terminal, int which, ScreenState& state, Budget& budget);
+    /// The pages that the replica asked for (requestPage()), within @p budget.
+    void writePages(std::string& out, const Terminal& terminal, Budget& budget);
     /// Before the images of a frame: what the replica must drop, and the
     /// frames that are new. False when nothing of the images is to send:
     /// neither store changed (GraphicsStore::changes()) and nothing waits.
@@ -310,6 +329,7 @@ private:
     std::uint64_t m_generation = 0; ///< Terminal::generation() at the last frame
     std::uint64_t m_statusSerial = 0; ///< ProgramStatus::serial() at the last frame
     std::size_t m_replicaHistory = ~std::size_t(0);
+    std::vector<std::uint64_t> m_pageRequests; ///< requestPage(), oldest first
     bool m_started = false; ///< a frame went
     bool m_screensStarted = false; ///< an update() went: the screens of the replica started
     bool m_screensHeld = false; ///< the terminal changed in an updateHeld() since the last update()
@@ -340,6 +360,34 @@ public:
     std::size_t frames() const
     {
         return m_frames.size();
+    }
+    /// The replica counts the history rows of its primary screen that the
+    /// writer has and does not send (StateWriter::setReplicaHistory()) as
+    /// absent rows (Screen::absentRows()), and fetches their pages
+    /// (pageWanted()). Without it (the default), the replica's history
+    /// starts at the oldest row that the writer sends: for a replica that
+    /// has no writer to ask, such as a restored pane. Set it before the
+    /// first frame.
+    void setFetchesPages(bool fetches)
+    {
+        m_fetchesPages = fetches;
+    }
+    /// The window wants the absent rows of the page at stable id @p first
+    /// (Screen::PageRows) of the replica's primary screen: true when it is
+    /// to ask the writer (StateWriter::requestPage()), false while a request
+    /// for it waits for its answer or Screen::MaxPages / 2 requests wait.
+    /// A screen that starts over ends the waits: their answers still fill
+    /// the rows that are absent then.
+    bool pageWanted(std::uint64_t first);
+    /// No request of a page waits for its answer.
+    bool pagesArrived() const
+    {
+        return m_pagesWaiting.empty();
+    }
+    /// The last frame that applied brought a page.
+    bool pageCame() const
+    {
+        return m_pageCame;
     }
     /// Every row of the primary screen from stable id @p first to @p last
     /// that the writer has came: none is a blank place of a row on its way,
@@ -417,6 +465,9 @@ private:
 
     ScreenState m_screens[2];
     Epoch m_epochs[2];
+    std::vector<std::uint64_t> m_pagesWaiting; ///< pageWanted() that wait for their PageTag
+    bool m_fetchesPages = false;
+    bool m_pageCame = false;
     bool m_screenChanged = false;
     std::unordered_map<std::uint64_t, ReceivedFrame> m_frames;
     std::size_t m_frameBytes = 0; ///< the pixels of m_frames

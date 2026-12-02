@@ -55,6 +55,7 @@ enum Tag : std::uint8_t {
     ContentTag = 22, ///< Terminal::contentGeneration(): the text changed, also in a held frame
     AdvanceTag = 23, ///< the rows of a screen moved up: the id of its first row, and the rows that go to the history
     MovesTag = 24, ///< visible rows of a screen that take the text of other rows that the replica has
+    PageTag = 25, ///< the absent rows of a page of the primary screen that the replica asked for
 };
 
 // The largest stable row id that a reader takes: far past any count of
@@ -788,7 +789,15 @@ void StateWriter::reset()
 bool StateWriter::pending() const
 {
     return m_screens[0].historyPending || m_screens[1].historyPending || m_screens[0].rowsPending
-        || m_screens[1].rowsPending || m_imagesPending;
+        || m_screens[1].rowsPending || m_imagesPending || !m_pageRequests.empty();
+}
+
+void StateWriter::requestPage(std::uint64_t first)
+{
+    if (first % Screen::PageRows != 0 || m_pageRequests.size() >= Screen::MaxPages)
+        return;
+    if (std::find(m_pageRequests.begin(), m_pageRequests.end(), first) == m_pageRequests.end())
+        m_pageRequests.push_back(first);
 }
 
 bool StateWriter::rowsPending() const
@@ -1078,6 +1087,7 @@ std::string StateWriter::write(const Terminal& t, std::size_t maxBytes, const Re
     }
     writeHistory(out, t, 0, m_screens[0], budget);
     writeHistory(out, t, 1, m_screens[1], budget);
+    writePages(out, t, budget);
     if (images) {
         writePixels(out, t, budget, false);
         writeRecords(out, t, budget);
@@ -1381,16 +1391,20 @@ void StateWriter::writeHistory(std::string& out, const Terminal& t, int which, S
     // it, with blank rows for those that are still on their way.
     // The oldest row that the replica can still get: none below the floor
     // comes, so the replica keeps no blank place for one.
-    if (appendCount || gap || floor != st.oldestSent || total != st.totalSent) {
+    // The writer's oldest row: the replica counts the rows from there to the
+    // floor as absent rows, and asks for their pages.
+    if (appendCount || gap || floor != st.oldestSent || total != st.totalSent || oldest != st.knownSent) {
         std::string payload(1, char(which));
         Out o(payload);
         o.varint(floor);
         o.varint(total);
+        o.varint(oldest);
         o.varint(appendCount);
         payload += appends;
         section(out, AppendTag, payload);
         st.oldestSent = floor;
         st.totalSent = total;
+        st.knownSent = oldest;
     }
     if (prependCount) {
         std::string payload(1, char(which));
@@ -1399,6 +1413,59 @@ void StateWriter::writeHistory(std::string& out, const Terminal& t, int which, S
         section(out, PrependTag, payload);
     }
     st.historyPending = st.to < total || st.from > floor;
+}
+
+void StateWriter::writePages(std::string& out, const Terminal& t, Budget& budget)
+{
+    ScreenState& st = m_screens[0];
+    if (m_pageRequests.empty() || !st.synced)
+        return;
+    const Screen& s = *t.m_primary;
+    const std::uint64_t oldest = s.rowsDropped();
+    // The rows that the replica counts and does not keep: the history
+    // section of this frame named them, from the oldest row to the floor.
+    const std::uint64_t end = std::min(st.oldestSent, oldest + s.historySize());
+    Definitions definitions(s.styles(), st.styles, st.links);
+    std::string rows;
+    std::string rowBytes;
+    std::vector<std::uint32_t> rowStyles;
+    std::size_t answered = 0;
+    for (const std::uint64_t first : m_pageRequests) {
+        std::uint64_t from = std::max(first, oldest);
+        std::uint64_t to = std::min(first + Screen::PageRows, end);
+        if (from >= to)
+            from = to = first; // none of its rows is absent any more
+        rows.clear();
+        std::size_t cost = 0;
+        std::vector<std::uint32_t> pageStyles;
+        for (std::uint64_t id = from; id < to; ++id) {
+            const Row& row = s.absoluteRow(std::size_t(id - oldest));
+            rowBytes.clear();
+            encodeRow(rowBytes, row);
+            rows += rowBytes;
+            collectStyles(row, pageStyles);
+        }
+        std::sort(pageStyles.begin(), pageStyles.end());
+        pageStyles.erase(std::unique(pageStyles.begin(), pageStyles.end()), pageStyles.end());
+        cost = definitions.cost(pageStyles);
+        // A page goes whole: past the budget only as the first rows of the frame.
+        if (budget.anyRow && out.size() + definitions.bytes() + cost + rows.size() + 32 > budget.max)
+            break;
+        for (const std::uint32_t styleId : pageStyles)
+            definitions.define(styleId);
+        // Its definitions go ahead of it: the replica installs the rows with them.
+        definitions.emit(out, 0);
+        std::string payload(1, char(0));
+        Out o(payload);
+        o.varint(first);
+        o.varint(from);
+        o.varint(to - from);
+        payload += rows;
+        section(out, PageTag, payload);
+        budget.anyRow = true;
+        ++answered;
+    }
+    m_pageRequests.erase(m_pageRequests.begin(), m_pageRequests.begin() + std::ptrdiff_t(answered));
 }
 
 namespace {
@@ -1837,6 +1904,15 @@ void StateWriter::writeRecords(std::string& out, const Terminal& t, Budget& budg
 
 // ---------------------------------------------------------------- reader ---
 
+bool StateReader::pageWanted(std::uint64_t first)
+{
+    if (m_pagesWaiting.size() >= Screen::MaxPages / 2
+        || std::find(m_pagesWaiting.begin(), m_pagesWaiting.end(), first) != m_pagesWaiting.end())
+        return false;
+    m_pagesWaiting.push_back(first);
+    return true;
+}
+
 void StateReader::keepView(Screen& s, ScreenState& st)
 {
     if (!st.keepView)
@@ -2013,6 +2089,7 @@ bool StateReader::apply(Terminal& t, std::string_view frame, std::string* error)
     // the other ones give titles, colours, marks and images.
     bool content = false;
     m_screenChanged = false;
+    m_pageCame = false;
     while (!in.done()) {
         const std::uint8_t tag = in.byte();
         const std::string_view payload = in.bytes(std::size_t(in.bounded(frame.size())));
@@ -2142,6 +2219,8 @@ bool StateReader::apply(Terminal& t, std::string_view frame, std::string* error)
             if (!sameLayout && s->m_layoutEpoch == layout)
                 ++s->m_layoutEpoch;
             known = Epoch{true, epoch};
+            if (which == 0)
+                m_pagesWaiting.clear();
             st = ScreenState();
             st.next = st.hole = st.from = next;
             s->m_rowsDropped = next;
@@ -2236,7 +2315,7 @@ bool StateReader::apply(Terminal& t, std::string_view frame, std::string* error)
             // them there (Screen::retire()), or leave their places blank for
             // the rows that the history brings. New rows come at the bottom.
             for (int i = 0; i < leaving; ++i) {
-                Row& top = s->m_rows[s->historySize()];
+                Row& top = s->m_rows[s->storedHistory()];
                 if (std::uint64_t(i) < moved) {
                     Screen::retire(top);
                 } else {
@@ -2257,18 +2336,15 @@ bool StateReader::apply(Terminal& t, std::string_view frame, std::string* error)
                 for (std::uint64_t i = 0; i < blanks; ++i) {
                     Row blank;
                     blank.plain = true;
-                    s->m_rows.insert(s->m_rows.begin() + std::ptrdiff_t(s->historySize()), std::move(blank));
+                    s->m_rows.insert(s->m_rows.begin() + std::ptrdiff_t(s->storedHistory()), std::move(blank));
                 }
                 added += std::size_t(blanks);
             }
             st.hole += moved;
             st.next = total;
             s->m_rowsDropped = st.next - s->historySize();
-            while (s->historySize() > s->m_maxScrollback) {
-                s->releaseRow(s->m_rows.front());
-                s->m_rows.pop_front();
-                ++s->m_rowsDropped;
-            }
+            if (s->historySize() > s->m_maxScrollback)
+                s->dropOldest(s->historySize() - s->m_maxScrollback);
             s->m_viewportOffset = viewport ? std::min(viewport + added, s->historySize()) : 0;
             keepView(*s, st);
             m_screenChanged = true;
@@ -2322,8 +2398,9 @@ bool StateReader::apply(Terminal& t, std::string_view frame, std::string* error)
             ScreenState& st = m_screens[which];
             const std::uint64_t oldest = p.bounded(MaxRowId);
             const std::uint64_t total = p.bounded(MaxRowId);
+            const std::uint64_t known = p.bounded(MaxRowId);
             const std::uint64_t count = p.bounded(payload.size());
-            if (!p.ok() || total < st.next || oldest > total)
+            if (!p.ok() || total < st.next || oldest > total || known > oldest)
                 return fail("the state frame has bad history");
             // A view scrolled back into the history stays on its rows, as it
             // does when a terminal scrolls rows into its own history.
@@ -2341,7 +2418,7 @@ bool StateReader::apply(Terminal& t, std::string_view frame, std::string* error)
                 for (std::uint64_t i = 0; i < blanks; ++i) {
                     Row blank;
                     blank.plain = true;
-                    s->m_rows.insert(s->m_rows.begin() + std::ptrdiff_t(s->historySize()), std::move(blank));
+                    s->m_rows.insert(s->m_rows.begin() + std::ptrdiff_t(s->storedHistory()), std::move(blank));
                 }
                 added += std::size_t(blanks);
                 st.next = total;
@@ -2367,7 +2444,12 @@ bool StateReader::apply(Terminal& t, std::string_view frame, std::string* error)
                     discard(*s, row);
                     return fail("the state frame has a history row that the replica has no place for");
                 }
-                Row& place = s->m_rows[std::size_t(id - s->m_rowsDropped)];
+                if (id - s->m_rowsDropped < s->m_absent) {
+                    // Older than the replica keeps of the writer's.
+                    discard(*s, row);
+                    continue;
+                }
+                Row& place = s->m_rows[std::size_t(id - s->m_rowsDropped - s->m_absent)];
                 discard(*s, place);
                 place = std::move(row);
             }
@@ -2378,12 +2460,31 @@ bool StateReader::apply(Terminal& t, std::string_view frame, std::string* error)
             st.from = std::max(st.from, oldest);
             st.oldest = oldest;
             // The rows that the writer dropped go here too, and the replica
-            // keeps no more than its own limit.
-            while (s->historySize() > 0 && (s->m_rowsDropped < oldest || s->historySize() > s->m_maxScrollback)) {
-                s->releaseRow(s->m_rows.front());
-                s->m_rows.pop_front();
-                ++s->m_rowsDropped;
+            // keeps no more than its own limit. On the primary screen of a
+            // replica that fetches pages, the writer's rows older than those
+            // that it sends are absent rows: the replica counts them, and
+            // fetches their pages. Rows that it kept and that are older than
+            // the writer sends now become absent.
+            const bool absent = which == 0 && m_fetchesPages;
+            const std::uint64_t floor = absent ? known : oldest;
+            if (s->m_rowsDropped < floor)
+                s->dropOldest(std::size_t(std::min<std::uint64_t>(floor - s->m_rowsDropped, s->historySize())));
+            if (absent) {
+                if (s->m_rowsDropped > known && s->historySize() < s->m_maxScrollback) {
+                    const std::uint64_t more =
+                        std::min<std::uint64_t>(s->m_rowsDropped - known, s->m_maxScrollback - s->historySize());
+                    s->m_absent += std::size_t(more);
+                    s->m_rowsDropped -= more;
+                }
+                const std::uint64_t kept = s->m_rowsDropped + s->m_absent;
+                if (kept < oldest) {
+                    const std::uint64_t below = std::min<std::uint64_t>(oldest - kept, s->storedHistory());
+                    s->makeAbsent(s->storedHistory() - std::size_t(below));
+                }
             }
+            if (s->historySize() > s->m_maxScrollback)
+                s->dropOldest(s->historySize() - s->m_maxScrollback);
+            s->dropPages(false);
             s->m_viewportOffset = viewport ? std::min(viewport + added, s->historySize()) : 0;
             keepView(*s, st);
             break;
@@ -2408,18 +2509,53 @@ bool StateReader::apply(Terminal& t, std::string_view frame, std::string* error)
                 // Only while the replica's oldest row is the writer's oldest
                 // that came: a replica whose own limit dropped rows (a lower
                 // scrollback since) has no place for older ones.
-                const bool place = s->historySize() < s->m_maxScrollback && s->m_rowsDropped == st.from;
+                // An absent row in its place takes it.
+                const bool absent = s->m_absent > 0 && s->m_rowsDropped + s->m_absent == st.from;
+                const bool place = absent
+                    || (s->historySize() < s->m_maxScrollback && s->m_absent == 0 && s->m_rowsDropped == st.from);
                 st.from = id;
                 if (!place) {
                     discard(*s, row);
                     continue;
                 }
                 s->m_rows.push_front(std::move(row));
-                s->m_rowsDropped = id;
+                if (absent)
+                    --s->m_absent;
+                else
+                    s->m_rowsDropped = id;
             }
             if (!p.ok() || !p.done())
                 return fail("the state frame has bad older history");
             keepView(*s, st);
+            break;
+        }
+        case PageTag: {
+            const std::uint8_t which = p.byte();
+            const std::uint64_t first = p.bounded(MaxRowId);
+            const std::uint64_t from = p.bounded(MaxRowId);
+            const std::uint64_t count = p.bounded(Screen::PageRows);
+            if (!p.ok() || which != 0 || first % Screen::PageRows != 0 || from < first
+                || from + count > first + Screen::PageRows)
+                return fail("the state frame has a bad page");
+            Screen& s = *t.m_primary;
+            ScreenState& st = m_screens[0];
+            std::vector<Row> rows(static_cast<std::size_t>(count));
+            for (Row& row : rows) {
+                if (!decodeRow(p, s, st, row, true)) {
+                    for (Row& r : rows)
+                        discard(s, r);
+                    return fail("the state frame has a bad page row");
+                }
+            }
+            if (!p.done()) {
+                for (Row& r : rows)
+                    discard(s, r);
+                return fail("the state frame has a bad page");
+            }
+            if (!rows.empty())
+                s.addPage(from, std::move(rows));
+            std::erase(m_pagesWaiting, first);
+            m_pageCame = true;
             break;
         }
         case CursorTag:

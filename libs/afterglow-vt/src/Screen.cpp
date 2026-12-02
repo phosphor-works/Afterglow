@@ -686,10 +686,109 @@ void Screen::expand(Row& row)
 std::size_t Screen::historyCells() const noexcept
 {
     std::size_t n = 0;
-    for (std::size_t i = 0; i < historySize(); ++i) {
+    for (std::size_t i = 0; i < storedHistory(); ++i) {
         n += std::size_t(m_rows[i].size());
     }
     return n;
+}
+
+bool Screen::rowPresent(std::size_t index) const noexcept
+{
+    if (index >= m_absent)
+        return true;
+    const std::uint64_t id = m_rowsDropped + index;
+    return std::any_of(m_pages.begin(), m_pages.end(), [id](const Page& page) {
+        return id >= page.first && id - page.first < page.rows.size();
+    });
+}
+
+const Row& Screen::absentRow(std::size_t index) const noexcept
+{
+    static const Row blank = [] {
+        Row row;
+        row.plain = true;
+        return row;
+    }();
+    const std::uint64_t id = m_rowsDropped + index;
+    for (const Page& page : m_pages) {
+        if (id >= page.first && id - page.first < page.rows.size())
+            return page.rows[std::size_t(id - page.first)];
+    }
+    return blank;
+}
+
+void Screen::makeAbsent(std::size_t stored)
+{
+    while (storedHistory() > stored) {
+        releaseRow(m_rows.front());
+        m_rows.pop_front();
+        ++m_absent;
+    }
+}
+
+void Screen::dropOldest(std::size_t n)
+{
+    if (n == 0)
+        return;
+    const std::size_t absent = std::min(n, m_absent);
+    m_absent -= absent;
+    m_rowsDropped += absent;
+    for (std::size_t i = absent; i < n && storedHistory() > 0; ++i) {
+        releaseRow(m_rows.front());
+        m_rows.pop_front();
+        ++m_rowsDropped;
+    }
+    dropPages(false);
+}
+
+void Screen::addPage(std::uint64_t first, std::vector<Row> rows)
+{
+    // Only the rows that are absent: the others the screen holds, or are gone.
+    const std::uint64_t absentEnd = m_rowsDropped + m_absent;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        const std::uint64_t id = first + i;
+        if (id < m_rowsDropped || id >= absentEnd) {
+            releaseRow(rows[i]);
+            rows[i] = Row();
+        }
+    }
+    // A page that it overlaps is older: it goes.
+    const std::uint64_t end = first + rows.size();
+    std::erase_if(m_pages, [&](Page& page) {
+        const bool overlaps = page.first < end && first < page.first + page.rows.size();
+        if (overlaps) {
+            for (Row& row : page.rows)
+                releaseRow(row);
+        }
+        return overlaps;
+    });
+    m_pages.push_back(Page{first, std::move(rows)});
+    if (m_pages.size() > MaxPages) {
+        const std::uint64_t top = m_rowsDropped + viewportTop();
+        const auto distance = [top](const Page& page) {
+            return page.first > top ? page.first - top : top - page.first;
+        };
+        const auto far = std::max_element(m_pages.begin(), m_pages.end(), [&](const Page& a, const Page& b) {
+            return distance(a) < distance(b);
+        });
+        for (Row& row : far->rows)
+            releaseRow(row);
+        m_pages.erase(far);
+    }
+    dropPages(false);
+}
+
+void Screen::dropPages(bool all)
+{
+    const std::uint64_t absentEnd = m_rowsDropped + m_absent;
+    std::erase_if(m_pages, [&](Page& page) {
+        const bool gone = all || page.first + page.rows.size() <= m_rowsDropped || page.first >= absentEnd;
+        if (gone) {
+            for (Row& row : page.rows)
+                releaseRow(row);
+        }
+        return gone;
+    });
 }
 
 void Screen::releaseRow(Row& row) noexcept
@@ -719,12 +818,9 @@ bool Screen::scrollUp(const Region& r, int n, std::uint32_t fillStyleId, bool in
             // The top row of the screen is history now. It keeps only its
             // text, and the full-width buffer it gives up, if any, serves
             // the new bottom row: one allocation for each line, not two.
-            std::vector<Cell> spare = retire(m_rows[historySize()]);
-            if (historySize() >= m_maxScrollback) {
-                releaseRow(m_rows.front());
-                m_rows.pop_front();
-                ++m_rowsDropped;
-            }
+            std::vector<Cell> spare = retire(m_rows[storedHistory()]);
+            if (historySize() >= m_maxScrollback)
+                dropOldest(1);
             Row& fresh = m_rows.emplace_back();
             if (spare.capacity() == std::size_t(m_cols)) {
                 spare.assign(std::size_t(m_cols), Cell{});
@@ -776,7 +872,7 @@ bool Screen::scrollUp(const Region& r, int n, std::uint32_t fillStyleId, bool in
     // a part left behind would point outside the region.
     eraseMulticellsCrossing(r.top, r.bottom, r.left, r.right, r.top + n);
     if (fullWidth) {
-        auto first = m_rows.begin() + std::ptrdiff_t(historySize()) + r.top;
+        auto first = m_rows.begin() + std::ptrdiff_t(storedHistory()) + r.top;
         std::rotate(first, first + n, first + height);
         for (int y = r.bottom - n + 1; y <= r.bottom; ++y) {
             eraseRow(row(y), fillStyleId);
@@ -795,7 +891,8 @@ bool Screen::scrollUp(const Region& r, int n, std::uint32_t fillStyleId, bool in
 
 int Screen::unscroll(int n)
 {
-    const int k = int(std::min<std::size_t>(std::size_t(std::clamp(n, 0, m_rowCount)), historySize()));
+    // Only rows that the screen holds come back: never an absent one.
+    const int k = int(std::min<std::size_t>(std::size_t(std::clamp(n, 0, m_rowCount)), storedHistory()));
     if (k == 0) {
         return 0;
     }
@@ -831,7 +928,7 @@ bool Screen::scrollDown(const Region& r, int n, std::uint32_t fillStyleId)
 
     eraseMulticellsCrossing(r.top, r.bottom, r.left, r.right, r.bottom - n + 1);
     if (fullWidth) {
-        auto first = m_rows.begin() + std::ptrdiff_t(historySize()) + r.top;
+        auto first = m_rows.begin() + std::ptrdiff_t(storedHistory()) + r.top;
         std::rotate(first, first + (height - n), first + height);
         for (int y = r.top; y < r.top + n; ++y) {
             eraseRow(row(y), fillStyleId);
@@ -876,11 +973,8 @@ void Screen::trimHistory()
 {
     if (historySize() > m_maxScrollback)
         ++m_contentSerial; // the text of the whole history loses its first rows
-    while (historySize() > m_maxScrollback) {
-        releaseRow(m_rows.front());
-        m_rows.pop_front();
-        ++m_rowsDropped;
-    }
+    if (historySize() > m_maxScrollback)
+        dropOldest(historySize() - m_maxScrollback);
     m_viewportOffset = std::min(m_viewportOffset, historySize());
 }
 
@@ -888,6 +982,9 @@ void Screen::clearHistory()
 {
     if (historySize() > 0)
         ++m_contentSerial;
+    m_rowsDropped += m_absent;
+    m_absent = 0;
+    dropPages(true);
     while (historySize() > 0) {
         releaseRow(m_rows.front());
         m_rows.pop_front();
@@ -921,6 +1018,18 @@ void Screen::resize(int cols, int rows, bool reflow, std::optional<std::size_t> 
         return;
     }
     ++m_contentSerial;
+    if (m_absent > 0) {
+        // A replica resizes after it cleared its history, unless its session
+        // went: it then has no writer to fetch absent rows from, and keeps
+        // the rows that it holds. Things on an absent row go with it.
+        const std::size_t absent = m_absent;
+        dropOldest(absent);
+        m_viewportOffset = std::min(m_viewportOffset, historySize());
+        if (trackedRows) {
+            for (std::size_t& t : *trackedRows)
+                t = (t == TrackedRowGone || t < absent) ? TrackedRowGone : t - absent;
+        }
+    }
     if (cols != m_cols) {
         // Only a width change can move content between rows. A height change
         // keeps every stable id on its row, so selections and searches stay.

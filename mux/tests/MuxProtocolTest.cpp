@@ -72,7 +72,7 @@ TEST(MuxProtocol, SessionNames)
 // protocol: this list and ProtocolVersion change together.
 TEST(MuxProtocol, TheKeysBelongToTheProtocolVersion)
 {
-    ASSERT_EQ(ProtocolVersion, 35) << "a new protocol version: update the key lists and the calls of this test";
+    ASSERT_EQ(ProtocolVersion, 36) << "a new protocol version: update the key lists and the calls of this test";
     // Version 35 changed the state frames only: the replica moves its rows
     // up when the screen scrolls, and copies the rows that it has.
     // Version 34 added Terminal.paneScopes and Terminal.paneMemoryMax to the
@@ -310,17 +310,32 @@ TEST(MuxProtocol, TheKeysBelongToTheProtocolVersion)
     EXPECT_EQ(Attach::encode(refreshed), std::string("\x08\x03\x00\x00\xac\x02", 6));
     // The Visible input and the Refresh go on the action channel: neither
     // waits behind the input of a program, and nor does the answer to a
-    // download, whose program reads no input until it comes. Each of the
-    // sixteen input types is on one channel or the other.
+    // download, whose program reads no input until it comes, and nor does
+    // the request of a page of history rows. Each of the seventeen input
+    // types is on one channel or the other.
     for (const auto type :
          {Attach::InputType::Kill, Attach::InputType::ClosePane, Attach::InputType::Visible, Attach::InputType::Refresh,
-          Attach::InputType::PaneForgotten, Attach::InputType::DownloadAnswer})
+          Attach::InputType::PaneForgotten, Attach::InputType::DownloadAnswer, Attach::InputType::Page})
         EXPECT_TRUE(Attach::isAction(type)) << int(type);
     for (const auto type :
          {Attach::InputType::Bytes, Attach::InputType::Resize, Attach::InputType::Reset, Attach::InputType::Clear,
           Attach::InputType::Layout, Attach::InputType::ControlReply, Attach::InputType::Settings,
           Attach::InputType::ControlReplyPart, Attach::InputType::UploadAnswerPart, Attach::InputType::UploadAnswer})
         EXPECT_FALSE(Attach::isAction(type)) << int(type);
+    // Version 36: the request of a page, by the stable id of its first row.
+    for (const std::uint64_t row : {std::uint64_t(0), std::uint64_t(256), ~std::uint64_t(0) - 255}) {
+        Attach::Input page;
+        page.type = Attach::InputType::Page;
+        page.pane = 4;
+        page.row = row;
+        const auto decoded = Attach::decodeInput(Attach::encode(page));
+        ASSERT_TRUE(decoded) << row;
+        EXPECT_EQ(decoded->type, Attach::InputType::Page);
+        EXPECT_EQ(decoded->pane, 4u);
+        EXPECT_EQ(decoded->row, row);
+        // Nothing after the row.
+        EXPECT_FALSE(Attach::decodeInput(Attach::encode(page) + '\x01')) << row;
+    }
     // Version 27: the answer to a download's question, or its stop, a byte.
     for (const auto reply :
          {Attach::DownloadReply::Refuse, Attach::DownloadReply::Accept, Attach::DownloadReply::Stop}) {
