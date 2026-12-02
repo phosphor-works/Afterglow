@@ -452,6 +452,35 @@ TEST(Themes, BundledThemesLoad)
     }
 }
 
+// Choose Theme lists each theme name once: the files of the theme formats,
+// and Ghostty's files without an ending, by the name that locate() finds.
+TEST_F(ConfigTest, AvailableThemesAreTheThemeFilesOfTheDirectories)
+{
+    QTemporaryDir first;
+    QTemporaryDir second;
+    ASSERT_TRUE(first.isValid() && second.isValid());
+    const auto make = [](const QTemporaryDir& dir, const char* name) {
+        QFile file(dir.filePath(QString::fromUtf8(name)));
+        return file.open(QIODevice::WriteOnly) && file.write("{}") == 2;
+    };
+    for (const char* name :
+         {"nord.json", "zenburn.conf", "Breeze.colorscheme", "Dark Pastel", "Shell.profile", ".hidden", "notes.txt"})
+        ASSERT_TRUE(make(first, name)) << name;
+    for (const char* name : {"nord.conf", "alpha.json"})
+        ASSERT_TRUE(make(second, name)) << name;
+    ASSERT_TRUE(QDir(first.path()).mkdir(QStringLiteral("folder")));
+    const QStringList dirs{first.path(), second.path(), first.filePath(QStringLiteral("no-such-dir"))};
+    const QStringList names = Themes::available(dirs);
+    EXPECT_EQ(names,
+              (QStringList{QStringLiteral("alpha"), QStringLiteral("Breeze"), QStringLiteral("Dark Pastel"),
+                           QStringLiteral("nord"), QStringLiteral("zenburn")}));
+    for (const QString& name : names)
+        EXPECT_FALSE(Themes::locate(name, dirs).isEmpty()) << name.toStdString();
+    // The first directory's nord comes first, as locate() finds it.
+    EXPECT_EQ(Themes::locate(QStringLiteral("nord"), dirs), first.filePath(QStringLiteral("nord.json")));
+    EXPECT_TRUE(Themes::available({}).isEmpty());
+}
+
 TEST_F(ConfigTest, ThemeColoursReplaceTheConfigs)
 {
     const QString config =
@@ -1512,7 +1541,7 @@ TEST_F(ConfigTest, ActionTraitsGateTextReadsSessionsAndPaneActions)
         EXPECT_FALSE(Keybinds::readsPaneText(a)) << Keybinds::token(a).toStdString();
     for (Action a : {Action::NewWindow, Action::OpenConfig, Action::ReloadConfig, Action::UsePackageShaders,
                      Action::SaveProject, Action::SwitchProject, Action::SwitchSession, Action::EndScriptKeyMode,
-                     Action::CancelOverlay, Action::SaveScrollback})
+                     Action::CancelOverlay, Action::SaveScrollback, Action::ChooseTheme})
         EXPECT_TRUE(Keybinds::reachesThisComputer(a)) << Keybinds::token(a).toStdString();
     for (Action a : {Action::SplitRight, Action::NewTab, Action::CommandPalette, Action::DetachTab,
                      Action::DetachSession, Action::None})
@@ -1521,7 +1550,7 @@ TEST_F(ConfigTest, ActionTraitsGateTextReadsSessionsAndPaneActions)
                      Action::MovePaneToWindow})
         EXPECT_TRUE(Keybinds::isPaneAction(a)) << Keybinds::token(a).toStdString();
     for (Action a : {Action::CloseTab, Action::CommandPalette, Action::EndScriptKeyMode, Action::CancelOverlay,
-                     Action::OpenConfig, Action::None})
+                     Action::OpenConfig, Action::ChooseTheme, Action::None})
         EXPECT_FALSE(Keybinds::isPaneAction(a)) << Keybinds::token(a).toStdString();
 }
 

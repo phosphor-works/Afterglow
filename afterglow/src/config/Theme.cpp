@@ -311,6 +311,35 @@ QStringList candidates(const QString& name, const QStringList& dirs, const QStri
     return out;
 }
 
+QStringList available(const QStringList& dirs)
+{
+    QStringList names;
+    for (const QString& dir : dirs) {
+        const QFileInfoList files = QDir(dir).entryInfoList(QDir::Files | QDir::Readable, QDir::Name);
+        for (const QFileInfo& file : files) {
+            const QString fileName = file.fileName();
+            QString name;
+            for (const QLatin1String ending :
+                 {QLatin1String(".json"), QLatin1String(".conf"), QLatin1String(".colorscheme")}) {
+                if (fileName.endsWith(ending) && fileName.size() > ending.size())
+                    name = fileName.chopped(ending.size());
+            }
+            // Konsole keeps its profiles and key tables beside its colour
+            // schemes: a file with another ending is no theme.
+            if (name.isEmpty() && !fileName.contains(QLatin1Char('.')))
+                name = fileName;
+            if (!name.isEmpty())
+                names << name;
+        }
+    }
+    names.removeDuplicates();
+    std::sort(names.begin(), names.end(), [](const QString& a, const QString& b) {
+        const int folded = a.compare(b, Qt::CaseInsensitive);
+        return folded != 0 ? folded < 0 : a < b;
+    });
+    return names;
+}
+
 QString locate(const QString& name, const QStringList& dirs, const QString& base)
 {
     for (const QString& path : candidates(name, dirs, base)) {

@@ -310,6 +310,7 @@ A color in `Colors` and in `Mux.agentColor` has one of the forms of [color value
 | Action | Keys |
 | --- | --- |
 | `cancel_overlay` | `"Ctrl+Shift+Alt+Escape"` |
+| `choose_theme` | `[]` |
 | `clear_screen` | `"Ctrl+Shift+K"` |
 | `clear_scrollback` | `[]` |
 | `close_other_panes` | `[]` |

@@ -8,6 +8,7 @@
 #include "shaders/ShaderRefs.h"
 #include <AfterglowRender/GpuDevice.h>
 #include <QKeyEvent>
+#include <QPointer>
 #include <QKeySequence>
 #include <algorithm>
 #include <cmath>
@@ -413,6 +414,44 @@ bool TerminalWindow::usePackageShaders()
             }
         });
     return error.isEmpty();
+}
+
+bool TerminalWindow::chooseTheme(Pane* pane)
+{
+    const auto fail = [](Pane* on, const QString& body) {
+        NotificationCenter::instance().showNotice(on, tr("Could not choose a theme"), body);
+        return true;
+    };
+    const QStringList names = m_settings.themeNames();
+    if (names.isEmpty())
+        return fail(pane, tr("No theme file was found."));
+    // As the file holds it: a -o override is not the user's choice.
+    const QString current =
+        m_settings.persisted(QStringLiteral("Colors"), QStringLiteral("theme")).toString().trimmed();
+    QVariantList items;
+    for (const QString& name : names) {
+        items << QVariantMap{{QStringLiteral("id"), name},
+                             {QStringLiteral("title"), name == current ? tr("%1 (current)").arg(name) : name}};
+    }
+    const QPointer<TerminalWindow> self(this);
+    const QPointer<Pane> guard(pane);
+    const QString error = showScriptDialog(
+        QStringLiteral("@themes"), pane,
+        {{QStringLiteral("kind"), QStringLiteral("select")},
+         {QStringLiteral("title"), tr("Choose theme")},
+         {QStringLiteral("items"), items}},
+        [self, guard, fail](const QString& error, const QVariantMap& data) {
+            const QString name = data.value(QStringLiteral("id")).toString();
+            if (!self || !error.isEmpty() || name.isEmpty())
+                return;
+            if (!self->m_settings.write(QStringLiteral("Colors"), QStringLiteral("theme"), name) && guard)
+                fail(guard,
+                     tr("Colors.theme could not be written to the "
+                        "config file."));
+        });
+    if (!error.isEmpty())
+        return fail(pane, error);
+    return true;
 }
 
 QString TerminalWindow::pulsePane(Pane* pane, int effect, int durationMs, int color)

@@ -454,7 +454,7 @@ TerminalWindow::TerminalWindow(Services& services, const WindowOptions& options)
                                              Action::CloseTab,       Action::NewWindow,     Action::CloseWindow,
                                              Action::OpenConfig,     Action::ReloadConfig,  Action::RenameSession,
                                              Action::DetachSession,  Action::SwitchSession, Action::CloseOtherTabs,
-                                             Action::RenameWindow};
+                                             Action::RenameWindow,   Action::ChooseTheme};
             if (std::find(windowItems.begin(), windowItems.end(), Action(id)) != windowItems.end())
                 performAction(Action(id));
         }
@@ -4211,6 +4211,7 @@ bool TerminalWindow::handleShortcut(QKeyEvent* e)
                                               Action::ShowLastVisitedOutput,
                                               Action::SaveScrollback,
                                               Action::OpenConfig,
+                                              Action::ChooseTheme,
                                               Action::ReloadConfig,
                                               Action::ToggleFullscreen,
                                               Action::TogglePaneZoom,
@@ -4680,6 +4681,8 @@ bool TerminalWindow::performAction(Action action)
             return false;
         jumpPrompts(target, action == Action::JumpPromptUp ? -1 : 1);
         return true;
+    case Action::ChooseTheme:
+        return m_focused && chooseTheme(m_focused);
     case Action::ReloadConfig: {
         const QStringList before = m_settings.problems();
         m_settings.reload();
@@ -5527,7 +5530,8 @@ void TerminalWindow::openContextMenu(const QPointF& pos, const LinkHover& link)
     items << separator
           << submenu(QStringLiteral("Config"), "configure",
                      {action(Action::OpenConfig, QStringLiteral("Open Config"), "document-open"),
-                      action(Action::ReloadConfig, QStringLiteral("Reload Config"), "view-refresh")});
+                      action(Action::ReloadConfig, QStringLiteral("Reload Config"), "view-refresh"),
+                      action(Action::ChooseTheme, QStringLiteral("Choose Theme\u2026"), "color-management")});
     m_controller->openContextMenu(pos, items);
 }
 

@@ -16693,6 +16693,65 @@ TEST_F(NativeWindow, SaveScrollbackWritesTheTextOfThePaneToTheChosenFile)
     EXPECT_FALSE(QFileInfo::exists(files.filePath(QStringLiteral("no/such/directory.txt"))));
 }
 
+// Choose Theme lists the themes, the bundled ones and those beside the
+// config file, and writes the chosen one to Colors.theme in the config file.
+// A cancel writes nothing.
+TEST_F(NativeWindow, ChooseThemeWritesTheChosenThemeToTheConfigFile)
+{
+    ASSERT_TRUE(QDir(directory.path()).mkpath(QStringLiteral("themes")));
+    QFile theme(directory.filePath(QStringLiteral("themes/chooser-test.json")));
+    ASSERT_TRUE(theme.open(QIODevice::WriteOnly));
+    theme.write(R"({"background": "#102030", "foreground": "#e0e0e0"})");
+    theme.close();
+    auto* chrome = window->findChild<ChromeController*>();
+    ASSERT_NE(chrome, nullptr);
+    const auto dialogOpen = [chrome] {
+        return chrome->scriptDialog().value(QStringLiteral("open")).toBool();
+    };
+    const auto itemIds = [chrome] {
+        QStringList ids;
+        for (const QVariant& item : chrome->scriptDialog().value(QStringLiteral("items")).toList())
+            ids << item.toMap().value(QStringLiteral("id")).toString();
+        return ids;
+    };
+    const auto themeOfFile = [this] {
+        SettingsStore file(directory.filePath(QStringLiteral("afterglow.conf")));
+        return file.persisted(QStringLiteral("Colors"), QStringLiteral("theme")).toString();
+    };
+    Pane* pane = window->focusedPane();
+    ASSERT_TRUE(window->runAction(pane, Action::ChooseTheme));
+    ASSERT_TRUE(waitFor(dialogOpen));
+    const QStringList ids = itemIds();
+    EXPECT_TRUE(ids.contains(QStringLiteral("chooser-test"))) << ids.join(QLatin1Char(',')).toStdString();
+    EXPECT_TRUE(ids.contains(QStringLiteral("nord"))) << ids.join(QLatin1Char(',')).toStdString();
+    EXPECT_EQ(ids.count(QStringLiteral("nord")), 1);
+    chrome->answerScriptDialog(false, {});
+    EXPECT_FALSE(dialogOpen());
+    EXPECT_EQ(themeOfFile(), QString());
+
+    // Through afterglow ctl action: the chosen theme goes to the file, and
+    // the window takes its colors.
+    Control& control = application->control();
+    ASSERT_EQ(control.runClientAction(pane->id(), QStringLiteral("choose_theme")), QString());
+    ASSERT_TRUE(waitFor(dialogOpen));
+    chrome->answerScriptDialog(true, QStringLiteral("chooser-test"));
+    EXPECT_EQ(themeOfFile(), QStringLiteral("chooser-test"));
+    EXPECT_TRUE(waitFor([pane] {
+        return pane->colors().value(QStringLiteral("background")).toString() == QLatin1String("#102030");
+    })) << pane->colors().value(QStringLiteral("background")).toString().toStdString();
+    // The current theme says so in the list.
+    ASSERT_TRUE(window->runAction(pane, Action::ChooseTheme));
+    ASSERT_TRUE(waitFor(dialogOpen));
+    bool marked = false;
+    for (const QVariant& item : chrome->scriptDialog().value(QStringLiteral("items")).toList()) {
+        const QVariantMap map = item.toMap();
+        if (map.value(QStringLiteral("id")) == QStringLiteral("chooser-test"))
+            marked = map.value(QStringLiteral("title")).toString() == QLatin1String("chooser-test (current)");
+    }
+    EXPECT_TRUE(marked);
+    chrome->answerScriptDialog(false, {});
+}
+
 // Change Window Title fixes the title of the window, which the title of the
 // focused pane no longer replaces, and an empty title gives it back to the
 // pane. The prompt, afterglow ctl set-window-title (Control, also through
