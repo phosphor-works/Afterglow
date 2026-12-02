@@ -1410,12 +1410,15 @@ TEST(MuxAttach, APaneThatTheWindowDoesNotShowGetsNoScreens)
     EXPECT_EQ(w.screen(), refreshed);
 
     // The exit of a hidden pane: the window has the screen that the program
-    // left before it learns of it.
+    // left before it learns of it. The command can come before the shell's
+    // prompt: the terminal echoes it first, and the prompt then starts the
+    // line of the output ("$ goodbye"). The quotes keep the echo of the
+    // command from matching.
     ASSERT_TRUE(w.type("echo good''bye; exit 3\n"));
     ASSERT_TRUE(w.until([&] {
         return w.got(Attach::EventType::SessionEnded) && w.screenAtExit;
     }));
-    EXPECT_TRUE(contains(*w.screenAtExit, "\ngoodbye")) << *w.screenAtExit;
+    EXPECT_TRUE(contains(*w.screenAtExit, "goodbye")) << *w.screenAtExit;
 }
 
 TEST(MuxAttach, ThePaneDirectoryIsThatOfTheForegroundProgram)
