@@ -240,6 +240,9 @@ It writes the file each time the program stops writing output, and at the end.
 
 The script checks each transfer mode, and that the terminal deletes each temporary file and shared memory object that `kitten` makes.
 It also runs `kitten icat` in a private tmux server, when tmux 3.3 or later is installed.
+The socket of that server is in the temporary directory of the test.
+When that path is longer than the 107 bytes of a Unix socket path, the socket goes to a private directory under `/tmp`.
+CTest checks this choice as `afterglow_kitten_icat_paths`, with no `kitten`.
 With the second argument, it draws the output of `kitten icat` with `afterglow_renderpng`.
 That part needs a Wayland display for Vulkan. Without one, the script skips it.
 

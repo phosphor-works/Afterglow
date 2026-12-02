@@ -17,6 +17,7 @@ drawn: the image in the middle of the line, and Unicode placeholders. That
 part needs Vulkan, and so a Wayland display: without one it is skipped.
 Exit status 77: kitten is not installed.
 """
+import contextlib
 import os
 import re
 import shutil
@@ -36,6 +37,10 @@ SKIP = 77
 COLUMNS, ROWS = 40, 12
 # The cell size of afterglow_headless (PtyHost::CellWidth and CellHeight).
 CELL_WIDTH, CELL_HEIGHT = 10, 20
+# The longest path of a Unix socket: sockaddr_un has 108 bytes with the final NUL.
+SOCKET_PATH_MAX = 107
+# The directory of a socket when the test's own directory is too deep.
+SHORT_DIRECTORY = "/tmp"
 # An image of 8x2 cells: red on the left, blue on the right, a green corner.
 WIDTH, HEIGHT = 8 * CELL_WIDTH, 2 * CELL_HEIGHT
 
@@ -147,6 +152,20 @@ def live_checks(headless, root):
     print("animated GIF: passed", flush=True)
 
 
+@contextlib.contextmanager
+def socket_path(root, name):
+    """A path for the Unix socket name: in root when the path fits sockaddr_un, else in a private directory under
+    SHORT_DIRECTORY that goes at the end. root is under TMPDIR, which can be long."""
+    path = root / name
+    if len(os.fsencode(path)) <= SOCKET_PATH_MAX:
+        yield path
+        return
+    with tempfile.TemporaryDirectory(prefix="aglow-", dir=SHORT_DIRECTORY) as short:
+        path = Path(short) / name
+        check(len(os.fsencode(path)) <= SOCKET_PATH_MAX, f"no socket path of at most {SOCKET_PATH_MAX} bytes", path)
+        yield path
+
+
 def tmux_check(headless, root):
     """kitten icat in a private tmux: the commands pass through it, and the placeholders show."""
     if not shutil.which("tmux"):
@@ -157,13 +176,18 @@ def tmux_check(headless, root):
     if not found or (int(found.group(1)), int(found.group(2))) < (3, 3):
         print(f"kitten icat in tmux: skipped: {version.strip()} has no allow-passthrough", flush=True)
         return
-    sockets = root / "tmux"
-    sockets.mkdir(mode=0o700)
+    with socket_path(root, "tmux") as socket:
+        tmux_run(headless, root, socket)
+
+
+def tmux_run(headless, root, socket):
+    """tmux_check() with the socket of the tmux server at socket."""
     temporary = root / "tmux-tmp"
     temporary.mkdir()
     environment = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(root), "TMPDIR": str(temporary),
-                   "LANG": "C.UTF-8", "TMUX_TMPDIR": str(sockets)}
-    tmux = ["tmux", "-L", "kitten-icat", "-f", "/dev/null"]
+                   "LANG": "C.UTF-8"}
+    # -S: tmux puts the socket of -L under TMUX_TMPDIR, which can pass the limit of a socket path.
+    tmux = ["tmux", "-S", str(socket), "-f", "/dev/null"]
     report = root / "tmux-graphics.txt"
     done = root / "tmux-done"
     # The pane stays after kitten, so that the report shows its screen.
