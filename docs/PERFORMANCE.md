@@ -313,6 +313,8 @@ These are the workloads of the native benchmark.
 | Shader | `shader` | The scroll case over 1,000 history rows, with the packs of one variant (`--shaders`): none, `bloom`, `cursor-trail`, `phosphor-depths`, the example packs `crt-curve`, `feedback-glow`, `depth-trails`, `orrery` and `mesh-reactor`, or the scene of the Phosphor example. Local path only |
 | Panes | `panes` | 1, 4 or 16 panes in one tab, in a grid. Each pane program writes 60 rows a second, in 60 parts. Local path only |
 | Overview | `overview` | 4 or 16 panes of the panes case in 4 tabs. Every 200 ms in turn: the overview opens, the highlight moves to the next card 6 times, and the overview closes. One overview pack (`--overview-packs`): `phosphor-overview`, `plain-overview` or the example `pane-deck`. Local path only |
+| Image | `image` | The pane program sends a 1920×1080 PNG of 4.3 MB (noise over a gradient) with the Kitty graphics protocol, again and again as one image, each time when the answer to the last one came |
+| Transfer | `transfer` | The pane program sends a file of 64 MiB with `aglow transfer --permissions-bypass` (`Terminal.fileTransferPassword`), again and again. The file (`--transfer-data`) has random bytes, which do not compress, or the rows of a log |
 
 Resize uses 100,000 history rows and enables normal text reflow.
 Before measurement, the pane program writes the history rows through the path of the pane.
@@ -366,6 +368,11 @@ It does not measure effect application, real pane creation or a complete plugin 
 | Daemon start | The time from the start of `aglow-mux` until its socket exists, in steps of 20 ms |
 | Session start | The time of `afterglow mux new --detach` with the program of the case |
 | Window start | The time of the call that makes the window, with its renderer and the shader packs that it compiles. The runner's cache folder is shared by the cases of one size |
+| Start to window | The time from the start of the window process (the runner starts its private bus first) to the call that makes the window |
+| Start to first frame | The time from the start of the window process to its first submitted frame |
+| Script load | The time that ScriptHost takes to load the Phosphor scene's script (scripts case) |
+| Image round trip | The time from the first byte of an image to the terminal's answer, as the pane program measures it: parse, decode and store |
+| Transfer rate | MiB a second of one transfer, as the pane program measures it, from the start of `aglow transfer` to its end |
 | Overview frame service | Frame service of the frames that the overview case drew while the overview was open |
 | GPU allocation | The largest sample of the window's GPU memory: `nvidia-smi`, or VRAM in the DRM fdinfo of the process (AMD, Intel), twice a second |
 | Frames with absent rows | Frames of a session pane whose view showed history rows that the window did not have yet, blank until their page came (`Mux.windowHistory`) |

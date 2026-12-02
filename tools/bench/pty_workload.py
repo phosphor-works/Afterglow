@@ -21,15 +21,32 @@ then come before the acknowledgement (terminal_latency.py).
 stream RATE: writes RATE rows a second, in 60 parts a second, as a log that a
 program follows does, until its input ends. Each row has its number, so that
 each part changes the screen.
+
+image OUTPUT WIDTH HEIGHT: waits for OUTPUT.go, then sends a PNG of WIDTH x
+HEIGHT pixels with the Kitty graphics protocol again and again, as image 1 at
+the top left, each time when the answer to the last one came. It writes the
+time of each round trip (the write of the first byte to the answer) to
+OUTPUT.child.json.
+
+transfer OUTPUT AGLOW MIB PASSWORD DATA: waits for OUTPUT.go, then sends a file
+of MIB MiB to OUTPUT.received with `AGLOW transfer --permissions-bypass
+PASSWORD`, again and again, and writes the time of each transfer to
+OUTPUT.child.json. DATA is random (bytes that do not compress) or text (rows
+of a log).
 """
+import base64
 import json
 import os
+import random
+import struct
+import subprocess
 from pathlib import Path
 import select
 import sys
 import termios
 import time
 import tty
+import zlib
 
 
 ROW = b'0123456789 abcdefghijklmnopqrstuvwxyz ABCDEFGHIJKLMNOPQRSTUVWXYZ 0123456789\r\n'
@@ -98,7 +115,111 @@ def stream(rate):
         termios.tcsetattr(0, termios.TCSANOW, original)
 
 
+def wait_for_go(result_path):
+    go = Path(result_path + '.go')
+    while not go.exists():
+        time.sleep(.01)
+
+
+def write_result(result_path, value):
+    path = Path(result_path + '.child.json')
+    temporary = path.with_suffix('.tmp')
+    temporary.write_text(json.dumps(value))
+    temporary.replace(path)
+
+
+def png(width, height):
+    """An RGBA PNG of noise over a gradient, which compresses as a photo
+    does, not as a plain color."""
+    rng = random.Random(1)
+    noise = bytes(rng.getrandbits(8) for _ in range(8192))
+    rows = []
+    for y in range(height):
+        green = y * 255 // height
+        row = bytearray(b'\0')
+        for x in range(width):
+            n = noise[(y * 31 + x) % 8192]
+            row += bytes(((x * 255 // width) ^ (n & 31), green ^ (n >> 3), 128, 255))
+        rows.append(bytes(row))
+
+    def chunk(kind, data):
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 6, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress(b''.join(rows), 6)) + chunk(b'IEND', b''))
+
+
+def image(result_path, width, height):
+    encoded = png(width, height)
+    data = base64.b64encode(encoded)
+    # The image in parts of 4096 bytes, as kitty's icat sends it; it stays
+    # at the top left and does not move the cursor.
+    parts = [data[i:i + 4096] for i in range(0, len(data), 4096)]
+    command = b'\x1b[H'
+    for index, part in enumerate(parts):
+        more = 1 if index + 1 < len(parts) else 0
+        keys = b'a=T,f=100,i=1,C=1,m=%d' % more if index == 0 else b'm=%d' % more
+        command += b'\x1b_G' + keys + b';' + part + b'\x1b\\'
+    original = termios.tcgetattr(0)
+    tty.setraw(0)
+    try:
+        wait_for_go(result_path)
+        times = []
+        answer = b''
+        while True:
+            start = time.monotonic()
+            write_all(command)
+            while b'\x1b\\' not in answer:
+                read = os.read(0, 4096)
+                if not read:
+                    return
+                answer += read
+            reply, answer = answer.split(b'\x1b\\', 1)
+            times.append((time.monotonic() - start) * 1000)
+            if not reply.endswith(b';OK'):
+                raise ValueError(f'The terminal refused the image: {reply!r}')
+            if len(times) % 10 == 0:
+                write_result(result_path, {'png_bytes': len(encoded), 'width': width, 'height': height,
+                                           'round_trip_ms': times})
+    finally:
+        termios.tcsetattr(0, termios.TCSANOW, original)
+
+
+def transfer(result_path, aglow, mib, password, data):
+    source = Path(result_path + '.source')
+    rng = random.Random(1)
+    with source.open('wb') as f:
+        for index in range(mib):
+            if data == 'random':
+                f.write(rng.randbytes(1 << 20))
+            else:
+                rows = b''.join(b'%08d %s ' % (index * 16384 + n, ROW[rng.randrange(40):].rstrip())
+                                + b'\n' for n in range(16384))
+                f.write(rows[:1 << 20].ljust(1 << 20, b'\n'))
+    wait_for_go(result_path)
+    times = []
+    while True:
+        start = time.monotonic()
+        # Its own terminal: the pane's PTY, which is standard input.
+        # A failure is a result too: the runner finds an error and no times.
+        try:
+            run = subprocess.run([aglow, 'transfer', '--permissions-bypass', password, str(source),
+                                  result_path + '.received'], stdin=0, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.PIPE, timeout=300)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            write_result(result_path, {'error': str(error)})
+            return
+        if run.returncode:
+            write_result(result_path, {'error': run.stderr.decode(errors='replace')[-2000:]})
+            return
+        times.append((time.monotonic() - start) * 1000)
+        write_result(result_path, {'mib': mib, 'data': data, 'transfer_ms': times})
+
+
 def main():
+    if sys.argv[1:2] == ['image']:
+        return image(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))
+    if sys.argv[1:2] == ['transfer']:
+        return transfer(sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5], sys.argv[6])
     if sys.argv[1:2] == ['fill']:
         return fill(sys.argv[2], int(sys.argv[3]))
     if sys.argv[1:2] == ['stream']:

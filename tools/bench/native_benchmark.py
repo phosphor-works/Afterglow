@@ -120,8 +120,9 @@ PATHS = ('local', 'mux', 'ssh', 'detached')
 # resize or type in. The renderer draws the same frames on each path, so the
 # rendering cases (shader, panes, overview) have the local path only.
 PATH_CASES = {'local': {'idle', 'idle-blink', 'scroll', 'wheel', 'resize', 'history', 'input', 'input-load', 'scripts',
-                        'shader', 'panes', 'overview'},
-              'mux': {'idle', 'idle-blink', 'scroll', 'wheel', 'attach', 'resize', 'history', 'input', 'input-load'},
+                        'shader', 'panes', 'overview', 'image', 'transfer'},
+              'mux': {'idle', 'idle-blink', 'scroll', 'wheel', 'attach', 'resize', 'history', 'input', 'input-load',
+                      'image', 'transfer'},
               'detached': {'idle', 'history'}}
 PATH_CASES['ssh'] = PATH_CASES['mux']
 
@@ -379,10 +380,20 @@ def case_config(config, mode):
                                    'shellIntegration': 'disabled'}})
 
 
-def pane_program(mode, history, result_path):
+# The file and the password of the transfer case, as nativebench.cpp has them.
+TRANSFER_MIB = 64
+TRANSFER_PASSWORD = 'afterglow-benchmark'
+
+
+def pane_program(mode, history, result_path, aglow=None, variant=None):
     child = str(REPO / 'tools/bench/pty_workload.py')
     if mode.startswith('input'):
         return ['python3', child, mode, str(result_path)]
+    if mode == 'image':
+        return ['python3', child, 'image', str(result_path), '1920', '1080']
+    if mode == 'transfer':
+        return ['python3', child, 'transfer', str(result_path), str(aglow), str(TRANSFER_MIB), TRANSFER_PASSWORD,
+                variant]
     return ['python3', child, 'fill', str(result_path), str(0 if mode.startswith('idle') else history)]
 
 
@@ -440,6 +451,11 @@ def case_shaders(config, mode, variant):
     return shaders
 
 
+def aglow(binary):
+    """The aglow of the build of @p binary, beside it in BUILD/afterglow."""
+    return binary.parent / 'aglow'
+
+
 def run_window_case(binary, output, config_root, case, path, width, height, repeat, duration, samples, ssh,
                     window_history=None, variant=None):
     mode, history, panes = case
@@ -460,11 +476,13 @@ def run_window_case(binary, output, config_root, case, path, width, height, repe
            '--repo', str(REPO), '--child', str(REPO / 'tools/bench/pty_workload.py'),
            '--width', str(width), '--height', str(height), '--duration', str(duration),
            '--history', str(history), '--panes', str(panes), '--samples', str(samples),
-           '--path', path, '--accounting']
+           '--path', path, '--accounting', '--aglow', str(aglow(binary))]
     if window_history is not None:
         cmd += ['--window-history', str(window_history)]
     if shaders is not None:
         cmd += ['--shaders', json.dumps(shaders)]
+    if mode == 'transfer':
+        cmd += ['--transfer-data', variant]
     gpu = []
     samples_by_phase = {}
     start = time.monotonic()
@@ -473,12 +491,15 @@ def run_window_case(binary, output, config_root, case, path, width, height, repe
         if path != 'local':
             case_config(config, mode)
             daemon = stack.enter_context(PrivateDaemon(binary.parent, config,
-                                                       pane_program(mode, history, result_path),
+                                                       pane_program(mode, history, result_path, aglow(binary),
+                                                                    variant),
                                                        output / (name + '.daemon.log')))
             cmd += ['--mux-session', 'benchmark', '--mux-runtime', str(daemon.runtime), '--mux-state', str(daemon.state)]
             if path == 'ssh':
                 cmd += ['--proxy', json.dumps(daemon.proxy(ssh))]
         log = stack.enter_context((output / (name + '.log')).open('w'))
+        # On CLOCK_MONOTONIC, as the benchmark's times.
+        launched_ms = time.monotonic() * 1000
         process = subprocess.Popen(['dbus-run-session', '--config-file', str(config_root / 'bus.conf'), '--'] + cmd,
                                    env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         stack.callback(stop, process)
@@ -508,6 +529,13 @@ def run_window_case(binary, output, config_root, case, path, width, height, repe
             raise RuntimeError(f'{name} failed ({process.returncode}); see {output / (name + ".log")}')
     result = json.loads(result_path.read_text())
     result['repeat'] = repeat
+    # The start of the window process: to the call that makes the window,
+    # and to its first frame. The private bus of the case starts first.
+    if result.get('first_frame_monotonic_ms'):
+        result['start_to_window_ms'] = result['window_new_monotonic_ms'] - launched_ms
+        result['start_to_first_frame_ms'] = result['first_frame_monotonic_ms'] - launched_ms
+    for leftover in ('.source', '.received'):
+        Path(str(result_path) + leftover).unlink(missing_ok=True)
     if variant:
         result['variant'] = variant
     if daemon:
@@ -571,9 +599,12 @@ def main():
     parser.add_argument('--samples', type=int, default=100)
     parser.add_argument('--sizes', nargs='+', default=['1920x1080', '3840x2160'])
     parser.add_argument('--cases', nargs='+', choices=['idle','idle-blink','scroll','wheel','attach','resize','history',
-                                                       'input','input-load','scripts','shader','panes','overview'])
+                                                       'input','input-load','scripts','shader','panes','overview',
+                                                       'image','transfer'])
     parser.add_argument('--shaders', nargs='+', choices=list(SHADER_VARIANTS), default=list(SHADER_VARIANTS),
                         help='The variants of the shader case')
+    parser.add_argument('--transfer-data', nargs='+', choices=['random', 'text'], default=['random', 'text'],
+                        help='The files of the transfer case: random bytes, or the rows of a log')
     parser.add_argument('--overview-packs', nargs='+', choices=list(OVERVIEW_PACKS), default=list(OVERVIEW_PACKS),
                         help='The packs of the overview case')
     parser.add_argument('--paths', nargs='+', choices=PATHS, default=list(PATHS))
@@ -638,7 +669,8 @@ def main():
              ('wheel',100000,1),('wheel',1000000,1),('attach',0,1),('attach',100000,1),('attach',1000000,1),('resize',100000,1),
              ('history',0,1),('history',100000,1),('history',1000000,1),
              ('input',0,1),('input-load',0,1),('scripts',0,1),('scripts',0,8),('scripts',0,32),
-             ('shader',1000,1),('panes',0,1),('panes',0,4),('panes',0,16),('overview',0,4),('overview',0,16)]
+             ('shader',1000,1),('panes',0,1),('panes',0,4),('panes',0,16),('overview',0,4),('overview',0,16),
+             ('image',0,1),('transfer',0,1)]
     if args.cases:
         cases = [case for case in cases if case[0] in args.cases]
     results = []
@@ -676,7 +708,8 @@ def main():
                     for repeat in range(1,args.repeats+1):
                         for path in window_paths:
                             for case in path_cases(path):
-                                variants = {'shader': args.shaders, 'overview': args.overview_packs}.get(case[0], [None])
+                                variants = {'shader': args.shaders, 'overview': args.overview_packs,
+                                            'transfer': args.transfer_data}.get(case[0], [None])
                                 for variant in variants:
                                     record(run_window_case(binary,output,desktop_root,case,path,width,height,repeat,
                                                            args.duration,args.samples,ssh,args.window_history,variant))
