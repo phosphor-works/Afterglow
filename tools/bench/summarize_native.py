@@ -64,15 +64,16 @@ def summarize(environment, results):
         case['repeats'] = len(runs)
         accounting(case, runs)
         if key[0] == 'detached':
-            case['history_fill_ms'] = spread([run.get('history_fill_ms') for run in runs])
+            for name in ('history_fill_ms', 'daemon_start_ms', 'session_new_ms'):
+                case[name] = spread([run.get(name) for run in runs])
             cases.append(case)
             continue
-        for name in ('cpu_percent_one_core', 'wall_ms', 'history_fill_ms'):
+        for name in ('cpu_percent_one_core', 'wall_ms', 'history_fill_ms', 'daemon_start_ms', 'session_new_ms'):
             case[name] = spread([run.get(name) for run in runs])
         for metric in ('frame_service', 'frame_intervals', 'terminal_gpu_elapsed',
                        'input_to_submitted_snapshot', 'input_key_to_program', 'input_program',
                        'input_program_to_content', 'input_key_to_content', 'input_content_to_submitted',
-                       'input_content_since_frame', 'operation'):
+                       'input_content_since_frame', 'operation', 'attach', 'attach_to_screen'):
             for run in runs:
                 data = run.get(metric, {'count': 0})
                 if len(data.get('samples_ms', [])) != data['count']:

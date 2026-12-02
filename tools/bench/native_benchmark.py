@@ -85,9 +85,11 @@ def gpu_sample(pid):
 
 TICK_MS = 1000 / os.sysconf('SC_CLK_TCK')
 PATHS = ('local', 'mux', 'ssh', 'detached')
-# The cases of each path. The scripts case does not use a pane. A detached
-# session has no window to draw, scroll, resize or type in.
-PATH_CASES = {'local': None, 'mux': {'idle', 'idle-blink', 'scroll', 'wheel', 'resize', 'history', 'input', 'input-load'},
+# The cases of each path. The scripts case does not use a pane, and the attach
+# case needs a session. A detached session has no window to draw, scroll,
+# resize or type in.
+PATH_CASES = {'local': {'idle', 'idle-blink', 'scroll', 'wheel', 'resize', 'history', 'input', 'input-load', 'scripts'},
+              'mux': {'idle', 'idle-blink', 'scroll', 'wheel', 'attach', 'resize', 'history', 'input', 'input-load'},
               'detached': {'idle', 'history'}}
 PATH_CASES['ssh'] = PATH_CASES['mux']
 
@@ -291,6 +293,7 @@ class PrivateDaemon:
                                             XDG_STATE_HOME=str(self.state), XDG_CONFIG_HOME=str(self.config)))
         self.log = self.log_path.open('w')
         self.stats = self.root / 'frames.json'
+        begin = time.monotonic()
         self.process = subprocess.Popen([str(self.binary_dir / 'aglow-mux')],
                                         env=dict(self.env, AGLOW_MUX_STATS=str(self.stats)), stdout=self.log,
                                         stderr=subprocess.STDOUT, start_new_session=True)
@@ -299,9 +302,14 @@ class PrivateDaemon:
                 raise RuntimeError(f'aglow-mux ended; see {self.log_path}')
             return any((self.runtime / 'aglow-mux').glob('*'))
         wait_until(listening, 15, 'aglow-mux did not listen')
+        # The start of the daemon until its socket exists (in steps of the
+        # wait), and the start of a session with its program.
+        self.start_ms = (time.monotonic() - begin) * 1000
+        begin = time.monotonic()
         subprocess.run([str(self.binary_dir / 'afterglow'), 'mux', 'new', '--detach', '--name', 'benchmark', '--',
                         *self.program], env=self.env, stdout=self.log, stderr=subprocess.STDOUT, check=True,
                        timeout=30)
+        self.session_ms = (time.monotonic() - begin) * 1000
         return self
 
     def frames(self):
@@ -413,6 +421,8 @@ def run_window_case(binary, output, config_root, case, path, width, height, repe
             raise RuntimeError(f'{name} failed ({process.returncode}); see {output / (name + ".log")}')
     result = json.loads(result_path.read_text())
     result['repeat'] = repeat
+    if daemon:
+        result['daemon_start_ms'], result['session_new_ms'] = daemon.start_ms, daemon.session_ms
     result['gpu_process_samples'] = gpu
     result['accounting'] = accounting_summary(samples_by_phase, 'measure', 'done')
     child = Path(str(result_path) + '.child.json')
@@ -440,6 +450,7 @@ def run_detached_case(binary, output, config_root, case, repeat, duration):
     with PrivateDaemon(binary.parent, config, pane_program(mode, history, result_path),
                        output / (name + '.daemon.log')) as daemon:
         roots = {'daemon': daemon.process.pid}
+        started = {'daemon_start_ms': daemon.start_ms, 'session_new_ms': daemon.session_ms}
         fill = Path(str(result_path) + '.fill.json')
         samples_by_phase['before'] = account(roots)
         begin = time.monotonic()
@@ -453,7 +464,7 @@ def run_detached_case(binary, output, config_root, case, repeat, duration):
         samples_by_phase['done'] = account(roots)
     result = {'case': mode, 'path': 'detached', 'repeat': repeat, 'width': None, 'height': None,
               'history_rows': history, 'snapshot_panes': None, 'duration_requested_s': duration,
-              'fill': filled, 'accounting': accounting_summary(samples_by_phase, 'measure', 'done')}
+              'fill': filled, 'accounting': accounting_summary(samples_by_phase, 'measure', 'done'), **started}
     if mode == 'history':
         result['history_fill_ms'] = filled['runner_ms']
     write_json(result_path, result)
@@ -470,7 +481,7 @@ def main():
     parser.add_argument('--duration', type=int, default=15)
     parser.add_argument('--samples', type=int, default=100)
     parser.add_argument('--sizes', nargs='+', default=['1920x1080', '3840x2160'])
-    parser.add_argument('--cases', nargs='+', choices=['idle','idle-blink','scroll','wheel','resize','history','input','input-load','scripts'])
+    parser.add_argument('--cases', nargs='+', choices=['idle','idle-blink','scroll','wheel','attach','resize','history','input','input-load','scripts'])
     parser.add_argument('--paths', nargs='+', choices=PATHS, default=list(PATHS))
     parser.add_argument('--window-history', type=int,
                         help='Mux.windowHistory of the window: the history rows that it keeps of a session pane')
@@ -530,7 +541,7 @@ def main():
     }
     write_json(output/'environment.json',metadata)
     cases = [('idle',0,1),('idle-blink',0,1),('scroll',100000,1),('scroll',1000000,1),
-             ('wheel',100000,1),('wheel',1000000,1),('resize',100000,1),
+             ('wheel',100000,1),('wheel',1000000,1),('attach',0,1),('attach',100000,1),('attach',1000000,1),('resize',100000,1),
              ('history',0,1),('history',100000,1),('history',1000000,1),
              ('input',0,1),('input-load',0,1),('scripts',0,1),('scripts',0,8),('scripts',0,32)]
     if args.cases:

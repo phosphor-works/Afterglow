@@ -240,7 +240,8 @@ int main(int argc, char** argv)
         const QString mode = str("case"), out = str("output");
         const QStringList modes{QStringLiteral("idle"),  QStringLiteral("idle-blink"), QStringLiteral("scroll"),
                                 QStringLiteral("wheel"), QStringLiteral("resize"),     QStringLiteral("history"),
-                                QStringLiteral("input"), QStringLiteral("input-load"), QStringLiteral("scripts")};
+                                QStringLiteral("input"), QStringLiteral("input-load"), QStringLiteral("scripts"),
+                                QStringLiteral("attach")};
         if (!modes.contains(mode) || out.isEmpty() || str("config").isEmpty())
             throw std::runtime_error("Missing or invalid case/output/config");
         // The way to the pane's terminal: its own PTY (local), a session of
@@ -251,6 +252,8 @@ int main(int argc, char** argv)
             throw std::runtime_error("Invalid path");
         if (path != QLatin1String("local") && mode == QLatin1String("scripts"))
             throw std::runtime_error("The scripts case has only the local path");
+        if (path == QLatin1String("local") && mode == QLatin1String("attach"))
+            throw std::runtime_error("The attach case needs a session path");
         if (mode != QLatin1String("scripts") && str("child").isEmpty())
             throw std::runtime_error("Missing child");
         const bool accounting = parser.isSet(accountingOption);
@@ -360,6 +363,88 @@ int main(int argc, char** argv)
             if (!options.session)
                 throw std::runtime_error("Cannot attach the session: " + error.toStdString());
             options.session->setStats(&muxStats);
+            if (mode == QLatin1String("attach")) {
+                // A window takes the session over, again and again, as
+                // `afterglow mux attach` does: the time of the attach call,
+                // and the time until the window's terminal has the screen
+                // and the history rows that the window keeps. The panes
+                // draw nothing: the case measures the way of the session to
+                // the window, not the renderer.
+                AfterglowVt::TerminalOptions terminal;
+                terminal.maxScrollback = 1000000;
+                const auto show = [&](const std::shared_ptr<MuxClient>& client) {
+                    if (client->layout().panes().size() != 1)
+                        throw std::runtime_error("The session has not one pane");
+                    auto shown = std::make_unique<Pane>(terminal);
+                    shown->showSession(client, client->layout().panes().front());
+                    return shown;
+                };
+                // The replica has the screen of the fill and the rows that it keeps.
+                const std::size_t kept = std::min<std::size_t>(mux.windowRows(1000000), std::size_t(retained));
+                const auto has = [&](Pane& shown) {
+                    const auto [rows, absent] = shown.withTerminal([](AfterglowVt::Terminal& t) {
+                        return std::pair{t.primaryScreen().historySize(), t.primaryScreen().absentRows()};
+                    });
+                    return rows == std::size_t(retained) && rows - absent >= kept
+                        && shown.text(AfterglowVt::Terminal::TextScope::Screen)
+                               .trimmed()
+                               .endsWith(QLatin1String("FILLED"));
+                };
+                std::unique_ptr<Pane> shown = show(options.session);
+                result.insert(QStringLiteral("fill"), fill(shown.get(), out, retained));
+                result.insert(QStringLiteral("history_rows"), double(retained));
+                // No window: the size that the runner asked for names the case.
+                result.insert(QStringLiteral("width"), width);
+                result.insert(QStringLiteral("height"), height);
+                phase(out, QStringLiteral("before"), accounting);
+                result.insert(QStringLiteral("memory_before"), memory());
+                phase(out, QStringLiteral("measure"), accounting);
+                std::vector<double> attachTimes, shownTimes;
+                const double wallStart = nowMs(), cpuStart = cpuMs();
+                std::shared_ptr<MuxClient> client = options.session;
+                while (nowMs() - wallStart < duration * 1000.0) {
+                    const double start = nowMs();
+                    std::shared_ptr<MuxClient> next = MuxClient::attach(str("mux-session"), true, &error, route,
+                                                                        mux.eventQueue, mux.windowRows(1000000));
+                    if (!next)
+                        throw std::runtime_error("Cannot attach the session again: " + error.toStdString());
+                    attachTimes.push_back(nowMs() - start);
+                    std::unique_ptr<Pane> again = show(next);
+                    const double deadline = start + 60000;
+                    while (!has(*again)) {
+                        if (nowMs() > deadline)
+                            throw std::runtime_error("The session did not show again");
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
+                    }
+                    shownTimes.push_back(nowMs() - start);
+                    // The window that lost the session goes once it heard so,
+                    // as a window does when another shows its session. A
+                    // pane that went before would close the session's pane.
+                    while (!shown->leftSession()) {
+                        if (nowMs() > deadline)
+                            throw std::runtime_error("The window did not hear that it lost the session");
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
+                    }
+                    shown = std::move(again);
+                    client = std::move(next);
+                    waitMs(100);
+                }
+                const double wall = nowMs() - wallStart, cpu = cpuMs() - cpuStart;
+                result.insert(QStringLiteral("wall_ms"), wall);
+                result.insert(QStringLiteral("cpu_ms"), cpu);
+                result.insert(QStringLiteral("cpu_percent_one_core"), 100 * cpu / wall);
+                result.insert(QStringLiteral("attach"), distribution(attachTimes));
+                result.insert(QStringLiteral("attach_to_screen"), distribution(shownTimes));
+                result.insert(QStringLiteral("operations"), int(attachTimes.size()));
+                result.insert(QStringLiteral("frame_service"), distribution({}));
+                result.insert(QStringLiteral("memory_after"), memory());
+                phase(out, QStringLiteral("done"), accounting);
+                shown.reset();
+                client.reset();
+                options.session.reset();
+                save(out, result);
+                return 0;
+            }
         }
         auto* window = app.newWindow(options);
         qt.target = window;

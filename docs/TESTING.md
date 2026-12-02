@@ -653,7 +653,7 @@ Each workload runs on the paths that `--paths` gives.
 
 | Path | The pane | Cases |
 | --- | --- | --- |
-| `local` | A program on the window's own PTY | All |
+| `local` | A program on the window's own PTY | All except `attach` |
 | `mux` | A session of a private `aglow-mux` daemon, which the window attaches to | All except `scripts` |
 | `ssh` | The same session, through `aglow-mux proxy` over `ssh` to a private `sshd` on 127.0.0.1 | All except `scripts` |
 | `detached` | The same session with no window: the daemon's terminal only | `idle` and `history` |
@@ -675,6 +675,7 @@ At each phase of a case, the runner records the CPU time and memory of each proc
 | `workload` | The pane programs |
 
 The runner also records the load average at each phase.
+On the session paths, it records the start time of the daemon (`daemon_start_ms`) and of the session (`session_new_ms`).
 
 On the `mux` and `ssh` paths, the benchmark also counts the frames of the pane's state between the phases.
 The runner starts the daemon with `AGLOW_MUX_STATS` set to a file, and sends it `SIGUSR1` at each phase.
