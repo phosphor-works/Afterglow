@@ -13,6 +13,7 @@
 #include <QFileInfo>
 #include <QJsonArray>
 
+#include <algorithm>
 #include <unistd.h>
 
 namespace Afterglow {
@@ -498,5 +499,112 @@ void Control::projectDialog(Pane* pane, bool save)
                                                         });
                                         }));
     }
+}
+void Control::sessionDialog(Pane* pane)
+{
+    TerminalWindow* window = nullptr;
+    if (!pane || !find(pane->id(), &window))
+        return;
+    const QPointer<Pane> guard(pane);
+    const auto listed = [this, guard](const QString& error, const std::vector<AfterglowMux::SessionInfo>& sessions) {
+        if (!guard)
+            return;
+        if (!error.isEmpty()) {
+            notify(guard->id(), QStringLiteral("Switch session"), error);
+            return;
+        }
+        chooseSession(guard, sessions);
+    };
+    // The daemon of the session that the window shows, on its host. A
+    // window outside a session asks the daemon of this computer, and starts
+    // none.
+    if (MuxClient* session = window->shownSession()) {
+        if (const QString refused = session->sessionsLater(listed); !refused.isEmpty())
+            listed(refused, {});
+        return;
+    }
+    struct Listed
+    {
+        QString error;
+        std::vector<AfterglowMux::SessionInfo> sessions;
+    };
+    const LocalDaemon daemon = localDaemon(m_settings.settings());
+    const QString refused = offThread<Listed>(
+        [daemon] {
+            Listed listed;
+            std::string error;
+            AfterglowMux::Reached reached = AfterglowMux::connectAny(daemon.sockets, &error);
+            if (!reached.connection)
+                return listed; // no daemon runs: no sessions
+            if (auto sessions = daemonSessions(*reached.connection, &error))
+                listed.sessions = std::move(*sessions);
+            else
+                listed.error = QString::fromStdString(error);
+            return listed;
+        },
+        [listed](Listed result) {
+            listed(result.error, result.sessions);
+        });
+    if (!refused.isEmpty())
+        listed(refused, {});
+}
+
+void Control::chooseSession(Pane* pane, const std::vector<AfterglowMux::SessionInfo>& sessions)
+{
+    TerminalWindow* window = nullptr;
+    if (!find(pane->id(), &window))
+        return;
+    const QString current = window->sessionName();
+    const QString host = window->sessionHost();
+    std::vector<AfterglowMux::SessionInfo> others;
+    for (const AfterglowMux::SessionInfo& info : sessions)
+        if (QString::fromStdString(info.name) != current)
+            others.push_back(info);
+    std::sort(others.begin(), others.end(), [](const auto& a, const auto& b) {
+        return a.name < b.name;
+    });
+    const QPointer<Pane> guard(pane);
+    const auto report = [this, guard](const QString& error) {
+        if (guard && !error.isEmpty())
+            notify(guard->id(), QStringLiteral("Switch session"), error);
+    };
+    if (others.empty()) {
+        report(current.isEmpty() ? QStringLiteral("No mux sessions. Start one with afterglow mux new.")
+                                 : QStringLiteral("No other mux sessions. Start one with afterglow mux new."));
+        return;
+    }
+    QVariantList items;
+    for (const AfterglowMux::SessionInfo& info : others) {
+        // The names are valid session names: plain text.
+        const QString name = QString::fromStdString(info.name);
+        QString state = info.attached ? QStringLiteral("attached") : QStringLiteral("detached");
+        state += info.panes == 1 ? QStringLiteral(", 1 pane") : QStringLiteral(", %1 panes").arg(info.panes);
+        if (info.agent)
+            state += QStringLiteral(", agent");
+        items << QVariantMap{{QStringLiteral("id"), name},
+                             {QStringLiteral("title"), QStringLiteral("%1 (%2)").arg(name, state)}};
+    }
+    const auto chosen = [this, guard, current, host, report](QString error, QVariantMap data) {
+        if (!guard || !error.isEmpty())
+            return;
+        if (!m_openSessionWindow)
+            return report(QStringLiteral("cannot open a window"));
+        const QString name = data.value(QStringLiteral("id")).toString();
+        // The chosen session's window comes first: should it not show, the
+        // window of the pane keeps its own session.
+        m_openSessionWindow(name, host, [this, guard, current, host, report](const QString& error) {
+            if (!error.isEmpty())
+                return report(error);
+            TerminalWindow* window = nullptr;
+            if (!current.isEmpty() && guard && find(guard->id(), &window) && window->sessionName() == current
+                && window->sessionHost() == host)
+                window->detachSession();
+        });
+    };
+    report(window->showScriptDialog(QStringLiteral("@sessions"), pane,
+                                    {{QStringLiteral("kind"), QStringLiteral("select")},
+                                     {QStringLiteral("title"), QStringLiteral("Switch session")},
+                                     {QStringLiteral("items"), items}},
+                                    chosen));
 }
 } // namespace Afterglow

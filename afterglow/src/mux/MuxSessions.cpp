@@ -203,12 +203,17 @@ std::optional<std::vector<AfterglowMux::SessionInfo>> daemonSessions(IpcConnecti
         *error = callFailure(callError, AfterglowMux::Fn::ListSessions);
         return std::nullopt;
     }
-    if (!result->isArray()) {
+    return sessionList(*result, error);
+}
+
+std::optional<std::vector<AfterglowMux::SessionInfo>> sessionList(const Json::Value& result, std::string* error)
+{
+    if (!result.isArray()) {
         *error = "the daemon's list of sessions is not a list";
         return std::nullopt;
     }
     std::vector<AfterglowMux::SessionInfo> list;
-    for (const Json::Value& item : result->toArray()) {
+    for (const Json::Value& item : result.toArray()) {
         auto info = AfterglowMux::sessionInfo(item);
         if (!info || !AfterglowMux::validSessionName(info->name)) {
             *error = "the daemon sent a session that this afterglow cannot read";

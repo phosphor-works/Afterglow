@@ -29,9 +29,14 @@
 #include <memory>
 #include <functional>
 #include <optional>
+#include <vector>
 
 namespace AfterglowVt {
 enum class StatusState : std::uint8_t;
+}
+
+namespace AfterglowMux {
+struct SessionInfo;
 }
 
 namespace Afterglow {
@@ -624,6 +629,13 @@ private:
     void offThreadDone(quint64 id, OffThreadResult result);
     ProjectStore projects() const;
     void projectDialog(Pane* pane, bool save);
+    /// Switch Session from @p pane: a chooser of the other sessions of the
+    /// daemon of its window's session, or of this computer, then a window
+    /// that shows the chosen one. The window of @p pane detaches from its
+    /// own session then.
+    void sessionDialog(Pane* pane);
+    /// The chooser of sessionDialog() over @p sessions, for @p pane.
+    void chooseSession(Pane* pane, const std::vector<AfterglowMux::SessionInfo>& sessions);
     void attachPane(Pane* pane);
     Pane* find(quint32 id, TerminalWindow** window = nullptr) const;
     static PaneInfo describe(TerminalWindow* window, Pane* pane, bool facts = false, bool cmdline = true);

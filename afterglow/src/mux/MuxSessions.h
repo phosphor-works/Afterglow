@@ -63,6 +63,10 @@ void sessionValues(AfterglowMux::SessionOptions& session, const Settings& settin
 /// Mux.updateEnvironment as this process has them (for a session of this
 /// computer only).
 AfterglowMux::SessionSettings sessionSettings(const Settings& settings, bool environment = false);
+/// The sessions in @p result, the answer of Fn::ListSessions, or nullopt
+/// with @p error.
+std::optional<std::vector<AfterglowMux::SessionInfo>> sessionList(const AfterglowProto::Json::Value& result,
+                                                                  std::string* error);
 /// The sessions of the daemon on @p connection, or nullopt with @p error.
 std::optional<std::vector<AfterglowMux::SessionInfo>> daemonSessions(AfterglowProto::IpcConnection& connection,
                                                                      std::string* error);

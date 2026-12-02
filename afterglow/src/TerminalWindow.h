@@ -401,12 +401,20 @@ public:
     {
         return m_session != nullptr;
     }
+    /// The link to the session that the window shows, else null.
+    MuxClient* shownSession() const
+    {
+        return m_session.get();
+    }
     /// The name of the session that the window shows, empty for none.
     QString sessionName() const;
     /// Gives the session that the window shows the name @p name: a refusal
     /// at once, else empty, and @p done gets the daemon's words for a
     /// failure, or empty, later on the GUI thread, once.
     QString renameSession(const QString& name, std::function<void(const QString& error)> done);
+    /// Detaches the session that the window shows: the window closes, and
+    /// the session runs on. A failure shows as a notice.
+    void detachSession();
     /// The window shows an agent session (MuxClient::agent).
     bool showsAgentSession() const;
     /// The ssh destination of the daemon of that session, empty for this
@@ -537,6 +545,8 @@ Q_SIGNALS:
     /// A tab dragged onto this window, to attach as one of its tabs.
     void tabDropRequested(quint32 pane);
     void projectRequested(Pane* pane, bool save);
+    /// Switch Session from @p pane: Control asks for the session.
+    void sessionSwitchRequested(Pane* pane);
     void focusedPaneChanged(Pane* pane);
     /// A key for the script that holds the key mode.
     void scriptKey(const QString& owner, quint32 pane, const QVariantMap& key);
@@ -783,9 +793,6 @@ private:
     void renameTab(int index);
     /// Asks for a new name of the session that the window shows.
     void askSessionName();
-    /// Detaches the session that the window shows: the window closes, and
-    /// the session runs on. A failure shows as a notice.
-    void detachSession();
     /// The session got another name in place of @p previous.
     void sessionRenamed(const QString& previous);
     /// The menu of the tab at @p index, at @p pos (logical pixels).
