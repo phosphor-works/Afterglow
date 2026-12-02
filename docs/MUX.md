@@ -343,6 +343,24 @@ These features work as in a pane outside a session:
 
 You can see a pane when its window shows on the screen and is not minimized, and the pane is in the current tab.
 You cannot see a pane that another pane hides with its zoom.
+
+### History in the window
+
+The daemon keeps the history of each session pane, up to `Terminal.scrollback` rows.
+The window keeps only the newest rows of it, up to `Mux.windowHistory` rows (5,000 by default).
+This keeps the memory of a window small when a session has a long history.
+The window gets the older rows from the daemon when it needs them:
+
+| Use | What the window does |
+| --- | --- |
+| You scroll into the older rows | The window gets them in pages of 256 rows, with the rows of three screens above and below the view. A row shows blank until its page comes. |
+| A search | The search gets the pages of the older rows one after the other. |
+| A copy, a read of the selection, the scrollback, the last output or an output region (`afterglow ctl`, scripts) | The daemon reads the text. |
+| A read of the screen while the view shows older rows | The window waits for their pages, as long as for a refresh (see [limits](#limits)). |
+| A jump to the previous or next prompt | The shell integration regions of the pane say where the prompts are. |
+
+To keep every row in the window too, set `Mux.windowHistory` to the value of `Terminal.scrollback` or more.
+When the session ends, the window drops the rows that it did not get.
 While the pane overview is open, you can see only the panes that it shows as cards.
 
 A session pane differs from a pane outside a session in these ways:
@@ -594,6 +612,7 @@ A session pane takes some settings from the session, which follows the window th
 | `Terminal.wordSeparators`, `Colors.boldIsBright`, `Colors.minimumContrast` | The window | At once |
 | `Terminal.bell`, `Terminal.clipboardRead` and the other settings of requests | The window (see [what a window answers](#what-a-window-answers)) | At once |
 | `Mux.keptNotifications` | The session, as for the terminal values | At once, for each pane of the session |
+| `Mux.windowHistory` | The window (see [history in the window](#history-in-the-window)) | At once, for each pane of the session |
 
 ### Control of a session
 
@@ -977,7 +996,9 @@ Another request gets the answer of a session that no window shows.
 | Titles and commands of the panes that the daemon keeps, together | 256 KiB in a session | The panes past it save as shells, with the titles of their programs |
 | Input of a window that a program does not read | 32 MiB in the queue of the PTY of the pane. Then the daemon holds the input of the pane, up to 4 MiB for all the panes of the window. Then 32 MiB for each pane in the window. | While the daemon holds less than 4 MiB, the other panes still get their input. At 4 MiB, the daemon stops reading the input of the window. The window sends which panes you can see, and its reads of the screen and the history of a pane, apart from its input. Input that waits does not stop them. At 32 MiB for one pane, the window refuses more input for that pane and shows a notice, as for a pane of its own. Closing the window with `Mux.onClose` kill still ends the session. |
 | Frames to a window | About 2 MiB of state in each frame, and at most 4 MiB, the largest frame of the stream | Larger state goes in more frames, so a slow window gets fewer frames. It never holds a queue of old ones. A pane that you cannot see gets frames without its screen. |
-| History rows to a window | `Terminal.scrollback` of the window, in rows | The daemon sends no older rows |
+| History rows to a window | `Mux.windowHistory` of the window (0 to 1,000,000, 5,000 by default), and at most `Terminal.scrollback`, in rows | The daemon sends no older rows. The window gets them when it needs them (see [history in the window](#history-in-the-window)). |
+| Older history rows that a window holds | 32 pages of 256 rows each | The page that came first goes, unless it is near the view. Its rows show blank again until the window gets them again. |
+| Text that the daemon reads for a window, of rows that the window does not keep | 1 MiB of UTF-8, as for `getText`. 16 MiB for a copy of a selection. | The text is cut. When the daemon does not answer in 5 seconds, the text has blank lines in the places of those rows. |
 | Wait for the screen and the history of a pane that you cannot see, or that shows again before its screen came, before a read of its text or a screenshot | 5 seconds | The read gets the text that the window has, which can be older. The window does not draw or take input while it waits. |
 | Image file that the daemon decodes | The limits of a pane outside a session (see [COMPATIBILITY.md](COMPATIBILITY.md)): 320 MiB of Kitty data, and 96 MiB of iTerm2 base64 | The error of a pane outside a session: `EFBIG` for data in the command, `EBADF` for a file or shared memory. An iTerm2 image does not show. |
 | Image that the daemon decodes | 10,000 pixels on a side, and 320 MiB of pixels | A Kitty command gets an `EBADPNG` error. An iTerm2 image does not show. |

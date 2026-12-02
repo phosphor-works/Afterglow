@@ -2574,6 +2574,69 @@ TEST(StateSync, TheReplicaKeepsTheNearestPages)
     EXPECT_TRUE(replica.rowPresent(pages * Screen::PageRows - 1));
 }
 
+// Pages that stream through the screen, as a search reads them, while the
+// view is at the top: the pages near the view stay, and of the others the
+// page that came first goes, not the newest that the reader still needs.
+TEST(StateSync, PagesThatStreamPastTheViewLeaveInTheOrderThatTheyCame)
+{
+    Pair p(20, 4, 20000);
+    p.writer.setReplicaHistory(10);
+    p.reader.setFetchesPages(true);
+    for (int i = 0; i < 12000; ++i)
+        p.source.feed("row " + std::to_string(i) + "\r\n");
+    std::string error;
+    ASSERT_TRUE(p.sync(&error)) << error;
+    const Screen& replica = p.replica.primaryScreen();
+    p.replica.scrollViewport(long(replica.historySize()));
+    ASSERT_EQ(replica.viewportTop(), 0u);
+    const std::size_t pages = Screen::MaxPages + 8;
+    for (std::size_t page = 0; page < pages; ++page) {
+        ASSERT_TRUE(p.reader.pageWanted(page * Screen::PageRows));
+        p.writer.requestPage(page * Screen::PageRows);
+        ASSERT_TRUE(p.sync(&error)) << error;
+        // The newest page is there as soon as it came.
+        ASSERT_TRUE(replica.rowsPresent(page * Screen::PageRows, (page + 1) * Screen::PageRows - 1)) << page;
+    }
+    EXPECT_EQ(replica.viewportTop(), 0u);
+    // The page that the view shows stays, and pages 1 to 8 went.
+    EXPECT_TRUE(replica.rowsPresent(0, Screen::PageRows - 1));
+    for (std::size_t page = 1; page <= 8; ++page)
+        EXPECT_FALSE(replica.rowPresent(page * Screen::PageRows)) << page;
+    EXPECT_TRUE(replica.rowsPresent(9 * Screen::PageRows, pages * Screen::PageRows - 1));
+}
+
+// A replica whose writer is gone forgets its absent rows: the rows that it
+// keeps stay with their stable ids.
+TEST(StateSync, AReplicaForgetsItsAbsentRows)
+{
+    Pair p(20, 4, 1000);
+    p.writer.setReplicaHistory(10);
+    p.reader.setFetchesPages(true);
+    for (int i = 0; i < 700; ++i)
+        p.source.feed("row " + std::to_string(i) + "\r\n");
+    std::string error;
+    ASSERT_TRUE(p.sync(&error)) << error;
+    ASSERT_TRUE(p.reader.pageWanted(256));
+    p.writer.requestPage(256);
+    ASSERT_TRUE(p.sync(&error)) << error;
+    const Screen& replica = p.replica.primaryScreen();
+    const Screen& source = p.source.primaryScreen();
+    p.replica.scrollViewport(long(replica.historySize()));
+    const std::uint64_t newest = replica.rowsDropped() + replica.totalRows();
+    const std::uint64_t generation = p.replica.generation();
+    p.reader.forgetAbsentRows(p.replica);
+    EXPECT_NE(p.replica.generation(), generation);
+    EXPECT_TRUE(p.reader.pagesArrived());
+    EXPECT_EQ(replica.absentRows(), 0u);
+    EXPECT_EQ(replica.historySize(), 10u);
+    EXPECT_EQ(replica.rowsDropped() + replica.totalRows(), newest);
+    EXPECT_LE(replica.viewportOffset(), replica.historySize());
+    for (std::size_t i = 0; i < replica.totalRows(); ++i) {
+        const std::size_t at = std::size_t(replica.rowsDropped() - source.rowsDropped()) + i;
+        ASSERT_EQ(rowText(replica, replica.absoluteRow(i)), rowText(source, source.absoluteRow(at))) << i;
+    }
+}
+
 TEST(StateSync, ThePromptRedrawOfAResizeReachesTheReplica)
 {
     Pair p(30, 5, 100);

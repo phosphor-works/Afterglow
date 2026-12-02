@@ -31,7 +31,7 @@ namespace AfterglowMux {
 /// frames in it (AfterglowVt::StateCodec, StateSync.h) change with it.
 /// MuxProtocolTest pins the keys of the options to this number, so that a
 /// new key changes it too.
-inline constexpr int ProtocolVersion = 36;
+inline constexpr int ProtocolVersion = 37;
 
 /// The phosphor-ipc target of the daemon's calls.
 inline constexpr const char* Target = "mux";
@@ -135,6 +135,20 @@ inline constexpr const char* NewPane = "newPane";
 /// (name, pane) -> string: the program in the foreground of the pane, for
 /// the question before a close (MuxPane::foregroundJob). Empty when none runs.
 inline constexpr const char* PaneJob = "paneJob";
+/// (name, pane, read) -> {text, truncated, trimmed, stale, available}: a
+/// text of the pane's primary screen, for a window whose replica does not
+/// keep all of its rows (Mux.windowHistory). @p read is an object:
+/// "scope" (scrollback, last-output, since, region or selection); "limit",
+/// the most bytes, at most MuxPane::MaxText, and MuxPane::MaxSelection for a
+/// selection; the format flags ansi, cursor, wrap_markers and keep_end; for
+/// since, "row" and "col" of the mark, which the window checked against its
+/// own epoch; for region, "region", its id; for selection, "anchor" and
+/// "head" as [row, col] and "mode" (SelectionMode). Rows are stable ids, the
+/// same in the replica. available is false for a region that the terminal no
+/// longer has. As the attach, which streams the same rows, it needs no
+/// Control.allowReadText. Error::TryAgain while an image decodes, or for a
+/// text larger than the answer can hold.
+inline constexpr const char* PaneText = "paneText";
 /// (protocol, name, layout[, window]) -> {name}: the panes of the layout leave the
 /// session for a new one, with that layout, the session's environment and
 /// terminal values, and the daemon's next number as its name. Their programs
@@ -428,6 +442,10 @@ struct SessionSettings
     /// for the panes that start later.
     bool paneScopes = true;
     int paneMemoryMax = 0;
+    /// The history rows that the window keeps of each pane: Mux.windowHistory,
+    /// at most Terminal.scrollback, as the attach named them
+    /// (AttachOption::History). The frames carry no older rows.
+    std::int64_t windowHistory = MaxHistory;
     bool operator==(const SessionSettings&) const = default;
 };
 /// The most variables that the settings of a window name.

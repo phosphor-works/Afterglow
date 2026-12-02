@@ -72,7 +72,13 @@ TEST(MuxProtocol, SessionNames)
 // protocol: this list and ProtocolVersion change together.
 TEST(MuxProtocol, TheKeysBelongToTheProtocolVersion)
 {
-    ASSERT_EQ(ProtocolVersion, 36) << "a new protocol version: update the key lists and the calls of this test";
+    ASSERT_EQ(ProtocolVersion, 37) << "a new protocol version: update the key lists and the calls of this test";
+    // Version 37 added the paneText call: a window reads the text of rows
+    // that its replica does not keep from the daemon (AttachTest). It added
+    // windowHistory to the window's settings (below).
+    EXPECT_EQ(std::string(Fn::PaneText), "paneText");
+    // Version 36 added the Page input and the page sections of the state
+    // frames: a replica counts history rows that it does not keep.
     // Version 35 changed the state frames only: the replica moves its rows
     // up when the screen scrolls, and copies the rows that it has.
     // Version 34 added Terminal.paneScopes and Terminal.paneMemoryMax to the
@@ -186,14 +192,15 @@ TEST(MuxProtocol, TheKeysBelongToTheProtocolVersion)
     followed.terminal.defaultBackground = {1, 2, 3};
     followed.keptNotifications = 3;
     followed.notificationCapabilities = "p=title";
+    followed.windowHistory = 5000;
     EXPECT_EQ(keys(toJson(followed)),
               (std::vector<std::string>{"terminal", "control", "environment", "keptNotifications",
-                                        "notificationCapabilities", "paneScopes", "paneMemoryMax"}));
+                                        "notificationCapabilities", "paneScopes", "paneMemoryMax", "windowHistory"}));
     EXPECT_EQ(
         keys(toJson(followed)["control"]),
         (std::vector<std::string>{"enabled", "allowReadText", "remoteCommandsOff", "eventInterval", "allowAdopt"}));
     [[maybe_unused]] auto& [followedTerminal, followedControl, followedEnvironment, followedKept, followedCapabilities,
-                            followedScopes, followedMemory] = followed;
+                            followedScopes, followedMemory, followedHistory] = followed;
     std::string settingsError;
     const auto settingsBack = sessionSettings(Json::parse(Json::write(toJson(followed))).value(), &settingsError);
     ASSERT_TRUE(settingsBack) << settingsError;
@@ -209,6 +216,17 @@ TEST(MuxProtocol, TheKeysBelongToTheProtocolVersion)
         settingsError.clear();
         EXPECT_FALSE(sessionSettings(Json::Value(object), &settingsError)) << Json::write(kept);
         EXPECT_NE(settingsError.find("keptNotifications"), std::string::npos) << settingsError;
+    }
+    // The history rows of the window are those that an attach can name.
+    for (const Json::Value& history : {Json::Value(-1), Json::Value(MaxHistory + 1), Json::Value("5000")}) {
+        Json::Object object = toJson(followed).toObject();
+        for (auto& [key, value] : object) {
+            if (key == "windowHistory")
+                value = history;
+        }
+        settingsError.clear();
+        EXPECT_FALSE(sessionSettings(Json::Value(object), &settingsError)) << Json::write(history);
+        EXPECT_NE(settingsError.find("windowHistory"), std::string::npos) << settingsError;
     }
     // The answer to OSC 99's query is text.
     for (const Json::Value& capabilities :

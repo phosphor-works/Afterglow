@@ -469,6 +469,16 @@ public:
     /// (a daemon that stopped, or an ssh that stalls, would hold the GUI
     /// thread @p waitMs for each read). True when all came.
     bool waitRefreshed(const std::map<std::uint32_t, std::uint64_t>& tickets, int waitMs = RefreshWaitMs);
+    /// Pane @p id asks for the page of its history rows that starts at
+    /// stable id @p first (AfterglowVt::StateReader::pageWanted()). Its
+    /// frames bring it. False when nothing comes: the pane has no channel,
+    /// its last frame came, or the session no longer shows.
+    bool requestPage(std::uint32_t id, std::uint64_t first);
+    /// Fn::PaneText: the daemon reads the text that @p read names from the
+    /// terminal of pane @p id, for rows that its replica does not keep.
+    /// Nothing when the daemon did not answer or refused, with @p error.
+    std::optional<AfterglowProto::Json::Value> paneText(std::uint32_t id, AfterglowProto::Json::Object read,
+                                                        QString* error = nullptr) const;
 
 private:
     MuxClient() = default;

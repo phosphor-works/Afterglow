@@ -215,8 +215,9 @@ int main(int argc, char** argv)
     parser.addHelpOption();
     // Not "session": QGuiApplication takes -session and --session out of the
     // arguments (X11 session management) before the parser sees them.
-    for (const auto& name : {"case", "output", "config", "child", "repo", "width", "height", "duration", "history",
-                             "samples", "panes", "path", "mux-session", "mux-runtime", "mux-state", "proxy"})
+    for (const auto& name :
+         {"case", "output", "config", "child", "repo", "width", "height", "duration", "history", "samples", "panes",
+          "path", "mux-session", "mux-runtime", "mux-state", "proxy", "window-history"})
         parser.addOption(
             QCommandLineOption(QString::fromLatin1(name), QString::fromLatin1(name), QStringLiteral("value")));
     const QCommandLineOption accountingOption(QStringLiteral("accounting"),
@@ -293,6 +294,12 @@ int main(int argc, char** argv)
                          {QStringLiteral("splits"), true}}},
             {QStringLiteral("Audio"), QJsonObject{{QStringLiteral("enabled"), false}}},
             {QStringLiteral("Scripts"), QJsonObject{{QStringLiteral("enabled"), false}}}};
+        // The history rows that the window keeps of a session pane:
+        // Mux.windowHistory, its default unless the runner gives one.
+        MuxSettings mux;
+        mux.windowHistory = integer("window-history", mux.windowHistory, 0, 1000000);
+        settings.insert(QStringLiteral("Mux"), QJsonObject{{QStringLiteral("windowHistory"), mux.windowHistory}});
+        result.insert(QStringLiteral("window_history"), mux.windowHistory);
         result.insert(QStringLiteral("settings"), settings);
         // No listening socket: a benchmark takes no launches or control.
         // What the window reads of a session pane, at each phase. Before the
@@ -347,8 +354,9 @@ int main(int argc, char** argv)
                 route.host = "localhost";
             }
             QString error;
-            options.session = MuxClient::attach(str("mux-session"), false, &error, route, MuxSettings{}.eventQueue,
-                                                std::size_t(1000000));
+            // As the application attaches: Terminal.scrollback above.
+            options.session =
+                MuxClient::attach(str("mux-session"), false, &error, route, mux.eventQueue, mux.windowRows(1000000));
             if (!options.session)
                 throw std::runtime_error("Cannot attach the session: " + error.toStdString());
             options.session->setStats(&muxStats);
@@ -402,6 +410,9 @@ int main(int argc, char** argv)
         int operations = 0;
         std::vector<double> operationTimes, inputTimes;
         int received = 0;
+        // Frames that showed rows that the window had not got from the
+        // daemon yet (Pane::framesWithAbsentRows()).
+        const std::uint64_t absentBefore = pane->framesWithAbsentRows();
         if (mode == QLatin1String("scroll")) {
             QObject::connect(&driver, &QTimer::timeout, [&] {
                 const double start = nowMs();
@@ -619,6 +630,7 @@ int main(int argc, char** argv)
         result.insert(QStringLiteral("cpu_ms"), cpu);
         result.insert(QStringLiteral("cpu_percent_one_core"), 100 * cpu / wall);
         result.insert(QStringLiteral("frame_service"), distribution(qt.frames));
+        result.insert(QStringLiteral("frames_with_absent_rows"), double(pane->framesWithAbsentRows() - absentBefore));
         result.insert(QStringLiteral("terminal_gpu_elapsed"), distribution(qt.gpu));
         result.insert(QStringLiteral("frame_intervals"), distribution(qt.intervals));
         result.insert(QStringLiteral("submitted_frame_sizes"), qt.frameSizes);

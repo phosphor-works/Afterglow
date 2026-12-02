@@ -356,7 +356,8 @@ def stop(process):
             process.wait()
 
 
-def run_window_case(binary, output, config_root, case, path, width, height, repeat, duration, samples, ssh):
+def run_window_case(binary, output, config_root, case, path, width, height, repeat, duration, samples, ssh,
+                    window_history=None):
     mode, history, panes = case
     name = f'{path}-{width}x{height}-{mode}-h{history}-p{panes}-r{repeat}'
     result_path = output / (name + '.json')
@@ -371,6 +372,8 @@ def run_window_case(binary, output, config_root, case, path, width, height, repe
            '--width', str(width), '--height', str(height), '--duration', str(duration),
            '--history', str(history), '--panes', str(panes), '--samples', str(samples),
            '--path', path, '--accounting']
+    if window_history is not None:
+        cmd += ['--window-history', str(window_history)]
     gpu = []
     samples_by_phase = {}
     start = time.monotonic()
@@ -469,6 +472,8 @@ def main():
     parser.add_argument('--sizes', nargs='+', default=['1920x1080', '3840x2160'])
     parser.add_argument('--cases', nargs='+', choices=['idle','idle-blink','scroll','resize','history','input','input-load','scripts'])
     parser.add_argument('--paths', nargs='+', choices=PATHS, default=list(PATHS))
+    parser.add_argument('--window-history', type=int,
+                        help='Mux.windowHistory of the window: the history rows that it keeps of a session pane')
     parser.add_argument('--private-bus', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     if not 1 <= args.repeats <= 10 or not 1 <= args.duration <= 120 or not 1 <= args.samples <= 1000:
@@ -524,7 +529,7 @@ def main():
         'note':'Headless KWin (virtual backend, one output of the window size); ordinary power management and shared GPU. No clock locking.',
     }
     write_json(output/'environment.json',metadata)
-    cases = [('idle',0,1),('idle-blink',0,1),('scroll',100000,1),('resize',100000,1),
+    cases = [('idle',0,1),('idle-blink',0,1),('scroll',100000,1),('scroll',1000000,1),('resize',100000,1),
              ('history',0,1),('history',100000,1),('history',1000000,1),
              ('input',0,1),('input-load',0,1),('scripts',0,1),('scripts',0,8),('scripts',0,32)]
     if args.cases:
@@ -565,7 +570,7 @@ def main():
                         for path in window_paths:
                             for case in path_cases(path):
                                 record(run_window_case(binary,output,desktop_root,case,path,width,height,repeat,
-                                                       args.duration,args.samples,ssh))
+                                                       args.duration,args.samples,ssh,args.window_history))
                 finally:
                     os.environ.clear()
                     os.environ.update(previous)

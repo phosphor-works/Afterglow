@@ -37,6 +37,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <tuple>
 
 #include <sys/stat.h>
 #include <unistd.h>
@@ -939,6 +940,32 @@ TEST_F(ConfigTest, ReadsTheEventQueueOfASessionWithinTheDaemonsBounds)
         SettingsStore store(
             write(QStringLiteral("queue.json"), QStringLiteral(R"({"Mux": {"eventQueue": %1}})").arg(given).toUtf8()));
         EXPECT_EQ(store.settings().mux.eventQueue, expected << 20) << given;
+    }
+}
+
+// The history rows that a window keeps of a session pane: what its attach
+// names, at most Terminal.scrollback, within the bound of an attach.
+TEST_F(ConfigTest, ReadsTheWindowHistoryOfASession)
+{
+    EXPECT_EQ(MuxSettings{}.windowHistory, 5000);
+    const QJsonObject key = SettingsStore::reference()
+                                .value(QStringLiteral("groups"))
+                                .toObject()
+                                .value(QStringLiteral("Mux"))
+                                .toObject()
+                                .value(QStringLiteral("windowHistory"))
+                                .toObject();
+    EXPECT_EQ(key.value(QStringLiteral("default")).toInt(), MuxSettings{}.windowHistory);
+    EXPECT_EQ(key.value(QStringLiteral("maximum")).toInteger(), AfterglowMux::MaxHistory);
+    for (const auto& [given, scrollback, expected] :
+         std::vector<std::tuple<int, int, std::size_t>>{{1000, 10000, 1000}, {20000, 10000, 10000}, {0, 10000, 0}}) {
+        SettingsStore store(write(QStringLiteral("window.json"),
+                                  QStringLiteral(R"({"Mux": {"windowHistory": %1}, "Terminal": {"scrollback": %2}})")
+                                      .arg(given)
+                                      .arg(scrollback)
+                                      .toUtf8()));
+        const Settings& settings = store.settings();
+        EXPECT_EQ(settings.mux.windowRows(settings.terminal.maxScrollback), expected) << given;
     }
 }
 

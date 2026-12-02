@@ -292,6 +292,9 @@ private:
     std::string paneDirectory(const AfterglowProto::IpcRequest& request);
     std::string newPane(const AfterglowProto::IpcRequest& request);
     std::string paneJob(const AfterglowProto::IpcRequest& request, pid_t caller);
+    /// Fn::PaneText.
+    std::string paneText(const AfterglowProto::IpcRequest& request,
+                         const AfterglowProto::IpcServerConnection& connection);
     std::string breakOut(const AfterglowProto::IpcRequest& request);
     std::string paneSession(const AfterglowProto::IpcRequest& request);
     /// The pane of a (name, pane) call, else nullptr with the answer that

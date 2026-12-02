@@ -367,8 +367,61 @@ qint64 Pane::holdRemaining() const
     return m_holdDeadline.remainingTime(); // 0 once passed, and for the expired default
 }
 
+void Pane::missingPages(const AfterglowVt::Screen& screen, std::size_t first, std::size_t last, std::size_t most,
+                        std::vector<std::uint64_t>& pages)
+{
+    last = std::min(last, screen.absentRows() == 0 ? 0 : screen.absentRows() - 1);
+    for (std::size_t index = first; index <= last && index < screen.absentRows() && pages.size() < most;) {
+        const std::uint64_t id = screen.rowsDropped() + index;
+        const std::uint64_t page = id - id % AfterglowVt::Screen::PageRows;
+        if (screen.rowPresent(index)) {
+            ++index;
+            continue;
+        }
+        if (std::find(pages.begin(), pages.end(), page) == pages.end())
+            pages.push_back(page);
+        index = std::size_t(page + AfterglowVt::Screen::PageRows - screen.rowsDropped());
+    }
+}
+
+void Pane::fetchViewPages()
+{
+    if (!m_session || m_sessionGone)
+        return;
+    std::vector<std::uint64_t> pages;
+    {
+        std::lock_guard lock(m_mutex);
+        const AfterglowVt::Screen& screen = m_terminal.primaryScreen();
+        const std::size_t absent = screen.absentRows();
+        const std::size_t top = screen.viewportTop();
+        const std::size_t near = screen.nearRows();
+        // The alternate screen shows no history, and a view far below the
+        // absent rows needs none of them.
+        if (absent == 0 || m_terminal.modes().altScreen || top >= absent + near)
+            return;
+        const auto seen = std::tuple{top, screen.rowsDropped(), absent, m_terminal.generation()};
+        if (seen == m_fetchedFor)
+            return;
+        m_fetchedFor = seen;
+        const std::size_t rows = std::size_t(std::max(1, screen.rows()));
+        // The rows that show first, then those above and below them that a
+        // scroll shows next.
+        missingPages(screen, top, top + rows - 1, AfterglowVt::Screen::MaxPages / 2, pages);
+        missingPages(screen, top + rows, top + rows + near - 1, AfterglowVt::Screen::MaxPages / 2, pages);
+        missingPages(screen, top - std::min(top, near), top == 0 ? 0 : top - 1, AfterglowVt::Screen::MaxPages / 2,
+                     pages);
+        std::erase_if(pages, [this](std::uint64_t first) {
+            return !m_stateReader.pageWanted(first);
+        });
+    }
+    for (const std::uint64_t first : pages)
+        m_session->requestPage(m_sessionPane, first);
+}
+
 bool Pane::refreshSnapshot(int extraRows)
 {
+    // Before the lock: the requests go to the daemon.
+    fetchViewPages();
     std::lock_guard lock(m_mutex);
     if (m_terminal.modes().synchronizedOutput && m_snapshotGeneration != ~0ull) {
         // Each update a program begins gets its own timeout: one that ends
@@ -407,6 +460,12 @@ bool Pane::refreshSnapshot(int extraRows)
         m_promptTimer.invalidate();
     }
     m_holdDeadline = {};
+    if (m_session && !m_terminal.modes().altScreen) {
+        const AfterglowVt::Screen& screen = m_terminal.screen();
+        const std::size_t top = screen.viewportTop();
+        if (top < screen.absentRows() && !screen.rowsPresent(top, top + std::size_t(std::max(1, screen.rows())) - 1))
+            ++m_framesWithAbsentRows;
+    }
     // Animations run only for images the viewport draws, and what ticks them
     // (output, a session pane's frame, their timer, a pane that shows again)
     // does not follow the viewport, so a viewport that moves must tick them
@@ -540,16 +599,66 @@ bool Pane::selectionContains(int col, int row) const
     return m_selection.range(m_terminal.screen(), m_terminal.options().wordBoundaries).contains(point.row, point.col);
 }
 
+std::pair<std::uint64_t, std::uint64_t> Pane::selectionRowsLocked() const
+{
+    std::uint64_t first = std::min(m_selection.anchor.row, m_selection.head.row);
+    const std::uint64_t last = std::max(m_selection.anchor.row, m_selection.head.row);
+    if (first > 0
+        && (m_selection.mode == AfterglowVt::SelectionMode::Line
+            || m_selection.mode == AfterglowVt::SelectionMode::Word))
+        --first;
+    return {first, last};
+}
+
+void Pane::waitForViewPages()
+{
+    if (!m_session || m_sessionGone)
+        return;
+    const auto present = [this] {
+        std::lock_guard lock(m_mutex);
+        const AfterglowVt::Screen& screen = m_terminal.screen();
+        const std::size_t top = screen.viewportTop();
+        return m_terminal.modes().altScreen
+            || screen.rowsPresent(top, top + std::size_t(std::max(1, screen.rows())) - 1);
+    };
+    if (present())
+        return;
+    // Each page that comes can let the next requests go.
+    m_session->waitForHostCalls(MuxClient::RefreshWaitMs, [this, &present] {
+        fetchViewPages();
+        return m_sessionGone || present();
+    });
+}
+
 QString Pane::selectedText() const
 {
     refreshSession();
     std::string text;
+    std::optional<AfterglowVt::Selection> absent;
     {
         std::lock_guard lock(m_mutex);
         if (!selectionShown()) {
             return {};
         }
-        text = m_selection.text(m_terminal.screen(), m_terminal.options().wordBoundaries);
+        if (!m_selectionOnAltScreen && rowsAbsentLocked(selectionRowsLocked().first, selectionRowsLocked().second)) {
+            absent = m_selection;
+        } else {
+            text = m_selection.text(m_terminal.screen(), m_terminal.options().wordBoundaries);
+        }
+    }
+    if (absent) {
+        // Rows that the window does not keep: the daemon reads them, else
+        // the text has blank rows in their places.
+        SessionTextRead what;
+        what.scope = "selection";
+        what.limit = MaxSessionCopy;
+        what.selection = *absent;
+        if (auto read = sessionText(what)) {
+            text = std::move(read->text);
+        } else {
+            std::lock_guard lock(m_mutex);
+            text = m_selection.text(m_terminal.screen(), m_terminal.options().wordBoundaries);
+        }
     }
     // The reader thread waits on the lock, and a selection can be megabytes.
     return QString::fromStdString(text);
@@ -634,29 +743,42 @@ QVariantMap Pane::historyPosition() const
 }
 void Pane::scrollHistory(double fraction)
 {
-    std::lock_guard lock(m_mutex);
-    const auto& screen = m_terminal.screen();
-    // Rounded: the bottom of the scroll bar is 1 - size, whose product with
-    // the row count can fall just short of the live view's top row.
-    const long top = std::clamp(std::lround(std::clamp(fraction, 0.0, 1.0) * double(screen.totalRows())), 0L,
-                                long(screen.historySize()));
-    m_terminal.scrollViewport(long(screen.viewportTop()) - top);
-    queueShellCheck();
+    {
+        std::lock_guard lock(m_mutex);
+        const auto& screen = m_terminal.screen();
+        // Rounded: the bottom of the scroll bar is 1 - size, whose product
+        // with the row count can fall just short of the live view's top row.
+        const long top = std::clamp(std::lround(std::clamp(fraction, 0.0, 1.0) * double(screen.totalRows())), 0L,
+                                    long(screen.historySize()));
+        m_terminal.scrollViewport(long(screen.viewportTop()) - top);
+        queueShellCheck();
+    }
+    // As soon as the view moves, not at the next frame: the pages can come
+    // before it.
+    fetchViewPages();
 }
 
 void Pane::scrollViewport(long rows)
 {
-    std::lock_guard lock(m_mutex);
-    m_terminal.scrollViewport(rows);
-    queueShellCheck();
+    {
+        std::lock_guard lock(m_mutex);
+        m_terminal.scrollViewport(rows);
+        queueShellCheck();
+    }
+    fetchViewPages();
 }
 
 std::size_t Pane::setViewportOffset(std::size_t rowsBack)
 {
-    std::lock_guard lock(m_mutex);
-    m_terminal.setViewportOffset(rowsBack);
-    queueShellCheck();
-    return m_terminal.screen().viewportOffset();
+    std::size_t offset = 0;
+    {
+        std::lock_guard lock(m_mutex);
+        m_terminal.setViewportOffset(rowsBack);
+        queueShellCheck();
+        offset = m_terminal.screen().viewportOffset();
+    }
+    fetchViewPages();
+    return offset;
 }
 
 namespace {
@@ -682,11 +804,13 @@ QString searchError(const AfterglowVt::TextSearchResult& result)
 }
 } // namespace
 
-void Pane::captureSearch(const std::shared_ptr<SearchJob>& job, std::u32string query, bool regex)
+void Pane::captureSearch(const std::shared_ptr<SearchJob>& job)
 {
     if (job != m_searchJob || job->cancelled)
         return;
+    job->waitsForPages = false;
     bool more = false;
+    std::vector<std::uint64_t> pages;
     {
         std::lock_guard lock(m_mutex);
         const auto& screen = m_terminal.screen();
@@ -694,13 +818,33 @@ void Pane::captureSearch(const std::shared_ptr<SearchJob>& job, std::u32string q
             job->cancelled = true;
         } else {
             const auto begin = std::max(job->nextRow, screen.rowsDropped());
-            const auto end = std::min({begin + 128, job->lastRow, screen.rowsDropped() + screen.totalRows()});
+            auto end = std::min({begin + 128, job->lastRow, screen.rowsDropped() + screen.totalRows()});
             for (auto row = begin; row < end; ++row) {
-                if (!AfterglowVt::appendTextRow(job->text, screen, std::size_t(row - screen.rowsDropped())))
+                const auto index = std::size_t(row - screen.rowsDropped());
+                // A row that the replica does not keep: its page comes, and
+                // the capture goes on from it then. The pages after it come
+                // with it, as many as stay in the screen together. A row that
+                // is still on its way from the daemon reads blank: the search
+                // says so (partial).
+                if (!screen.rowPresent(index) && !rowsArrivingLocked(row, row)) {
+                    missingPages(
+                        screen, index,
+                        std::min<std::size_t>(index + SearchPages * AfterglowVt::Screen::PageRows, screen.absentRows())
+                            - 1,
+                        SearchPages, pages);
+                    std::erase_if(pages, [this](std::uint64_t first) {
+                        return !m_stateReader.pageWanted(first);
+                    });
+                    job->waitsForPages = true;
+                    end = row;
+                    break;
+                }
+                if (!AfterglowVt::appendTextRow(job->text, screen, index))
                     break;
             }
             job->nextRow = end;
-            more = end < std::min(job->lastRow, screen.rowsDropped() + screen.totalRows()) && !job->text.truncated;
+            more = !job->waitsForPages && end < std::min(job->lastRow, screen.rowsDropped() + screen.totalRows())
+                && !job->text.truncated;
         }
     }
     if (job->cancelled) {
@@ -711,9 +855,17 @@ void Pane::captureSearch(const std::shared_ptr<SearchJob>& job, std::u32string q
         Q_EMIT searchStatusChanged(tr("Layout changed. Search again"));
         return;
     }
+    if (job->waitsForPages) {
+        // A page that comes takes it on (applySessionFrame), and so does
+        // the end of the session, which forgets the rows (forgetAbsentRows).
+        // Pages that wait already bring theirs.
+        for (const std::uint64_t first : pages)
+            m_session->requestPage(m_sessionPane, first);
+        return;
+    }
     if (more) {
-        QTimer::singleShot(0, this, [this, job, query = std::move(query), regex] {
-            captureSearch(job, query, regex);
+        QTimer::singleShot(0, this, [this, job] {
+            captureSearch(job);
         });
         return;
     }
@@ -766,9 +918,19 @@ void Pane::captureSearch(const std::shared_ptr<SearchJob>& job, std::u32string q
         m_searchStale = scrolled && !m_searchJob;
         Q_EMIT contentChanged();
     });
-    watcher->setFuture(QtConcurrent::run([job, query = std::move(query), regex] {
-        return AfterglowVt::searchText(job->text, query, regex, job->cancelled);
+    watcher->setFuture(QtConcurrent::run([job] {
+        return AfterglowVt::searchText(job->text, job->query, job->regex, job->cancelled);
     }));
+}
+
+void Pane::resumeSearch()
+{
+    if (!m_searchJob || !m_searchJob->waitsForPages)
+        return;
+    m_searchJob->waitsForPages = false;
+    QTimer::singleShot(0, this, [this, job = m_searchJob] {
+        captureSearch(job);
+    });
 }
 
 void Pane::search(const QString& query, int direction, bool regex)
@@ -805,9 +967,11 @@ void Pane::search(const QString& query, int direction, bool regex)
             job->nextRow = screen.rowsDropped();
             job->partial = m_searchPartial = historyArrivingLocked();
         }
+        job->query = needle;
+        job->regex = regex;
         m_searchJob = job;
         Q_EMIT searchStatusChanged(tr("Searching…"));
-        captureSearch(job, needle, regex);
+        captureSearch(job);
         return;
     }
     if (m_searchJob)
@@ -946,15 +1110,38 @@ void Pane::applyPreedit()
 
 bool Pane::jumpToPrompt(int direction)
 {
+    const bool moved = moveToPrompt(direction);
+    if (moved)
+        fetchViewPages();
+    return moved;
+}
+
+bool Pane::moveToPrompt(int direction)
+{
     // The prompts of a session pane that the user could not see are older
     // until a refresh, as for its other reads.
     refreshSession();
     std::lock_guard lock(m_mutex);
     const AfterglowVt::Screen& scr = m_terminal.screen();
     const std::size_t top = scr.viewportTop();
+    // A row that the replica of a session pane does not keep has no marks:
+    // the shell's regions say where its prompts start.
+    std::vector<std::uint64_t> absentPrompts;
+    if (!m_terminal.modes().altScreen && scr.absentRows() > 0) {
+        for (const AfterglowVt::SemanticRegion& region : m_terminal.semanticRegions()) {
+            if (region.kind == AfterglowVt::SemanticZoneKind::Prompt)
+                absentPrompts.push_back(region.start.row);
+        }
+        std::sort(absentPrompts.begin(), absentPrompts.end());
+    }
+    const auto promptAt = [&](std::size_t abs) {
+        if (abs >= scr.absentRows() || scr.rowPresent(abs))
+            return scr.absoluteRow(abs).promptStart;
+        return std::binary_search(absentPrompts.begin(), absentPrompts.end(), scr.rowsDropped() + abs);
+    };
     if (direction < 0) {
         for (std::size_t abs = top; abs-- > 0;) {
-            if (scr.absoluteRow(abs).promptStart) {
+            if (promptAt(abs)) {
                 m_terminal.scrollViewport(long(top) - long(abs));
                 if (const auto output = m_terminal.commandOutputAt(scr.rowsDropped() + abs))
                     m_lastVisitedOutput = output;
@@ -965,7 +1152,7 @@ bool Pane::jumpToPrompt(int direction)
         return false;
     }
     for (std::size_t abs = top + 1; abs < scr.totalRows(); ++abs) {
-        if (scr.absoluteRow(abs).promptStart) {
+        if (promptAt(abs)) {
             // Past the live screen's top is the live screen itself: from
             // there, a prompt on the live screen is no place to move to.
             const long target = std::min<long>(long(abs), long(scr.historySize()));
@@ -1333,6 +1520,15 @@ QString Pane::text(AfterglowVt::Terminal::TextScope scope, const AfterglowVt::Te
                    bool* truncated)
 {
     refreshSession();
+    if (scope == AfterglowVt::Terminal::TextScope::Screen)
+        waitForViewPages();
+    if (auto read = absentScopeText(scope, format, MaxText)) {
+        if (arriving)
+            *arriving = false;
+        if (truncated)
+            *truncated = read->truncated;
+        return QString::fromStdString(read->text);
+    }
     std::string text;
     {
         std::lock_guard lock(m_mutex);
@@ -1351,6 +1547,32 @@ QString Pane::textSince(const AfterglowVt::TextMark& from, const AfterglowVt::Te
                         bool* trimmed, bool* stale, bool* arriving)
 {
     refreshSession();
+    bool absent = false;
+    {
+        // The window checks the mark against its own epoch: the daemon has
+        // another.
+        std::lock_guard lock(m_mutex);
+        const AfterglowVt::TextMark cursor = m_terminal.textMark();
+        absent = !m_terminal.modes().altScreen && from.epoch == cursor.epoch && from.row <= cursor.row
+            && rowsAbsentLocked(from.row, cursor.row);
+    }
+    if (absent) {
+        SessionTextRead what;
+        what.scope = "since";
+        what.format = format;
+        what.since = {from.row, from.col};
+        if (auto read = sessionText(what)) {
+            if (truncated)
+                *truncated = read->truncated;
+            if (trimmed)
+                *trimmed = read->trimmed;
+            if (stale)
+                *stale = read->stale;
+            if (arriving)
+                *arriving = false;
+            return QString::fromStdString(read->text);
+        }
+    }
     std::string text;
     {
         std::lock_guard lock(m_mutex);
@@ -1369,6 +1591,13 @@ QString Pane::textSince(const AfterglowVt::TextMark& from, const AfterglowVt::Te
 QVariantMap Pane::readText(AfterglowVt::Terminal::TextScope scope, std::size_t limit)
 {
     refreshSession();
+    if (scope == AfterglowVt::Terminal::TextScope::Screen)
+        waitForViewPages();
+    if (auto read = absentScopeText(scope, {}, limit)) {
+        return {{QStringLiteral("text"), QString::fromStdString(read->text)},
+                {QStringLiteral("truncated"), read->truncated},
+                {QStringLiteral("available"), true}};
+    }
     std::string text;
     bool truncated = false;
     bool available = true;
@@ -1391,6 +1620,31 @@ QVariantMap Pane::readText(AfterglowVt::Terminal::TextScope scope, std::size_t l
     return {{QStringLiteral("text"), QString::fromStdString(text)},
             {QStringLiteral("truncated"), truncated},
             {QStringLiteral("available"), available}};
+}
+
+std::optional<Pane::SessionText> Pane::absentScopeText(AfterglowVt::Terminal::TextScope scope,
+                                                       const AfterglowVt::TextFormat& format, std::size_t limit) const
+{
+    using Scope = AfterglowVt::Terminal::TextScope;
+    {
+        std::lock_guard lock(m_mutex);
+        const AfterglowVt::Screen& screen = m_terminal.primaryScreen();
+        if (scope == Scope::All) {
+            if (!rowsAbsentLocked(screen.rowsDropped(), screen.rowsDropped() + screen.totalRows()))
+                return std::nullopt;
+        } else if (scope == Scope::LastOutput) {
+            const auto rows = m_terminal.lastOutputRows();
+            if (!rows || !rowsAbsentLocked(rows->first, rows->second))
+                return std::nullopt;
+        } else {
+            return std::nullopt;
+        }
+    }
+    SessionTextRead what;
+    what.scope = scope == Scope::All ? "scrollback" : "last-output";
+    what.format = format;
+    what.limit = limit;
+    return sessionText(what);
 }
 
 bool Pane::lastOutputArriving() const
@@ -1693,6 +1947,12 @@ void Pane::showSession(std::shared_ptr<MuxClient> session, std::uint32_t id, boo
     m_sessionPane = id;
     // Before bind(), which may apply frames that waited.
     m_sessionLaunched = launched;
+    {
+        // The window keeps the newest Mux.windowHistory rows of the history,
+        // and fetches the pages of the older ones when it needs them.
+        std::lock_guard lock(m_mutex);
+        m_stateReader.setFetchesPages(true);
+    }
     m_session->bind(id, *this);
 }
 
@@ -1753,6 +2013,7 @@ void Pane::sessionRefreshed(std::uint64_t ticket) const
 bool Pane::applySessionFrame(std::string_view frame)
 {
     std::string error;
+    bool pageCame = false;
     {
         std::lock_guard lock(m_mutex);
         const std::string title = m_terminal.title();
@@ -1785,7 +2046,10 @@ bool Pane::applySessionFrame(std::string_view frame)
             titleChanged(m_terminal.title());
         if (m_terminal.workingDirectory() != directory)
             workingDirectoryChanged(m_terminal.workingDirectory());
+        pageCame = m_stateReader.pageCame();
     }
+    if (pageCame)
+        resumeSearch();
     // As after output (ptyData): an animated image that came starts its
     // clock, and one that went stops it. Once for the frames that came
     // together, as output is coalesced: each tick scans the viewport.
@@ -1888,11 +2152,24 @@ void Pane::applySessionHostCall(const AfterglowMux::Host::Call& call)
     }
 }
 
+void Pane::forgetSessionRows()
+{
+    // No page can come any more: the rows that the window does not keep
+    // leave the history, and a search that waited for them goes on.
+    {
+        std::lock_guard lock(m_mutex);
+        m_stateReader.forgetAbsentRows(m_terminal);
+    }
+    resumeSearch();
+    Q_EMIT contentChanged();
+}
+
 void Pane::sessionPaneExited(int status)
 {
     // Once: the pane may have heard of the end of its session already.
     if (m_sessionGone.exchange(true))
         return;
+    forgetSessionRows();
     ptyClosed(status);
 }
 
@@ -1900,6 +2177,7 @@ bool Pane::sessionLost(MuxLoss loss, bool notice)
 {
     if (m_sessionGone.exchange(true))
         return false;
+    forgetSessionRows();
     // A detach or a kill that the user asked for closes the pane as asked.
     // The others close it without a word from the user: say why, once for
     // the window.

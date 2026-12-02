@@ -191,7 +191,7 @@ void Control::openProjectSession(const QString& name, const QJsonObject& documen
     // resizes them. localSessionOptions measured it, with the fonts.
     const AfterglowMux::PaneSize size = options.size;
     const std::size_t eventQueue = settings.mux.eventQueue;
-    const std::size_t history = settings.terminal.maxScrollback;
+    const std::size_t history = settings.mux.windowRows(settings.terminal.maxScrollback);
     // What the calls read from the process: the GUI thread changes its
     // environment (an activation token).
     const LocalDaemon daemon = localDaemon(settings);

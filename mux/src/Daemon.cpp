@@ -578,6 +578,8 @@ std::string Daemon::answer(const IpcRequest& request, pid_t caller, IpcServerCon
         return newPane(request);
     if (request.fn == Fn::PaneJob)
         return paneJob(request, caller);
+    if (request.fn == Fn::PaneText)
+        return paneText(request, connection);
     if (request.fn == Fn::BreakOut)
         return breakOut(request);
     if (request.fn == Fn::JoinPane)
@@ -1005,6 +1007,123 @@ std::string Daemon::paneJob(const IpcRequest& request, pid_t caller)
     std::string refusal;
     const MuxPane* pane = paneOfCall(request, "paneJob takes (name, pane)", refusal);
     return pane ? ipcReply(request.id.value_or(0), pane->foregroundJob(caller)) : refusal;
+}
+
+namespace {
+
+/// A [row, col] place of the read of Fn::PaneText.
+std::optional<AfterglowVt::SelectionPoint> placeFrom(const Json::Value* value)
+{
+    if (!value || !value->isArray() || value->toArray().size() != 2)
+        return std::nullopt;
+    const auto row = value->toArray()[0].toInteger();
+    const auto col = value->toArray()[1].toInteger();
+    if (!row || !col || *row < 0 || *col < 0 || *col > AfterglowVt::Screen::MaxColumns)
+        return std::nullopt;
+    return AfterglowVt::SelectionPoint{std::uint64_t(*row), int(*col)};
+}
+
+/// The read of Fn::PaneText, else why it is not one.
+std::optional<MuxPane::TextRead> textReadFrom(const Json::Value& value, std::string* error)
+{
+    using Scope = MuxPane::TextRead::Scope;
+    MuxPane::TextRead read;
+    const Json::Value* scope = value.isObject() ? value.find("scope") : nullptr;
+    if (!scope || !scope->isString()) {
+        *error = "the read of paneText is an object with a scope";
+        return std::nullopt;
+    }
+    const std::string& name = scope->toString();
+    if (name == "scrollback") {
+        read.scope = Scope::Scrollback;
+    } else if (name == "last-output") {
+        read.scope = Scope::LastOutput;
+    } else if (name == "since") {
+        read.scope = Scope::Since;
+        const auto row = value.find("row") ? value.find("row")->toInteger() : std::nullopt;
+        const auto col = value.find("col") ? value.find("col")->toInteger() : std::nullopt;
+        if (!row || !col || *row < 0 || *col < 0 || *col > AfterglowVt::Screen::MaxColumns) {
+            *error = "the since read of paneText has a row and a col";
+            return std::nullopt;
+        }
+        read.since = {std::uint64_t(*row), int(*col)};
+    } else if (name == "region") {
+        read.scope = Scope::Region;
+        const auto region = value.find("region") ? value.find("region")->toInteger() : std::nullopt;
+        if (!region || *region < 0) {
+            *error = "the region read of paneText has a region";
+            return std::nullopt;
+        }
+        read.region = std::uint64_t(*region);
+    } else if (name == "selection") {
+        read.scope = Scope::Selection;
+        const auto anchor = placeFrom(value.find("anchor"));
+        const auto head = placeFrom(value.find("head"));
+        const auto mode = value.find("mode") ? value.find("mode")->toInteger() : std::nullopt;
+        if (!anchor || !head || !mode || *mode < 0 || *mode > int(AfterglowVt::SelectionMode::Block)) {
+            *error = "the selection read of paneText has an anchor, a head and a mode";
+            return std::nullopt;
+        }
+        read.selection.anchor = *anchor;
+        read.selection.head = *head;
+        read.selection.mode = AfterglowVt::SelectionMode(*mode);
+    } else {
+        *error = "the scope of paneText is scrollback, last-output, since, region or selection";
+        return std::nullopt;
+    }
+    if (const Json::Value* limit = value.find("limit")) {
+        const auto bytes = limit->toInteger();
+        if (!bytes || *bytes < 0) {
+            *error = "the limit of paneText is a count of bytes";
+            return std::nullopt;
+        }
+        read.limit = std::size_t(*bytes);
+    }
+    for (const auto& [key, flag] :
+         {std::pair{"ansi", &read.format.ansi}, std::pair{"cursor", &read.format.cursor},
+          std::pair{"wrap_markers", &read.format.wrapMarkers}, std::pair{"keep_end", &read.format.keepEnd}}) {
+        if (const Json::Value* option = value.find(key)) {
+            if (!option->isBool()) {
+                *error = std::string("the ") + key + " of paneText is true or false";
+                return std::nullopt;
+            }
+            *flag = option->toBool();
+        }
+    }
+    return read;
+}
+
+} // namespace
+
+std::string Daemon::paneText(const IpcRequest& request, const IpcServerConnection& connection)
+{
+    const auto id = request.args.size() == 3 && request.args[0].isString() ? paneIdFrom(request.args[1]) : std::nullopt;
+    if (!id)
+        return ipcError(request.id, IpcErrorCode::InvalidArg, "paneText takes (name, pane, read)");
+    const std::string& name = request.args[0].toString();
+    const auto session = find(name);
+    if (session == m_sessions.end())
+        return ipcError(request.id, Error::NoSuchSession, "no session named '" + name + "'");
+    const MuxPane* pane = (*session)->pane(*id);
+    if (!pane)
+        return ipcError(request.id, Error::NoSuchPane, "session '" + name + "' has no pane " + std::to_string(*id));
+    std::string error;
+    const auto read = textReadFrom(request.args[2], &error);
+    if (!read)
+        return ipcError(request.id, IpcErrorCode::InvalidArg, error);
+    const auto text = pane->read(*read);
+    if (!text)
+        return decoding(request, *id);
+    std::string reply = ipcReply(request.id.value_or(0),
+                                 Json::Object{{"text", text->text},
+                                              {"truncated", text->truncated},
+                                              {"trimmed", text->trimmed},
+                                              {"stale", text->stale},
+                                              {"available", text->available}});
+    // As for getText: a connection takes no more at once.
+    if (reply.size() > IpcServerConnection::MaxWaitingBytes - connection.waitingBytes())
+        return ipcError(request.id, Error::TryAgain, "the text is larger than one answer can hold");
+    return reply;
 }
 
 std::string Daemon::breakOut(const IpcRequest& request)

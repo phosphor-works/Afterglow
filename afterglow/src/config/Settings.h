@@ -22,6 +22,7 @@
 #include <QString>
 #include <QStringList>
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -222,6 +223,17 @@ struct MuxSettings
     /// pane. In MiB in the configuration. The default equals
     /// AfterglowMux::DefaultEventQueue, which ConfigTest checks.
     std::size_t eventQueue = std::size_t(4) << 20;
+    /// The most history rows of each pane of a session that its window
+    /// keeps, at most Terminal.scrollback. The daemon keeps the rest, and
+    /// the window fetches them when it needs them (StateReader pages). The
+    /// default is here only: the schema takes it from this value.
+    int windowHistory = 5000;
+    /// The history rows that a window keeps of a session pane, which the
+    /// window names in its attach (AfterglowMux::AttachOption::History).
+    std::size_t windowRows(std::size_t scrollback) const
+    {
+        return std::min(std::size_t(std::max(0, windowHistory)), scrollback);
+    }
     /// The variables that a session of this computer takes from the
     /// Afterglow that shows it, as tmux's update-environment: set to
     /// Afterglow's value, or removed when Afterglow has none. A window sends

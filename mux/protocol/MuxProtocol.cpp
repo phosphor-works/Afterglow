@@ -498,7 +498,8 @@ Json::Value toJson(const SessionSettings& s)
                         {"keptNotifications", s.keptNotifications},
                         {"notificationCapabilities", s.notificationCapabilities},
                         {"paneScopes", s.paneScopes},
-                        {"paneMemoryMax", s.paneMemoryMax}};
+                        {"paneMemoryMax", s.paneMemoryMax},
+                        {"windowHistory", s.windowHistory}};
 }
 
 std::optional<SessionSettings> sessionSettings(const Json::Value& value, std::string* error)
@@ -542,6 +543,8 @@ std::optional<SessionSettings> sessionSettings(const Json::Value& value, std::st
     r.boolean("paneScopes", s.paneScopes);
     if (const auto memory = r.integer("paneMemoryMax", 0, MaxPaneMemoryMax))
         s.paneMemoryMax = int(*memory);
+    if (const auto history = r.integer("windowHistory", 0, MaxHistory))
+        s.windowHistory = *history;
     r.noOtherKeys();
     if (r.failed())
         return std::nullopt;

@@ -1454,6 +1454,25 @@ std::uint64_t MuxClient::askRefresh(std::uint32_t id)
     return ++refreshes.asked;
 }
 
+bool MuxClient::requestPage(std::uint32_t id, std::uint64_t first)
+{
+    if (!showing() || !m_panes.contains(id) || !m_channels.contains(id) || m_closedChannels.contains(id))
+        return false;
+    Attach::Input input;
+    input.type = Attach::InputType::Page;
+    input.pane = id;
+    input.row = first;
+    sendAction(input);
+    return true;
+}
+
+std::optional<Json::Value> MuxClient::paneText(std::uint32_t id, Json::Object read, QString* error) const
+{
+    return callDaemon(AfterglowMux::Fn::PaneText,
+                      Json::Array{m_session.toStdString(), std::int64_t(id), Json::Value(std::move(read))}, error,
+                      AfterglowMux::CallTimeoutMs);
+}
+
 bool MuxClient::waitRefreshed(const std::map<std::uint32_t, std::uint64_t>& tickets, int waitMs)
 {
     if (!showing())

@@ -176,6 +176,7 @@ AfterglowMux::SessionSettings sessionSettings(const Settings& settings, bool env
         .notificationCapabilities = settings.notifications ? NotificationCenter::capabilities() : std::string(),
         .paneScopes = settings.paneScopes,
         .paneMemoryMax = settings.paneMemoryMax,
+        .windowHistory = std::int64_t(settings.mux.windowRows(settings.terminal.maxScrollback)),
     };
     if (!environment)
         return out;

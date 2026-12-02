@@ -992,6 +992,12 @@ PhosphorConfig::Schema buildSchema()
                    "pane keeps another. A request that does not fit gets the answer of a session that no window "
                    "shows. A request that finds the queue of its pane empty always fits. A change applies when "
                    "Afterglow next attaches to a session.")),
+        intKey(QStringLiteral("windowHistory"), d.mux.windowHistory, 0, int(AfterglowMux::MaxHistory),
+               QStringLiteral(
+                   "Most lines of history of each pane of a session that the window keeps in its memory. The "
+                   "session keeps the lines of Terminal.scrollback, and the window gets the older ones from the "
+                   "session when it shows, searches or copies them. A value of Terminal.scrollback or more keeps "
+                   "every line in the window too. A change applies at once to the sessions that the window shows.")),
         {QStringLiteral("updateEnvironment"), stringList(d.mux.updateEnvironment), QMetaType::QVariantList,
          QStringLiteral(
              "Environment variables that a session of this computer takes from Afterglow when a window shows "
@@ -2496,6 +2502,7 @@ Settings SettingsStore::read()
     // Mux
     s.mux.onClose = readEnum(st, MuxGroup, QStringLiteral("onClose"), MuxCloseChoices, s.mux.onClose);
     s.mux.eventQueue = std::size_t(st.read<int>(MuxGroup, QStringLiteral("eventQueue"))) << 20;
+    s.mux.windowHistory = st.read<int>(MuxGroup, QStringLiteral("windowHistory"));
     s.mux.updateEnvironment.clear();
     for (const QString& name : strings(MuxGroup, QStringLiteral("updateEnvironment"))) {
         static const QRegularExpression VariableName(QStringLiteral("^[A-Za-z_][A-Za-z0-9_]*$"));
