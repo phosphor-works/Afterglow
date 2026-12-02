@@ -233,25 +233,6 @@ void TerminalWindow::hoverOverview(const QPointF& pos)
         moveOverview(*index);
 }
 
-QRectF TerminalWindow::overviewCardRect(const Pane* pane) const
-{
-    if (!m_overview.open || !m_overviewByDirection || !pane)
-        return {};
-    const auto panes = overviewPanes();
-    const auto cards = overviewLayout();
-    if (panes.empty() || cards.size() != panes.size())
-        return {};
-    const auto at = std::find(panes.begin(), panes.end(), pane);
-    if (at == panes.end())
-        return {};
-    const int index = int(at - panes.begin());
-    const double focus = pane == m_overview.highlighted.data() ? 1.0 : 0.0;
-    const QRectF px = Afterglow::overviewCardRect(cards, index, windowPixels(), m_currentTab, m_overview.amount.value(),
-                                                  focus, m_overviewLayoutParams);
-    const qreal dpr = devicePixelRatio();
-    return QRectF(px.x() / dpr, px.y() / dpr, px.width() / dpr, px.height() / dpr);
-}
-
 void TerminalWindow::layoutOtherTabs()
 {
     // Hidden tabs keep the layout of when they were last shown; the overview
@@ -655,14 +636,14 @@ bool TerminalWindow::openOverview()
         m_overview.position.start(now, m_overview.positionTarget, spec);
     }
     m_overview.changedAt = m_overview.movedAt = std::chrono::steady_clock::now();
-    m_controller->setOverviewOpen(true);
+    m_controller->setOverviewShowing(true);
     updateKeyMode();
-    updateDockHover();
-    if (std::any_of(m_docks.begin(), m_docks.end(), [](const auto& d) {
-            return d->hidesInOverview();
-        }))
-        windowAccessibilityChanged(this);
-    // Opened from the keyboard: the pointer shows what a click does now.
+    // The window docks that hide in the overview go now. A reopen while the
+    // close still eased out finds them hidden.
+    if (fresh)
+        overviewDocksChanged();
+    // Opened from the keyboard: the pointer shows what a click does now. A
+    // dock item under it that went hears that the pointer left.
     applyPointerShape();
     // The pack says where the cards are: ask it for the one under the pointer
     // without moving the initial keyboard highlight.
@@ -710,22 +691,11 @@ void TerminalWindow::closeOverview(Pane* chosen)
             // layout and that tab shows when the close has finished, instead
             // of the tab the overview opened on, then a switch. A hidden
             // window has no frames to close with: show it here, as revealPane
-            // would.
+            // does.
             switchTab(tab);
             setFocusedPane(target);
-            if (!isExposed()) {
-                if (m_quick) {
-                    if (!m_quickShown)
-                        toggleQuick();
-                } else {
-                    if (windowStates() & Qt::WindowMinimized)
-                        setWindowStates(windowStates() & ~Qt::WindowMinimized);
-                    if (!isVisible())
-                        setVisible(true);
-                }
-                raise();
-                requestActivate();
-            }
+            if (!isExposed())
+                bringToFront();
         } else if (tab >= 0) {
             setFocusedPane(target);
         }
@@ -742,9 +712,15 @@ void TerminalWindow::closeOverview(Pane* chosen)
     }
     m_overview.changedAt = std::chrono::steady_clock::now();
     // The card it closes onto stays highlighted until the close ends
-    // (advanceOverview), with no stale origin card trailing over it.
+    // (advanceOverview). A highlight that goes to it from another card fades
+    // from there, as a move does. A fade that still runs toward it goes on.
+    if (target != m_overview.highlighted) {
+        m_overview.movedFrom = m_overview.highlighted;
+        m_overview.movedAt = m_overview.changedAt;
+    }
+    if (m_overview.movedFrom == target)
+        m_overview.movedFrom = nullptr;
     m_overview.highlighted = target;
-    m_overview.movedFrom = nullptr;
     m_overview.original = nullptr;
     // The pointer is no longer over a card: the packs drew the deck for the
     // cards of this open.
@@ -767,19 +743,42 @@ void TerminalWindow::closeOverview(Pane* chosen)
         m_scriptKeyMode.reset();
     }
     m_keyMode = {};
-    m_controller->setOverviewOpen(false);
     updateKeyMode();
-    updateDockHover();
-    if (std::any_of(m_docks.begin(), m_docks.end(), [](const auto& d) {
-            return d->hidesInOverview();
-        }))
-        windowAccessibilityChanged(this);
     updatePaneVisibility();
     applyPointerShape();
     Q_EMIT overviewChanged(m_id, overviewState());
     if (endedMode)
         Q_EMIT scriptKeyModeEnded(*endedMode, m_id, QStringLiteral("overview"));
     scheduleRender();
+}
+
+void TerminalWindow::overviewHidden()
+{
+    // The overview opened again before this ran: it still shows.
+    if (overviewShowing())
+        return;
+    m_controller->setOverviewShowing(false);
+    overviewDocksChanged();
+    // A dock item can be under a pointer that does not move.
+    applyPointerShape();
+}
+
+void TerminalWindow::overviewDocksChanged()
+{
+    // Assistive technology hears that these docks went or came, and where
+    // their items are now.
+    bool any = false;
+    for (const auto& dock : m_docks) {
+        if (dock->hidesInOverview() && !dock->rect().isEmpty())
+            any = true;
+    }
+    if (!any)
+        return;
+    windowAccessibilityChanged(this);
+    for (const auto& dock : m_docks) {
+        if (dock->hidesInOverview() && !dock->rect().isEmpty())
+            dockAccessibilityChanged(dock.get());
+    }
 }
 
 void TerminalWindow::moveOverview(int index, int direction)
@@ -827,95 +826,99 @@ void TerminalWindow::rebaseOverview(const std::vector<Pane*>& before)
     m_overview.position.start(now, m_overview.positionTarget, overviewSpec());
 }
 
+void TerminalWindow::moveOverviewToward(SplitTree::Neighbor direction)
+{
+    const auto panes = overviewPanes();
+    if (!m_overview.open || panes.empty())
+        return;
+    const auto at = std::find(panes.begin(), panes.end(), m_overview.highlighted.data());
+    const int current = at == panes.end() ? 0 : int(at - panes.begin());
+    if (m_overviewByDirection) {
+        // The pack draws the panes where they are in their tabs: the
+        // highlight goes to the pane that shows in the direction, and stays
+        // when there is none. It takes the short way there in the count.
+        if (const int index = overviewNeighbor(overviewLayout(), current, direction, paneArea().size()); index >= 0)
+            moveOverview(index);
+        return;
+    }
+    if (direction == SplitTree::Neighbor::Left || direction == SplitTree::Neighbor::Right) {
+        const int step = direction == SplitTree::Neighbor::Right ? 1 : -1;
+        moveOverview(current + step, step);
+        return;
+    }
+    // The first pane of the previous or next tab, wrapping round.
+    const bool down = direction == SplitTree::Neighbor::Down;
+    const int count = int(panes.size());
+    const int here = tabOf(panes[std::size_t(current)]);
+    int index = current;
+    for (int step = 1; step <= count; ++step) {
+        const int candidate = ((current + (down ? step : -step)) % count + count) % count;
+        if (tabOf(panes[std::size_t(candidate)]) != here) {
+            index = candidate;
+            break;
+        }
+    }
+    // Up lands on the first pane of that tab, as Down does.
+    const int tab = tabOf(panes[std::size_t(index)]);
+    while (index > 0 && tabOf(panes[std::size_t(index - 1)]) == tab)
+        --index;
+    moveOverview(index, down ? 1 : -1);
+}
+
 void TerminalWindow::overviewKey(QKeyEvent* e)
 {
     // A keyboard choice supersedes any in-flight hover pick.
     m_overviewHoverPending = false;
     m_overviewHoverSinceSerial = m_overviewPickSerial + 1;
+    // Key sequences and key tables first, as outside the overview: a pending
+    // prefix or an open key table takes its keys, so a table can bind
+    // Escape, Space or the pane_overview key itself. The first key of a root
+    // sequence starts a prefix here too, even a key that moves the highlight.
+    const bool chordWasActive = m_keyMode.active();
+    const auto chord = m_settings.settings().keyModes.press(e, m_keyMode, m_keyModeClock.elapsed(), bindingBaseKey(e));
+    if (chordWasActive || m_keyMode.active())
+        updateKeyMode();
+    if (chord.consumed) {
+        if (chord.target == Keybinds::token(Action::PaneOverview)) {
+            closeOverview(nullptr);
+        } else if (chord.target.startsWith(Keybinds::ScriptPrefix)) {
+            // As handleShortcut runs it, for the pane of the highlighted
+            // card: the one that the user looks at. A held key does not run
+            // it again.
+            if (!e->isAutoRepeat())
+                runScriptCommand(chord.target.mid(Keybinds::ScriptPrefix.size()), m_overview.highlighted.data(),
+                                 QStringLiteral("key"));
+        }
+        // An action or text would go to the panes, which the cards cover.
+        // A key table stays open, as outside the overview.
+        return;
+    }
+    if (e->key() == Qt::Key_Escape
+        || m_settings.settings().keybinds.match(e, bindingBaseKey(e)) == Action::PaneOverview) {
+        closeOverview(nullptr);
+        return;
+    }
     const auto panes = overviewPanes();
     const auto at = std::find(panes.begin(), panes.end(), m_overview.highlighted.data());
     const int current = at == panes.end() ? 0 : int(at - panes.begin());
+    // Shift is part of Backtab and of the digits on some layouts: only
+    // Control, Alt and Meta make another key of these.
     const bool noMods = (e->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) == Qt::NoModifier;
-    const Action action = m_settings.settings().keybinds.match(e, bindingBaseKey(e));
-
-    if (e->key() == Qt::Key_Escape) {
-        if (m_keyMode.active()) {
-            cancelKeyMode();
-            return;
-        }
-        closeOverview(nullptr);
+    if (!noMods)
         return;
-    }
-    if (action == Action::PaneOverview) {
-        cancelKeyMode();
-        closeOverview(nullptr);
-        return;
-    }
-    // Allow Leader/sequence chords (such as "pane_overview": "Leader, D") to
-    // toggle overview closed without swallowing plain navigation keys.
-    {
-        KeyModes::State probe = m_keyMode;
-        const auto res = m_settings.settings().keyModes.press(e, probe, m_keyModeClock.elapsed(), bindingBaseKey(e));
-        if (res.consumed) {
-            if (res.target == Keybinds::token(Action::PaneOverview)) {
-                closeOverview(nullptr);
-                return;
-            }
-            if (res.target.isEmpty() && probe.active()) {
-                m_keyMode = probe;
-                updateKeyMode();
-                return;
-            }
-            if (m_keyMode.active()) {
-                cancelKeyMode();
-                return;
-            }
-        } else if (m_keyMode.active()) {
-            cancelKeyMode();
-        }
-    }
-    if (noMods && (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter || e->key() == Qt::Key_Space)) {
+    if (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter || e->key() == Qt::Key_Space) {
         closeOverview(m_overview.highlighted);
     } else if (e->key() == Qt::Key_Backtab) {
         moveOverview(current - 1, -1);
-    } else if (noMods && e->key() == Qt::Key_Tab) {
+    } else if (e->key() == Qt::Key_Tab) {
         moveOverview(current + 1, 1);
-    } else if (const auto direction = noMods ? overviewDirection(e->key()) : std::nullopt;
-               direction && m_overviewByDirection) {
-        // The pack draws the panes where they are in their tabs: an arrow
-        // goes to the pane that shows in its direction, and stays when there
-        // is none. The highlight takes the short way there in the count.
-        if (const int index = overviewNeighbor(overviewLayout(), current, *direction, paneArea().size()); index >= 0)
-            moveOverview(index);
-    } else if (noMods && (e->key() == Qt::Key_Left || e->key() == Qt::Key_H)) {
-        moveOverview(current - 1, -1);
-    } else if (noMods && (e->key() == Qt::Key_Right || e->key() == Qt::Key_L)) {
-        moveOverview(current + 1, 1);
-    } else if (noMods
-               && (e->key() == Qt::Key_Up || e->key() == Qt::Key_K || e->key() == Qt::Key_Down || e->key() == Qt::Key_J)
-               && !panes.empty()) {
-        // The first pane of the previous or next tab, wrapping round.
-        const bool down = e->key() == Qt::Key_Down || e->key() == Qt::Key_J;
-        const int count = int(panes.size());
-        const int here = tabOf(panes[std::size_t(current)]);
-        int index = current;
-        for (int step = 1; step <= count; ++step) {
-            const int candidate = ((current + (down ? step : -step)) % count + count) % count;
-            if (tabOf(panes[std::size_t(candidate)]) != here) {
-                index = candidate;
-                break;
-            }
-        }
-        // Up lands on the first pane of that tab, as Down does.
-        const int tab = tabOf(panes[std::size_t(index)]);
-        while (index > 0 && tabOf(panes[std::size_t(index - 1)]) == tab)
-            --index;
-        moveOverview(index, down ? 1 : -1);
-    } else if (noMods && e->key() == Qt::Key_Home) {
+    } else if (const auto direction = overviewDirection(e->key())) {
+        moveOverviewToward(*direction);
+    } else if (e->key() == Qt::Key_Home) {
         moveOverview(0);
-    } else if (noMods && e->key() == Qt::Key_End) {
+    } else if (e->key() == Qt::Key_End) {
         moveOverview(int(panes.size()) - 1);
-    } else if (noMods && e->key() >= Qt::Key_1 && e->key() <= Qt::Key_9 && e->key() - Qt::Key_1 < int(panes.size())) {
+    } else if (e->key() >= Qt::Key_1 && e->key() <= Qt::Key_9 && e->key() - Qt::Key_1 < int(panes.size())) {
         closeOverview(panes[std::size_t(e->key() - Qt::Key_1)]);
     }
 }
@@ -983,12 +986,14 @@ void TerminalWindow::advanceOverview(bool& animating)
     }
     const bool showing = overviewShowing();
     if (m_overview.wasShowing && !showing) {
-        // The close has finished: other tabs' cards are hidden again. Not
-        // inside this frame, which has started on the current tab's layout.
+        // The close has finished: other tabs' cards are hidden again, and
+        // the docks that the overview hid show. Not inside this frame, which
+        // has started on the current tab's layout.
         QMetaObject::invokeMethod(
             this,
             [this] {
                 updatePaneVisibility();
+                overviewHidden();
             },
             Qt::QueuedConnection);
     }

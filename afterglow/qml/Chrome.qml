@@ -25,9 +25,16 @@ Item {
     readonly property rect paneArea: root.controller.paneArea.width > 0 ? root.controller.paneArea : Qt.rect(0, tabBar.height, root.width, root.height - tabBar.height)
     readonly property real paneRightInset: Math.max(0, root.width - paneArea.x - paneArea.width)
     readonly property real paneBottomInset: Math.max(0, root.height - paneArea.y - paneArea.height)
+    // The bottom badges keep inside the panes. While the overview shows,
+    // they keep inside its cards' area instead: the docks that hide in it
+    // leave their place to the cards.
+    readonly property rect badgeArea: root.controller.overviewShowing && root.controller.overviewArea.width > 0 ? root.controller.overviewArea : paneArea
+    readonly property real badgeLeftInset: Math.max(0, badgeArea.x)
+    readonly property real badgeRightInset: Math.max(0, root.width - badgeArea.x - badgeArea.width)
+    readonly property real badgeBottomInset: Math.max(0, root.height - badgeArea.y - badgeArea.height)
     // The most each bottom badge takes while both show: half of what the
     // three 12 px margins leave, so they never overlap.
-    readonly property real badgeShare: Math.max(0, (paneArea.width - 36) / 2)
+    readonly property real badgeShare: Math.max(0, (badgeArea.width - 36) / 2)
 
     // Called by the host for every pointer event: true if the chrome takes it.
     // The history scrollbar does not take the wheel, so the wheel over it still
@@ -205,13 +212,18 @@ Item {
         }
         onHoveredChanged: if (!hovered)
             reveal()
-        onPressedChanged: if (!pressed)
-            reveal()
+        // The history changes that came while the bar was held show now.
+        onPressedChanged: if (!pressed) {
+            syncHistory();
+            reveal();
+        }
         property bool syncing: false
-        // Update size and position together while syncing so ScrollBar's
-        // internal clamp on size changes never fires scrollHistory(0) back to
-        // the pane (for instance when the overview clears history or focus
-        // moves to a pane with shorter scrollback).
+        // Size and position change together, while syncing. A new size that
+        // leaves no room for the position moves it to 1 - size
+        // (QQuickScrollBar::setSize), and positionChanged would send that
+        // to the focused pane as a scroll. For example, the focus moves from
+        // a pane at the bottom of a long history to a pane with a shorter
+        // history that shows older rows: that pane would jump to its bottom.
         function syncHistory(): void {
             syncing = true;
             size = root.controller.history.size === undefined ? 1 : root.controller.history.size;
@@ -314,13 +326,12 @@ Item {
     Rectangle {
         id: keyModeBadge
         anchors.bottom: root.bottom
-        anchors.right: root.controller.overviewOpen ? undefined : root.right
-        anchors.horizontalCenter: root.controller.overviewOpen ? root.horizontalCenter : undefined
+        anchors.right: root.right
         anchors.margins: 12
-        anchors.bottomMargin: root.controller.overviewOpen ? 8 : root.paneBottomInset + 12
-        anchors.rightMargin: root.paneRightInset + 12
+        anchors.bottomMargin: root.badgeBottomInset + 12
+        anchors.rightMargin: root.badgeRightInset + 12
         visible: root.controller.keyMode.length > 0
-        width: Math.min(keyModeLabel.implicitWidth + 16, root.controller.overviewOpen ? Math.max(0, root.width - 24) : (scriptStatusBadge.visible ? root.badgeShare : root.paneArea.width * 0.6))
+        width: Math.min(keyModeLabel.implicitWidth + 16, scriptStatusBadge.visible ? root.badgeShare : root.badgeArea.width * 0.6)
         height: keyModeLabel.implicitHeight + 16
         color: systemPalette.highlight
         radius: 4
@@ -346,7 +357,8 @@ Item {
         anchors.right: root.right
         anchors.topMargin: root.paneArea.y + 12
         anchors.rightMargin: root.paneRightInset + 12
-        visible: root.controller.syncInput
+        // Not over the overview, which takes the keys from the panes.
+        visible: root.controller.syncInput && !root.controller.overviewShowing
         width: syncInputLabel.implicitWidth + 16
         height: syncInputLabel.implicitHeight + 12
         color: systemPalette.highlight
@@ -366,10 +378,10 @@ Item {
         anchors.bottom: root.bottom
         anchors.left: root.left
         anchors.margins: 12
-        anchors.bottomMargin: root.paneBottomInset + 12
-        anchors.leftMargin: root.paneArea.x + 12
+        anchors.bottomMargin: root.badgeBottomInset + 12
+        anchors.leftMargin: root.badgeLeftInset + 12
         visible: root.controller.scriptStatus.length > 0
-        width: Math.min(scriptStatusLabel.implicitWidth + 16, keyModeBadge.visible ? root.badgeShare : root.paneArea.width * 0.6)
+        width: Math.min(scriptStatusLabel.implicitWidth + 16, keyModeBadge.visible ? root.badgeShare : root.badgeArea.width * 0.6)
         height: scriptStatusLabel.implicitHeight + 12
         color: systemPalette.window
         radius: 4

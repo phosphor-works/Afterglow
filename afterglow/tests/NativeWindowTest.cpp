@@ -5,6 +5,7 @@
 #include "app/InstanceSocket.h"
 #include "app/Startup.h"
 #include "desktop/DragDrop.h"
+#include "desktop/PathLinks.h"
 #include "desktop/FileTransfer.h"
 #include "desktop/UploadArchive.h"
 #include <QAbstractButton>
@@ -6165,9 +6166,10 @@ TEST_F(NativeWindow, PaneOverviewChoosesWithKeysAndKeepsZoom)
     EXPECT_EQ(window->focusedPane(), second);
 }
 
-// The default flat overview places a single tab's cards by scaling the tab's
-// layout about the window's center, less the pack's margin. The card under
-// the pointer takes the highlight, and a click chooses it.
+// The default overview (phosphor-overview) draws a tab as a smaller picture
+// of its layout about the middle of the window. The pack's own card test
+// (pOverviewCard) finds the card under the pointer: that card takes the
+// highlight, and a click chooses it.
 TEST_F(NativeWindow, PaneOverviewHoverAndClickChooseTheCardUnderThePointer)
 {
     auto* first = window->focusedPane();
@@ -6185,16 +6187,17 @@ TEST_F(NativeWindow, PaneOverviewHoverAndClickChooseTheCardUnderThePointer)
     ASSERT_TRUE(settleQueued());
     ASSERT_TRUE(window->overviewOpen());
     ASSERT_EQ(window->overviewHighlight(), third);
-    const double margin = 0.07; // flat_overview.glsl's default
+    // Halfway from the middle of the window to the middle of the first
+    // pane: inside its card for any margin of the pack up to 0.3 of the
+    // window, and any room that the pack keeps for the badge.
     const QPointF middle(double(window->width()) / 2.0, double(window->height()) / 2.0);
-    const double scale = 1.0 - 2.0 * margin;
-    const QPointF cardCenter = middle + (firstGrid.center() - middle) * scale;
-    hoverAt(window, cardCenter);
+    const QPointF onFirstCard = middle + (firstGrid.center() - middle) * 0.5;
+    hoverAt(window, onFirstCard);
     ASSERT_TRUE(waitFor([&] {
         return window->overviewHighlight() == first;
     }));
-    pressLeft(window, cardCenter);
-    releaseLeft(window, cardCenter);
+    pressLeft(window, onFirstCard);
+    releaseLeft(window, onFirstCard);
     ASSERT_TRUE(waitFor([&] {
         return !window->overviewOpen();
     }));
@@ -7708,10 +7711,6 @@ TEST_F(NativeWindow, ScriptKeyModeEndsWithItsReservedChord)
     EXPECT_TRUE(chrome->keyMode().isEmpty());
 }
 
-// The chrome scene is made in the background from the window's creation, so
-// the first frame that shows chrome (here the pane titles of the first split)
-// renders it and does not build it. Building it there held that frame for
-// 215-280 ms.
 // A key that changes nothing on the screen draws no frame. A frame that
 // shows nothing new delays the next one, and the echo of the key with it.
 TEST_F(NativeWindow, AKeyThatChangesNothingDrawsNoFrame)
@@ -7722,6 +7721,11 @@ TEST_F(NativeWindow, AKeyThatChangesNothingDrawsNoFrame)
     drain(300);
     EXPECT_EQ(window->submittedFrames(), frames);
 }
+
+// The chrome scene is made in the background from the window's creation, so
+// the first frame that shows chrome (here the pane titles of the first split)
+// renders it and does not build it. Building it there held that frame for
+// 215-280 ms.
 TEST_F(NativeWindow, ChromeSceneIsMadeBeforeTheFirstFrameThatShowsIt)
 {
     auto* layer = window->findChild<ChromeLayer*>();
@@ -8583,6 +8587,52 @@ TEST_F(NativeWindow, ADragOnADockItemTellsItsScriptOfEachNewItemOrCell)
     ASSERT_TRUE(waitFor([&] {
         return bar->rect() == dockRect;
     }));
+
+    // The overview opens during a drag. The window's area stays over the
+    // overview: the drag goes on, and ends with its release.
+    QVariantMap overview;
+    const auto closeOverview = [&] {
+        ASSERT_TRUE(
+            window->scriptOverview(QStringLiteral("test@1"), first, QStringLiteral("close"), overview).isEmpty());
+        ASSERT_TRUE(waitFor([&] {
+            return !window->overviewShowing();
+        }));
+    };
+    events.all.clear();
+    pressLeft(window, onFirst);
+    dragLeft(window, onSecond);
+    ASSERT_EQ(drags().size(), 1);
+    ASSERT_TRUE(window->openOverview());
+    dragLeft(window, onFirst);
+    ASSERT_EQ(drags().size(), 2);
+    EXPECT_EQ(drags()[1].event[QStringLiteral("phase")], QStringLiteral("move"));
+    EXPECT_EQ(drags()[1].event[QStringLiteral("over")], QStringLiteral("first"));
+    releaseLeft(window, onFirst);
+    ASSERT_EQ(drags().size(), 3);
+    EXPECT_EQ(drags()[2].event[QStringLiteral("phase")], QStringLiteral("end"));
+    closeOverview();
+    // An area that hides in the overview has nothing under the pointer: the
+    // drag ends at the next move, with a cancel.
+    QVariantMap hiding = dockEffect(QStringLiteral("bar"), QStringLiteral("bottom"), 1, runs);
+    hiding.insert(QStringLiteral("hide_in_overview"), true);
+    ASSERT_TRUE(window->setScriptDock(QStringLiteral("a@1"), hiding).isEmpty());
+    events.all.clear();
+    pressLeft(window, onFirst);
+    dragLeft(window, onSecond);
+    ASSERT_EQ(drags().size(), 1);
+    ASSERT_TRUE(window->openOverview());
+    dragLeft(window, onFirst);
+    ASSERT_EQ(drags().size(), 2);
+    EXPECT_EQ(drags()[1].event[QStringLiteral("phase")], QStringLiteral("cancel"));
+    EXPECT_EQ(drags()[1].event[QStringLiteral("over")], QStringLiteral("second"));
+    releaseLeft(window, onFirst);
+    EXPECT_EQ(drags().size(), 2);
+    closeOverview();
+    ASSERT_TRUE(
+        window
+            ->setScriptDock(QStringLiteral("a@1"), dockEffect(QStringLiteral("bar"), QStringLiteral("bottom"), 1, runs))
+            .isEmpty());
+    expectLimits();
 
     // An undock of the area cancels the drag before the area goes. The rest
     // of the gesture is still the area's: no pane selects.
@@ -10453,12 +10503,13 @@ struct PathTree
         QFile f(file());
         return f.open(QIODevice::WriteOnly) && f.write("int main() {}\n") > 0;
     }
-    // Links.openFilesWith that writes its arguments to opened(), one a line.
+    // Links.openFilesWith that writes its arguments to opened(), one a
+    // line, and adds the line number of each run to runs().
     QJsonArray command() const
     {
         return {QStringLiteral("/bin/sh"),
                 QStringLiteral("-c"),
-                QStringLiteral(R"(printf '%s\n' "$@" > "$0.part" && mv "$0.part" "$0")"),
+                QStringLiteral(R"(printf '%s\n' "$@" > "$0.part" && mv "$0.part" "$0" && echo "$2" >> "$0.runs")"),
                 opened(),
                 QStringLiteral("{file}"),
                 QStringLiteral("{line}"),
@@ -10472,7 +10523,24 @@ struct PathTree
             return {};
         return QString::fromUtf8(f.readAll()).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
     }
+    // The line number of each run of the command, in the order they ended.
+    QStringList runs() const
+    {
+        QFile f(opened() + QStringLiteral(".runs"));
+        if (!f.open(QIODevice::ReadOnly))
+            return {};
+        return QString::fromUtf8(f.readAll()).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    }
 };
+// Waits until every check of a path that @p window started has ended, and
+// the window took its answer: the hover, and a click that waited for it.
+[[nodiscard]] bool pathChecksDone(TerminalWindow* window)
+{
+    const auto* checker = window->findChild<PathLinks::Checker*>();
+    return checker && waitFor([checker] {
+               return checker->pending() == 0;
+           });
+}
 // Shows @p text at the top of @p pane, after @p before (an OSC 7 or 3008).
 void showPaneText(Pane* pane, const std::string& before, const std::string& text)
 {
@@ -10535,7 +10603,7 @@ TEST_F(NativeWindow, APathIsALinkOnlyWhenItExists)
     // A path that does not exist is text, also after its check.
     hoverAt(window, cellCenter(window, pane, 18));
     EXPECT_TRUE(window->hoveredLink().isEmpty());
-    drain(300);
+    ASSERT_TRUE(pathChecksDone(window));
     hoverAt(window, cellCenter(window, pane, 19));
     EXPECT_TRUE(window->hoveredLink().isEmpty());
     EXPECT_NE(window->cursor().shape(), Qt::PointingHandCursor);
@@ -10546,7 +10614,7 @@ TEST_F(NativeWindow, APathIsALinkOnlyWhenItExists)
     })) << window->hoveredLink().toStdString();
     // A path in a URL is the URL's.
     hoverAt(window, cellCenter(window, pane, 52));
-    drain(300);
+    ASSERT_TRUE(pathChecksDone(window));
     hoverAt(window, cellCenter(window, pane, 53));
     EXPECT_EQ(window->hoveredLink(), QStringLiteral("https://example.com/src/main.cpp"));
     // Also when URLs are no links (Links.detectUrls off): the path in this
@@ -10567,7 +10635,7 @@ TEST_F(NativeWindow, APathIsALinkOnlyWhenItExists)
         return window->hoveredLink() == file;
     }));
     hoverAt(window, cellCenter(window, pane, int(13 + url.size() - 3)));
-    drain(300);
+    ASSERT_TRUE(pathChecksDone(window));
     hoverAt(window, cellCenter(window, pane, int(13 + url.size() - 2)));
     EXPECT_TRUE(window->hoveredLink().isEmpty()) << window->hoveredLink().toStdString();
     // Links.detectPaths off: no path is a link.
@@ -10581,7 +10649,7 @@ TEST_F(NativeWindow, APathIsALinkOnlyWhenItExists)
     pane = window->focusedPane();
     showPaneText(pane, reportDirectory(tree.root.path()), "src/main.cpp:12");
     hoverAt(window, cellCenter(window, pane, 4));
-    drain(300);
+    ASSERT_TRUE(pathChecksDone(window));
     hoverAt(window, cellCenter(window, pane, 5));
     EXPECT_TRUE(window->hoveredLink().isEmpty());
 }
@@ -10605,16 +10673,21 @@ TEST_F(NativeWindow, AClickWithTheLinkModifierOpensAPathWithOpenFilesWith)
         return QFile::exists(tree.opened());
     }));
     EXPECT_EQ(tree.openedWith(), (QStringList{tree.file(), QStringLiteral("12"), QStringLiteral("1")}));
-    ASSERT_TRUE(QFile::remove(tree.opened()));
-    // Without the modifier, a click is the text's.
+    // Without the modifier, a click is the text's. Once the window has
+    // looked at it, the next run is the next click's, with the modifier: a
+    // run of the first click would end before it, with line 1.
     clickLeft(window, cellCenter(window, pane, 25));
-    drain(300);
-    EXPECT_FALSE(QFile::exists(tree.opened()));
+    ASSERT_TRUE(pathChecksDone(window));
+    clickLeftWith(window, cellCenter(window, pane, 5), Qt::ControlModifier);
+    ASSERT_TRUE(waitFor([&] {
+        return tree.runs().size() >= 2;
+    }));
     // No line in the text: line and column 1.
     clickLeftWith(window, cellCenter(window, pane, 25), Qt::ControlModifier);
     ASSERT_TRUE(waitFor([&] {
-        return QFile::exists(tree.opened());
+        return tree.runs().size() >= 3;
     }));
+    EXPECT_EQ(tree.runs(), (QStringList{QStringLiteral("12"), QStringLiteral("12"), QStringLiteral("1")}));
     EXPECT_EQ(tree.openedWith(), (QStringList{tree.file(), QStringLiteral("1"), QStringLiteral("1")}));
 }
 
@@ -10682,7 +10755,7 @@ TEST_F(NativeWindow, APaneOnAnotherHostHasNoPathLinks)
                      + "\x1b]3008;start=r1;type=remote;user=someone;hostname=far-away-host\x1b\\",
                  text);
     hoverAt(window, cellCenter(window, pane, 3));
-    drain(300);
+    ASSERT_TRUE(pathChecksDone(window));
     hoverAt(window, cellCenter(window, pane, 4));
     EXPECT_TRUE(window->hoveredLink().isEmpty()) << window->hoveredLink().toStdString();
     // The same text when the shell is back here is a link.
@@ -10693,6 +10766,8 @@ TEST_F(NativeWindow, APaneOnAnotherHostHasNoPathLinks)
     }));
     // A directory that OSC 7 names on another host: that host's files.
     showPaneText(pane, "\x1b]7;file://far-away-host/home/someone\x1b\\", text);
+    hoverAt(window, cellCenter(window, pane, 3));
+    ASSERT_TRUE(pathChecksDone(window));
     hoverAt(window, cellCenter(window, pane, 4));
     EXPECT_TRUE(window->hoveredLink().isEmpty()) << window->hoveredLink().toStdString();
 }
@@ -10737,7 +10812,7 @@ TEST_F(NativeWindow, APaneWhoseForegroundJobIsSshHasNoPathLinks)
         return row >= 0 && pane->foregroundJob() == QLatin1String("ssh");
     })) << screenOf(pane).toStdString();
     hoverAt(window, cellCenter(window, pane, 10, row));
-    drain(300);
+    ASSERT_TRUE(pathChecksDone(window));
     hoverAt(window, cellCenter(window, pane, 11, row));
     EXPECT_TRUE(window->hoveredLink().isEmpty()) << window->hoveredLink().toStdString();
     // Back at the local shell, the same text is a link.
@@ -14298,108 +14373,135 @@ TEST_F(NativeWindow, TheScrollBarAtTheBottomShowsTheLiveScreen)
     }));
 }
 
-TEST_F(NativeWindow, OverviewAndTabSwitchDoNotScrollPaneToTop)
+TEST_F(NativeWindow, NeitherAFocusChangeNorTheOverviewScrollsAPane)
 {
-    // Opening the overview clears Chrome.qml's history map, and switching to a
-    // tab with less scrollback grows ScrollBar.size. Neither may emit a
-    // scrollHistory(0) back into the pane and jump it to the top of history.
+    // The scroll bar shows the focused pane's history, and the overview
+    // hides it. Each change gives the bar a new size, and a size that leaves
+    // no room for the bar's position moves the position to 1 - size
+    // (QQuickScrollBar::setSize). That move is no scroll of the user's: no
+    // pane follows it.
     Pane* first = window->focusedPane();
     ASSERT_NE(first, nullptr);
-    feedFromReader(first, std::string(std::size_t(first->rows()) + 80, '\n'));
-    ASSERT_GE(historySize(first), 80u);
-    ASSERT_EQ(viewportOffset(first), 0u);
-    expectIdle(window);
-
-    ASSERT_TRUE(window->runAction(first, Action::PaneOverview));
-    ASSERT_TRUE(window->overviewOpen());
-    drain(200);
-    EXPECT_EQ(viewportOffset(first), 0u);
-
-    QVariantMap state;
-    ASSERT_TRUE(window->scriptOverview(QStringLiteral("test@1"), first, QStringLiteral("choose"), state).isEmpty());
-    ASSERT_TRUE(waitFor([&] {
-        return !window->overviewOpen();
-    }));
-    drain(200);
-    EXPECT_EQ(viewportOffset(first), 0u);
-
-    // Switching to a fresh tab with zero scrollback and back preserves live bottom too.
-    ASSERT_TRUE(window->runAction(first, Action::NewTab));
-    Pane* second = window->focusedPane();
-    ASSERT_NE(second, first);
-    drain(150);
-    EXPECT_EQ(viewportOffset(first), 0u);
+    PaneLaunchOptions launch;
+    launch.command = {QStringLiteral("cat")};
+    Pane* second = window->splitPane(first, SplitTree::Direction::Right, launch, nullptr);
+    ASSERT_NE(second, nullptr);
+    auto* chrome = window->findChild<ChromeController*>();
+    ASSERT_NE(chrome, nullptr);
+    // The first pane at the bottom of a long history, the second 20 rows up
+    // in a shorter one.
+    feedFromReader(first, std::string(std::size_t(first->rows()) + 400, '\n'));
+    feedFromReader(second, std::string(std::size_t(second->rows()) + 40, '\n'));
+    ASSERT_EQ(second->setViewportOffset(20), 20u);
+    const auto showsHistoryOf = [&](Pane* pane) {
+        const QVariantMap shown = chrome->history();
+        return shown.contains(QStringLiteral("size"))
+            && shown.value(QStringLiteral("size")) == pane->historyPosition().value(QStringLiteral("size"))
+            && shown.value(QStringLiteral("position")) == pane->historyPosition().value(QStringLiteral("position"));
+    };
     window->revealPane(first);
-    drain(150);
+    ASSERT_TRUE(waitFor([&] {
+        return showsHistoryOf(first);
+    }));
+    ASSERT_EQ(viewportOffset(first), 0u);
+
+    // The bar takes the second pane's larger size while its position is
+    // still that of the first pane's bottom.
+    window->revealPane(second);
+    ASSERT_TRUE(waitFor([&] {
+        return showsHistoryOf(second);
+    }));
+    EXPECT_EQ(viewportOffset(second), 20u);
     EXPECT_EQ(viewportOffset(first), 0u);
+
+    // The overview hides the bar: its size goes to 1, which leaves room
+    // only for the top.
+    ASSERT_TRUE(window->runAction(second, Action::PaneOverview));
+    ASSERT_TRUE(waitFor([&] {
+        return chrome->history().isEmpty();
+    }));
+    EXPECT_EQ(viewportOffset(second), 20u);
+    QVariantMap state;
+    ASSERT_TRUE(window->scriptOverview(QStringLiteral("test@1"), second, QStringLiteral("close"), state).isEmpty());
+    ASSERT_TRUE(waitFor([&] {
+        return !window->overviewShowing() && showsHistoryOf(second);
+    }));
+    EXPECT_EQ(viewportOffset(second), 20u);
 }
 
-TEST_F(NativeWindow, HideInOverviewWindowDockYieldsToOverviewWithoutResizingPanes)
+TEST_F(NativeWindow, AWindowDockThatHidesInTheOverviewTakesNoInputUntilItShowsAgain)
 {
     Pane* pane = window->focusedPane();
     ASSERT_NE(pane, nullptr);
     expectIdle(window);
-
     QList<QVariantMap> overviewEvents;
-    QObject::connect(window, &TerminalWindow::overviewChanged, window, [&](quint32 winId, const QVariantMap& state) {
-        QVariantMap ev = state;
-        ev.insert(QStringLiteral("window"), winId);
-        overviewEvents.append(ev);
+    QObject listener;
+    QObject::connect(window, &TerminalWindow::overviewChanged, &listener, [&](quint32, const QVariantMap& state) {
+        overviewEvents.append(state);
     });
+    DockEvents events(window);
 
     QVariantMap effect = dockEffect(QStringLiteral("sidebar"), QStringLiteral("left"), 20,
                                     {dockRun(QStringLiteral("item"), QStringLiteral("click"))});
     effect.insert(QStringLiteral("hide_in_overview"), true);
     ASSERT_TRUE(window->setScriptDock(QStringLiteral("a@1"), effect).isEmpty());
-    auto findSidebar = [&]() -> const DockArea* {
-        for (const DockArea* d : window->accessibleDocks())
-            if (d->id() == QLatin1String("sidebar"))
-                return d;
-        return nullptr;
-    };
+    const DockArea* sidebar = nullptr;
     ASSERT_TRUE(waitFor([&] {
-        const DockArea* s = findSidebar();
-        return s != nullptr && !s->rect().isEmpty();
+        sidebar = shownDock(window, "sidebar");
+        return sidebar && !sidebar->rect().isEmpty();
     }));
-    const DockArea* sidebar = findSidebar();
-    ASSERT_NE(sidebar, nullptr);
     const int colsWithSidebar = pane->cols();
-    const QRect sidebarRect = sidebar->rect();
-    const qreal dpr = window->devicePixelRatio();
-    const QPointF overSidebar = QRectF(sidebarRect).center() / dpr;
-
-    EXPECT_TRUE(window->accessibleDocks().contains(sidebar));
+    const QPointF overItem = QRectF(sidebar->itemRect(0)).center() / window->devicePixelRatio();
+    // A click on the item while the dock shows reaches its script.
+    clickLeft(window, overItem);
+    ASSERT_EQ(events.of("on_dock_click").size(), 1);
+    events.all.clear();
 
     ASSERT_TRUE(window->runAction(pane, Action::PaneOverview));
     ASSERT_TRUE(window->overviewOpen());
-    ASSERT_FALSE(overviewEvents.isEmpty());
+    ASSERT_EQ(overviewEvents.size(), 1);
     EXPECT_TRUE(overviewEvents.last().value(QStringLiteral("open")).toBool());
-    EXPECT_FALSE(window->accessibleDocks().contains(sidebar));
-    // Panes keep their exact grid size: no SIGWINCH reflow on overview open.
+    EXPECT_EQ(shownDock(window, "sidebar"), nullptr);
+    // The panes keep their grid: the dock keeps its place under the cards.
     EXPECT_EQ(pane->cols(), colsWithSidebar);
 
-    // A click where the hidden sidebar sits goes to the overview and closes it.
-    clickLeft(window, overSidebar);
+    // New text in the hidden dock leaves it hidden.
+    effect.insert(QStringLiteral("lines"),
+                  QVariantList{QVariant(QVariantList{dockRun(QStringLiteral("other"), QStringLiteral("click"))})});
+    ASSERT_TRUE(window->setScriptDock(QStringLiteral("a@1"), effect).isEmpty());
+    EXPECT_EQ(shownDock(window, "sidebar"), nullptr);
+
+    // A click where the hidden dock is goes to the overview, which closes.
+    clickLeft(window, overItem);
     ASSERT_TRUE(waitFor([&] {
         return !window->overviewOpen();
     }));
-    ASSERT_GE(overviewEvents.size(), 2);
+    ASSERT_EQ(overviewEvents.size(), 2);
     EXPECT_FALSE(overviewEvents.last().value(QStringLiteral("open")).toBool());
-    EXPECT_TRUE(window->accessibleDocks().contains(sidebar));
+    EXPECT_TRUE(events.of("on_dock_click").isEmpty());
+    // The dock stays hidden while the close eases out, and a click there
+    // does not reach it.
+    ASSERT_TRUE(window->overviewShowing());
+    EXPECT_EQ(shownDock(window, "sidebar"), nullptr);
+    clickLeft(window, overItem);
+    EXPECT_TRUE(events.of("on_dock_click").isEmpty());
+    ASSERT_TRUE(waitFor([&] {
+        return !window->overviewShowing() && shownDock(window, "sidebar");
+    }));
     EXPECT_EQ(pane->cols(), colsWithSidebar);
+    clickLeft(window, overItem);
+    EXPECT_EQ(events.of("on_dock_click").size(), 1);
 
     window->clearScriptOwner(QStringLiteral("a@1"));
 }
 
 TEST_F(NativeWindow, PaneOverviewCloseHasNoBackdropGhosting)
 {
-    restartApplication(
-        QStringLiteral("overview-ghost.conf"),
-        testSettings({{QStringLiteral("Animation"),
-                       QJsonObject{{QStringLiteral("overviewDuration"), 900},
-                                   {QStringLiteral("overviewCurve"), QStringLiteral("linear")}}},
-                      {QStringLiteral("Control"), QJsonObject{{QStringLiteral("allowReadText"), true}}}}),
-        {QStringLiteral("cat")});
+    restartApplication(QStringLiteral("overview-ghost.conf"),
+                       testSettings({{QStringLiteral("Animation"),
+                                      QJsonObject{{QStringLiteral("overviewDuration"), 900},
+                                                  {QStringLiteral("overviewCurve"), QStringLiteral("linear")}}}}),
+                       {QStringLiteral("cat")});
     if (HasFatalFailure())
         return;
 
@@ -14423,30 +14525,35 @@ TEST_F(NativeWindow, PaneOverviewCloseHasNoBackdropGhosting)
     }));
     expectIdle(window);
 
-    // Open overview on tab 0 (blue) and wait for it to finish opening.
+    // The overview opens on the first tab (blue), all the way.
     ASSERT_TRUE(window->runAction(first, Action::PaneOverview));
     ASSERT_TRUE(window->overviewOpen());
-    drain(1100);
-    const QRectF r2 = window->overviewCardRect(second);
-    ASSERT_FALSE(r2.isEmpty());
-
-    // Select tab 1 (bright red): while closing, the backdrop margin outside the
-    // zooming card must stay dark neutral — NOT ghost the full-screen red tab.
-    Capture control(directory, QStringLiteral("overview-ghost-ctl.conf"), window);
-    clickLeft(window, r2.center());
     ASSERT_TRUE(waitFor([&] {
-        return !window->overviewOpen();
+        return window->overviewAmount() >= 1.0;
     }));
-    drain(250);
+
+    // The second tab (bright red) is chosen. While the overview closes, the
+    // backdrop outside the card that grows stays dark: no picture of the
+    // red tab over the whole window shows through.
+    Capture control(directory, QStringLiteral("overview-ghost-ctl.conf"), window);
+    QVariantMap state;
+    ASSERT_TRUE(window->scriptOverviewMove(first, second, 0, {}, state).isEmpty());
+    ASSERT_TRUE(window->scriptOverview(QStringLiteral("test@1"), first, QStringLiteral("choose"), state).isEmpty());
+    ASSERT_FALSE(window->overviewOpen());
     const auto midShot = captureShot(control.control, second, CaptureScope::Window);
     ASSERT_TRUE(midShot.error.isEmpty()) << midShot.error.toStdString();
     ASSERT_FALSE(midShot.image.isNull());
+    // Still closing after the capture: the frame it took was a frame of
+    // the close.
+    ASSERT_TRUE(window->overviewShowing());
     const QRgb corner = pixelAt(midShot.image, 0.02, 0.02);
-    EXPECT_FALSE(reddish(corner)) << "Mid-close backdrop ghosted red tab: rgb(" << qRed(corner) << "," << qGreen(corner)
-                                  << "," << qBlue(corner) << ")";
+    EXPECT_FALSE(reddish(corner)) << "the red tab shows behind the closing cards: rgb(" << qRed(corner) << ","
+                                  << qGreen(corner) << "," << qBlue(corner) << ")";
 
-    // Once closed, tab 1 (bright red) fills the window cleanly.
-    drain(900);
+    // Once closed, the second tab (bright red) fills the window.
+    ASSERT_TRUE(waitFor([&] {
+        return !window->overviewShowing();
+    }));
     expectIdle(window);
     const auto endShot = captureShot(control.control, second, CaptureScope::Window);
     ASSERT_TRUE(endShot.error.isEmpty()) << endShot.error.toStdString();
@@ -14473,36 +14580,192 @@ TEST_F(NativeWindow, PaneOverviewLeaderChordTogglesClosedAndDirectionalScriptMov
     window->revealPane(top);
     auto* chrome = window->findChild<ChromeController*>();
     ASSERT_NE(chrome, nullptr);
-    EXPECT_FALSE(chrome->overviewOpen());
+    EXPECT_FALSE(chrome->overviewShowing());
 
-    // Open native overview via Leader, D (Ctrl+Space then D).
+    // Leader, D (Ctrl+Space, then D) opens the overview.
     ASSERT_TRUE(pressKey(window, Qt::Key_Space, Qt::ControlModifier));
     ASSERT_TRUE(pressKey(window, Qt::Key_D, Qt::NoModifier, QStringLiteral("d")));
     ASSERT_TRUE(window->overviewOpen());
-    EXPECT_TRUE(chrome->overviewOpen());
+    EXPECT_TRUE(chrome->overviewShowing());
     EXPECT_EQ(window->overviewHighlight(), top);
 
-    // Directional scriptOverviewMove navigates vertically between splits inside the same tab.
+    // A script moves the highlight by direction, as the arrow keys do.
     QVariantMap state;
     ASSERT_TRUE(window->scriptOverviewMove(top, nullptr, 0, QStringLiteral("down"), state).isEmpty());
     EXPECT_EQ(state.value(QStringLiteral("highlighted")).toUInt(), bottom->id());
     ASSERT_TRUE(window->scriptOverviewMove(top, nullptr, 0, QStringLiteral("up"), state).isEmpty());
     EXPECT_EQ(state.value(QStringLiteral("highlighted")).toUInt(), top->id());
+    EXPECT_FALSE(window->scriptOverviewMove(top, nullptr, 0, QStringLiteral("sideways"), state).isEmpty());
 
-    // Pressing Ctrl+Space inside overview starts the leader prefix instead of triggering Space = choose.
+    // Control, Alt or Meta make another key of a navigation key: the
+    // highlight stays, and the overview stays open.
+    ASSERT_TRUE(pressKey(window, Qt::Key_Down, Qt::ControlModifier));
+    EXPECT_EQ(window->overviewHighlight(), top);
+    ASSERT_TRUE(pressKey(window, Qt::Key_Tab, Qt::AltModifier));
+    EXPECT_EQ(window->overviewHighlight(), top);
+    ASSERT_TRUE(pressKey(window, Qt::Key_Backtab, Qt::ShiftModifier | Qt::ControlModifier));
+    EXPECT_EQ(window->overviewHighlight(), top);
+    ASSERT_TRUE(pressKey(window, Qt::Key_Return, Qt::ControlModifier));
+    ASSERT_TRUE(pressKey(window, Qt::Key_2, Qt::MetaModifier, QStringLiteral("2")));
+    EXPECT_TRUE(window->overviewOpen());
+    // Shift is part of Backtab: Shift+Tab still moves.
+    ASSERT_TRUE(pressKey(window, Qt::Key_Backtab, Qt::ShiftModifier));
+    EXPECT_EQ(window->overviewHighlight(), bottom);
+
+    // Ctrl+Space in the overview starts the Leader prefix, not a choice
+    // with Space. Escape cancels the prefix and leaves the overview open.
     ASSERT_TRUE(pressKey(window, Qt::Key_Space, Qt::ControlModifier));
     EXPECT_TRUE(window->overviewOpen());
     EXPECT_TRUE(chrome->keyMode().contains(QStringLiteral("Ctrl+Space"))) << chrome->keyMode().toStdString();
+    ASSERT_TRUE(pressKey(window, Qt::Key_Escape));
+    EXPECT_TRUE(window->overviewOpen());
+    EXPECT_FALSE(chrome->keyMode().contains(QStringLiteral("Ctrl+Space"))) << chrome->keyMode().toStdString();
+    // D alone completes nothing now.
+    ASSERT_TRUE(pressKey(window, Qt::Key_D, Qt::NoModifier, QStringLiteral("d")));
+    EXPECT_TRUE(window->overviewOpen());
 
-    // Pressing D completes Leader, D and toggles overview closed.
+    // A prefix that a script's close cuts off goes with the overview: the
+    // next D, in an overview opened again, completes nothing.
+    ASSERT_TRUE(pressKey(window, Qt::Key_Space, Qt::ControlModifier));
+    ASSERT_TRUE(window->scriptOverview(QStringLiteral("test@1"), top, QStringLiteral("close"), state).isEmpty());
+    EXPECT_TRUE(chrome->keyMode().isEmpty()) << chrome->keyMode().toStdString();
+    ASSERT_TRUE(window->runAction(top, Action::PaneOverview));
+    ASSERT_TRUE(window->overviewOpen());
+    ASSERT_TRUE(pressKey(window, Qt::Key_D, Qt::NoModifier, QStringLiteral("d")));
+    EXPECT_TRUE(window->overviewOpen());
+
+    // Leader, D closes the overview. The chrome keeps the overview's place
+    // until the close has eased out.
+    ASSERT_TRUE(pressKey(window, Qt::Key_Space, Qt::ControlModifier));
     ASSERT_TRUE(pressKey(window, Qt::Key_D, Qt::NoModifier, QStringLiteral("d")));
     EXPECT_FALSE(window->overviewOpen());
-    EXPECT_FALSE(chrome->overviewOpen());
     EXPECT_TRUE(chrome->keyMode().isEmpty());
+    EXPECT_TRUE(chrome->overviewShowing());
+    EXPECT_TRUE(waitFor([&] {
+        return !chrome->overviewShowing();
+    }));
 }
 
-TEST_F(NativeWindow, RevealPanePreservesMaximizedAndFullscreenState)
+TEST_F(NativeWindow, OverviewKeyChordsRunScriptCommandsAndKeepKeyTables)
 {
+    // A key chord whose target is a script command runs it in the overview,
+    // for the pane of the highlighted card. A key table keeps its own keys
+    // (Escape, Space, the pane_overview key) and stays open, as outside the
+    // overview. Each run has its number, so that a run too many shows.
+    ASSERT_TRUE(writeScript(directory, QStringLiteral("marker.luau"), R"(
+local runs = 0
+return {
+    metadata = { commands = { mark = { summary = "Title the pane", palette = "Mark the pane" } } },
+    run_command = function(command, ev)
+        runs += 1
+        return { afterglow.set_title(ev.pane, command .. " " .. runs) }
+    end,
+}
+)"));
+    const QJsonObject cards{{QStringLiteral("script:marker.mark"),
+                             QJsonArray{QStringLiteral("M"), QStringLiteral("Escape"), QStringLiteral("Space"),
+                                        QStringLiteral("Ctrl+Shift+D")}},
+                            {QStringLiteral("new_tab"), QStringLiteral("N")},
+                            {QStringLiteral("pop_key_table"), QStringLiteral("Q")}};
+    restartApplication(
+        QStringLiteral("overview-chords.conf"),
+        testSettings({{QStringLiteral("Scripts"), QJsonObject{{QStringLiteral("enabled"), true}}},
+                      {QStringLiteral("Keybinds"),
+                       QJsonObject{{QStringLiteral("leader"), QStringLiteral("Ctrl+Space")},
+                                   {QStringLiteral("bindings"),
+                                    QJsonObject{{QStringLiteral("script:marker.mark"), QStringLiteral("Leader")},
+                                                {QStringLiteral("table:cards"), QStringLiteral("Ctrl+Alt+T")}}},
+                                   {QStringLiteral("tables"), QJsonObject{{QStringLiteral("cards"), cards}}}}}}),
+        {QStringLiteral("cat")});
+    if (HasFatalFailure())
+        return;
+    auto* chrome = window->findChild<ChromeController*>();
+    ASSERT_NE(chrome, nullptr);
+    Pane* first = window->focusedPane();
+    ASSERT_NE(first, nullptr);
+    PaneLaunchOptions launch;
+    launch.command = {QStringLiteral("cat")};
+    Pane* second = window->splitPane(first, SplitTree::Direction::Right, launch, nullptr);
+    ASSERT_NE(second, nullptr);
+    // The script has loaded once the palette lists its command.
+    ASSERT_TRUE(waitFor([&] {
+        const QVariantList actions = chrome->actions();
+        return std::any_of(actions.begin(), actions.end(), [](const QVariant& entry) {
+            return entry.toMap().value(QStringLiteral("title")) == QLatin1String("marker: Mark the pane");
+        });
+    }));
+    ASSERT_TRUE(window->runAction(second, Action::PaneOverview));
+    ASSERT_TRUE(window->overviewOpen());
+    ASSERT_TRUE(pressKey(window, Qt::Key_Left));
+    ASSERT_EQ(window->overviewHighlight(), first);
+    const auto titled = [&](const char* title) {
+        return waitFor([&] {
+            return first->userTitle() == QLatin1String(title);
+        });
+    };
+
+    // The bare Leader, held: one run, for the highlighted card's pane.
+    holdKey(window, Qt::Key_Space, Qt::ControlModifier, QString(), 3);
+    EXPECT_TRUE(titled("mark 1")) << first->userTitle().toStdString();
+    EXPECT_TRUE(window->overviewOpen());
+    EXPECT_TRUE(second->userTitle().isEmpty());
+
+    // The table's own Escape, Space and Ctrl+Shift+D run the command: they
+    // do not close the overview or choose a card, and the table stays.
+    ASSERT_TRUE(pressKey(window, Qt::Key_T, Qt::ControlModifier | Qt::AltModifier, QStringLiteral("t")));
+    EXPECT_TRUE(chrome->keyMode().contains(QStringLiteral("cards"))) << chrome->keyMode().toStdString();
+    ASSERT_TRUE(pressKey(window, Qt::Key_Escape));
+    EXPECT_TRUE(titled("mark 2")) << first->userTitle().toStdString();
+    holdKey(window, Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "), 3);
+    EXPECT_TRUE(titled("mark 3")) << first->userTitle().toStdString();
+    ASSERT_TRUE(pressKey(window, Qt::Key_D, Qt::ControlModifier | Qt::ShiftModifier));
+    EXPECT_TRUE(titled("mark 4")) << first->userTitle().toStdString();
+    ASSERT_TRUE(pressKey(window, Qt::Key_M, Qt::NoModifier, QStringLiteral("m")));
+    EXPECT_TRUE(titled("mark 5")) << first->userTitle().toStdString();
+    EXPECT_TRUE(window->overviewOpen());
+    EXPECT_EQ(window->overviewHighlight(), first);
+    EXPECT_TRUE(chrome->keyMode().contains(QStringLiteral("cards"))) << chrome->keyMode().toStdString();
+    // Another target does nothing over the cards.
+    const auto tabs = window->tabs().size();
+    ASSERT_TRUE(pressKey(window, Qt::Key_N, Qt::NoModifier, QStringLiteral("n")));
+    EXPECT_EQ(window->tabs().size(), tabs);
+    EXPECT_TRUE(window->overviewOpen());
+    // Out of the table, Escape closes the overview.
+    ASSERT_TRUE(pressKey(window, Qt::Key_Q, Qt::NoModifier, QStringLiteral("q")));
+    EXPECT_TRUE(chrome->keyMode().startsWith(QStringLiteral("Panes"))) << chrome->keyMode().toStdString();
+    ASSERT_TRUE(pressKey(window, Qt::Key_Escape));
+    EXPECT_FALSE(window->overviewOpen());
+    EXPECT_EQ(first->userTitle(), QStringLiteral("mark 5"));
+}
+
+TEST_F(NativeWindow, AWindowThatClosesWithItsOverviewOpenTellsScriptsItClosed)
+{
+    WindowOptions options;
+    options.command = {QStringLiteral("cat")};
+    auto* other = application->newWindow(options);
+    ASSERT_NE(other, nullptr);
+    other->show();
+    ASSERT_TRUE(waitFor([&] {
+        return other->isExposed() && other->submittedFrames() > 0;
+    }));
+    QList<QVariantMap> events;
+    QObject listener;
+    QObject::connect(other, &TerminalWindow::overviewChanged, &listener, [&](quint32, const QVariantMap& state) {
+        events.append(state);
+    });
+    ASSERT_TRUE(other->runAction(other->focusedPane(), Action::PaneOverview));
+    ASSERT_EQ(events.size(), 1);
+    destroyWindow(other);
+    // Once, with the overview shut and no cards.
+    ASSERT_EQ(events.size(), 2);
+    EXPECT_FALSE(events.last().value(QStringLiteral("open")).toBool());
+    EXPECT_TRUE(events.last().value(QStringLiteral("cards")).toList().isEmpty());
+}
+
+TEST_F(NativeWindow, RevealPaneKeepsMaximizedAndFullscreenAndUnminimizes)
+{
+    // QWindow::show() calls showNormal(), which drops these states at once:
+    // revealPane must not call it on a window that shows.
     auto* first = window->focusedPane();
     ASSERT_NE(first, nullptr);
     ASSERT_TRUE(window->runAction(first, Action::NewTab));
@@ -14512,37 +14775,30 @@ TEST_F(NativeWindow, RevealPanePreservesMaximizedAndFullscreenState)
     auto* second = window->focusedPane();
     ASSERT_NE(second, first);
 
-    // Maximize the window, then switch tabs via revealPane (as script afterglow.focus does).
     window->showMaximized();
-    ASSERT_TRUE(waitFor([&] {
-        return window->windowStates().testFlag(Qt::WindowMaximized);
-    }));
-    drain(200);
-    const QSize maxSize = window->size();
-
+    ASSERT_TRUE(window->windowStates().testFlag(Qt::WindowMaximized));
     window->revealPane(first);
-    ASSERT_TRUE(waitFor([&] {
-        return !window->tabSwitching();
-    }));
-    drain(250);
     EXPECT_EQ(window->focusedPane(), first);
     EXPECT_TRUE(window->windowStates().testFlag(Qt::WindowMaximized));
-    EXPECT_EQ(window->size(), maxSize);
 
-    // Same for fullscreen: switching tabs via revealPane must not drop WindowFullScreen.
     window->showFullScreen();
-    ASSERT_TRUE(waitFor([&] {
-        return window->windowStates().testFlag(Qt::WindowFullScreen);
-    }));
-    drain(200);
-
+    ASSERT_TRUE(window->windowStates().testFlag(Qt::WindowFullScreen));
     window->revealPane(second);
+    EXPECT_EQ(window->focusedPane(), second);
+    EXPECT_TRUE(window->windowStates().testFlag(Qt::WindowFullScreen));
+
+    // A minimized window shows again, in the state it had.
+    window->setWindowStates(window->windowStates() | Qt::WindowMinimized);
+    ASSERT_TRUE(window->windowStates().testFlag(Qt::WindowMinimized));
+    window->revealPane(first);
+    EXPECT_EQ(window->focusedPane(), first);
+    EXPECT_FALSE(window->windowStates().testFlag(Qt::WindowMinimized));
+    EXPECT_TRUE(window->windowStates().testFlag(Qt::WindowFullScreen));
+
+    window->showNormal();
     ASSERT_TRUE(waitFor([&] {
         return !window->tabSwitching();
     }));
-    drain(250);
-    EXPECT_EQ(window->focusedPane(), second);
-    EXPECT_TRUE(window->windowStates().testFlag(Qt::WindowFullScreen));
 }
 
 TEST_F(NativeWindow, AHeldFrameIsDrawnWhenItsHoldTimesOutAndNotBefore)
@@ -16199,9 +16455,11 @@ ShownSession showSessionAtPrompt(Application& application, MuxTest::TestDaemon& 
 /// XDG_RUNTIME_DIR, where KWin makes its socket and where the user's daemon
 /// listens: a path that finds the daemon by the environment
 /// (Application::openLaunch, the window of a pane that leaves a session,
-/// Control::openProject through localDaemon in ControlProject.cpp, and the
-/// link shower of Application.cpp that shows its session) runs only under
-/// this guard.
+/// Control::openProject through localDaemon in ControlProject.cpp, the link
+/// shower of Application.cpp that shows its session, and the mux calls of
+/// ControlMux.cpp: listMuxSessions, newMuxSession, showMuxSession,
+/// attachMuxSession, detachMuxSession, killMuxSession and the session watch
+/// that watchMuxSessions turns on) runs only under this guard.
 struct DaemonLookup
 {
     explicit DaemonLookup(const MuxTest::TestDaemon& daemon)
@@ -16553,6 +16811,8 @@ TEST_F(NativeWindow, AMuxSessionsBellsUserVarsAndClipboardWritesReachTheWindow)
 // lets the session go. A window outside a session offers no Rename Session.
 TEST_F(NativeWindow, AMuxSessionsWindowRenamesItsSession)
 {
+    RegisteredNotificationServer notices;
+    ASSERT_TRUE(notices.registered);
     MuxTest::TestDaemon daemon;
     ASSERT_TRUE(daemon.start()) << daemon.errors();
     for (const char* name : {"named", "taken"})
@@ -16583,9 +16843,13 @@ TEST_F(NativeWindow, AMuxSessionsWindowRenamesItsSession)
     ASSERT_TRUE(chrome->titlePromptOpen());
     EXPECT_EQ(chrome->titlePrompt().value(QStringLiteral("text")).toString(), QStringLiteral("named"));
     chrome->answerTitle(QStringLiteral("taken"));
-    QEventLoop settle;
-    QTimer::singleShot(200, &settle, &QEventLoop::quit);
-    settle.exec();
+    // The daemon refuses the name, and the window says so.
+    ASSERT_TRUE(waitFor(
+        [&] {
+            return notices.server.count >= 1;
+        },
+        5000));
+    EXPECT_EQ(notices.server.titles.value(0), QStringLiteral("Could not rename session named"));
     EXPECT_EQ(shown->sessionName(), QStringLiteral("named"));
     EXPECT_EQ(shown->projectName(), QStringLiteral("named"));
 
@@ -16880,9 +17144,12 @@ TEST_F(NativeWindow, SwitchSessionShowsTheChosenSessionInPlaceOfTheWindowsOwn)
               (QStringList{QStringLiteral("from (detached, 1 pane)"), QStringLiteral("keep (detached, 1 pane)"),
                            QStringLiteral("to (attached, 1 pane)")}));
     plainChrome->answerScriptDialog(true, QStringLiteral("to"));
-    QEventLoop settle;
-    QTimer::singleShot(300, &settle, &QEventLoop::quit);
-    settle.exec();
+    // The window that shows the session comes to the front at once
+    // (Application::openLaunch): the answer and what it queued have run.
+    ASSERT_TRUE(waitFor([&] {
+        return !dialogOpen(plainChrome);
+    }));
+    ASSERT_TRUE(settleQueued());
     EXPECT_TRUE(plainGuard);
     EXPECT_EQ(windowOf(QStringLiteral("to")), to.data());
     EXPECT_TRUE(sessionDetached(daemon, "from"));
@@ -22328,6 +22595,10 @@ TEST_F(NativeWindow, SessionWindowSavedAsProjectEndsWithOnCloseKill)
 // to the front, and opens no other.
 TEST_F(NativeWindow, AProjectWhoseFileWentStillFindsItsWindow)
 {
+    // No daemon runs: an open that asked one before it read the file would
+    // find none, and never the user's.
+    MuxTest::TestDaemon daemon;
+    const DaemonLookup lookup(daemon);
     Pane* pane = window->focusedPane();
     ASSERT_NE(pane, nullptr);
     QVariantMap saved;
@@ -23031,12 +23302,22 @@ TEST_F(NativeWindow, ControlMovesBetweenPanesResizesScrollsAndTypesKeys)
     EXPECT_EQ(foreground.value(QStringLiteral("cmdline")).toStringList().value(0),
               QString::fromUtf8(cmdline.readAll().split('\0').value(0)));
     EXPECT_FALSE(foreground.value(QStringLiteral("cmdline")).toStringList().isEmpty());
-    // No shell integration reported a prompt.
-    EXPECT_EQ(map(left->id()).value(QStringLiteral("shell")).toString(), QStringLiteral("none"));
-    ASSERT_TRUE(map(left->id()).contains(QStringLiteral("input")));
-    EXPECT_FALSE(map(left->id()).value(QStringLiteral("input")).toBool());
-    ASSERT_TRUE(map(left->id()).contains(QStringLiteral("last_exit")));
-    EXPECT_TRUE(map(left->id()).value(QStringLiteral("last_exit")).isNull());
+    // The shell's state comes in every pane object, with the facts or
+    // without them. No shell integration reported a prompt.
+    QVariantMap brief;
+    for (const PaneInfo& p : control.panes(false))
+        if (p.id == left->id())
+            brief = Control::paneMap(p);
+    EXPECT_FALSE(brief.contains(QStringLiteral("foreground")));
+    for (const QVariantMap& pane : {map(left->id()), brief}) {
+        EXPECT_EQ(pane.value(QStringLiteral("shell")).toString(), QStringLiteral("none"));
+        ASSERT_TRUE(pane.contains(QStringLiteral("input")));
+        EXPECT_FALSE(pane.value(QStringLiteral("input")).toBool());
+        ASSERT_TRUE(pane.contains(QStringLiteral("last_exit")));
+        EXPECT_TRUE(pane.value(QStringLiteral("last_exit")).isNull());
+        EXPECT_EQ(pane.value(QStringLiteral("status")).toString(), QStringLiteral("idle"));
+        ASSERT_TRUE(pane.contains(QStringLiteral("status_text")));
+    }
     // Without read access, the command line goes as the command does.
     EXPECT_TRUE(control.clientPaneMap(map(left->id()))
                     .value(QStringLiteral("foreground"))

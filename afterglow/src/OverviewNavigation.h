@@ -5,31 +5,19 @@
 
 #include "SplitTree.h"
 
-#include <QPointF>
 #include <QRect>
-#include <QRectF>
 #include <QSize>
 
 #include <vector>
 
 namespace Afterglow {
 
-/// A card of the pane overview, for its arrow keys and pointer hit-testing:
-/// the pane's rectangle in its own tab's layout, and the index of its tab.
+/// A card of the pane overview, for its arrow keys: the pane's rectangle in
+/// its own tab's layout, and the index of its tab.
 struct OverviewCard
 {
     QRect rect;
     int tab = 0;
-};
-
-/// Layout parameters shared by flat-grid overview packs (flat_overview.glsl and
-/// agent-fleet.overview). Defaults match Phosphor/Plain Overview.
-struct OverviewLayoutParams
-{
-    double margin = 0.07;
-    double tabGap = 0.08;
-    double gap = 12.0;
-    double lift = 0.03;
 };
 
 /// The card that an arrow key goes to from the card @p current, in an
@@ -45,10 +33,5 @@ struct OverviewLayoutParams
 /// there is none: the highlight then stays.
 int overviewNeighbor(const std::vector<OverviewCard>& cards, int current, SplitTree::Neighbor direction,
                      const QSize& window);
-
-/// Drawn rectangle of card @p index in window pixels for a flat-grid overview,
-/// matching flat_overview.glsl and agent-fleet.overview.
-QRectF overviewCardRect(const std::vector<OverviewCard>& cards, int index, const QSize& window, int currentTab,
-                        double amount, double focus, const OverviewLayoutParams& params = {});
 
 } // namespace Afterglow

@@ -60,8 +60,9 @@ public:
     {
         return m_tabBar;
     }
-    /// Hidden visually and from pointer/accessibility while the pane overview shows,
-    /// without changing pane layout or resizing panes (window scope only).
+    /// The pane overview hides the area while it shows: no drawing, pointer
+    /// or assistive technology reaches it. The area keeps its place, so the
+    /// panes keep their size. Only an area at the window's edge hides.
     bool hidesInOverview() const noexcept
     {
         return m_hideInOverview;
@@ -76,11 +77,12 @@ public:
     /// What a setContent() call changed.
     enum class Change {
         None, ///< the same effect again: nothing to draw
-        Content, ///< new text or fill in the same place
+        Content, ///< new text, fill or hide_in_overview in the same place
         Place, ///< the first content, or a new edge, size or tab bar
     };
-    /// Takes a checked dock effect: edge, size, tab_bar, fill and lines.
-    /// A new place takes @p order; new content keeps the old one.
+    /// Takes a checked dock effect: edge, size, tab_bar, hide_in_overview,
+    /// fill and lines. A new place takes @p order; new content keeps the old
+    /// one. A change of hide_in_overview alone draws nothing again.
     Change setContent(const QVariantMap& effect, quint64 order);
     /// The panes' terminal options. The area keeps its own scrollback, bidi
     /// and background on top of them.

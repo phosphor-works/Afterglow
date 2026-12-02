@@ -82,6 +82,7 @@ QString TerminalWindow::setScriptDock(const QString& owner, const QVariantMap& e
     });
     DockArea::Change change = DockArea::Change::Place;
     DockArea* changed = nullptr;
+    bool hidingChanged = false;
     if (effect.value(QStringLiteral("kind")) == QLatin1String("undock")) {
         if (found == docks.end())
             return {};
@@ -112,13 +113,22 @@ QString TerminalWindow::setScriptDock(const QString& owner, const QVariantMap& e
             found = std::prev(docks.end());
         }
         changed = found->get();
+        const bool wasHiding = changed->hidesInOverview();
         change = changed->setContent(effect, s_dockOrder + 1);
         if (change == DockArea::Change::Place)
             ++s_dockOrder;
+        hidingChanged = changed->hidesInOverview() != wasHiding;
     }
     // The same effect again: nothing to draw.
     if (change == DockArea::Change::None)
         return {};
+    if (hidingChanged) {
+        // The chrome's badges keep off the docks that stay over the
+        // overview, and an overview that shows hides this dock or shows it.
+        updateOverviewArea();
+        if (overviewShowing())
+            windowAccessibilityChanged(this);
+    }
     // The panes take what the docks leave, and the tab bar may come or go:
     // once in the next frame, however many docks move before it. New text
     // in a dock that stays where it is changes neither. A pane in another
@@ -406,7 +416,36 @@ QRect TerminalWindow::placeDocks()
             dockAccessibilityChanged(&dock);
     }
     reportDockLayouts();
+    updateOverviewArea();
     return area;
+}
+
+void TerminalWindow::updateOverviewArea()
+{
+    // The overview draws under the window docks that stay over it: what they
+    // leave of the window below the tab bar.
+    QRect area = windowArea();
+    for (const auto& dock : m_docks) {
+        const QRect& rect = dock->rect();
+        if (rect.isEmpty() || dock->hidesInOverview())
+            continue;
+        switch (dock->edge()) {
+        case DockArea::Edge::Top:
+            area.setTop(std::max(area.top(), rect.bottom() + 1));
+            break;
+        case DockArea::Edge::Bottom:
+            area.setBottom(std::min(area.bottom(), rect.top() - 1));
+            break;
+        case DockArea::Edge::Left:
+            area.setLeft(std::max(area.left(), rect.right() + 1));
+            break;
+        case DockArea::Edge::Right:
+            area.setRight(std::min(area.right(), rect.left() - 1));
+            break;
+        }
+    }
+    const qreal dpr = devicePixelRatio();
+    m_controller->setOverviewArea(QRectF(QPointF(area.topLeft()) / dpr, QSizeF(area.size()) / dpr));
 }
 
 void TerminalWindow::reportDockLayouts()
@@ -537,9 +576,11 @@ void TerminalWindow::moveDockDrag(const QPointF& pos)
         return;
     }
     const DockArea& dock = *found;
-    // A dock that stopped showing (its tab went to the background, a
-    // zoom hid its pane, or the overview opened over it) has nothing under the pointer.
-    if (!showsDock(&dock)) {
+    // A pane's area that stopped showing (its tab went to the background, a
+    // zoom hid its pane, the overview opened) has nothing under the pointer,
+    // and nor has a window's area that the overview hides. A window's area
+    // that only stopped fitting goes on with its last cell (below).
+    if (dock.pane() ? !showsDock(&dock) : hiddenByOverview(dock)) {
         endDockDrag(false);
         return;
     }
@@ -689,9 +730,7 @@ DockArea* TerminalWindow::dockAt(const QPointF& logical) const
     // the window chain and the pane's chain: where their maps send the point.
     const QPoint pixel = dockPixel(logical);
     for (const auto& dock : m_docks) {
-        if (m_overview.open && dock->hidesInOverview())
-            continue;
-        if (dock->rect().contains(pixel))
+        if (dock->rect().contains(pixel) && !hiddenByOverview(*dock))
             return dock.get();
     }
     Pane* pane = paneShownAt(logical);
@@ -733,7 +772,7 @@ QList<const DockArea*> TerminalWindow::accessibleDocks() const
 {
     QList<const DockArea*> shown;
     for (const auto& dock : m_docks) {
-        if (!dock->rect().isEmpty() && !(m_overview.open && dock->hidesInOverview()))
+        if (!dock->rect().isEmpty() && !hiddenByOverview(*dock))
             shown.append(dock.get());
     }
     firstShownPaneDock([&shown](DockArea* d) {
@@ -749,11 +788,17 @@ bool TerminalWindow::showsDock(const DockArea* dock) const
     if (std::any_of(m_docks.begin(), m_docks.end(), [dock](const auto& d) {
             return d.get() == dock;
         }))
-        return !dock->rect().isEmpty() && !(m_overview.open && dock->hidesInOverview());
+        return !dock->rect().isEmpty() && !hiddenByOverview(*dock);
     return firstShownPaneDock([dock](DockArea* d) {
                return d == dock;
            })
         != nullptr;
+}
+
+bool TerminalWindow::hiddenByOverview(const DockArea& dock) const
+{
+    // Until the close has eased out, as the frame draws it (renderNow).
+    return dock.hidesInOverview() && overviewShowing();
 }
 
 QRect TerminalWindow::globalRect(const QRect& pixels) const

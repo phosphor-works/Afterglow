@@ -431,6 +431,7 @@ They have no pane.
 `on_mux_changed` runs when the list of sessions of the mux daemon of this computer changes (`ev.sessions`). See [mux sessions](#mux-sessions).
 `on_overview_changed` runs when a window's pane overview opens or closes. A move of the highlight does not send it.
 It has `ev.window`, `ev.open`, `ev.highlighted` and `ev.cards`, as the [pane overview](#pane-overview) gives them.
+A window that closes with its overview open sends it with `ev.open` false and no cards.
 `on_key_mode_ended` runs when the script's key mode ends for another cause than its own `end_key_mode` (see [key modes](#key-modes)).
 Handlers and `metadata` must be fields of the table that the script returns.
 Afterglow does not read them through a metatable.
@@ -1076,11 +1077,13 @@ Drag a tab to move it.
 
 ### Areas in the overview
 
-A `window` area with `hide_in_overview` does not show while the pane overview is open.
+A `window` area with `hide_in_overview` does not show while the pane overview is open, and until its close has finished.
 The panes keep their size, and the area keeps its size, so it sends no `on_dock_layout`.
 It takes no clicks, hovers, wheel turns or drags, and an accessibility client does not see its items.
 A pointer that was on one of its items leaves the item: the script gets `on_dock_hover` without `item`.
-When the overview closes, the area shows again with the same text.
+A drag that started on the area ends when the pointer next moves: the script gets `on_dock_drag` with phase `cancel`.
+A drag on an area without `hide_in_overview` goes on over the overview.
+When the overview has closed, the area shows again, with the text that the script gave it last.
 
 ### Pane areas
 
