@@ -87,7 +87,7 @@ TICK_MS = 1000 / os.sysconf('SC_CLK_TCK')
 PATHS = ('local', 'mux', 'ssh', 'detached')
 # The cases of each path. The scripts case does not use a pane. A detached
 # session has no window to draw, scroll, resize or type in.
-PATH_CASES = {'local': None, 'mux': {'idle', 'idle-blink', 'scroll', 'resize', 'history', 'input', 'input-load'},
+PATH_CASES = {'local': None, 'mux': {'idle', 'idle-blink', 'scroll', 'wheel', 'resize', 'history', 'input', 'input-load'},
               'detached': {'idle', 'history'}}
 PATH_CASES['ssh'] = PATH_CASES['mux']
 
@@ -470,7 +470,7 @@ def main():
     parser.add_argument('--duration', type=int, default=15)
     parser.add_argument('--samples', type=int, default=100)
     parser.add_argument('--sizes', nargs='+', default=['1920x1080', '3840x2160'])
-    parser.add_argument('--cases', nargs='+', choices=['idle','idle-blink','scroll','resize','history','input','input-load','scripts'])
+    parser.add_argument('--cases', nargs='+', choices=['idle','idle-blink','scroll','wheel','resize','history','input','input-load','scripts'])
     parser.add_argument('--paths', nargs='+', choices=PATHS, default=list(PATHS))
     parser.add_argument('--window-history', type=int,
                         help='Mux.windowHistory of the window: the history rows that it keeps of a session pane')
@@ -529,7 +529,8 @@ def main():
         'note':'Headless KWin (virtual backend, one output of the window size); ordinary power management and shared GPU. No clock locking.',
     }
     write_json(output/'environment.json',metadata)
-    cases = [('idle',0,1),('idle-blink',0,1),('scroll',100000,1),('scroll',1000000,1),('resize',100000,1),
+    cases = [('idle',0,1),('idle-blink',0,1),('scroll',100000,1),('scroll',1000000,1),
+             ('wheel',100000,1),('wheel',1000000,1),('resize',100000,1),
              ('history',0,1),('history',100000,1),('history',1000000,1),
              ('input',0,1),('input-load',0,1),('scripts',0,1),('scripts',0,8),('scripts',0,32)]
     if args.cases:
