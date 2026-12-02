@@ -39,5 +39,9 @@ if(BUILD_TESTING)
             COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/kitten_icat.py
                     $<TARGET_FILE:afterglow_headless> $<TARGET_FILE:afterglow_renderpng>)
         set_tests_properties(afterglow_kitten_icat PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu)
+        # The parts of kitten_icat.py that need no kitten.
+        add_test(NAME afterglow_kitten_icat_paths
+            COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/test_kitten_icat.py)
+        set_tests_properties(afterglow_kitten_icat_paths PROPERTIES TIMEOUT 60)
     endif()
 endif()

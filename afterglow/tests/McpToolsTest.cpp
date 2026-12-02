@@ -1316,7 +1316,8 @@ namespace {
 /// child runs until end().
 struct OtherListener
 {
-    QTemporaryDir dir;
+    // In /tmp: a socket path in a long TMPDIR passes the 107 bytes of sun_path.
+    QTemporaryDir dir{QStringLiteral("/tmp/afterglow-listener-XXXXXX")};
     sockaddr_un address = {};
     int listener = -1;
     pid_t child = -1;
