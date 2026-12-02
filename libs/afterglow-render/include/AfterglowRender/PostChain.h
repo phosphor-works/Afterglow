@@ -79,6 +79,9 @@ struct ShaderRegionState
     /// A popup over the pane, in framebuffer pixels: the text there is the
     /// popup's. Empty without one, and for the pane under a fading popup.
     QRect popup;
+    /// The pane's ID, for the chains that it adds (PostChain::setPaneChains).
+    /// 0 for a region of no pane, which adds none.
+    std::uint32_t pane = 0;
 };
 
 /// Seconds are doubles until they are written to the uniforms: a float of
@@ -185,6 +188,30 @@ struct ShaderChains
     }
 };
 
+/// The packs that one pane runs after the window's layer and pane chains:
+/// the packs that scripts push (afterglow.push_shader). Only that pane runs
+/// them, so a change starts no other pane's buffers again.
+struct PaneShaderChains
+{
+    std::vector<ShaderProgramPtr> background;
+    std::vector<ShaderProgramPtr> text;
+    std::vector<ShaderProgramPtr> cursor;
+    std::vector<ShaderProgramPtr> pane;
+
+    template<typename Test>
+    bool any(Test test) const
+    {
+        for (const auto* chain : {&background, &text, &cursor, &pane})
+            if (ShaderChains::anyIn(*chain, test))
+                return true;
+        return false;
+    }
+    bool empty() const noexcept
+    {
+        return background.empty() && text.empty() && cursor.empty() && pane.empty();
+    }
+};
+
 /// Post-processing for one window: the grid renders into an offscreen
 /// texture, pane shaders run over each pane's region, window shaders over the
 /// whole window, and the last pass writes to the swapchain. All on the shared
@@ -215,15 +242,27 @@ public:
     {
         return m_chains;
     }
+    /// The packs that pane @p pane runs after the window's chains, in place of
+    /// the ones it ran. Empty chains remove the pane's. Only the GPU state of
+    /// the programs that leave goes: the other panes keep their buffers and
+    /// their text history. setChains() keeps the panes' chains.
+    void setPaneChains(std::uint32_t pane, PaneShaderChains chains);
+    bool hasPaneChains() const noexcept
+    {
+        return !m_paneChains.empty();
+    }
     /// Audio capture feeds a chain that runs this frame.
     bool audioReactive() const;
     bool readsScrollback() const
     {
-        return m_chains.readsScrollback();
+        return m_chains.readsScrollback() || anyPaneChain([](const ShaderProgram& p) {
+                   return p.readsScrollback();
+               });
     }
     bool active() const noexcept
     {
-        return !m_chains.alwaysOnEmpty() || eventChain() != nullptr || overlayTransitionShowing();
+        return !m_chains.alwaysOnEmpty() || !m_paneChains.empty() || eventChain() != nullptr
+            || overlayTransitionShowing();
     }
     /// An overlay fades in or out this frame, and the overlay transition chain
     /// is there to draw it.
@@ -381,13 +420,34 @@ private:
     template<typename Test>
     bool anyRunning(Test test) const
     {
-        if (m_chains.anyAlwaysOn(test))
+        if (m_chains.anyAlwaysOn(test) || anyPaneChain(test))
             return true;
         for (const auto* chain : {&m_chains.overview, &m_chains.tabTransition, &m_chains.paneEffects})
             if (showing(*chain) && ShaderChains::anyIn(*chain, test))
                 return true;
         return overlayTransitionShowing() && ShaderChains::anyIn(m_chains.overlayTransition, test);
     }
+    /// Some program that a pane adds (setPaneChains) matches @p test.
+    template<typename Test>
+    bool anyPaneChain(Test test) const
+    {
+        return std::any_of(m_paneChains.begin(), m_paneChains.end(), [&](const auto& item) {
+            return item.second.any(test);
+        });
+    }
+    using PaneChain = std::vector<ShaderProgramPtr> PaneShaderChains::*;
+    /// The program that @p region adds at @p step of its own part of @p chain
+    /// (setPaneChains), or null.
+    const ShaderProgram* paneStep(const ShaderRegionState& region, PaneChain chain, std::size_t step) const;
+    /// The GPU state of @p program and of its buffer passes, which no chain
+    /// holds any more: their addresses can come back for new programs.
+    void forgetProgram(const ShaderProgram& program);
+    /// Runs the programs that @p regions add to @p chain, as one pass for
+    /// each step. A region with no program at a step keeps its pixels. In a
+    /// layer (@p layer), the pass draws them through, because its target
+    /// clears. Returns the texture with the result.
+    int runPaneSteps(RenderFrame& frame, PaneChain chain, int current, const std::vector<ShaderRegionState>& regions,
+                     const ShaderFrameTime& time, int& ubo, int scope, std::size_t firstStep, bool layer);
     bool showing(const std::vector<ShaderProgramPtr>& chain) const noexcept;
     bool highDynamicRange() const;
     bool textHistory() const;
@@ -420,8 +480,10 @@ private:
     QRhiTexture* localTexture(QRhiTexture* source, const QRect& rect, QRhiResourceUpdateBatch* updates);
     /// Runs @p chain over @p regions of texture @p current, as the pane chain
     /// runs, and returns the texture with the result. @p scope keys buffers.
+    /// @p paneChain: the part of the chain that each region's pane adds after it, if any.
     int runRegionChain(RenderFrame& frame, const std::vector<ShaderProgramPtr>& chain, int current,
-                       const std::vector<ShaderRegionState>& regions, const ShaderFrameTime& time, int& ubo, int scope);
+                       const std::vector<ShaderRegionState>& regions, const ShaderFrameTime& time, int& ubo, int scope,
+                       PaneChain paneChain = nullptr);
     QRhiTexture* parameterTexture(const QImage& image, QRhiResourceUpdateBatch* updates);
     /// Whether @p bytes more of copies and images fit the input budget, after
     /// dropping copies that this frame has not used.
@@ -430,7 +492,7 @@ private:
     QRhiGraphicsPipeline* compositePipeline();
     /// Runs @p chain over each pane region of the layer in texture @p input,
     /// writing to free layer textures; returns the texture with the result.
-    int runLayerChain(RenderFrame& frame, const std::vector<ShaderProgramPtr>& chain, int input,
+    int runLayerChain(RenderFrame& frame, const std::vector<ShaderProgramPtr>& chain, PaneChain paneChain, int input,
                       const std::vector<ShaderRegionState>& panes, const ShaderFrameTime& time, int& ubo, int scope);
     QRhiBuffer* uniformBuffer(int index);
     /// The scene block (terminal_scene.glsl) that goes with uniform buffer @p index.
@@ -472,6 +534,7 @@ private:
     static constexpr int MinimumBufferSide = 16; // a pass that would shrink below this is transparent instead
     GpuDevice& m_device;
     ShaderChains m_chains;
+    std::map<std::uint32_t, PaneShaderChains> m_paneChains;
     bool m_overviewShowing = false;
     bool m_transitionShowing = false;
     bool m_paneEffectsShowing = false;
