@@ -311,7 +311,10 @@ public:
     /// A script's key mode: the window's keys go to the script's on_key until
     /// it ends the mode, fails or unloads. One script at a time.
     QString startScriptKeyMode(const QString& owner, Pane* pane, const QString& label);
-    void endScriptKeyMode(const QString& owner);
+    /// Ends @p owner's key mode. With a @p reason, the mode ends for another
+    /// cause than the script's own end_key_mode, which scriptKeyModeEnded
+    /// tells it: "error" or "replaced".
+    void endScriptKeyMode(const QString& owner, const QString& reason = {});
     /// Scripts drive the pane overview: "open", "close" (back to where it
     /// was) or "choose" (the highlighted pane); and move its highlight to
     /// @p target, or by @p step cards when no target is given. "open" is
@@ -593,6 +596,11 @@ Q_SIGNALS:
     void tabSwitched(quint32 fromTab, quint32 toTab, int direction);
     /// The pane overview opened or closed in this window.
     void overviewChanged(quint32 windowId, const QVariantMap& overview);
+    /// @p owner's key mode in this window ended for another cause than its
+    /// own end_key_mode: "end_key" (end_script_key_mode), "error",
+    /// "overview" (the overview that it drove closed), "replaced" (its mode
+    /// in another window) or "window_closed".
+    void scriptKeyModeEnded(const QString& owner, quint32 windowId, const QString& reason);
 
 protected:
     bool event(QEvent* e) override;

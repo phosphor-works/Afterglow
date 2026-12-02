@@ -761,8 +761,11 @@ void TerminalWindow::closeOverview(Pane* chosen)
     m_overviewLastPanes.clear();
     // A script key mode that drove the overview goes with it, so its next
     // key reaches the shell (a click closes the overview without the script).
-    if (m_scriptKeyMode && m_scriptKeyMode->withOverview)
+    std::optional<QString> endedMode;
+    if (m_scriptKeyMode && m_scriptKeyMode->withOverview) {
+        endedMode = m_scriptKeyMode->owner;
         m_scriptKeyMode.reset();
+    }
     m_keyMode = {};
     m_controller->setOverviewOpen(false);
     updateKeyMode();
@@ -774,6 +777,8 @@ void TerminalWindow::closeOverview(Pane* chosen)
     updatePaneVisibility();
     applyPointerShape();
     Q_EMIT overviewChanged(m_id, overviewState());
+    if (endedMode)
+        Q_EMIT scriptKeyModeEnded(*endedMode, m_id, QStringLiteral("overview"));
     scheduleRender();
 }
 

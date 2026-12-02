@@ -425,8 +425,12 @@ struct Settings
     /// Bytes of UTF-8 standard output and standard error of one command run (the setting is in KiB).
     qint64 scriptCommandOutputLimit = qint64(16384) << 10;
     int scriptCpuBudget = 250; ///< ms of handler CPU time of one script in each second
-    /// Scripts.config: script/package id -> { option: value }.
+    /// Scripts.config: an object of options for each script or package ID,
+    /// each at most MaxScriptConfigBytes of JSON, with no null option.
     QVariantMap scriptConfigs;
+    /// The largest entry of Scripts.config, in bytes of compact JSON, as a package's config.json.
+    static constexpr qsizetype MaxScriptConfigBytes = 64 * 1024;
+    bool scriptsAllowAgentSessions = false; ///< Scripts.allowAgentSessions: mux_new can start agent sessions
     QString pager = QStringLiteral("less -R");
     /// Terminal.pagerOutputLimit: bytes of a command's output that the pager
     /// gets (the last output, the first on the screen, the last visited, or

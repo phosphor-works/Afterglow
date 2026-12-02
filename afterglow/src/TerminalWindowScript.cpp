@@ -310,12 +310,14 @@ QString TerminalWindow::startScriptKeyMode(const QString& owner, Pane* pane, con
     return {};
 }
 
-void TerminalWindow::endScriptKeyMode(const QString& owner)
+void TerminalWindow::endScriptKeyMode(const QString& owner, const QString& reason)
 {
     if (!m_scriptKeyMode || m_scriptKeyMode->owner != owner)
         return;
     m_scriptKeyMode.reset();
     updateKeyMode();
+    if (!reason.isEmpty())
+        Q_EMIT scriptKeyModeEnded(owner, id(), reason);
 }
 
 QVariantMap TerminalWindow::overviewState() const

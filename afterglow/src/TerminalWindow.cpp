@@ -640,6 +640,8 @@ TerminalWindow::~TerminalWindow()
     if (m_hintCancel)
         *m_hintCancel = true;
     finishScriptDialog(false, {});
+    if (m_scriptKeyMode)
+        Q_EMIT scriptKeyModeEnded(m_scriptKeyMode->owner, id(), QStringLiteral("window_closed"));
     s_windows.removeAll(this);
     publishLauncherStatus();
     // The panes' docks too, while this window's object is still there to be
@@ -4577,8 +4579,7 @@ bool TerminalWindow::performAction(Action action)
         // Always ends a script's key mode, so no script can keep the keyboard.
         if (!m_scriptKeyMode)
             return false;
-        m_scriptKeyMode.reset();
-        updateKeyMode();
+        endScriptKeyMode(m_scriptKeyMode->owner, QStringLiteral("end_key"));
         return true;
     case Action::CancelOverlay:
         // The user's way out of an overlay whose program ignores its keys.

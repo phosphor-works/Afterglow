@@ -8,6 +8,7 @@
 #include "ScriptPackage.h"
 #include "ScriptState.h"
 #include "../config/Keybinds.h"
+#include "MuxProtocol.h"
 #include <QCryptographicHash>
 #include <QJsonDocument>
 
@@ -33,6 +34,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <string_view>
 #include <utility>
 
 #include <time.h>
@@ -539,12 +541,44 @@ const EffectKind Kinds[] = {
     {"shader_parameters", true, false, {"instance", "scope"}, false},
     {"push_shader", true, false, {"pack", "chain"}, false},
     {"release_shader", true, false, {"instance"}, false},
+    // Their name, cwd, agent and detach are checked by hand: a value of
+    // another type is refused, not turned into a string.
     {"mux_sessions", false, false, {}, false},
-    {"mux_new", false, true, {"name", "cwd"}, true},
-    {"mux_attach", false, true, {"name"}, false},
-    {"mux_detach", false, true, {"name"}, false},
-    {"mux_kill", false, true, {"name"}, false},
+    {"mux_new", false, true, {}, true},
+    {"mux_attach", false, true, {}, false},
+    {"mux_detach", false, true, {}, false},
+    {"mux_kill", false, true, {}, false},
 };
+
+/// Checks the fields of a mux_* effect and copies them into @p effect.
+/// Returns an error, or empty. An absent field takes its default.
+QString checkMux(const QString& kind, const QVariantMap& raw, QVariantMap& effect)
+{
+    const QVariant name = raw.value(QStringLiteral("name"));
+    const bool named = kind != QLatin1String("mux_sessions") && kind != QLatin1String("mux_new");
+    if (kind == QLatin1String("mux_sessions"))
+        return {};
+    if (name.isValid() && name.typeId() != QMetaType::QString)
+        return QStringLiteral("%1: name must be a string").arg(kind);
+    // mux_new without a name, or with an empty one, lets the daemon name it.
+    if ((named || !name.toString().isEmpty()) && !AfterglowMux::validSessionName(name.toString().toStdString()))
+        return QStringLiteral("%1: a session name is %2").arg(kind, QLatin1String(AfterglowMux::SessionNameRule));
+    effect.insert(QStringLiteral("name"), name.toString());
+    if (named)
+        return {};
+    const QVariant cwd = raw.value(QStringLiteral("cwd"));
+    if (cwd.isValid() && (cwd.typeId() != QMetaType::QString || cwd.toString().contains(QChar::Null)))
+        return QStringLiteral("cwd must be a string without NUL");
+    effect.insert(QStringLiteral("cwd"), cwd.toString());
+    for (const char* key : {"agent", "detach"}) {
+        const QVariant value = raw.value(QLatin1String(key));
+        if (value.isValid() && value.typeId() != QMetaType::Bool)
+            return QStringLiteral("mux_new: %1 must be a boolean").arg(QLatin1String(key));
+        // A session that mux_new starts runs detached unless it says otherwise.
+        effect.insert(QLatin1String(key), value.isValid() ? value.toBool() : std::string_view(key) == "detach");
+    }
+    return {};
+}
 
 /// Kinds outside the effect budget. A sleep is bounded by MaxSleeping and its
 /// result counts as one result. Ending a key mode, cancelling a task or removing a
@@ -963,7 +997,7 @@ QStringList ScriptHost::performScan(const QStringList& directories)
             } else {
                 emitOwned(script, QStringLiteral("on_load"),
                           QVariantMap{{QStringLiteral("config"), effectiveConfig(*script)},
-                                      {QStringLiteral("keybinds"), scriptKeybinds(script->id)}},
+                                      {QStringLiteral("keybinds"), keybindsEvent(script->id)}},
                           0);
             }
         }
@@ -975,6 +1009,7 @@ QStringList ScriptHost::performScan(const QStringList& directories)
         watched << s->path; // editors that save in place change only the file
     }
     publishPackageShaders(); // an on_load can have failed and disabled its package
+    updateMuxWatch();
     watched.removeDuplicates();
     return watched;
 }
@@ -1007,6 +1042,19 @@ void ScriptHost::disable(const ScriptPtr& script, const QString& reason)
     retire(script);
     announceCommands(before);
     publishPackageShaders();
+    updateMuxWatch();
+}
+
+void ScriptHost::updateMuxWatch()
+{
+    const bool wanted = std::any_of(m_scripts.cbegin(), m_scripts.cend(), [](const ScriptPtr& s) {
+        return !s->disabled && !s->retiring && s->engine->hasFunction(s->module, QStringLiteral("on_mux_changed"));
+    });
+    if (wanted == m_muxWatched)
+        return;
+    m_muxWatched = wanted;
+    if (m_callbacks.watchMuxSessions)
+        m_callbacks.watchMuxSessions(wanted);
 }
 
 ScriptHost::ScriptPtr ScriptHost::load(const QString& path, const QByteArray& source,
@@ -1154,7 +1202,7 @@ ScriptHost::ScriptPtr ScriptHost::load(const QString& path, const QByteArray& so
                                {QVariantMap{{QStringLiteral("terminal"), state()},
                                             {QStringLiteral("package"), script->packageInfo},
                                             {QStringLiteral("config"), mergedConfig},
-                                            {QStringLiteral("keybinds"), scriptKeybinds(script->id)},
+                                            {QStringLiteral("keybinds"), keybindsEvent(script->id)},
                                             {QStringLiteral("storage"), storage}}},
                                CommandCallTimeoutMs, &script->initialFlowsBefore);
             if (initialized.status != LuauEngine::CallStatus::Ok)
@@ -1243,6 +1291,17 @@ QVariantList ScriptHost::diagnostics() const
         result << QVariantMap{{QStringLiteral("path"), it.key()},
                               {QStringLiteral("status"), QStringLiteral("superseded")},
                               {QStringLiteral("error"), QStringLiteral("Its id belongs to %1").arg(it.value())}};
+    // A misspelled ID would configure nothing, without a word.
+    for (auto it = m_scriptConfigs.cbegin(); it != m_scriptConfigs.cend(); ++it) {
+        if (std::none_of(m_scripts.cbegin(), m_scripts.cend(), [&](const ScriptPtr& s) {
+                return s->id == it.key();
+            }))
+            result << QVariantMap{
+                {QStringLiteral("id"), it.key()},
+                {QStringLiteral("status"), QStringLiteral("unused-config")},
+                {QStringLiteral("error"),
+                 QStringLiteral("Scripts.config has options for %1, but no loaded script has that ID").arg(it.key())}};
+    }
     return result;
 }
 
@@ -1567,9 +1626,12 @@ void ScriptHost::dispatch(const QString& handler, quint32 pane, QVariantMap even
     // in its callback budget, because terminal output can raise events
     // (titles) faster than anyone reads them, and the snapshot costs a
     // directory and a process lookup for each pane.
+    // An event that no later call tells again is not dropped: past the CPU
+    // budget it waits in defer, as on_dock_layout does.
+    const bool waits = waitingEvent(handler);
     std::vector<ScriptPtr> targets;
     for (const ScriptPtr& s : m_scripts) {
-        if (!s->disabled && !s->retiring && s->engine->hasFunction(s->module, handler) && admitCallback(*s))
+        if (!s->disabled && !s->retiring && s->engine->hasFunction(s->module, handler) && (waits || admitCallback(*s)))
             targets.push_back(s);
     }
     if (targets.empty()) {
@@ -1588,7 +1650,7 @@ void ScriptHost::dispatch(const QString& handler, quint32 pane, QVariantMap even
         QVariantMap scriptEvent = event;
         if (configChanged) {
             scriptEvent.insert(QStringLiteral("config"), effectiveConfig(*s));
-            scriptEvent.insert(QStringLiteral("keybinds"), scriptKeybinds(s->id));
+            scriptEvent.insert(QStringLiteral("keybinds"), keybindsEvent(s->id));
         }
         // Behind what waits for the script's CPU time, in order. An event
         // that waited gets the state of when its handler starts.
@@ -1605,12 +1667,18 @@ void ScriptHost::dispatch(const QString& handler, quint32 pane, QVariantMap even
                           event.insert(QStringLiteral("pane"), eventPane(pane));
                       if (configChanged) {
                           event.insert(QStringLiteral("config"), effectiveConfig(*s));
-                          event.insert(QStringLiteral("keybinds"), scriptKeybinds(s->id));
+                          event.insert(QStringLiteral("keybinds"), keybindsEvent(s->id));
                       }
                   }
                   call(s, handler, {event}, EventTimeoutMs, pane);
               });
     }
+}
+
+bool ScriptHost::waitingEvent(const QString& handler)
+{
+    return handler == QLatin1String("on_config_changed") || handler == QLatin1String("on_mux_changed")
+        || handler == QLatin1String("on_overview_changed") || handler == QLatin1String("on_key_mode_ended");
 }
 
 QVariantMap ScriptHost::eventPane(quint32 pane) const
@@ -1631,7 +1699,7 @@ bool ScriptHost::admitCallback(Script& script, bool task)
     // Past the CPU budget an event is dropped: the next one of its kind (a
     // title, a focus) tells its news again. A timer's or a watcher's call
     // waits instead (emitOwned): a one-shot timer and a file change do not
-    // come again.
+    // come again. So do the events of waitingEvent(), which never come here.
     if (int(calls.size()) >= MaxCallbacksPerSecond || (!task && !cpuRoom(script))) {
         ++script.droppedCallbacks;
         return false;
@@ -1759,6 +1827,8 @@ QVariantMap ScriptHost::state() const
 
 QVariantMap ScriptHost::effectiveConfig(const Script& script) const
 {
+    // A shallow merge: an option replaces the package's option of its name
+    // whole, also when both are objects.
     QVariantMap merged = script.baseConfig;
     const QVariantMap overrides = m_scriptConfigs.value(script.id).toMap();
     for (auto it = overrides.cbegin(); it != overrides.cend(); ++it)
@@ -1766,7 +1836,7 @@ QVariantMap ScriptHost::effectiveConfig(const Script& script) const
     return merged;
 }
 
-QVariantMap ScriptHost::scriptKeybinds(const QString& scriptId) const
+QVariantMap ScriptHost::keybindsEvent(const QString& scriptId) const
 {
     const QString prefix = scriptId + QLatin1Char('.');
     QVariantMap commands;
@@ -2149,9 +2219,15 @@ void ScriptHost::applyEffect(const ScriptPtr& script, const QVariantMap& raw, qu
             if (v.isValid())
                 effect.insert(QLatin1String(key), v.toDouble());
         }
-        if (kind == QLatin1String("mux_new")) {
-            effect.insert(QStringLiteral("agent"), raw.value(QStringLiteral("agent")).toBool());
-            effect.insert(QStringLiteral("detach"), raw.value(QStringLiteral("detach"), true).toBool());
+        if (kind.startsWith(QLatin1String("mux_"))) {
+            if (const QString problem = checkMux(kind, raw, effect); !problem.isEmpty())
+                error = problem;
+            else if (kind == QLatin1String("mux_new") && effect.value(QStringLiteral("agent")).toBool()
+                     && !m_allowAgentSessions) {
+                // A setting that is off, as Control.allowRemoteReadText is for a read.
+                result.code = QStringLiteral("operation_failed");
+                error = QStringLiteral("Scripts cannot start agent sessions while Scripts.allowAgentSessions is off");
+            }
         }
         // A package names its packs' pulse effects.
         if (kind == QLatin1String("pulse")) {
@@ -2416,7 +2492,12 @@ void ScriptHost::applyEffect(const ScriptPtr& script, const QVariantMap& raw, qu
         // stays in the window it was docked in, where Control finds it. A
         // pane area goes with its pane and closes with it (no_pane then).
         const bool paneMustExist = info->pane && kind != QLatin1String("undock");
-        const bool structural = info->structural
+        // An attach of a session that a window shows already only focuses
+        // that window: a sidebar that attaches on each click must not use
+        // up the budget of the effects that open windows.
+        const bool focusesOnly = kind == QLatin1String("mux_attach") && m_callbacks.muxSessionShown
+            && m_callbacks.muxSessionShown(str(effect, "name"));
+        const bool structural = (info->structural && !focusesOnly)
             || (kind == QLatin1String("action")
                 && (!m_callbacks.structuralAction || m_callbacks.structuralAction(str(effect, "name"))));
         if (!error.isEmpty()) {
@@ -2439,11 +2520,17 @@ void ScriptHost::applyEffect(const ScriptPtr& script, const QVariantMap& raw, qu
                    && !QStringList{QStringLiteral("open"), QStringLiteral("close"), QStringLiteral("choose")}.contains(
                        str(effect, "operation"))) {
             error = QStringLiteral("overview operation must be open, close or choose");
-        } else if (kind == QLatin1String("overview_move") && !str(effect, "direction").isEmpty()
-                   && !QStringList{QStringLiteral("left"), QStringLiteral("right"), QStringLiteral("up"),
-                                   QStringLiteral("down")}
-                           .contains(str(effect, "direction"))) {
+        } else if (kind == QLatin1String("overview_move") && raw.contains(QStringLiteral("direction"))
+                   && (raw.value(QStringLiteral("direction")).typeId() != QMetaType::QString
+                       || !QStringList{QStringLiteral("left"), QStringLiteral("right"), QStringLiteral("up"),
+                                       QStringLiteral("down")}
+                               .contains(str(effect, "direction")))) {
             error = QStringLiteral("overview_move direction must be left, right, up or down");
+        } else if (kind == QLatin1String("overview_move") && raw.contains(QStringLiteral("direction"))
+                   && (effect.value(QStringLiteral("step"), 0).toDouble() != 0
+                       || effect.value(QStringLiteral("target"), 0).toDouble() != 0)) {
+            // Each moves the highlight its own way: one of them would be lost.
+            error = QStringLiteral("overview_move takes a direction, a step or a target pane, not two of them");
         } else if (kind == QLatin1String("overview_move")
                    && !(
                        integer(effect.value(QStringLiteral("step"), 0), -32, 32)

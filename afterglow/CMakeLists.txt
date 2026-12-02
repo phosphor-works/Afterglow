@@ -226,7 +226,9 @@ qt_add_library(afterglow_scripting STATIC src/scripting/ScriptHost.cpp src/scrip
     src/scripting/ScriptState.cpp src/scripting/ScriptState.h)
 target_include_directories(afterglow_scripting PUBLIC src)
 target_link_libraries(afterglow_scripting PUBLIC afterglow_paths afterglow_overlayspec PhosphorScripting::PhosphorScripting PhosphorFsLoader::PhosphorFsLoader
-    Qt6::Core Qt6::Concurrent)
+    Qt6::Core Qt6::Concurrent
+    # The rule of a session name, which mux_* effects are checked against.
+    PRIVATE afterglow_mux_protocol)
 qt_add_resources(afterglow_scripting afterglow_scripting_prelude
     PREFIX /afterglow/scripting
     BASE src/scripting

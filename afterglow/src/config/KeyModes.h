@@ -39,17 +39,20 @@ public:
     Result press(const QKeyEvent* event, State& state, qint64 now, char32_t base = 0) const;
     /// Drops a prefix that timed out, and leaves a table that stayed idle too long.
     static void expire(State& state, qint64 now);
-    /// Formatted Keybinds.leader (NativeText), or empty when unset/invalid.
+    /// Keybinds.leader in QKeySequence::PortableText, or empty when it is
+    /// unset or does not work (fromConfig() reports why).
     QString leader() const
     {
         return m_leader;
     }
     /// The root sequences bound to @p target ("new_tab", "script:a.b"), for
-    /// menus and the palette, in the order the config lists them.
+    /// menus and the palette, in the order the config lists them. NativeText.
     QStringList bindingsOf(const QString& target) const;
-    /// Every bound script command ("<script id>.<command>") reachable via a root
-    /// sequence or via a root table entry plus a sequence inside that table,
-    /// in binding order.
+    /// The chords of each bound script command ("<script id>.<command>"):
+    /// its root sequences in binding order, then the keys that open its key
+    /// table, through the tables that open that table, followed by its keys
+    /// in the table. Each key is in QKeySequence::PortableText, with ", "
+    /// between keys. A table that several paths open gives the shortest ones.
     QHash<QString, QStringList> scriptBindings() const;
     bool operator==(const KeyModes&) const = default;
 
@@ -60,6 +63,8 @@ private:
         QString target;
         bool operator==(const Binding&) const = default;
     };
+    /// The bindings of table @p name, the root's for an empty name, without a copy.
+    const QList<Binding>& table(const QString& name) const;
     QHash<QString, QList<Binding>> m_tables;
     QString m_leader;
     int m_sequenceTimeout = DefaultSequenceTimeout;

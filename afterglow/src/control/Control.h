@@ -486,8 +486,8 @@ public:
     using MuxReply = std::function<void(const QString& error, const QVariantMap& data)>;
     /// The sessions, {sessions: [muxSessionMap()]}: none when no daemon
     /// runs, which it does not start. @p done gets it once, unless this
-    /// object goes first. A call that succeeds also turns on the watch of
-    /// the list (watchMuxSessions()), as each of the others does.
+    /// object goes first. A call that succeeds also connects the watch of
+    /// the list when it is on (watchMuxSessions()), as each of the others does.
     void listMuxSessions(MuxReply done);
     /// Starts session @p name (empty: the daemon names it) with a pane that
     /// runs @p command (empty: the shell) in @p cwd (empty: the home
@@ -519,6 +519,9 @@ public:
     /// later makes its socket, and the watch connects then. It starts no
     /// daemon. A daemon that goes gives an empty list.
     void watchMuxSessions(bool wanted);
+    /// Whether a window shows mux session @p name of this computer, or
+    /// opens to show it: an attach then opens no window.
+    bool showsMuxSession(const QString& name) const;
     QString scriptDialog(const QString& owner, quint32 pane, const QVariantMap& effect, ScriptReply reply);
     QString scriptAppearance(const QString& owner, quint32 pane, const QVariantMap& effect);
     /// A dock effect, in the window of @p pane. An undock acts there too when
@@ -571,8 +574,11 @@ public:
     QString captureRefusal(QString& code) const;
     /// Cancels every overlay of @p owner (a control client that has gone).
     void closeOverlays(const QString& owner, const QString& message);
+    /// Starts @p owner's key mode in the window of @p pane, and ends its
+    /// mode in any other window with the reason "replaced".
     QString scriptKeyMode(const QString& owner, quint32 pane, const QString& label);
-    void endScriptKeyMode(const QString& owner);
+    /// Ends @p owner's key mode, with @p reason as TerminalWindow::endScriptKeyMode takes it.
+    void endScriptKeyMode(const QString& owner, const QString& reason = {});
     /// The overview for @p owner's script: see TerminalWindow::scriptOverview,
     /// which sets @p code "busy" for a refusal while another script holds
     /// the keyboard.
@@ -641,6 +647,9 @@ Q_SIGNALS:
     void muxSessionsChanged(const QVariantList& sessions);
     /// A window's pane overview opened or closed.
     void overviewChanged(quint32 windowId, const QVariantMap& overview);
+    /// A script's key mode ended for another cause than its own
+    /// end_key_mode: see TerminalWindow::scriptKeyModeEnded.
+    void scriptKeyModeEnded(const QString& owner, quint32 windowId, const QString& reason);
 
 private:
     static QString noPane(quint32 id);
@@ -679,9 +688,9 @@ private:
     using MuxShown = std::function<void(const QString& error, TerminalWindow* window, bool reused)>;
     /// The show of attachMuxSession(), for newMuxSession() too.
     void showMuxSession(const QString& name, MuxShown done);
-    /// Turns the watch of the list of sessions on, through @p sockets, the
-    /// sockets of the call that wants it: a later lookup could find others.
-    void wantMuxWatch(const AfterglowProto::MuxSockets& sockets);
+    /// While the watch of the list of sessions is on, connects it through
+    /// @p sockets, the sockets of a call that reached a daemon.
+    void refreshMuxWatch(const AfterglowProto::MuxSockets& sockets);
     /// Follows the directories where the sockets of m_muxWatchSockets
     /// appear: a daemon that starts connects the watch.
     void followMuxSockets();

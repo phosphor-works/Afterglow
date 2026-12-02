@@ -351,7 +351,13 @@ ScriptHost::Callbacks scriptCallbacks(Control& control)
     };
     // A failing script never keeps the keyboard.
     c.failed = [&control](const QString& owner) {
-        control.endScriptKeyMode(owner);
+        control.endScriptKeyMode(owner, QStringLiteral("error"));
+    };
+    c.muxSessionShown = [&control](const QString& name) {
+        return control.showsMuxSession(name);
+    };
+    c.watchMuxSessions = [&control](bool wanted) {
+        control.watchMuxSessions(wanted);
     };
     return c;
 }
@@ -376,6 +382,13 @@ void connectScriptEvents(ScriptHost& host, Control& control)
         &control, &Control::scriptKey, &host,
         [&host](const QString& owner, quint32 pane, const QVariantMap& key) {
             host.dispatchTo(owner, QStringLiteral("on_key"), pane, key);
+        },
+        Queued);
+    QObject::connect(
+        &control, &Control::scriptKeyModeEnded, &host,
+        [&host](const QString& owner, quint32 window, const QString& reason) {
+            host.dispatchTo(owner, QStringLiteral("on_key_mode_ended"), 0,
+                            {{QStringLiteral("window"), window}, {QStringLiteral("reason"), reason}});
         },
         Queued);
     QObject::connect(

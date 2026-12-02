@@ -112,7 +112,7 @@ void Control::listMuxSessions(MuxReply done)
             QVariantList sessions;
             for (const AfterglowMux::SessionInfo& session : listed.sessions)
                 sessions.append(muxSessionMap(session));
-            wantMuxWatch(sockets);
+            refreshMuxWatch(sockets);
             done({}, {{QStringLiteral("sessions"), sessions}});
         });
     if (!unstarted.isEmpty())
@@ -151,7 +151,7 @@ void Control::newMuxSession(const QString& name, const QString& cwd, const QStri
             if (created.name.isEmpty())
                 return done(created.error.isEmpty() ? QStringLiteral("the mux daemon gave no reason") : created.error,
                             {});
-            wantMuxWatch(daemon.sockets);
+            refreshMuxWatch(daemon.sockets);
             // session_pane: the daemon's ID of the first pane, which
             // `afterglow ctl --session` takes. pane_id is a window's.
             QVariantMap data{{QStringLiteral("name"), created.name}, {QStringLiteral("session_pane"), created.pane}};
@@ -234,7 +234,7 @@ void Control::attachMuxSession(const QString& name, MuxReply done)
     showMuxSession(name, [this, name, done](const QString& error, TerminalWindow* window, bool reused) {
         if (!error.isEmpty())
             return done(error, {});
-        wantMuxWatch(localDaemon(m_settings.settings()).sockets);
+        refreshMuxWatch(localDaemon(m_settings.settings()).sockets);
         done({},
              {{QStringLiteral("name"), name},
               {QStringLiteral("window_id"), window->id()},
@@ -254,7 +254,7 @@ void Control::detachMuxSession(const QString& name, MuxReply done)
         [this, sockets = daemon.sockets, name, done](const QString& error) {
             if (!error.isEmpty())
                 return done(error, {});
-            wantMuxWatch(sockets);
+            refreshMuxWatch(sockets);
             done({}, {{QStringLiteral("name"), name}});
         });
     if (!unstarted.isEmpty())
@@ -273,11 +273,16 @@ void Control::killMuxSession(const QString& name, MuxReply done)
         [this, sockets = daemon.sockets, name, done](const QString& error) {
             if (!error.isEmpty())
                 return done(error, {});
-            wantMuxWatch(sockets);
+            refreshMuxWatch(sockets);
             done({}, {{QStringLiteral("name"), name}});
         });
     if (!unstarted.isEmpty())
         done(unstarted, {});
+}
+
+bool Control::showsMuxSession(const QString& name) const
+{
+    return sessionWindow(name) || m_muxShowing.contains(name);
 }
 
 void Control::watchMuxSessions(bool wanted)
@@ -294,14 +299,16 @@ void Control::watchMuxSessions(bool wanted)
         m_muxSessions.clear();
         return;
     }
-    wantMuxWatch(localDaemon(m_settings.settings()).sockets);
+    m_muxWatchWanted = true;
+    refreshMuxWatch(localDaemon(m_settings.settings()).sockets);
 }
 
-void Control::wantMuxWatch(const AfterglowProto::MuxSockets& sockets)
+void Control::refreshMuxWatch(const AfterglowProto::MuxSockets& sockets)
 {
-    m_muxWatchWanted = true;
-    // The sockets of the call that wants it: a later lookup could find
-    // others (a test that looks up its own daemon, and ends).
+    if (!m_muxWatchWanted)
+        return;
+    // The sockets of the newest call that reached a daemon: a later lookup
+    // could find others (a test that looks up its own daemon, and ends).
     m_muxWatchSockets = sockets;
     followMuxSockets();
     connectMuxWatch();

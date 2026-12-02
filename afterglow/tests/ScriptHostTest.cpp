@@ -116,9 +116,20 @@ protected:
         c.failed = [this](const QString& owner) {
             failedOwners << owner;
         };
+        c.muxSessionShown = [this](const QString& name) {
+            return shownSessions.contains(name);
+        };
+        c.watchMuxSessions = [this](bool wanted) {
+            muxWatches.append(wanted);
+        };
         c.applyOwned = [this, apply = c.apply](const QString& owner, const QVariantMap& effect,
                                                std::function<void(ScriptHost::EffectResult)> complete) {
             rec.owners.append(owner);
+            // The window gives the keys to the script that holds its key mode.
+            if (effect.value(QStringLiteral("kind")) == QLatin1String("key_mode"))
+                keyModeOwner = owner;
+            else if (effect.value(QStringLiteral("kind")) == QLatin1String("end_key_mode") && keyModeOwner == owner)
+                keyModeOwner.clear();
             if (effect.value(QStringLiteral("kind")) == QLatin1String("prompt")
                 || effect.value(QStringLiteral("kind")) == QLatin1String("overlay")) {
                 if (effect.value(QStringLiteral("kind")) == QLatin1String("overlay"))
@@ -152,13 +163,19 @@ protected:
     void installPackage(const QString& name, const QString& root = QStringLiteral(AFTERGLOW_EXAMPLE_PACKAGES))
     {
         const QDir package(root + QStringLiteral("/") + name);
+        // A package that moved would install nothing, and a test of it would prove nothing.
+        ASSERT_TRUE(QFileInfo::exists(package.filePath(QStringLiteral("package.json"))))
+            << package.path().toStdString();
         QDirIterator sources(package.path(), QDir::Files, QDirIterator::Subdirectories);
+        int copied = 0;
         while (sources.hasNext()) {
             const QString source = sources.next();
             const QString target = user.filePath(name + QStringLiteral("/") + package.relativeFilePath(source));
             ASSERT_TRUE(QDir().mkpath(QFileInfo(target).absolutePath()));
-            ASSERT_TRUE(QFile::copy(source, target));
+            ASSERT_TRUE(QFile::copy(source, target)) << target.toStdString();
+            ++copied;
         }
+        ASSERT_GT(copied, 1) << package.path().toStdString();
     }
 
     /// Starts a command with no client and no arguments, as the palette does.
@@ -221,6 +238,22 @@ protected:
         return host->startCommand(request, std::move(sink), error, unknown);
     }
 
+    /// A key for the script that holds the key mode, as the window sends
+    /// it: to that script only, and never dropped at the callback limit.
+    void key(const QString& name, const QString& text = {}, bool ctrl = false)
+    {
+        ASSERT_FALSE(keyModeOwner.isEmpty()) << "no script holds a key mode";
+        host->dispatchTo(keyModeOwner, QStringLiteral("on_key"), 7,
+                         {{QStringLiteral("key"), name},
+                          {QStringLiteral("text"), text},
+                          {QStringLiteral("ctrl"), ctrl},
+                          {QStringLiteral("shift"), false},
+                          {QStringLiteral("alt"), false},
+                          {QStringLiteral("meta"), false},
+                          {QStringLiteral("repeat"), false}});
+        pump();
+    }
+
     /// The diagnostics of the first script. With none, the test fails: an
     /// empty map would read 0 for every count, which many checks expect.
     QVariantMap firstDiagnostic() const
@@ -250,6 +283,9 @@ protected:
     QStringList closedDialogs; ///< request ID prefixes
     QList<QPair<QString, quint64>> endedRuns; ///< the owner and handle of each run that ended
     QList<QVariantMap> overlays; ///< the overlay effects that reached the window
+    QSet<QString> shownSessions; ///< the mux sessions that a window shows
+    QList<bool> muxWatches; ///< each call of watchMuxSessions
+    QString keyModeOwner; ///< the owner of the last key_mode that no end_key_mode of its owner ended
     struct Notice
     {
         quint32 pane;
@@ -265,12 +301,15 @@ protected:
 // from the lambda: its callers check HasFatalFailure, or wrap their call too.
 #define WRITE(...) ASSERT_NO_FATAL_FAILURE(write(__VA_ARGS__))
 
+/// Runs the event loop until @p done or @p timeout ms. Objects that went
+/// with deleteLater go too, as a process that a reload killed (its QProcess).
 bool await(const std::function<bool()>& done, int timeout = 3000)
 {
     QElapsedTimer clock;
     clock.start();
     while (!done() && clock.elapsed() < timeout) {
         QCoreApplication::processEvents();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         QThread::msleep(1);
     }
     return done();
@@ -590,7 +629,8 @@ return {
         host->dispatch(QStringLiteral("on_bell"), 7); // times out
     }
     EXPECT_FALSE(host->isDisabled(QStringLiteral("loop")));
-    run(QStringLiteral("loop.spin"), 7);
+    // The run starts, and its handler's error is the fifth failure.
+    ASSERT_TRUE(run(QStringLiteral("loop.spin"), 7));
     EXPECT_TRUE(host->isDisabled(QStringLiteral("loop")));
     EXPECT_TRUE(host->commands().isEmpty());
 
@@ -820,23 +860,21 @@ TEST_F(ScriptHostTest, ContextualSceneSamplesTransitionsAndCleansUp)
     };
     host->setEnabled(true);
     ASSERT_TRUE(run(QStringLiteral("contextual-scene.toggle"), 7));
-    QElapsedTimer timer;
-    timer.start();
-    bool updated = false;
-    while (timer.elapsed() < 1500 && !updated) {
-        QCoreApplication::processEvents();
-        QThread::msleep(5);
+    const auto update = [&]() -> std::optional<QVariantMap> {
         for (const auto& e : std::as_const(rec.applied))
-            if (e.value(QStringLiteral("kind")) == QLatin1String("shader_parameters")) {
-                updated = true;
-                EXPECT_NEAR(e.value(QStringLiteral("values")).toMap().value(QStringLiteral("intensity")).toDouble(),
-                            1.175, .001);
-                EXPECT_EQ(e.value(QStringLiteral("scope")), QStringLiteral("tab"));
-                EXPECT_EQ(e.value(QStringLiteral("transition")).toMap().value(QStringLiteral("duration_ms")).toInt(),
-                          900);
-            }
-    }
-    ASSERT_TRUE(updated);
+            if (e.value(QStringLiteral("kind")) == QLatin1String("shader_parameters"))
+                return e;
+        return std::nullopt;
+    };
+    ASSERT_TRUE(await(
+        [&] {
+            return update().has_value();
+        },
+        1500));
+    EXPECT_NEAR(update()->value(QStringLiteral("values")).toMap().value(QStringLiteral("intensity")).toDouble(), 1.175,
+                .001);
+    EXPECT_EQ(update()->value(QStringLiteral("scope")), QStringLiteral("tab"));
+    EXPECT_EQ(update()->value(QStringLiteral("transition")).toMap().value(QStringLiteral("duration_ms")).toInt(), 900);
     rec.applied.clear();
     ASSERT_TRUE(run(QStringLiteral("contextual-scene.toggle"), 7));
     bool reset = false;
@@ -1108,7 +1146,9 @@ return s
 }
 
 // The snapshot gives each window's agent field to scripts as the host's
-// window maps hold it (Control::state fills it from showsAgentSession).
+// window maps hold it: this checks the pass-through only. Control::state
+// fills the field from showsAgentSession, which the native window test
+// AnAgentSessionsWindowMarksItAndTakesItsScreenshots checks.
 TEST_F(ScriptHostTest, AWindowSaysWhetherItShowsAnAgentSession)
 {
     WRITE(user, QStringLiteral("agent.luau"), R"(
@@ -1298,19 +1338,22 @@ return {
 
 TEST_F(ScriptHostTest, EightPanePhosphorUpdateUsesOneEffectForThreeChannels)
 {
+    // Eight panes in pane 7's tab: 8 to 14 are copies of 7, which also
+    // moves the fixture's pane 9 from window 2 into that tab.
     for (quint32 id = 8; id < 15; ++id) {
         auto pane = paneState[7];
         pane.insert(QStringLiteral("id"), id);
         paneState.insert(id, pane);
     }
+    ASSERT_EQ(paneState.size(), 8);
     host->setSearchPaths({QStringLiteral(AFTERGLOW_PHOSPHOR_SCRIPTS)});
     host->setEnabled(true);
     host->dispatch(QStringLiteral("on_command_finished"), 7,
                    {{QStringLiteral("exit_code"), 2}, {QStringLiteral("duration_ms"), 2000}});
-    ASSERT_EQ(paneState.size(), 8);
     ASSERT_EQ(rec.applied.size(), 2); // one signal batch plus named-parameter discovery
     EXPECT_EQ(rec.applied[0].value(QStringLiteral("kind")), QStringLiteral("signals"));
     EXPECT_EQ(rec.applied[0].value(QStringLiteral("values")).toList().size(), 3);
+    ASSERT_FALSE(rec.results.isEmpty());
     EXPECT_TRUE(rec.results[0].second.isEmpty());
 }
 
@@ -1925,6 +1968,7 @@ return { on_bell = function(ev)
         d({id="ok", edge="left", lines=lines(256, 4, {text="x"})}),
         d({id="ok", edge="top", lines={{{}, {spacer=true, item="gap"}}}}),
         d({id="ok", edge="top", lines={{{text="A", item=string.rep("\u{1F600}", 64)}}}}),
+        d({id="hidden", edge="left", hide_in_overview=true}),
         d({id="x", edge="top", size=0/0}),
         d({id="x", edge="top", size=math.huge}),
         d({id="x", edge="left", size=1e300}),
@@ -1939,6 +1983,8 @@ return { on_bell = function(ev)
         d({id="x", edge="right", lines=lines(4, 128, {item=string.rep("i", 60)})}),
         d({id="x", edge="top", lines={{{text="A", spacer="yes"}}}}),
         d({id="x", edge="top", tab_bar="yes"}),
+        d({id="x", edge="top", hide_in_overview="yes"}),
+        d({id="x", edge="top", scope="pane", hide_in_overview=true}),
         d({id="x", edge="top", lines={{{spacer=true, text="ignored"}}}}),
         d({id="x", edge="top", line={{{text="A"}}}}),
         d({id=5, edge="top"}),
@@ -1963,12 +2009,14 @@ end }
                              "exceed 16384 bytes",
                              "spacer must be a boolean",
                              "tab_bar must be a boolean",
+                             "hide_in_overview must be a boolean",
+                             "Only a window dock can set hide_in_overview",
                              "A spacer run has no text",
                              "Unknown dock field line",
                              "A dock id",
                              "A dock id",
                              "Dock edge must be"};
-    constexpr int accepted = 3;
+    constexpr int accepted = 4;
     ASSERT_EQ(rec.results.size(), accepted + int(std::size(reasons)));
     for (int i = 0; i < accepted; ++i)
         EXPECT_TRUE(rec.results[i].second.isEmpty()) << i << ' ' << rec.results[i].second.toStdString();
@@ -1977,6 +2025,10 @@ end }
             << i << ' ' << rec.results[i].second.toStdString();
     ASSERT_EQ(rec.applied.size(), accepted);
     EXPECT_EQ(rec.applied[0][QStringLiteral("lines")].toList().size(), 256);
+    // A window dock shows in the overview unless it asks otherwise.
+    ASSERT_TRUE(rec.applied[0].contains(QStringLiteral("hide_in_overview")));
+    EXPECT_FALSE(rec.applied[0][QStringLiteral("hide_in_overview")].toBool());
+    EXPECT_TRUE(rec.applied[3][QStringLiteral("hide_in_overview")].toBool());
     // An empty run is no error, and a spacer may be clickable.
     const QVariantList runs = rec.applied[1][QStringLiteral("lines")].toList().at(0).toList();
     ASSERT_EQ(runs.size(), 2);
@@ -2543,13 +2595,9 @@ TEST_F(ScriptHostTest, NavigatorMissingProviderAndCancelledPickerRemainUsable)
     };
     host->setEnabled(true);
     ASSERT_TRUE(run(QStringLiteral("project-navigator.pick"), 7));
-    QElapsedTimer clock;
-    clock.start();
-    while (!selected && clock.elapsed() < 3000) {
-        QCoreApplication::processEvents();
-        QThread::msleep(5);
-    }
-    ASSERT_TRUE(selected);
+    ASSERT_TRUE(await([&] {
+        return selected;
+    }));
     for (int i = 0; i < 5; ++i)
         QCoreApplication::processEvents();
     ASSERT_TRUE(run(QStringLiteral("project-navigator.favorite"), 7));
@@ -2633,18 +2681,6 @@ return {
         QFile file(files.filePath(QStringLiteral("pid")));
         return file.open(QIODevice::ReadOnly) ? file.readAll().trimmed().toLongLong() : 0;
     };
-    auto wait = [](const std::function<bool()>& condition) {
-        QElapsedTimer timer;
-        timer.start();
-        do {
-            QCoreApplication::processEvents();
-            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-            if (condition())
-                return true;
-            QThread::msleep(5);
-        } while (timer.elapsed() < 3000);
-        return false;
-    };
     // A reload sends SIGKILL to the old job before it returns. kill(pid, 0)
     // also answers for a zombie that the QProcess has not reaped yet, so a
     // killed job is gone or a zombie. On a failure the /proc state says why.
@@ -2667,7 +2703,7 @@ return {
     };
     ASSERT_NO_FATAL_FAILURE(config(0));
     host->setEnabled(true);
-    ASSERT_TRUE(wait([&] {
+    ASSERT_TRUE(await([&] {
         return pid() > 0;
     }));
     qint64 previousPid = pid();
@@ -2677,10 +2713,10 @@ return {
         ASSERT_TRUE(bool(obsoleteReply));
         ASSERT_NO_FATAL_FAILURE(config(generation));
         host->reload();
-        ASSERT_TRUE(wait([&] {
+        ASSERT_TRUE(await([&] {
             return pid() > 0 && pid() != previousPid;
         }));
-        ASSERT_TRUE(wait([&] {
+        ASSERT_TRUE(await([&] {
             return killed(previousPid);
         })) << described(previousPid);
         previousPid = pid();
@@ -2689,7 +2725,7 @@ return {
         rec.applied.clear();
         WRITE(files, QStringLiteral("watched"), QByteArray::number(generation));
         const auto marker = QStringLiteral("watch-%1").arg(generation);
-        ASSERT_TRUE(wait([&] {
+        ASSERT_TRUE(await([&] {
             return std::any_of(rec.applied.begin(), rec.applied.end(), [&](const auto& e) {
                 return e.value(QStringLiteral("text")) == marker;
             });
@@ -2702,7 +2738,7 @@ return {
     }
     ASSERT_TRUE(QDir(user.filePath(QStringLiteral("lifecycle"))).removeRecursively());
     host->reload();
-    ASSERT_TRUE(wait([&] {
+    ASSERT_TRUE(await([&] {
         return killed(previousPid);
     })) << described(previousPid);
     EXPECT_EQ(cleaned.size(), 6);
@@ -2914,14 +2950,6 @@ TEST_F(ScriptHostTest, TabLineActsLikeATabBarAndFollowsItsDock)
                 return run.toMap();
         return QVariantMap{};
     };
-    auto wait = [](int ms, const std::function<bool()>& done) {
-        QElapsedTimer clock;
-        clock.start();
-        while (clock.elapsed() < ms && !done()) {
-            QCoreApplication::processEvents();
-            QThread::msleep(5);
-        }
-    };
     // A tab under the pointer shows in the hover colors, at once.
     event("on_dock_hover", {{QStringLiteral("item"), QStringLiteral("tab:11")}});
     ASSERT_EQ(rec.applied.size(), 1);
@@ -2938,9 +2966,11 @@ TEST_F(ScriptHostTest, TabLineActsLikeATabBarAndFollowsItsDock)
     // Off the items, the line draws with the draw timer, not at once.
     event("on_dock_hover", {});
     EXPECT_TRUE(rec.applied.isEmpty());
-    wait(1000, [&] {
-        return !rec.applied.isEmpty();
-    });
+    await(
+        [&] {
+            return !rec.applied.isEmpty();
+        },
+        1000);
     ASSERT_EQ(rec.applied.size(), 1);
     EXPECT_EQ(runOf(rec.applied.last(), QStringLiteral("new")).value(QStringLiteral("bg")).toInt(), 8);
     // Another area of the script is not the line.
@@ -3285,14 +3315,6 @@ TEST_F(ScriptHostTest, TabLinePacesTheLinesThatThePointerDraws)
     ASSERT_EQ(rec.applied.size(), 1);
     const QString owner = rec.owners.last();
     rec.applied.clear();
-    auto wait = [](int ms, const std::function<bool()>& done) {
-        QElapsedTimer clock;
-        clock.start();
-        while (clock.elapsed() < ms && !done()) {
-            QCoreApplication::processEvents();
-            QThread::msleep(5);
-        }
-    };
     // A sweep back and forth over two tabs, faster than a hand moves: 25
     // lines go out at once in a refresh second, and the rest wait for the
     // draw timer, which calls every 250 ms.
@@ -3305,12 +3327,11 @@ TEST_F(ScriptHostTest, TabLinePacesTheLinesThatThePointerDraws)
     }
     const qint64 swept = loaded.elapsed();
     EXPECT_GE(rec.applied.size(), 25);
-    // A run slower than 700 ms can let the refresh timer start the next
-    // second during the sweep (it may call 5% early), which sends 25 more.
-    // Before that, the draw timer has called two or three times.
-    if (swept < 700) {
-        EXPECT_LE(rec.applied.size(), 28) << swept << " ms";
-    }
+    // Each refresh second sends 25 at most, and the refresh timer can start
+    // the next one 5% early. The draw timer calls every 250 ms. A slow run
+    // has more of both: the bound follows the time that the sweep took.
+    const qint64 seconds = 1 + swept / 950, draws = 1 + swept / 250;
+    EXPECT_LE(rec.applied.size(), 25 * seconds + draws) << swept << " ms";
     EXPECT_FALSE(host->isDisabled(QStringLiteral("tab-line")));
     // The timer draws the last hover.
     auto hoveredLast = [&] {
@@ -3321,7 +3342,7 @@ TEST_F(ScriptHostTest, TabLinePacesTheLinesThatThePointerDraws)
                 return run.toMap().value(QStringLiteral("bg")).toInt() == 7;
         return false;
     };
-    wait(1000, hoveredLast);
+    await(hoveredLast, 1000);
     EXPECT_TRUE(hoveredLast());
     // The next refresh second draws at once again.
     host->dispatchTo(owner, QStringLiteral("on_timer"), 0, {{QStringLiteral("name"), QStringLiteral("refresh")}});
@@ -3528,14 +3549,6 @@ TEST_F(ScriptHostTest, TabLineCoalescesEventRedraws)
                             {QStringLiteral("active_pane"), 7}}};
     };
     title(QStringLiteral("fish"));
-    auto wait = [](int ms, const std::function<bool()>& done) {
-        QElapsedTimer clock;
-        clock.start();
-        while (clock.elapsed() < ms && !done()) {
-            QCoreApplication::processEvents();
-            QThread::msleep(5);
-        }
-    };
     host->setEnabled(true);
     pump();
     ASSERT_EQ(rec.applied.size(), 1);
@@ -3547,15 +3560,19 @@ TEST_F(ScriptHostTest, TabLineCoalescesEventRedraws)
     // The first change draws at once. The draw timer sends the last one.
     ASSERT_EQ(rec.applied.size(), 2);
     EXPECT_EQ(dockTexts(rec.applied.last()).value(0), QStringLiteral("1 t0"));
-    wait(2000, [&] {
-        return rec.applied.size() > 2;
-    });
+    await(
+        [&] {
+            return rec.applied.size() > 2;
+        },
+        2000);
     ASSERT_EQ(rec.applied.size(), 3);
     EXPECT_EQ(dockTexts(rec.applied.last()).value(0), QStringLiteral("1 t9"));
     // With nothing left to draw, the timer stops itself.
-    wait(700, [] {
-        return false;
-    });
+    await(
+        [] {
+            return false;
+        },
+        700);
     EXPECT_EQ(rec.applied.size(), 3);
     ASSERT_FALSE(rec.results.isEmpty());
     EXPECT_EQ(rec.results.last().first.value(QStringLiteral("kind")), QStringLiteral("cancel"));
@@ -3714,6 +3731,9 @@ return {
     host->setEnabled(true);
     host->dispatch(QStringLiteral("on_bell"), 7);
     ASSERT_EQ(rec.results.size(), 6);
+    EXPECT_EQ(rec.results[3].second, QStringLiteral("Invalid shader instance ID"));
+    EXPECT_EQ(rec.results[4].second, QStringLiteral("Shader scope must be pane, tab or window"));
+    EXPECT_EQ(rec.results[5].second, QStringLiteral("Shader values must be an object with at most 52 parameters"));
     ASSERT_EQ(rec.applied.size(), 3);
     EXPECT_EQ(rec.applied[0].value(QStringLiteral("kind")), QStringLiteral("shaders"));
     const auto values = rec.applied[1].value(QStringLiteral("values")).toMap();
@@ -3759,7 +3779,7 @@ return {
     EXPECT_TRUE(rec.results[3].second.contains(QStringLiteral("pack ID"))) << rec.results[3].second.toStdString();
     EXPECT_TRUE(rec.results[4].second.contains(QStringLiteral("chain"))) << rec.results[4].second.toStdString();
     EXPECT_TRUE(rec.results[5].second.contains(QStringLiteral("object"))) << rec.results[5].second.toStdString();
-    EXPECT_FALSE(rec.results[6].second.isEmpty());
+    EXPECT_EQ(rec.results[6].second, QStringLiteral("Invalid shader instance ID"));
 }
 
 TEST_F(ScriptHostTest, APushOfACommandNamesItsRunAndTheRunsEndIsReported)
@@ -4546,12 +4566,55 @@ return {
     for (const auto& result : rec.results)
         if (!result.second.isEmpty())
             refused << result.second;
-    ASSERT_EQ(refused.size(), 10) << refused.join(QStringLiteral(" | ")).toStdString();
-    for (qsizetype i = 5; i < refused.size(); ++i) {
-        const char* reason =
-            i == 9 ? "pulse effect must be" : "pulse needs 50 to 10000 ms and a palette color from 0 to 255";
-        EXPECT_TRUE(refused[i].contains(QLatin1String(reason))) << i << ": " << refused[i].toStdString();
+    const char* const times = "pulse needs 50 to 10000 ms and a palette color from 0 to 255";
+    const char* const effect = "pulse effect must be portal, flash, shake or a number from 1 to 255";
+    const char* const reasons[] = {"overview operation must be open, close or choose",
+                                   "overview_move needs a pane or a whole step of at most 32 cards",
+                                   effect,
+                                   times,
+                                   effect,
+                                   times,
+                                   times,
+                                   times,
+                                   times,
+                                   effect};
+    ASSERT_EQ(refused.size(), qsizetype(std::size(reasons))) << refused.join(QStringLiteral(" | ")).toStdString();
+    for (qsizetype i = 0; i < refused.size(); ++i)
+        EXPECT_EQ(refused[i], QLatin1String(reasons[i])) << i;
+}
+
+// overview_move takes one way to move the highlight: a direction, a step or
+// a target. A direction is one of four words, and the helper passes any
+// string on as one, so the host checks it.
+TEST_F(ScriptHostTest, OverviewMoveTakesADirectionAStepOrATargetAlone)
+{
+    WRITE(user, QStringLiteral("moves.luau"), R"(
+return { on_bell = function(ev)
+    return {
+        afterglow.overview_move(ev.pane, "down"),
+        afterglow.overview_move(ev.pane, -2),
+        afterglow.overview_move(ev.pane, 0, 8),
+        afterglow.overview_move(ev.pane, "diagonal"),
+        afterglow.overview_move(ev.pane, ""),
+        afterglow.overview_move(ev.pane, "1"),
+        {kind = "overview_move", pane = ev.pane.id, direction = 3},
+        afterglow.overview_move(ev.pane, "left", 8),
+        {kind = "overview_move", pane = ev.pane.id, direction = "up", step = 1},
     }
+end }
+)");
+    host->setEnabled(true);
+    host->dispatch(QStringLiteral("on_bell"), 7);
+    ASSERT_EQ(rec.applied.size(), 3);
+    EXPECT_EQ(rec.applied[0][QStringLiteral("direction")], QStringLiteral("down"));
+    EXPECT_EQ(rec.applied[1][QStringLiteral("step")].toInt(), -2);
+    EXPECT_EQ(rec.applied[2][QStringLiteral("target")].toUInt(), 8u);
+    const QString direction = QStringLiteral("overview_move direction must be left, right, up or down");
+    const QString both = QStringLiteral("overview_move takes a direction, a step or a target pane, not two of them");
+    const QString reasons[] = {direction, direction, direction, direction, both, both};
+    ASSERT_EQ(rec.results.size(), 3 + qsizetype(std::size(reasons)));
+    for (qsizetype i = 0; i < qsizetype(std::size(reasons)); ++i)
+        EXPECT_EQ(rec.results[3 + i].second, reasons[i]) << i;
 }
 
 TEST_F(ScriptHostTest, HandlerFailuresReleaseWhatTheScriptHolds)
@@ -6636,13 +6699,8 @@ TEST_F(ScriptHostTest, PackageWithRefusedStateRetriesWhenTheStateFileChangesAfte
     WRITE(user, QStringLiteral("other.luau"), "return {}");
     host->reload();
     ASSERT_EQ(host->scriptIds(), QStringList{QStringLiteral("other")});
-    // The rescans that the watches start for other.luau, past their 50 ms
-    // debounce, do not load it either.
-    await(
-        [] {
-            return false;
-        },
-        300);
+    // Another rescan, as the watch of other.luau starts, does not load it either.
+    host->reload();
     ASSERT_EQ(host->scriptIds(), QStringList{QStringLiteral("other")});
     // The state file is still watched: removing it retries the package.
     ASSERT_TRUE(QFile::remove(stateDir.filePath(QStringLiteral("stored.json"))));
@@ -6766,6 +6824,8 @@ TEST_F(ScriptHostTest, ExamplePackagesLoad)
 {
     const QDir examples(QStringLiteral(AFTERGLOW_EXAMPLE_PACKAGES));
     const auto names = examples.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    // An empty or missing directory would make every check below pass.
+    ASSERT_FALSE(names.isEmpty()) << examples.path().toStdString();
     for (const auto& name : names)
         ASSERT_NO_FATAL_FAILURE(installPackage(name));
     host->setEnabled(true);
@@ -6775,6 +6835,30 @@ TEST_F(ScriptHostTest, ExamplePackagesLoad)
         EXPECT_TRUE(status == QLatin1String("active"))
             << entry.toMap()[QStringLiteral("path")].toString().toStdString() << ": "
             << entry.toMap()[QStringLiteral("error")].toString().toStdString();
+    }
+}
+
+// The packages that Afterglow installs load with the configuration that they
+// ship: no config.json and no Scripts.config. Their handlers fail in nothing.
+TEST_F(ScriptHostTest, BundledPackagesLoadWithTheirShippedDefaults)
+{
+    const QDir bundled(QStringLiteral(AFTERGLOW_DATA_PACKAGES));
+    const auto names = bundled.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    ASSERT_FALSE(names.isEmpty()) << bundled.path().toStdString();
+    for (const auto& name : names)
+        ASSERT_NO_FATAL_FAILURE(installPackage(name, bundled.path()));
+    windows = {
+        QVariantMap{{QStringLiteral("id"), 1}, {QStringLiteral("active_pane"), 7}, {QStringLiteral("cols"), 120}}};
+    host->setEnabled(true);
+    pump();
+    ASSERT_EQ(host->scriptIds().size(), names.size());
+    for (const auto& entry : host->diagnostics()) {
+        const QVariantMap d = entry.toMap();
+        EXPECT_EQ(d[QStringLiteral("status")].toString(), QStringLiteral("active"))
+            << d[QStringLiteral("path")].toString().toStdString() << ": "
+            << d[QStringLiteral("error")].toString().toStdString();
+        EXPECT_EQ(d[QStringLiteral("handler_errors")].toULongLong(), 0u)
+            << d[QStringLiteral("last_error")].toString().toStdString();
     }
 }
 
@@ -7137,8 +7221,9 @@ TEST_F(ScriptHostTest, SceneControlsKeepsOnlyAcceptedValuesInItsLayer)
     ASSERT_NO_FATAL_FAILURE(edit(QStringLiteral("strength"), QStringLiteral("0.5")));
     EXPECT_EQ(sent.last(), QVariantMap({{QStringLiteral("radius"), 2}, {QStringLiteral("strength"), 0.5}}));
 
-    // Each edit applies six effects: wait for the second of 20 applied
-    // effects to pass, so that the next twelve are not rate_limited.
+    // Each edit applies six effects: wait for the second of the applied
+    // effects (ScriptHost::MaxEffectsPerSecond) to pass, so that the next
+    // twelve are not rate_limited.
     await(
         [] {
             return false;
@@ -8102,11 +8187,12 @@ TEST_F(FzfPicker, AProjectPickedFromAShellOpensItAndPrintsNoPath)
 TEST_F(ScriptHostTest, CpuBudgetDropsEventsDelaysResumesAndDisablesAScriptThatKeepsIt)
 {
     // A run that never ends its loop: each part is well within a command's
-    // 100 ms, and each sleep(0) is far below the results limit. Only the
-    // CPU budget stops it. The limits and the budget count CPU time, so the
-    // burn is a count of steps: a time on a clock can pass while a loaded
-    // machine gives the thread no CPU. The steps take about 3 ms of CPU time,
-    // over the 1 ms budget and far below the 20 ms of a bell. The budget is
+    // limit (ScriptHost::CommandCallTimeoutMs), and each sleep(0) is far
+    // below the results limit (MaxResultsPerSecond). Only the CPU budget
+    // stops it. The limits and the budget count CPU time, so the burn is a
+    // count of steps: a time on a clock can pass while a loaded machine gives
+    // the thread no CPU. The steps take about 3 ms of CPU time, over the 1 ms
+    // budget and far below a bell's limit (EventTimeoutMs). The budget is
     // below the setting's least, so that so short a burn passes it.
     WRITE(user, QStringLiteral("hog.luau"), R"(
 local function burn() local n = 0 for _ = 1, 600000 do n += 1 end end
@@ -8159,12 +8245,23 @@ namespace {
 /// How long holdOffTheCpu keeps the thread that takes the signal off the CPU.
 constexpr int HeldOffMs = 3 * ScriptHost::EventTimeoutMs;
 
-// Keeps the thread off the CPU, as a scheduler that runs other programs does.
+/// Whether the GUI thread is inside the handler's call, and whether a hold
+/// came while it was. The signal handler reads and writes them: lock-free.
+std::atomic<bool> g_calling{false};
+std::atomic<bool> g_heldInCall{false};
+static_assert(std::atomic<bool>::is_always_lock_free);
+
+// Keeps the thread off the CPU, as a scheduler that runs other programs does,
+// but only inside the call: a signal that comes after it holds nothing, and
+// the test tries again instead of measuring a hold outside the call.
 void holdOffTheCpu(int)
 {
+    if (!g_calling)
+        return;
     const int saved = errno;
     timespec ts{0, HeldOffMs * 1000000L};
     while (nanosleep(&ts, &ts) != 0 && errno == EINTR) { }
+    g_heldInCall = true;
     errno = saved;
 }
 
@@ -8200,32 +8297,36 @@ end })");
     const auto restore = qScopeGuard([&previous] {
         sigaction(SIGUSR1, &previous, nullptr);
     });
-    std::atomic<bool> calling{false};
-    std::atomic<bool> held{false};
-    std::thread holder([&] {
-        using namespace std::chrono_literals;
-        const auto giveUp = std::chrono::steady_clock::now() + 10s;
-        while (!calling && std::chrono::steady_clock::now() < giveUp)
-            std::this_thread::sleep_for(1ms);
-        // A few ms of CPU time after the call starts put the thread inside
-        // the spin, well short of its limit.
-        const qint64 started = cpuNs(guiClock);
-        while (calling && cpuNs(guiClock) - started < 5000000 && std::chrono::steady_clock::now() < giveUp)
-            std::this_thread::sleep_for(200us);
-        if (calling) {
-            pthread_kill(gui, SIGUSR1);
-            held = true;
-        }
-    });
-    QElapsedTimer wall;
-    wall.start();
-    calling = true;
-    host->dispatch(QStringLiteral("on_bell"), 7);
-    calling = false;
-    const qint64 wallMs = wall.elapsed();
-    holder.join();
-    ASSERT_TRUE(held);
-    ASSERT_GE(wallMs, HeldOffMs) << "the signal came after the call";
+    // The holder reads where the call is, then signals: the call can end in
+    // between. The handler holds only inside the call, so an attempt whose
+    // signal came late shows as no hold, and runs again.
+    qint64 wallMs = 0;
+    for (int attempt = 0; attempt < 5 && !g_heldInCall; ++attempt) {
+        rec.applied.clear();
+        std::thread holder([&] {
+            using namespace std::chrono_literals;
+            const auto giveUp = std::chrono::steady_clock::now() + 10s;
+            while (!g_calling && std::chrono::steady_clock::now() < giveUp)
+                std::this_thread::sleep_for(1ms);
+            // A few ms of CPU time after the call starts put the thread inside
+            // the spin, well short of its limit.
+            const qint64 started = cpuNs(guiClock);
+            while (g_calling && cpuNs(guiClock) - started < 5000000 && std::chrono::steady_clock::now() < giveUp)
+                std::this_thread::sleep_for(200us);
+            if (g_calling)
+                pthread_kill(gui, SIGUSR1);
+        });
+        QElapsedTimer wall;
+        wall.start();
+        g_calling = true;
+        host->dispatch(QStringLiteral("on_bell"), 7);
+        g_calling = false;
+        wallMs = wall.elapsed();
+        holder.join();
+    }
+    ASSERT_TRUE(g_heldInCall) << "no signal came inside the call in 5 attempts";
+    g_heldInCall = false;
+    ASSERT_GE(wallMs, HeldOffMs);
     const auto stats = firstDiagnostic();
     EXPECT_TRUE(stats[QStringLiteral("last_error")].toString().isEmpty())
         << stats[QStringLiteral("last_error")].toString().toStdString();
@@ -8881,7 +8982,7 @@ TEST_F(ScriptHostTest, AgentFleetLoadsRendersDocksAndUsesMuxEffects)
     installPackage(QStringLiteral("agent-fleet"), QStringLiteral(AFTERGLOW_DATA_PACKAGES));
     if (HasFatalFailure())
         return;
-    WRITE(user, QStringLiteral("agent-fleet/config.json"), R"({"git":false})");
+    WRITE(user, QStringLiteral("agent-fleet/config.json"), R"({"git":false,"ports":false})");
     if (HasFatalFailure())
         return;
     windows = {QVariantMap{{QStringLiteral("id"), 1},
@@ -9245,60 +9346,279 @@ TEST_F(ScriptHostTest, AgentFleetTogglesSidebarAndFooterPerWindow)
     EXPECT_EQ(d[QStringLiteral("effect_errors")].toULongLong(), 0u);
 }
 
-TEST_F(ScriptHostTest, HideInOverviewDockValidationAndOverviewChangedEvent)
+// on_overview_changed and on_mux_changed reach every script that has them,
+// with no pane, and with the fields that the window or the daemon gave.
+TEST_F(ScriptHostTest, OverviewAndMuxChangesReachTheScriptsWithoutAPane)
 {
-    WRITE(user, QStringLiteral("ov.luau"), R"(
-local script = {}
-function script.on_load(ev)
-    return {
-        afterglow.dock(ev.terminal.active_pane, {
-            id = "bar",
-            edge = "left",
-            size = 12,
-            hide_in_overview = true,
-            lines = { { { text = "ok" } } },
-        }),
-        afterglow.dock(ev.terminal.active_pane, {
-            id = "bad_pane",
-            edge = "top",
-            scope = "pane",
-            hide_in_overview = true,
-            lines = { { { text = "no" } } },
-        }),
-    }
-end
-function script.on_overview_changed(ev)
-    return afterglow.notify("ov", ev.open and "ov:open" or "ov:closed", 7)
-end
-return script
+    WRITE(user, QStringLiteral("watcher.luau"), R"(
+return {
+    on_overview_changed = function(ev)
+        return afterglow.copy(string.format("%s %d %s %d", tostring(ev.pane), ev.window, tostring(ev.open), #ev.cards))
+    end,
+    on_mux_changed = function(ev)
+        local names = {}
+        for _, session in ev.sessions do table.insert(names, session.name .. ":" .. session.blocked) end
+        return afterglow.copy(tostring(ev.pane) .. " " .. table.concat(names, ","))
+    end,
+}
 )");
     host->setEnabled(true);
-    pump();
+    host->dispatch(QStringLiteral("on_overview_changed"), 0,
+                   {{QStringLiteral("window"), 1},
+                    {QStringLiteral("open"), true},
+                    {QStringLiteral("highlighted"), 7},
+                    {QStringLiteral("cards"), QVariantList{7, 8}}});
+    host->dispatch(QStringLiteral("on_mux_changed"), 0,
+                   {{QStringLiteral("sessions"),
+                     QVariantList{QVariantMap{{QStringLiteral("name"), QStringLiteral("work")},
+                                              {QStringLiteral("blocked"), 2}}}}});
+    ASSERT_EQ(rec.applied.size(), 2);
+    EXPECT_EQ(rec.applied[0][QStringLiteral("text")], QStringLiteral("nil 1 true 2"));
+    EXPECT_EQ(rec.applied[1][QStringLiteral("text")], QStringLiteral("nil work:2"));
+}
 
-    bool sawGood = false;
-    for (const QVariantMap& eff : rec.applied) {
-        if (eff.value(QStringLiteral("kind")) == QLatin1String("dock")
-            && eff.value(QStringLiteral("id")) == QLatin1String("bar")) {
-            EXPECT_TRUE(eff.value(QStringLiteral("hide_in_overview")).toBool());
-            sawGood = true;
-        }
+// The mux_* effects reach the window with their fields checked, and a
+// field of another type is refused before it spends a structural slot: the
+// helpers pass the values on as the script gave them.
+TEST_F(ScriptHostTest, MuxEffectsAreCheckedBeforeTheyReachTheWindow)
+{
+    WRITE(user, QStringLiteral("mux.luau"), R"(
+return { on_bell = function(ev)
+    return {
+        afterglow.mux_sessions(),
+        afterglow.mux_new(),
+        afterglow.mux_new({name = 5}),
+        afterglow.mux_new({name = "-dash"}),
+        afterglow.mux_new({cwd = true}),
+        afterglow.mux_new({agent = "yes"}),
+        afterglow.mux_new({detach = 0}),
+        afterglow.mux_attach(),
+        afterglow.mux_attach(7),
+        afterglow.mux_kill("bad name"),
+        afterglow.mux_new({name = "work", cwd = "/tmp", command = {"htop"}, detach = false}),
+        afterglow.mux_detach("work"),
     }
-    EXPECT_TRUE(sawGood);
-    const auto d = firstDiagnostic();
-    EXPECT_GE(d[QStringLiteral("effect_errors")].toULongLong(), 1u);
+end }
+)");
+    host->setEnabled(true);
+    host->dispatch(QStringLiteral("on_bell"), 7);
+    QStringList kinds;
+    for (const auto& e : rec.applied)
+        kinds << e[QStringLiteral("kind")].toString();
+    // Three structural slots: the refused effects used none.
+    EXPECT_EQ(kinds,
+              (QStringList{QStringLiteral("mux_sessions"), QStringLiteral("mux_new"), QStringLiteral("mux_new"),
+                           QStringLiteral("mux_detach")}));
+    ASSERT_EQ(rec.applied.size(), 4);
+    // Absent fields take their defaults: the daemon names the session, it
+    // starts in the home directory, and it runs detached.
+    const QVariantMap defaults = rec.applied[1];
+    EXPECT_EQ(defaults[QStringLiteral("name")], QString());
+    EXPECT_EQ(defaults[QStringLiteral("cwd")], QString());
+    EXPECT_FALSE(defaults[QStringLiteral("agent")].toBool());
+    EXPECT_TRUE(defaults[QStringLiteral("detach")].toBool());
+    const QVariantMap work = rec.applied[2];
+    EXPECT_EQ(work[QStringLiteral("name")], QStringLiteral("work"));
+    EXPECT_EQ(work[QStringLiteral("cwd")], QStringLiteral("/tmp"));
+    EXPECT_EQ(work[QStringLiteral("command")].toStringList(), QStringList{QStringLiteral("htop")});
+    EXPECT_FALSE(work[QStringLiteral("detach")].toBool());
+    QStringList refused;
+    for (const auto& result : rec.results)
+        if (!result.second.isEmpty())
+            refused << result.second;
+    // The rule of a name is the daemon's (AfterglowMux::SessionNameRule).
+    const char* const reasons[] = {
+        "mux_new: name must be a string",    "mux_new: a session name is 1 to 64 ASCII letters",
+        "cwd must be a string without NUL",  "mux_new: agent must be a boolean",
+        "mux_new: detach must be a boolean", "mux_attach: a session name is 1 to 64 ASCII letters",
+        "mux_attach: name must be a string", "mux_kill: a session name is 1 to 64 ASCII letters"};
+    ASSERT_EQ(refused.size(), qsizetype(std::size(reasons))) << refused.join(QStringLiteral(" | ")).toStdString();
+    for (qsizetype i = 0; i < refused.size(); ++i)
+        EXPECT_TRUE(refused[i].startsWith(QLatin1String(reasons[i]))) << i << ": " << refused[i].toStdString();
+}
 
+// Scripts.allowAgentSessions, read at the effect: off, mux_new with agent
+// fails and spends no slot, and mux_new without agent still works.
+TEST_F(ScriptHostTest, AnAgentSessionNeedsAllowAgentSessions)
+{
+    WRITE(user, QStringLiteral("agent.luau"), R"(
+return { on_bell = function(ev)
+    return { afterglow.request("agent", afterglow.mux_new({agent = true})), afterglow.mux_new({agent = false}) }
+end, on_result = function() return nil end }
+)");
+    host->setEnabled(true);
+    host->dispatch(QStringLiteral("on_bell"), 7);
+    ASSERT_EQ(rec.results.size(), 2);
+    EXPECT_EQ(rec.results[0].second,
+              QStringLiteral("Scripts cannot start agent sessions while Scripts.allowAgentSessions is off"));
+    EXPECT_TRUE(rec.results[1].second.isEmpty());
+    ASSERT_EQ(rec.applied.size(), 1);
+    EXPECT_FALSE(rec.applied[0][QStringLiteral("agent")].toBool());
     rec.applied.clear();
-    host->dispatch(
-        QStringLiteral("on_overview_changed"), 0,
-        {{QStringLiteral("window"), 1}, {QStringLiteral("open"), false}, {QStringLiteral("highlighted"), 0}});
-    pump();
-    bool sawClosed = false;
-    for (const QVariantMap& eff : rec.applied) {
-        if (eff.value(QStringLiteral("kind")) == QLatin1String("notify")
-            && eff.value(QStringLiteral("body")) == QLatin1String("ov:closed"))
-            sawClosed = true;
-    }
-    EXPECT_TRUE(sawClosed);
+    rec.results.clear();
+    host->setAllowAgentSessions(true);
+    host->dispatch(QStringLiteral("on_bell"), 7);
+    ASSERT_EQ(rec.applied.size(), 2);
+    EXPECT_TRUE(rec.applied[0][QStringLiteral("agent")].toBool());
+}
+
+// An attach of a session that a window shows only focuses that window: it
+// is not structural, so a sidebar that attaches on each click keeps its
+// budget. An attach that opens a window is structural.
+TEST_F(ScriptHostTest, AnAttachThatOpensNoWindowIsNotStructural)
+{
+    WRITE(user, QStringLiteral("attach.luau"), R"(
+return { on_bell = function(ev)
+    local effects = {}
+    for _ = 1, 5 do table.insert(effects, afterglow.mux_attach("shown")) end
+    for _ = 1, 5 do table.insert(effects, afterglow.mux_attach("hidden")) end
+    return effects
+end }
+)");
+    shownSessions.insert(QStringLiteral("shown"));
+    host->setEnabled(true);
+    host->dispatch(QStringLiteral("on_bell"), 7);
+    int shown = 0, hidden = 0;
+    for (const auto& e : rec.applied)
+        (e[QStringLiteral("name")] == QLatin1String("shown") ? shown : hidden)++;
+    EXPECT_EQ(shown, 5);
+    EXPECT_EQ(hidden, ScriptHost::MaxStructuralPer10s);
+}
+
+// The list of the daemon's sessions is watched while a running script
+// handles on_mux_changed, and not after it goes or stops.
+TEST_F(ScriptHostTest, TheMuxWatchFollowsTheScriptsThatHandleMuxChanges)
+{
+    WRITE(user, QStringLiteral("plain.luau"), "return { on_bell = function() return nil end }");
+    host->setEnabled(true);
+    EXPECT_TRUE(muxWatches.isEmpty());
+    WRITE(user, QStringLiteral("fleet.luau"), R"(
+return {
+    on_mux_changed = function(ev) return nil end,
+    on_bell = function() while true do end end,
+}
+)");
+    host->reload();
+    EXPECT_EQ(muxWatches, QList<bool>{true});
+    // A second script with the handler, and a rescan, change nothing.
+    WRITE(user, QStringLiteral("second.luau"), "return { on_mux_changed = function() return nil end }");
+    host->reload();
+    EXPECT_EQ(muxWatches, QList<bool>{true});
+    ASSERT_TRUE(QFile::remove(user.filePath(QStringLiteral("second.luau"))));
+    host->reload();
+    EXPECT_EQ(muxWatches, QList<bool>{true});
+    // A disabled script handles nothing.
+    for (int i = 0; i < ScriptHost::MaxFailures; ++i)
+        host->dispatch(QStringLiteral("on_bell"), 7);
+    ASSERT_TRUE(host->isDisabled(QStringLiteral("fleet")));
+    EXPECT_EQ(muxWatches, (QList<bool>{true, false}));
+    WRITE(user, QStringLiteral("fleet.luau"), "return { on_mux_changed = function() return nil end }");
+    host->reload();
+    ASSERT_FALSE(host->isDisabled(QStringLiteral("fleet")));
+    EXPECT_EQ(muxWatches, (QList<bool>{true, false, true}));
+    host->setEnabled(false);
+    EXPECT_EQ(muxWatches, (QList<bool>{true, false, true, false}));
+}
+
+// Events whose news no later call tells again are not dropped at the
+// callback limit or at the CPU budget: they wait, as on_dock_layout does.
+TEST_F(ScriptHostTest, EventsThatNoLaterCallRepeatsWaitInsteadOfBeingDropped)
+{
+    WRITE(user, QStringLiteral("news.luau"), R"(
+local function burn() local n = 0 for _ = 1, 600000 do n += 1 end end
+return {
+    on_title = function() return nil end,
+    on_bell = function() burn() return nil end,
+    on_config_changed = function(ev) return afterglow.copy("config " .. tostring(ev.config.mode)) end,
+    on_mux_changed = function() return afterglow.copy("mux") end,
+    on_overview_changed = function() return afterglow.copy("overview") end,
+    on_key_mode_ended = function(ev) return afterglow.copy("ended " .. ev.reason .. " " .. ev.window) end,
+}
+)");
+    host->setEnabled(true);
+    QString owner;
+    // The owner, as the window names it: the one that applies its effects.
+    host->dispatch(QStringLiteral("on_mux_changed"), 0, {{QStringLiteral("sessions"), QVariantList{}}});
+    ASSERT_EQ(rec.owners.size(), 1);
+    owner = rec.owners.first();
+    rec.applied.clear();
+    for (int i = 0; i < ScriptHost::MaxCallbacksPerSecond; ++i)
+        host->dispatch(QStringLiteral("on_title"), 7, {{QStringLiteral("title"), QStringLiteral("t")}});
+    ASSERT_EQ(firstDiagnostic()[QStringLiteral("dropped_callbacks")].toULongLong(), 0u);
+    host->dispatch(QStringLiteral("on_title"), 7, {{QStringLiteral("title"), QStringLiteral("t")}});
+    ASSERT_EQ(firstDiagnostic()[QStringLiteral("dropped_callbacks")].toULongLong(), 1u);
+    auto dispatchNews = [&] {
+        host->dispatch(QStringLiteral("on_config_changed"), 0);
+        host->dispatch(QStringLiteral("on_mux_changed"), 0, {{QStringLiteral("sessions"), QVariantList{}}});
+        host->dispatch(QStringLiteral("on_overview_changed"), 0,
+                       {{QStringLiteral("window"), 1}, {QStringLiteral("open"), false}});
+        host->dispatchTo(owner, QStringLiteral("on_key_mode_ended"), 0,
+                         {{QStringLiteral("window"), 2}, {QStringLiteral("reason"), QStringLiteral("end_key")}});
+    };
+    const QStringList news{QStringLiteral("config nil"), QStringLiteral("mux"), QStringLiteral("overview"),
+                           QStringLiteral("ended end_key 2")};
+    auto texts = [&] {
+        QStringList out;
+        for (const auto& e : std::as_const(rec.applied))
+            out << e[QStringLiteral("text")].toString();
+        return out;
+    };
+    // Past the callback limit.
+    dispatchNews();
+    EXPECT_EQ(texts(), news);
+    EXPECT_EQ(firstDiagnostic()[QStringLiteral("dropped_callbacks")].toULongLong(), 1u);
+    // Past the CPU budget: the bell spends it, the next bell is dropped, and
+    // the news waits. A config that changes while on_config_changed waits
+    // reaches it as it is when the handler starts.
+    rec.applied.clear();
+    host->setCpuBudget(1);
+    // A new second for the callback limit.
+    await(
+        [] {
+            return false;
+        },
+        1100);
+    host->dispatch(QStringLiteral("on_bell"), 7);
+    host->dispatch(QStringLiteral("on_bell"), 7);
+    const quint64 dropped = firstDiagnostic()[QStringLiteral("dropped_callbacks")].toULongLong();
+    EXPECT_EQ(dropped, 2u);
+    dispatchNews();
+    host->setScriptConfigs({{QStringLiteral("news"), QVariantMap{{QStringLiteral("mode"), QStringLiteral("late")}}}});
+    EXPECT_TRUE(rec.applied.isEmpty());
+    ASSERT_TRUE(await([&] {
+        return rec.applied.size() == 4;
+    }));
+    EXPECT_EQ(texts(),
+              (QStringList{QStringLiteral("config late"), QStringLiteral("mux"), QStringLiteral("overview"),
+                           QStringLiteral("ended end_key 2")}));
+    const auto stats = firstDiagnostic();
+    EXPECT_EQ(stats[QStringLiteral("dropped_callbacks")].toULongLong(), dropped);
+    EXPECT_GE(stats[QStringLiteral("delayed_callbacks")].toULongLong(), 4u);
+}
+
+// A Scripts.config entry whose ID no loaded script has configures nothing:
+// the diagnostics say so, until a script with that ID loads.
+TEST_F(ScriptHostTest, AScriptsConfigEntryThatNamesNoScriptIsDiagnosed)
+{
+    WRITE(user, QStringLiteral("present.luau"), "return {}");
+    host->setScriptConfigs({{QStringLiteral("present"), QVariantMap{}}, {QStringLiteral("ghost"), QVariantMap{}}});
+    host->setEnabled(true);
+    auto unused = [&] {
+        QStringList ids;
+        for (const QVariant& entry : host->diagnostics()) {
+            const QVariantMap d = entry.toMap();
+            if (d[QStringLiteral("status")] == QLatin1String("unused-config")) {
+                ids << d[QStringLiteral("id")].toString();
+                EXPECT_EQ(d[QStringLiteral("error")].toString(),
+                          QStringLiteral("Scripts.config has options for ghost, but no loaded script has that ID"));
+            }
+        }
+        return ids;
+    };
+    EXPECT_EQ(unused(), QStringList{QStringLiteral("ghost")});
+    WRITE(user, QStringLiteral("ghost.luau"), "return {}");
+    host->reload();
+    EXPECT_TRUE(unused().isEmpty());
 }
 
 TEST_F(ScriptHostTest, ScriptsConfigAndKeybindsDeliverToPackageAndSingleFileAndUpdateLive)
@@ -9310,14 +9630,19 @@ local function report(ev)
     local mode = (ev.config and ev.config.mode) or "none"
     local leader = (ev.keybinds and ev.keybinds.leader) or ""
     local ping = (ev.keybinds and ev.keybinds.commands and ev.keybinds.commands.ping and ev.keybinds.commands.ping[1]) or ""
-    return afterglow.notify("solo", mode .. "|" .. leader .. "|" .. ping, 7)
+    -- Only this script's own commands: other.secret is not one.
+    local count = 0
+    for _ in ev.keybinds.commands do count += 1 end
+    return afterglow.notify("solo", mode .. "|" .. leader .. "|" .. ping .. "|" .. count, 7)
 end
 function script.on_load(ev) return report(ev) end
 function script.on_config_changed(ev) return report(ev) end
 return script
 )");
 
-    // 2. Package with manifest defaults overridden by Scripts.config.<id>, reverting cleanly when removed.
+    // 2. Package with manifest defaults, which its config.json overrides, and
+    // Scripts.config.<id> over both. An option that Scripts.config drops goes
+    // back to config.json's value.
     ASSERT_TRUE(QDir(user.path()).mkpath(QStringLiteral("pkgcfg")));
     WRITE(user, QStringLiteral("pkgcfg/package.json"), R"({
         "id": "pkgcfg",
@@ -9327,6 +9652,7 @@ return script
         "modules": {"main": "init.luau"},
         "config": {"width": 20, "label": "default"}
     })");
+    WRITE(user, QStringLiteral("pkgcfg/config.json"), R"({"width": 30, "label": "file"})");
     WRITE(user, QStringLiteral("pkgcfg/init.luau"), R"(
 local script = {}
 local function report(ev)
@@ -9359,8 +9685,8 @@ return script
         }
         return false;
     };
-    EXPECT_TRUE(hasNotify(QStringLiteral("solo"), QStringLiteral("fast|Ctrl+Space|Ctrl+Space, P")));
-    EXPECT_TRUE(hasNotify(QStringLiteral("pkgcfg"), QStringLiteral("42:default")));
+    EXPECT_TRUE(hasNotify(QStringLiteral("solo"), QStringLiteral("fast|Ctrl+Space|Ctrl+Space, P|1")));
+    EXPECT_TRUE(hasNotify(QStringLiteral("pkgcfg"), QStringLiteral("42:file")));
 
     // Update Scripts.config and keybinds live, then dispatch on_config_changed.
     rec.applied.clear();
@@ -9373,9 +9699,8 @@ return script
     host->dispatch(QStringLiteral("on_config_changed"), 0);
     pump();
 
-    EXPECT_TRUE(hasNotify(QStringLiteral("solo"), QStringLiteral("quiet|Ctrl+Space|Alt+P")));
-    // Removing width override reverts pkgcfg.width to package.json default 20 while applying label="custom".
-    EXPECT_TRUE(hasNotify(QStringLiteral("pkgcfg"), QStringLiteral("20:custom")));
+    EXPECT_TRUE(hasNotify(QStringLiteral("solo"), QStringLiteral("quiet|Ctrl+Space|Alt+P|1")));
+    EXPECT_TRUE(hasNotify(QStringLiteral("pkgcfg"), QStringLiteral("30:custom")));
 }
 
 TEST_F(ScriptHostTest, AgentFleetFooterReflectsLeaderKeybindsAndMenuModeDispatchesActions)
@@ -9478,14 +9803,7 @@ TEST_F(ScriptHostTest, AgentFleetFooterReflectsLeaderKeybindsAndMenuModeDispatch
 
     // Pressing "b" inside Fleet menu toggles sidebar off and ends key_mode.
     rec.applied.clear();
-    host->dispatch(QStringLiteral("on_key"), 7,
-                   {{QStringLiteral("key"), QStringLiteral("b")},
-                    {QStringLiteral("text"), QStringLiteral("b")},
-                    {QStringLiteral("ctrl"), false},
-                    {QStringLiteral("shift"), false},
-                    {QStringLiteral("alt"), false},
-                    {QStringLiteral("meta"), false},
-                    {QStringLiteral("repeat"), false}});
+    ASSERT_NO_FATAL_FAILURE(key(QStringLiteral("b"), QStringLiteral("b")));
     pump();
 
     bool sawEndKeyMode = false;
@@ -9508,14 +9826,7 @@ TEST_F(ScriptHostTest, AgentFleetFooterReflectsLeaderKeybindsAndMenuModeDispatch
         return c2.status.has_value();
     }));
     rec.applied.clear();
-    host->dispatch(QStringLiteral("on_key"), 7,
-                   {{QStringLiteral("key"), QStringLiteral("2")},
-                    {QStringLiteral("text"), QStringLiteral("2")},
-                    {QStringLiteral("ctrl"), false},
-                    {QStringLiteral("shift"), false},
-                    {QStringLiteral("alt"), false},
-                    {QStringLiteral("meta"), false},
-                    {QStringLiteral("repeat"), false}});
+    ASSERT_NO_FATAL_FAILURE(key(QStringLiteral("2"), QStringLiteral("2")));
     pump();
 
     bool sawFocus8 = false;
@@ -9617,14 +9928,7 @@ TEST_F(ScriptHostTest, AgentFleetOverviewSupportsLeaderChordsSpatialDirectionAnd
 
     // 1. Directional hjkl uses spatial overview_move direction="down".
     rec.applied.clear();
-    host->dispatch(QStringLiteral("on_key"), 7,
-                   {{QStringLiteral("key"), QStringLiteral("j")},
-                    {QStringLiteral("text"), QStringLiteral("j")},
-                    {QStringLiteral("ctrl"), false},
-                    {QStringLiteral("shift"), false},
-                    {QStringLiteral("alt"), false},
-                    {QStringLiteral("meta"), false},
-                    {QStringLiteral("repeat"), false}});
+    ASSERT_NO_FATAL_FAILURE(key(QStringLiteral("j"), QStringLiteral("j")));
     pump();
     bool sawDownDir = false;
     for (const QVariantMap& eff : rec.applied) {
@@ -9636,14 +9940,7 @@ TEST_F(ScriptHostTest, AgentFleetOverviewSupportsLeaderChordsSpatialDirectionAnd
 
     // 2. Pressing Ctrl+Space (Leader) does NOT choose/close; it enters leader-pending badge with configured chords.
     rec.applied.clear();
-    host->dispatch(QStringLiteral("on_key"), 7,
-                   {{QStringLiteral("key"), QStringLiteral("Space")},
-                    {QStringLiteral("text"), QString()},
-                    {QStringLiteral("ctrl"), true},
-                    {QStringLiteral("shift"), false},
-                    {QStringLiteral("alt"), false},
-                    {QStringLiteral("meta"), false},
-                    {QStringLiteral("repeat"), false}});
+    ASSERT_NO_FATAL_FAILURE(key(QStringLiteral("Space"), {}, true));
     pump();
     EXPECT_TRUE(ovOpen);
     EXPECT_TRUE(lastKeyModeLabel().contains(QStringLiteral("SPC"))) << lastKeyModeLabel().toStdString();
@@ -9652,14 +9949,7 @@ TEST_F(ScriptHostTest, AgentFleetOverviewSupportsLeaderChordsSpatialDirectionAnd
 
     // 3. Pressing Escape cancels pending leader prefix while keeping overview open.
     rec.applied.clear();
-    host->dispatch(QStringLiteral("on_key"), 7,
-                   {{QStringLiteral("key"), QStringLiteral("Escape")},
-                    {QStringLiteral("text"), QString()},
-                    {QStringLiteral("ctrl"), false},
-                    {QStringLiteral("shift"), false},
-                    {QStringLiteral("alt"), false},
-                    {QStringLiteral("meta"), false},
-                    {QStringLiteral("repeat"), false}});
+    ASSERT_NO_FATAL_FAILURE(key(QStringLiteral("Escape")));
     pump();
     EXPECT_TRUE(ovOpen);
     EXPECT_FALSE(lastKeyModeLabel().contains(QStringLiteral("SPC"))) << lastKeyModeLabel().toStdString();
@@ -9680,22 +9970,8 @@ TEST_F(ScriptHostTest, AgentFleetOverviewSupportsLeaderChordsSpatialDirectionAnd
 
     // 5. Pressing Leader then D closes overview cleanly.
     rec.applied.clear();
-    host->dispatch(QStringLiteral("on_key"), 7,
-                   {{QStringLiteral("key"), QStringLiteral("Space")},
-                    {QStringLiteral("text"), QString()},
-                    {QStringLiteral("ctrl"), true},
-                    {QStringLiteral("shift"), false},
-                    {QStringLiteral("alt"), false},
-                    {QStringLiteral("meta"), false},
-                    {QStringLiteral("repeat"), false}});
-    host->dispatch(QStringLiteral("on_key"), 7,
-                   {{QStringLiteral("key"), QStringLiteral("d")},
-                    {QStringLiteral("text"), QStringLiteral("d")},
-                    {QStringLiteral("ctrl"), false},
-                    {QStringLiteral("shift"), false},
-                    {QStringLiteral("alt"), false},
-                    {QStringLiteral("meta"), false},
-                    {QStringLiteral("repeat"), false}});
+    ASSERT_NO_FATAL_FAILURE(key(QStringLiteral("Space"), {}, true));
+    ASSERT_NO_FATAL_FAILURE(key(QStringLiteral("d"), QStringLiteral("d")));
     pump();
     EXPECT_FALSE(ovOpen);
     bool sawEndMode = false;
@@ -9713,22 +9989,8 @@ TEST_F(ScriptHostTest, AgentFleetOverviewSupportsLeaderChordsSpatialDirectionAnd
     }));
     ASSERT_TRUE(ovOpen);
     rec.applied.clear();
-    host->dispatch(QStringLiteral("on_key"), 7,
-                   {{QStringLiteral("key"), QStringLiteral("Space")},
-                    {QStringLiteral("text"), QString()},
-                    {QStringLiteral("ctrl"), true},
-                    {QStringLiteral("shift"), false},
-                    {QStringLiteral("alt"), false},
-                    {QStringLiteral("meta"), false},
-                    {QStringLiteral("repeat"), false}});
-    host->dispatch(QStringLiteral("on_key"), 7,
-                   {{QStringLiteral("key"), QStringLiteral("f")},
-                    {QStringLiteral("text"), QStringLiteral("f")},
-                    {QStringLiteral("ctrl"), false},
-                    {QStringLiteral("shift"), false},
-                    {QStringLiteral("alt"), false},
-                    {QStringLiteral("meta"), false},
-                    {QStringLiteral("repeat"), false}});
+    ASSERT_NO_FATAL_FAILURE(key(QStringLiteral("Space"), {}, true));
+    ASSERT_NO_FATAL_FAILURE(key(QStringLiteral("f"), QStringLiteral("f")));
     pump();
     EXPECT_FALSE(ovOpen);
     EXPECT_TRUE(lastKeyModeLabel().contains(QStringLiteral("Fleet"))) << lastKeyModeLabel().toStdString();

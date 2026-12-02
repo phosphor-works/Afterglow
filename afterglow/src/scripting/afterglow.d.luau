@@ -34,8 +34,9 @@
 -- A package declares its commands in package.json, not in metadata.
 --
 -- A helper that takes a pane targets the event's pane when the pane is nil.
--- In an event without a pane (on_load, on_unload, on_config_changed, a command run with no pane, and
--- on_timer, on_file_changed and results of a handler that had none) such an effect fails: pass
+-- In an event without a pane (on_load, on_unload, on_config_changed, on_mux_changed,
+-- on_overview_changed, on_key_mode_ended, a command run with no pane, and on_timer,
+-- on_file_changed and results of a handler that had none) such an effect fails: pass
 -- ev.terminal.active_pane instead.
 
 export type LaunchOptions = { cwd: string?, env: {[string]: string | false}?, size: number? }
@@ -112,22 +113,29 @@ export type CommandFinishedEvent = {
     terminal: State,
 }
 export type StatusEvent = { pane: Pane, state: string, text: string, terminal: State }
+-- Keys in Qt's portable text form ("Ctrl+Space"), which the desktop's language does not change. A chord
+-- is keys with ", " between them ("Ctrl+Space, F"). A key table's chord starts with the keys that open it.
 export type KeybindsInfo = {
-    leader: string, -- formatted Keybinds.leader (e.g. "Ctrl+Space"), or "" when unset
-    commands: {[string]: { string }}, -- this script's command name -> formatted keybindings
+    leader: string, -- Keybinds.leader, or "" when it is unset or does not work
+    commands: {[string]: { string }}, -- each command of this script to its chords, single keys first
 }
 export type HostEvent = { pane: Pane?, terminal: State } -- the targeted pane, if any
+-- on_load of a single-file script. It has no pane.
 export type LoadEvent = {
-    pane: Pane?,
     terminal: State,
-    config: {[string]: any}, -- Scripts.config[<id>] (for packages, merged over package.json and config.json)
+    -- Scripts.config.<id>. For a package: package.json's config, then config.json, then Scripts.config.<id>,
+    -- each option replacing the one of its name whole.
+    config: {[string]: any},
     keybinds: KeybindsInfo,
 }
 export type ConfigChangedEvent = {
     terminal: State,
-    config: {[string]: any},
+    config: {[string]: any}, -- as LoadEvent.config is now
     keybinds: KeybindsInfo,
 }
+-- reason: "end_key" (end_script_key_mode), "error" (a handler failed), "overview" (the overview that the
+-- mode drove closed), "replaced" (a key mode of this script in another window) or "window_closed".
+export type KeyModeEndedEvent = { window: number, reason: "end_key" | "error" | "overview" | "replaced" | "window_closed", terminal: State }
 -- A command run. A run from the palette, a key, the menu or `afterglow ctl action` has
 -- no arguments. It ends when the handler returns, also after it waited.
 export type CommandEvent = {
@@ -303,14 +311,16 @@ export type Effects = Effect | { Effect }
 -- returns a new state object. Migration/init failures retain the old instance.
 --   on_load(ev: LoadEvent)             on_unload(ev: HostEvent) -- returns state_write and log only
 --   on_config_changed(ev: ConfigChangedEvent)
---   on_mux_changed(ev: { sessions: { MuxSession }, terminal: State })
---   on_overview_changed(ev: { window: number, open: boolean, highlighted: number, cards: { number }, terminal: State })
+--   on_mux_changed(ev: { sessions: { MuxSession }, terminal: State }) -- while a daemon runs; changes only
+--   on_overview_changed(ev: { window: number, open: boolean, highlighted: number, cards: { number }, terminal: State }) -- opens and closes
+--   on_key_mode_ended(ev: KeyModeEndedEvent) -- this script's key mode ended, not by its own end_key_mode
 --   on_timer(ev: HostEvent & { name: string })
 --   on_file_changed(ev: HostEvent & { name: string, path: string, exists: boolean })
 --   on_result(ev: ResultEvent) -- for effects with a request_id: afterglow.request, exec and read_file
 
 export type PackageLoadEvent = {
     terminal: State,
+    -- config: the configuration at load time, as ev.config. It does not follow a later change.
     package: { id: string, version: string, api_version: number, home: string,
         config: {[string]: any}, assets: {[string]: string} },
     config: {[string]: any},
@@ -420,17 +430,22 @@ declare afterglow: {
     -- One effect, 1-8 unique channels, at most 128 panes. Defaults to anchor's tab.
     signals: (pane: PaneRef, values: { SignalValue }, scope: ("pane" | "tab" | "window")?) -> Effect,
     log: (message: string) -> Effect,
-    -- The window's keys go to on_key until end_key_mode, a handler error or unload.
+    -- The window's keys go to on_key until end_key_mode, a handler error or unload. An end for another
+    -- cause than end_key_mode calls on_key_mode_ended.
     key_mode: (pane: PaneRef, label: string?) -> Effect,
     end_key_mode: () -> Effect,
     -- Result data: the Overview.
     overview: (pane: PaneRef, operation: ("open" | "close" | "choose")?) -> Effect,
+    -- A step of -32 to 32 cards, a target (over a step), or a direction alone, which moves as the
+    -- overview's arrow keys do (the pack's overviewNavigation). A direction with a target is refused.
     overview_move: (pane: PaneRef, step_or_dir: (number | "left" | "right" | "up" | "down")?, target: PaneRef?) -> Effect,
     -- Plays over the pane in Shaders.paneEffects. duration_ms: a whole number from 50 to 10000
     -- (default 600). color is a palette index (default 4).
     pulse: (pane: PaneRef, effect: ("portal" | "flash" | "shake" | string | number), options: { duration_ms: number?, color: number? }?) -> Effect,
-    -- Multi-session fleet helpers for the local aglow-mux daemon.
+    -- The sessions of the mux daemon of this computer. mux_new, mux_detach and mux_kill are structural.
+    -- mux_attach is structural only when it opens a window. A value of another type is refused.
     mux_sessions: () -> Effect,
+    -- name: absent or "" lets the daemon name it. agent needs Scripts.allowAgentSessions. detach defaults to true.
     mux_new: (options: { name: string?, cwd: string?, command: (string | { string })?, agent: boolean?, detach: boolean? }?) -> Effect,
     mux_attach: (name: string) -> Effect,
     mux_detach: (name: string) -> Effect,
