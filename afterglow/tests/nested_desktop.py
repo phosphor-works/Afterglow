@@ -334,6 +334,76 @@ class Keymap:
 KEY_SHIFT_LEFT = 42
 
 
+class PrivateAudio:
+    """An audio server of a test's own: PipeWire, WirePlumber with no hardware and pipewire-pulse, with their
+    sockets, configuration and state under ROOT. env() gives a client this server. No stream, sink or module reaches
+    the user's audio server, and no sound reaches a device. Run the caller under dbus-run-session
+    (run_on_private_bus): the servers then use the private session bus too."""
+
+    # The policy of WirePlumber, which links the streams, with no device monitors and no saved state.
+    WIREPLUMBER = """wireplumber.profiles = {
+  afterglow-test = {
+    inherits = [ policy, mixin.systemwide-session, mixin.stateless ]
+  }
+}
+"""
+
+    def __init__(self, root):
+        self.root = root
+        self.runtime = root / "run"
+        self.native = self.runtime / "pulse" / "native"
+        self.processes = []
+        self.log = None
+
+    def env(self, env):
+        """ENV with this server for libpulse and PipeWire clients."""
+        return dict(env, PULSE_SERVER=f"unix:{self.native}", PIPEWIRE_RUNTIME_DIR=str(self.runtime))
+
+    def __enter__(self):
+        try:
+            self.runtime.mkdir(mode=0o700, parents=True)
+            config = self.root / "config"
+            (config / "wireplumber" / "wireplumber.conf.d").mkdir(parents=True)
+            (config / "wireplumber" / "wireplumber.conf.d" / "afterglow-test.conf").write_text(self.WIREPLUMBER)
+            server_env = dict(os.environ, XDG_RUNTIME_DIR=str(self.runtime), PIPEWIRE_RUNTIME_DIR=str(self.runtime),
+                              XDG_CONFIG_HOME=str(config), XDG_STATE_HOME=str(self.root / "state"))
+            # No X display (PipeWire's X11 bell) and no other server's address.
+            for name in ("DISPLAY", "XAUTHORITY", "PULSE_SERVER", "PIPEWIRE_REMOTE"):
+                server_env.pop(name, None)
+            self.log = (self.root / "audio.log").open("w")
+
+            def start(argv):
+                self.processes.append(subprocess.Popen(argv, env=server_env, stdout=self.log,
+                                                       stderr=subprocess.STDOUT, start_new_session=True))
+
+            start(["pipewire"])
+            wait_for(lambda: self._alive() and (self.runtime / "pipewire-0").exists())
+            start(["wireplumber", "--profile", "afterglow-test"])
+            start(["pipewire-pulse"])
+            wait_for(lambda: self._alive() and subprocess.run(
+                ["pactl", "info"], env=self.env(os.environ), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=5).returncode == 0)
+            return self
+        except BaseException:
+            self.__exit__(None, None, None)
+            raise
+
+    def _alive(self):
+        for process in self.processes:
+            if process.poll() is not None:
+                raise RuntimeError(f"{process.args[0]} exited with status {process.returncode}: see "
+                                   f"{self.root / 'audio.log'}")
+        return True
+
+    def __exit__(self, *_):
+        for process in reversed(self.processes):
+            stop_group(process, 5)
+        self.processes.clear()
+        if self.log:
+            self.log.close()
+            self.log = None
+
+
 class HeadlessDesktop:
     """A KWin with no window on the user's desktop: the virtual backend on a socket of its own, with one output of
     WIDTH x HEIGHT logical pixels. Input goes through KWin's emulated input (EmulatedInput). Run the caller under

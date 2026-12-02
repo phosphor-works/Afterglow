@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Phosphor Works Team
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Native scene acceptance using real CAVA on an isolated, silent Pulse sink.
+"""Native scene acceptance using real CAVA on a silent sink of a private audio server.
 
-Requires the nested_desktop dependencies, dbus-run-session, pactl, paplay,
-cava, and the aglow of the build next to afterglow. No sound is routed to
-speakers. The temporary sink, desktop, app and files are cleaned up. Logs,
-screenshots and results stay in the artifacts directory.
+Requires the nested_desktop dependencies, dbus-run-session, pipewire,
+pipewire-pulse, wireplumber, pactl, paplay, cava, and the aglow of the build
+next to afterglow. The audio server, its sink and the tone are the run's own:
+nothing reaches the user's audio server or the speakers. The audio server,
+desktop, app and files are cleaned up. Logs, screenshots and results stay in
+the artifacts directory.
 """
 import argparse
 import json
@@ -20,7 +22,7 @@ import sys
 import tempfile
 import time
 import wave
-from nested_desktop import HeadlessDesktop, Session, check, exit_on_sigterm, install_inspector, run_on_private_bus, wait_for
+from nested_desktop import HeadlessDesktop, PrivateAudio, Session, check, exit_on_sigterm, install_inspector, run_on_private_bus, wait_for
 
 parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('binary',type=Path)
@@ -37,7 +39,7 @@ if not args.private_bus:
 if not args.artifacts: parser.error('--private-bus needs --artifacts')
 out=args.artifacts
 
-# SIGTERM runs the finally blocks, so the sink does not stay in the user's audio server.
+# SIGTERM runs the finally blocks and with statements, which stop the audio server, KWin and Afterglow.
 exit_on_sigterm()
 
 repo=Path(__file__).resolve().parents[2]
@@ -46,7 +48,6 @@ def stop_player(player):
     player.terminate()
     try:player.wait(timeout=5)
     except subprocess.TimeoutExpired:player.kill();player.wait()
-module=subprocess.check_output(['pactl','load-module','module-null-sink','sink_name='+sink],text=True,timeout=10).strip()
 play=None
 try:
     with tempfile.TemporaryDirectory(prefix='afterglow-scene-') as tmp:
@@ -75,8 +76,10 @@ try:
             wav.setparams((1,2,22050,0,'NONE','not compressed'))
             block=b''.join(struct.pack('<h',int(9000*(math.sin(2*math.pi*90*i/22050)+.3*math.sin(2*math.pi*900*i/22050)))) for i in range(22050))
             for _ in range(60): wav.writeframes(block)
-        with HeadlessDesktop(root) as desktop:
-            env=dict(desktop.env,QT_FORCE_STDERR_LOGGING='1',QT_LOGGING_TO_CONSOLE='1')
+        with PrivateAudio(root/'audio') as sound,HeadlessDesktop(root) as desktop:
+            subprocess.check_call(['pactl','load-module','module-null-sink','sink_name='+sink],env=sound.env(os.environ),
+                                  stdout=subprocess.DEVNULL,timeout=10)
+            env=sound.env(dict(desktop.env,QT_FORCE_STDERR_LOGGING='1',QT_LOGGING_TO_CONSOLE='1'))
             session=Session(binary,env,out/'application.log')
             session.start('Reactive scene acceptance')
             def ctl(*args):return session.ctl(*args,timeout=10)
@@ -111,7 +114,7 @@ try:
                 time.sleep(.5)
                 silent=until(first,lambda d:d['scene']['audio_available'])
                 check(silent['scene']['overall']<.01,silent)
-                play=subprocess.Popen(['paplay','--device='+sink,str(tone)])
+                play=subprocess.Popen(['paplay','--device='+sink,str(tone)],env=sound.env(os.environ))
                 audio=until(first,lambda d:d['scene']['overall']>.02)
                 ctl('send-text','--pane',first,'seq 1 5000\\n')
                 ctl('send-text','--pane',second,'seq 1 5000\\n')
@@ -164,4 +167,3 @@ try:
                 session.close()
 finally:
     if play:stop_player(play)
-    subprocess.run(['pactl','unload-module',module],timeout=10)
