@@ -341,7 +341,14 @@ install(FILES ${AFTERGLOW_LICENSE_TEXTS} DESTINATION ${AFTERGLOW_LICENSEDIR})
 afterglow_install_bundled_notices(${AFTERGLOW_LICENSEDIR})
 install(DIRECTORY ${PROJECT_SOURCE_DIR}/data/shaders/ DESTINATION ${CMAKE_INSTALL_DATADIR}/${AFTERGLOW_SHADER_SUBDIR})
 install(DIRECTORY ${PROJECT_SOURCE_DIR}/data/themes/ DESTINATION ${CMAKE_INSTALL_DATADIR}/${AFTERGLOW_DATA_SUBDIR}/themes)
-install(DIRECTORY ${PROJECT_SOURCE_DIR}/data/packages/ DESTINATION ${CMAKE_INSTALL_DATADIR}/${AFTERGLOW_DATA_SUBDIR}/scripts USE_SOURCE_PERMISSIONS)
+# The bundled packages go beside the scripts directory, not in it, so that
+# they do not load for every user. docs/PACKAGES.md tells how to turn one on.
+# Their files are not executable, except the hooks, which agents run.
+install(DIRECTORY ${PROJECT_SOURCE_DIR}/data/packages/
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/${AFTERGLOW_DATA_SUBDIR}/packages
+        FILE_PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ
+        REGEX "/hooks/[^/]+\\.sh$"
+        PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
 # tldr pages for the three installed programs and their subcommands. tldr
 # clients read a per-user pages directory, so the README tells users to link
 # these files into it.

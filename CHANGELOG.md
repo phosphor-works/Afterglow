@@ -193,6 +193,14 @@ Native desktop tests use KDE Plasma and KWin. Other compositors and screen reade
 - A script key mode that starts while the pane overview is open ends when the overview closes.
 - `new_tab(pane)` starts in the directory of that pane and opens its tab after the tab of that pane.
 - Script control of the pane overview, pane pulses, `on_tab_switch`, and split origins in `on_pane_created`.
+- `on_overview_changed` tells scripts when an overview opens and closes. `overview_move` also takes a direction: left, right, up or down.
+- In the pane overview, a finished key chord whose target is a script command runs that command for the highlighted pane.
+- `on_key_mode_ended` tells a script that its key mode ended for another reason than its own `end_key_mode`: the end key, an error, the overview that closed, a key mode in another window, or a closed window.
+- A docked area of a window can hide while the pane overview shows (`hide_in_overview`).
+- A script's pane records give the program status of OSC 7501 (`status`, `status_text`), the shell state, whether the prompt has typed text, the last exit code, and the mux session of the pane.
+- Scripts list and control the sessions of the mux daemon of this computer: `mux_sessions`, `mux_new`, `mux_attach`, `mux_detach` and `mux_kill`. `on_mux_changed` tells them when a session starts, ends or changes its state. A script starts an agent session only while `Scripts.allowAgentSessions` is on, which is off by default.
+- `Scripts.config.<id>` sets the options of a script or package in `config.json`, and `ev.config` gives them in `on_load` and `on_config_changed`. `ev.keybinds` gives the leader key and the keys of the script's commands.
+- The bundled Agent Fleet package shows the coding agents that run in panes and mux sessions: a sidebar, a top bar, a footer and a header on each pane. It has key modes to triage the agents and to drive the overview, starts agents in Git worktrees, and has a rim shader and an overview shader. Hooks and a skill for Claude Code and Antigravity report the state of the agents. It installs outside the scripts directories and loads only when you turn it on ([Agent Fleet](docs/AGENT-FLEET.md)).
 - External control through `afterglow ctl` and a control socket, with access settings and merged state events.
 - `afterglow ctl` also has the generic commands of the suite's clients: `call`, `list`, `schema` and `subscribe` reach
   any target of the socket. `--socket PATH` sends the commands to the Afterglow at that socket.
@@ -275,4 +283,5 @@ See [performance measurements](docs/PERFORMANCE.md) for workloads, conditions an
 - [External control](docs/CONTROL.md) for `afterglow ctl`, the control socket and script commands from a shell.
 - [The mux daemon](docs/MUX.md) for `afterglow mux` and the sessions that it keeps.
 - [The MCP server](docs/MCP.md) for `afterglow mcp` and the tools that it gives an agent.
+- [Agent Fleet](docs/AGENT-FLEET.md) for the bundled package that shows the coding agents, its hooks and its options.
 - [Testing](docs/TESTING.md) for regression and native desktop test procedures.
