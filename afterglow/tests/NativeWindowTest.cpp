@@ -16162,6 +16162,55 @@ TEST_F(NativeWindow, AMuxSessionsWindowDetachesItsSession)
     }
 }
 
+// The title of a session's window ends with the name of the session, which
+// follows a rename. Mux.sessionInTitle off takes it away, and a window
+// outside a session has none.
+TEST_F(NativeWindow, AMuxSessionsWindowNamesItsSessionInTheTitle)
+{
+    restartApplication(QStringLiteral("session-title.conf"), testSettings({}), catWithoutEcho());
+    if (HasFatalFailure())
+        return;
+    MuxTest::TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    ASSERT_TRUE(shellSession(daemon, "titled")) << daemon.lastError();
+    QString error;
+    auto [shown, pane] = showSessionAtPrompt(*application, daemon, QStringLiteral("titled"), &error);
+    ASSERT_NE(pane, nullptr) << error.toStdString();
+    QPointer<TerminalWindow> window = shown;
+    const auto closeWindow = qScopeGuard([&window] {
+        destroyWindow(window);
+    });
+    const QString dash = QStringLiteral(" \u2014 ");
+    EXPECT_TRUE(waitFor([&] {
+        return window && window->title().endsWith(dash + QStringLiteral("titled"));
+    })) << (window ? window->title().toStdString() : std::string());
+    // The program's title comes first.
+    ASSERT_TRUE(pane->sendInput("printf '\\033]2;%s\\007' prog\n"));
+    EXPECT_TRUE(waitFor([&] {
+        return window && window->title() == QStringLiteral("prog") + dash + QStringLiteral("titled");
+    })) << (window ? window->title().toStdString() : std::string());
+
+    AfterglowProto::IpcConnection::Error callError;
+    ASSERT_TRUE(daemon.call(AfterglowMux::Fn::RenameSession, MuxTest::Json::Array{"titled", "renamed"}, &callError))
+        << callError.message;
+    EXPECT_TRUE(waitFor([&] {
+        return window && window->title() == QStringLiteral("prog") + dash + QStringLiteral("renamed");
+    })) << (window ? window->title().toStdString() : std::string());
+
+    auto* plain = application->newWindow({});
+    ASSERT_NE(plain, nullptr);
+    EXPECT_FALSE(plain->title().contains(dash)) << plain->title().toStdString();
+    destroyWindow(plain);
+
+    SettingsStore file(directory.filePath(QStringLiteral("session-title.conf")));
+    ASSERT_TRUE(file.write(QStringLiteral("Mux"), QStringLiteral("sessionInTitle"), false));
+    ASSERT_TRUE(window->runAction(window->focusedPane(), Action::ReloadConfig));
+    EXPECT_EQ(window->title(), QStringLiteral("prog"));
+    ASSERT_TRUE(file.write(QStringLiteral("Mux"), QStringLiteral("sessionInTitle"), true));
+    ASSERT_TRUE(window->runAction(window->focusedPane(), Action::ReloadConfig));
+    EXPECT_EQ(window->title(), QStringLiteral("prog") + dash + QStringLiteral("renamed"));
+}
+
 // An image of a session's program shows in its window at its size: the
 // daemon decodes and parses it, and the window draws the replica's copy.
 TEST_F(NativeWindow, AMuxSessionsImageShowsInTheWindow)

@@ -279,6 +279,9 @@ struct MuxSettings
     /// The badge's color; none: the palette's bright magenta (color13) of
     /// the theme or of Colors.palette.
     std::optional<AfterglowVt::Rgb> agentColor;
+    /// The title of a window that shows a session ends with the name of
+    /// the session: "title — session".
+    bool sessionInTitle = true;
     bool operator==(const MuxSettings&) const = default;
 };
 

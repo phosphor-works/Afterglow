@@ -1044,6 +1044,16 @@ TEST_F(ConfigTest, ReadsTheBadgeOfAnAgentSession)
     EXPECT_EQ(none.settings().mux.agentLabel, QString());
 }
 
+// The session's name in the window title: on by default, and off.
+TEST_F(ConfigTest, ReadsWhetherTheTitleNamesTheSession)
+{
+    SettingsStore defaults(write(QStringLiteral("title-default.json"), "{}"));
+    EXPECT_TRUE(defaults.settings().mux.sessionInTitle);
+    SettingsStore off(write(QStringLiteral("title-off.json"), R"({"Mux": {"sessionInTitle": false}})"));
+    EXPECT_FALSE(off.settings().mux.sessionInTitle);
+    EXPECT_TRUE(off.problems().isEmpty()) << off.problems().join(QLatin1Char('\n')).toStdString();
+}
+
 // A color that is none: the default, and a problem that says so, as for the
 // colors of Colors.
 TEST_F(ConfigTest, ReportsAnAgentColorThatIsNoColor)
