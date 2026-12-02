@@ -798,6 +798,12 @@ private:
     /// The menu of the tab at @p index, at @p pos (logical pixels).
     void openTabMenu(int index, const QPointF& pos);
     void runTabMenuItem(int id);
+    /// Closes every tab but the one at @p index, after the question of
+    /// Terminal.confirmClose. False when it is the only tab.
+    bool closeOtherTabs(int index);
+    /// Closes every pane of the tab of @p pane but @p pane, after the same
+    /// question. False when it is the only pane of its tab.
+    bool closeOtherPanes(Pane* pane);
     int tabOf(const Pane* pane) const;
     /// Height of the tab bar in pixels with @p tabCount tabs (the current
     /// count when negative); 0 when hidden by its configured policy or

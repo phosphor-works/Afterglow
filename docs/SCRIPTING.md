@@ -170,8 +170,8 @@ For a generic `action`, it does not confirm that a process or a dialog finished.
 A script ends its own key mode with `end_key_mode`.
 `action` fails while a prompt or a script dialog is open in the window.
 A generic `action` runs in the pane's tab, and shows that tab first.
-`close_tab`, `rename_tab`, `move_tab_left`, `move_tab_right` and `detach_tab` act on the pane's tab and do not show it, as the tab menu does.
-`close_tab` asks first when a program runs in the tab and `Terminal.confirmClose` is on.
+`close_tab`, `close_other_tabs`, `rename_tab`, `move_tab_left`, `move_tab_right` and `detach_tab` act on the pane's tab and do not show it, as the tab menu does.
+`close_tab`, `close_other_tabs` and `close_other_panes` ask first when a program runs in a pane that they close and `Terminal.confirmClose` is on.
 With `Mux.onClose` at `detach`, closing the last tab of a mux session asks nothing about the programs of the session (see [MUX.md](MUX.md#windows-of-a-session)).
 The same is true in a window that a project opened into its session, in the window of an [agent session](MUX.md#agent-sessions), and while Afterglow quits.
 In these windows, `close` of the last pane and `close_tab` of the last tab leave the programs of the session running.
