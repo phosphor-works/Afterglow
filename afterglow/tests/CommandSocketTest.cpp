@@ -1858,6 +1858,9 @@ TEST(CtlBinaryTest, NavigationCommandsCheckTheirArguments)
         {"scroll 1000000001",
          QStringLiteral("a count is a whole number from -1000000000 to 1000000000, not 1000000001")},
         {"scroll 1 2", QStringLiteral("unexpected argument 2")},
+        {"move-tab", QStringLiteral("move-tab needs a tab INDEX of 0 or more")},
+        {"move-tab -1", QStringLiteral("move-tab needs a tab INDEX of 0 or more")},
+        {"move-tab 1 2", QStringLiteral("unexpected argument 2")},
     });
     // One key past the most that a call takes.
     std::string keys = "send-key";
@@ -2466,6 +2469,10 @@ TEST(CtlBinaryTest, NavigationCommandsSendTheirCalls)
                    QStringLiteral("set-window-title"));
     EXPECT_EQ(call(r).value(QStringLiteral("fn")).toString(), QStringLiteral("setWindowTitle"));
     EXPECT_EQ(call(r).value(QStringLiteral("args")).toArray(), (QJsonArray{3, QStringLiteral("build logs")}));
+    r = ctlAgainst(done, pane + QStringList{QStringLiteral("2")}, {}, -1, {}, QStringLiteral("move-tab"));
+    EXPECT_EQ(r.outcome.status, 0) << qPrintable(r.outcome.err);
+    EXPECT_EQ(call(r).value(QStringLiteral("fn")).toString(), QStringLiteral("moveTab"));
+    EXPECT_EQ(call(r).value(QStringLiteral("args")).toArray(), (QJsonArray{3, 2}));
     r = ctlAgainst(done, pane + QStringList{QStringLiteral("work")}, {}, -1, {}, QStringLiteral("rename-session"));
     EXPECT_EQ(r.outcome.status, 0) << qPrintable(r.outcome.err);
     EXPECT_EQ(call(r).value(QStringLiteral("fn")).toString(), QStringLiteral("renameSession"));

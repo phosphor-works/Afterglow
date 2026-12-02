@@ -151,7 +151,7 @@ function __afterglow_ctl
             __afterglow_print ls\t'List panes' run\t'Run a command at the shell prompt of the pane' \
                 wait\t'Wait for the command, text, quiet or the end of the pane' send-text\t'Type text into the pane' paste\t'Paste text into the pane' get-text\t'Print pane text' \
                 split\t'Split the pane' move-pane\t'Move the pane beside another' \
-                detach-tab\t"Move the pane's tab to a new window" new-tab\t'Open a tab' new-window\t'Open a window' \
+                detach-tab\t"Move the pane's tab to a new window" move-tab\t"Move the pane's tab to an index" new-tab\t'Open a tab' new-window\t'Open a window' \
                 focus\t'Focus the pane' close\t'Close the pane' set-title\t"Set the pane's title" \
                 set-tab-title\t"Set the title of the pane's tab" set-window-title\t"Set the title of the pane's window" resize\t'Move an edge of the pane' \
                 send-key\t'Type keys by name' scroll\t'Scroll the pane' \

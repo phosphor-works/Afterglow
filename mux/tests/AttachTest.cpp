@@ -4500,7 +4500,7 @@ TEST(MuxControl, TheDaemonTypesKeysAndTellsThePanesFacts)
     EXPECT_EQ(ctl.error.message, "no pane to the left of the pane");
     EXPECT_FALSE(ctl.call("focusNeighbor", Json::Array{std::int64_t(first), "back"}));
     EXPECT_EQ(ctl.error.message, "direction must be left, right, up or down");
-    for (const char* fn : {"scroll", "setTabTitle", "setWindowTitle"}) {
+    for (const char* fn : {"scroll", "setTabTitle", "setWindowTitle", "moveTab"}) {
         EXPECT_FALSE(ctl.call(fn, Json::Array{std::int64_t(first), "down"})) << fn;
         EXPECT_NE(ctl.error.message.find(std::string("only a window can do ") + fn), std::string::npos)
             << ctl.error.message;

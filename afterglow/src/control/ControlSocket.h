@@ -98,6 +98,8 @@ public:
     /// Sets the title of the window of the pane, or gives the title back to
     /// the focused pane with an empty one.
     Q_INVOKABLE void setWindowTitle(double pane, const QString& title);
+    /// Moves the tab of the pane to @p index in its window.
+    Q_INVOKABLE void moveTab(double pane, double index);
     /// Gives the mux session of the pane's window the name @p name, and
     /// answers once the daemon did.
     Q_INVOKABLE void renameSession(double pane, const QString& name);

@@ -481,9 +481,8 @@ public:
     /// only: no control socket call or ctl command opens it.
     QString tabMenu(quint32 pane);
     /// Moves @p pane's tab to @p index in its window, without showing it
-    /// (afterglow.move_tab). An index outside 0 to count - 1 fails. Scripts
-    /// only: the control socket and ctl move a tab one place with the move_tab_left and
-    /// move_tab_right actions.
+    /// (afterglow.move_tab, the control call moveTab and ctl move-tab). An
+    /// index outside 0 to count - 1 fails.
     QString moveTab(quint32 pane, int index);
     void clearScriptOwner(const QString& owner);
     /// Cancels the owner's dialogs, and the overlays it waits for, whose

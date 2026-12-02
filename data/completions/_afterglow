@@ -165,6 +165,7 @@ _afterglow_ctl() {
         'split:split the pane'
         'move-pane:move the pane beside another'
         'detach-tab:move the pane'"'"'s tab to a new window'
+        'move-tab:move the pane'"'"'s tab to an index'
         'new-tab:open a tab'
         'new-window:open a window'
         'focus:focus the pane'
@@ -335,6 +336,7 @@ _afterglow_ctl() {
             '(--pages --prompt --bottom 1)--top[to the top]' '(--pages --prompt --top 1)--bottom[to the bottom]' \
             '(--pages --prompt --top --bottom)1:lines down, up when negative:' ;;
     signal) _arguments $pane '1:channel:(0 1 2 3 4 5 6 7)' '2:value:' ;;
+    move-tab) _arguments $pane '1:tab index (0 is the first):' ;;
     notify) _arguments -S $pane '1:title:' '*:body:' ;;
     open-directory) _arguments '--layout[a saved layout]:layout:' '1:directory:_directories' ;;
     save-project) _arguments $pane '--overwrite[replace a project with the name]' '1:name:' ;;

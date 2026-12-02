@@ -10,7 +10,7 @@
 # loads the completion of aglow when it is first needed. Without
 # bash-completion, source aglow.bash as well.
 
-_afterglow_ctl_commands="ls run wait send-text paste get-text split move-pane detach-tab new-tab new-window focus close set-title
+_afterglow_ctl_commands="ls run wait send-text paste get-text split move-pane detach-tab move-tab new-tab new-window focus close set-title
 set-tab-title set-window-title resize send-key scroll signal notify scripts open-directory projects save-project open-project action
 watch overlay screenshot colors set-colors set-font-size set-opacity set-user-var signal-program rename-session window"
 # The generic commands of the suite's clients (PhosphorIpcCli). They take no
