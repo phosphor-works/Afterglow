@@ -108,6 +108,8 @@ any target of the socket. They take no --session or --pane:
                                         to a new-tab in the window of TARGET (0: its own),
                                         or to a new-window with TARGET 0
   detach-tab                            move the pane's whole tab to a new window
+  move-tab INDEX                        move the pane's tab to INDEX in its window (0 is the
+                                        first tab)
   new-tab [--cwd DIR] [LAUNCH...] [-- CMD...]
                                         open a tab and print its pane
   new-window [--cwd DIR] [--env NAME=VALUE] [--var NAME=VALUE] [--hold] [-- CMD...]
@@ -791,6 +793,7 @@ const QStringList Commands = {
     QStringLiteral("split"),
     QStringLiteral("move-pane"),
     QStringLiteral("detach-tab"),
+    QStringLiteral("move-tab"),
     QStringLiteral("new-tab"),
     QStringLiteral("new-window"),
     QStringLiteral("focus"),
@@ -1977,6 +1980,15 @@ int runCtl(int argc, char** argv)
             return usage(*error);
         act = [&, title = (args + trailing).join(QLatin1Char(' '))](qint64 pane) {
             return run(QStringLiteral("setWindowTitle"), {pane, title});
+        };
+    } else if (command == QLatin1String("move-tab")) {
+        const std::optional<quint32> index = decimal(args.value(0));
+        if (const auto error = extra(1))
+            return usage(*error);
+        if (!index || args.size() != 1)
+            return usage(QStringLiteral("move-tab needs a tab INDEX of 0 or more"));
+        act = [&, index = qint64(*index)](qint64 pane) {
+            return run(QStringLiteral("moveTab"), {pane, index});
         };
     } else if (command == QLatin1String("detach-tab") || command == QLatin1String("focus")
                || command == QLatin1String("close")) {

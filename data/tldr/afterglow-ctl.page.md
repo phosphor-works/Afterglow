@@ -124,6 +124,10 @@
 
 `afterglow ctl detach-tab`
 
+- Move the pane's tab to the first place in its window:
+
+`afterglow ctl move-tab {{0}}`
+
 - Focus the pane, or a neighbor:
 
 `afterglow ctl focus --direction {{left}}`

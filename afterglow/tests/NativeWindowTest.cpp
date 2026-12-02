@@ -16624,6 +16624,48 @@ TEST_F(NativeWindow, ChangeWindowTitleFixesTheTitleUntilItIsEmpty)
     })) << (window ? window->title().toStdString() : std::string());
 }
 
+// afterglow ctl move-tab: the call moveTab moves the tab of a pane to an
+// index, also through the daemon for afterglow ctl --session.
+TEST_F(NativeWindow, MoveTabFromCtlMovesTheTabOfThePaneAlsoInASession)
+{
+    MuxTest::TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    ASSERT_TRUE(shellSession(daemon, "moved")) << daemon.lastError();
+    QString error;
+    auto [shown, pane] = showSessionAtPrompt(*application, daemon, QStringLiteral("moved"), &error);
+    ASSERT_NE(pane, nullptr) << error.toStdString();
+    QPointer<TerminalWindow> window = shown;
+    const auto closeWindow = qScopeGuard([&window] {
+        destroyWindow(window);
+    });
+    QPointer<Pane> first = pane;
+    ASSERT_TRUE(window->runAction(first, Action::NewTab));
+    QPointer<Pane> second = window->focusedPane();
+    ASSERT_NE(second, first.data());
+    ASSERT_TRUE(waitFor([&] {
+        return first && second && first->sessionPaneId() != 0 && second->sessionPaneId() != 0;
+    }));
+    ASSERT_EQ(window->tabIndexOf(second), 1);
+
+    SessionCtl ctl(daemon, "moved");
+    ASSERT_TRUE(ctl.ready()) << ctl.failure().message;
+    ASSERT_TRUE(ctl.call("moveTab", MuxTest::Json::Array{std::int64_t(second->sessionPaneId()), std::int64_t(0)}))
+        << ctl.failure().message;
+    EXPECT_TRUE(waitFor([&] {
+        return window && second && window->tabIndexOf(second) == 0;
+    }));
+    EXPECT_EQ(window->tabIndexOf(first), 1);
+    // A place that is no tab, and an index that is no whole number, fail and
+    // move nothing.
+    EXPECT_FALSE(ctl.call("moveTab", MuxTest::Json::Array{std::int64_t(second->sessionPaneId()), std::int64_t(2)}));
+    EXPECT_EQ(ctl.failure().message, "index 2 is not a tab: the window has 2");
+    EXPECT_FALSE(ctl.call("moveTab", MuxTest::Json::Array{std::int64_t(second->sessionPaneId()), 0.5}));
+    EXPECT_EQ(ctl.failure().message, "a tab index is a whole number of 0 or more");
+    EXPECT_FALSE(ctl.call("moveTab", MuxTest::Json::Array{std::int64_t(second->sessionPaneId()), std::int64_t(-1)}));
+    EXPECT_EQ(ctl.failure().message, "a tab index is a whole number of 0 or more");
+    EXPECT_EQ(window->tabIndexOf(second), 0);
+}
+
 // An image of a session's program shows in its window at its size: the
 // daemon decodes and parses it, and the window draws the replica's copy.
 TEST_F(NativeWindow, AMuxSessionsImageShowsInTheWindow)

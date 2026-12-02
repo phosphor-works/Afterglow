@@ -296,6 +296,14 @@ MuxClient::ControlAnswer answerNow(Control& control, TerminalWindow& window, con
             return failed(error);
         return {};
     }
+    if (fn == QLatin1String("moveTab")) {
+        const double index = args.at(1).toDouble(-1);
+        if (!Control::isWhole(index) || index < 0 || index > double(std::numeric_limits<int>::max()))
+            return failed(QStringLiteral("a tab index is a whole number of 0 or more"));
+        if (const QString error = control.moveTab(id, int(index)); !error.isEmpty())
+            return failed(error);
+        return {};
+    }
     if (fn == QLatin1String("setWindowTitle")) {
         if (const QString error = control.setWindowTitle(id, args.at(1).toString()); !error.isEmpty())
             return failed(error);

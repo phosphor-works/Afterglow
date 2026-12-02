@@ -388,6 +388,18 @@ void ControlApi::setWindowTitle(double pane, const QString& title)
         failed(m_control.setWindowTitle(*id, title));
 }
 
+void ControlApi::moveTab(double pane, double index)
+{
+    const auto id = paneId(pane);
+    if (!id)
+        return;
+    if (!Control::isWhole(index) || index < 0 || index > double(std::numeric_limits<int>::max())) {
+        failed(QStringLiteral("a tab index is a whole number of 0 or more"));
+        return;
+    }
+    failed(m_control.moveTab(*id, int(index)));
+}
+
 QVariantMap ControlApi::getColors(double pane)
 {
     QVariantMap colors;
