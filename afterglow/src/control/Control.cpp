@@ -812,7 +812,19 @@ QString Control::scriptShader(const QString& owner, quint32 id, const QVariantMa
 {
     TerminalWindow* window = nullptr;
     Pane* pane = find(id, &window);
+    // A release after the pane closed finds what it asked for: the pack has gone.
+    if (!pane && effect.value(QStringLiteral("kind")) == QLatin1String("release_shader")) {
+        result.insert(QStringLiteral("released"), false);
+        return {};
+    }
     return pane ? window->scriptShader(owner, pane, effect, result) : noPane(id);
+}
+
+void Control::endScriptRun(const QString& owner, quint64 run)
+{
+    for (auto window : m_windows)
+        if (window)
+            window->endScriptRun(owner, run);
 }
 
 void Control::closeRunWaits(const QString& owner, const QString& prefix)

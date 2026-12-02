@@ -485,6 +485,8 @@ public:
     /// index outside 0 to count - 1 fails.
     QString moveTab(quint32 pane, int index);
     void clearScriptOwner(const QString& owner);
+    /// Releases the shader packs that command run @p run of @p owner pushed.
+    void endScriptRun(const QString& owner, quint64 run);
     /// Cancels the owner's dialogs, and the overlays it waits for, whose
     /// request IDs start with @p prefix.
     void closeRunWaits(const QString& owner, const QString& prefix);

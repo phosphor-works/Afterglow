@@ -1844,7 +1844,8 @@ void TerminalWindow::closePane(Pane* pane)
     // The closing frame keeps the opacity a script gave the pane.
     AfterglowRender::FrameBuilder::PaneParams last;
     applyScriptOverrides(pane, last, std::uint8_t(std::lround(backgroundOpacity() * 255)));
-    m_shaderControls.removePane(pane->id());
+    if (m_shaderControls.removePane(pane->id()))
+        applyPaneShaders({pane->id()});
     std::erase_if(m_scriptAppearance, [pane](const auto& item) {
         return item.pane == pane;
     });
@@ -2586,9 +2587,11 @@ void TerminalWindow::closeTab(int index)
     // stay alive until their deferred delete, out of any tab.
     if (m_scriptKeyMode && m_scriptKeyMode->pane && tabOf(m_scriptKeyMode->pane) == index)
         m_scriptKeyMode->pane = nullptr;
+    QList<quint32> pushed;
     for (Pane* p : panes())
-        if (tabOf(p) == index)
-            m_shaderControls.removePane(p->id());
+        if (tabOf(p) == index && m_shaderControls.removePane(p->id()))
+            pushed.append(p->id());
+    applyPaneShaders(pushed);
     std::erase_if(m_scriptAppearance, [this, index](const auto& item) {
         return tabOf(item.pane) == index;
     });
@@ -6127,7 +6130,11 @@ void TerminalWindow::applyShaders()
                   AfterglowRender::ShaderChains::anyIn(chains.tabTransition, audio),
                   AfterglowRender::ShaderChains::anyIn(chains.paneEffects, audio),
                   AfterglowRender::ShaderChains::anyIn(chains.overlayTransition, audio)};
-    m_readsMouse = chains.readsMouse();
+    m_configReadsMouse = chains.readsMouse();
+    m_audioUse.pushed = m_shaderControls.anyPushed(audio);
+    m_readsMouse = m_configReadsMouse || m_shaderControls.anyPushed([](const AfterglowRender::ShaderProgram& p) {
+        return p.readsMouse();
+    });
     m_overviewAvailable = !chains.overview.empty();
     m_overviewByDirection = m_overviewAvailable && chains.overview.front()->overviewByDirection();
     m_tabTransitionAvailable = !chains.tabTransition.empty();

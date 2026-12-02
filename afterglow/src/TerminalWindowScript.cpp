@@ -126,6 +126,30 @@ QString TerminalWindow::scriptShader(const QString& owner, Pane* pane, const QVa
         return {};
     }
     const auto kind = effect.value(QStringLiteral("kind")).toString();
+    if (kind == QLatin1String("push_shader")) {
+        const QString pack = effect.value(QStringLiteral("pack")).toString();
+        QString error;
+        const auto program = m_shaders.loadForPane(pack, m_settings.settings().shaderParams.value(pack).toMap(),
+                                                   effect.value(QStringLiteral("values")).toMap(), error);
+        if (!program)
+            return error;
+        QString instance;
+        error = m_shaderControls.push(owner, effect.value(QStringLiteral("command_run")).toULongLong(), pane->id(),
+                                      effect.value(QStringLiteral("chain")).toString(), program, instance);
+        if (!error.isEmpty())
+            return error;
+        applyPaneShaders({pane->id()});
+        result.insert(QStringLiteral("instance"), instance);
+        return {};
+    }
+    if (kind == QLatin1String("release_shader")) {
+        // A push that has gone already (its pane closed, its run ended) is no error.
+        const quint32 released = m_shaderControls.release(owner, effect.value(QStringLiteral("instance")).toString());
+        if (released)
+            applyPaneShaders({released});
+        result.insert(QStringLiteral("released"), released != 0);
+        return {};
+    }
     if (kind == QLatin1String("scene_state")) {
         const qint64 now = std::chrono::duration_cast<std::chrono::milliseconds>(m_clock->now()).count();
         if (now - m_sceneSampleMs >= 100 || m_sceneSample.value(QStringLiteral("tab_id")).toUInt() != activeTabId()) {
@@ -435,10 +459,32 @@ void TerminalWindow::closeRunWaits(const QString& owner, const QString& prefix)
     closeOverlays(owner, prefix, QStringLiteral("The run ended"));
 }
 
+void TerminalWindow::endScriptRun(const QString& owner, quint64 run)
+{
+    applyPaneShaders(m_shaderControls.releaseRun(owner, run));
+}
+
+void TerminalWindow::applyPaneShaders(const QList<quint32>& panes)
+{
+    // The window's destructor frees the renderer before the panes go.
+    if (panes.isEmpty() || !m_renderer)
+        return;
+    for (const quint32 pane : panes)
+        m_renderer->setPaneChains(pane, m_shaderControls.paneChains(pane));
+    m_audioUse.pushed = m_shaderControls.anyPushed([](const AfterglowRender::ShaderProgram& p) {
+        return p.requiresAudio();
+    });
+    m_readsMouse = m_configReadsMouse || m_shaderControls.anyPushed([](const AfterglowRender::ShaderProgram& p) {
+        return p.readsMouse();
+    });
+    updateAudioCapture();
+    scheduleRender();
+}
+
 void TerminalWindow::clearScriptOwner(const QString& owner)
 {
     endScriptKeyMode(owner);
-    m_shaderControls.clearOwner(owner);
+    applyPaneShaders(m_shaderControls.clearOwner(owner));
     if (m_scriptDialog && m_scriptDialog->owner == owner)
         finishScriptDialog(false, {});
     closeOverlays(owner, {}, QStringLiteral("The script stopped"));

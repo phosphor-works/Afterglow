@@ -212,6 +212,8 @@ export type OperationData = {
     pane: Pane?, pane_id: number?, tab_id: number?, window_id: number?, panes: { number }?,
     -- The values that a shader_preset applied.
     values: {[string]: number | boolean | string}?,
+    -- push_shader: the instance ID of the pushed pack. release_shader: whether the pack was still there.
+    instance: string?, released: boolean?,
     -- Overview results.
     open: boolean?, highlighted: number?, cards: { number }?,
     -- Durable state results; revision must be supplied to the next state_write.
@@ -362,6 +364,11 @@ declare afterglow: {
     save_shader_preset: (pane: PaneRef, instance: string, name: string) -> Effect,
     -- Replaces this script's overrides; {} resets. Window effects require window scope.
     shader_parameters: (pane: PaneRef, instance: string, values: {[string]: number | boolean | string}, scope: ("pane" | "tab" | "window")?, transition: ShaderTransition?) -> Effect,
+    -- Runs the pack after the pane's configured chain (default "text"), on that pane only, with values over
+    -- its configured ones. Await it for data.instance. The config file does not change.
+    push_shader: (pane: PaneRef, pack: string, values: {[string]: number | boolean | string}?, chain: ("background" | "text" | "cursor" | "pane")?) -> Effect,
+    -- Removes a pack that this script pushed. A pack that has gone already is no error (data.released is false).
+    release_shader: (pane: PaneRef, instance: string) -> Effect,
     -- sets uSignal[channel] (0-7) on the pane's shaders: the value (default 1), and its age from now
     signal: (pane: PaneRef, channel: number, value: number?) -> Effect,
     -- One effect, 1-8 unique channels, at most 128 panes. Defaults to anchor's tab.

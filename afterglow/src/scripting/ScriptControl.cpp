@@ -183,6 +183,7 @@ ScriptHost::Callbacks scriptCallbacks(Control& control)
             return code(error, QStringLiteral("busy"));
         };
         if (kind == QLatin1String("shaders") || kind == QLatin1String("shader_parameters")
+            || kind == QLatin1String("push_shader") || kind == QLatin1String("release_shader")
             || kind == QLatin1String("shader_presets") || kind == QLatin1String("shader_preset")
             || kind == QLatin1String("save_shader_preset") || kind == QLatin1String("scene_state")) {
             QVariantMap data;
@@ -314,6 +315,9 @@ ScriptHost::Callbacks scriptCallbacks(Control& control)
     };
     c.closeRunWaits = [&control](const QString& owner, const QString& prefix) {
         control.closeRunWaits(owner, prefix);
+    };
+    c.runEnded = [&control](const QString& owner, quint64 run) {
+        control.endScriptRun(owner, run);
     };
     c.notice = [&control](quint32 pane, const QString& title, const QString& body) {
         control.notice(pane, title, body);

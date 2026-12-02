@@ -107,6 +107,9 @@ protected:
             if (pendingReply && pendingOwner == owner && pendingRequest.startsWith(prefix))
                 std::exchange(pendingReply, {})({QStringLiteral("Dialog canceled"), {}, QStringLiteral("cancelled")});
         };
+        c.runEnded = [this](const QString& owner, quint64 run) {
+            endedRuns.append({owner, run});
+        };
         c.notice = [this](quint32 pane, const QString& title, const QString& body) {
             notices.append({pane, title, body});
         };
@@ -245,6 +248,7 @@ protected:
     QString pendingOwner; ///< of the prompt that pendingReply answers
     QString pendingRequest; ///< of the prompt that pendingReply answers
     QStringList closedDialogs; ///< request ID prefixes
+    QList<QPair<QString, quint64>> endedRuns; ///< the owner and handle of each run that ended
     QList<QVariantMap> overlays; ///< the overlay effects that reached the window
     struct Notice
     {
@@ -3717,6 +3721,97 @@ return {
     EXPECT_DOUBLE_EQ(values.value(QStringLiteral("strength")).toDouble(), 0.5);
     EXPECT_EQ(rec.applied[1].value(QStringLiteral("scope")), QStringLiteral("tab"));
     EXPECT_TRUE(rec.applied[2].value(QStringLiteral("values")).toMap().isEmpty());
+}
+
+TEST_F(ScriptHostTest, PushedShadersKeepTheirShapeAndRefuseBadFields)
+{
+    WRITE(user, QStringLiteral("push.luau"), R"(
+return {
+    on_bell = function(ev)
+        return {
+            afterglow.push_shader(ev.pane, "bloom", {strength=0.5, enabled=true}),
+            afterglow.push_shader(ev.pane, "bloom", nil, "pane"),
+            afterglow.release_shader(ev.pane, "push:1"),
+            afterglow.push_shader(ev.pane, ""),
+            afterglow.push_shader(ev.pane, "bloom", {}, "window"),
+            afterglow.push_shader(ev.pane, "bloom", 3),
+            afterglow.release_shader(ev.pane, ""),
+        }
+    end,
+}
+)");
+    host->setEnabled(true);
+    host->dispatch(QStringLiteral("on_bell"), 7);
+    ASSERT_EQ(rec.results.size(), 7);
+    ASSERT_EQ(rec.applied.size(), 3);
+    EXPECT_EQ(rec.applied[0].value(QStringLiteral("kind")), QStringLiteral("push_shader"));
+    EXPECT_EQ(rec.applied[0].value(QStringLiteral("pack")), QStringLiteral("bloom"));
+    EXPECT_EQ(rec.applied[0].value(QStringLiteral("chain")), QStringLiteral("text"));
+    const auto values = rec.applied[0].value(QStringLiteral("values")).toMap();
+    EXPECT_EQ(values.value(QStringLiteral("enabled")).typeId(), QMetaType::Bool);
+    EXPECT_DOUBLE_EQ(values.value(QStringLiteral("strength")).toDouble(), 0.5);
+    // An event handler is no command run: nothing ends the push but a release, its pane or the script.
+    EXPECT_FALSE(rec.applied[0].contains(QStringLiteral("command_run")));
+    EXPECT_EQ(rec.applied[1].value(QStringLiteral("chain")), QStringLiteral("pane"));
+    EXPECT_TRUE(rec.applied[1].value(QStringLiteral("values")).toMap().isEmpty());
+    EXPECT_EQ(rec.applied[2].value(QStringLiteral("kind")), QStringLiteral("release_shader"));
+    EXPECT_EQ(rec.applied[2].value(QStringLiteral("instance")), QStringLiteral("push:1"));
+    EXPECT_TRUE(rec.results[3].second.contains(QStringLiteral("pack ID"))) << rec.results[3].second.toStdString();
+    EXPECT_TRUE(rec.results[4].second.contains(QStringLiteral("chain"))) << rec.results[4].second.toStdString();
+    EXPECT_TRUE(rec.results[5].second.contains(QStringLiteral("object"))) << rec.results[5].second.toStdString();
+    EXPECT_FALSE(rec.results[6].second.isEmpty());
+}
+
+TEST_F(ScriptHostTest, APushOfACommandNamesItsRunAndTheRunsEndIsReported)
+{
+    WRITE(user, QStringLiteral("pushrun.luau"), R"(
+return {
+    metadata = { commands = {
+        push = { summary = "Push a pack, then return" },
+        hold = { summary = "Push a pack, then ask in a dialog" },
+    } },
+    run_command = function(command, ev)
+        local pushed = afterglow.await(afterglow.push_shader(ev.pane, "bloom"))
+        if command == "hold" then
+            afterglow.await(afterglow.prompt(ev.pane, "Name"))
+        end
+        return afterglow.output(ev, (pushed and pushed.instance or "none") .. "\n")
+    end,
+}
+)");
+    applyHook = [](const QVariantMap& e) {
+        if (e.value(QStringLiteral("kind")) == QLatin1String("push_shader"))
+            return ScriptHost::EffectResult{{}, {{QStringLiteral("instance"), QStringLiteral("push:x")}}, {}};
+        return ScriptHost::EffectResult{};
+    };
+    host->setEnabled(true);
+    // A run that returns: the window releases what it pushed.
+    Client& returns = newClient();
+    const quint64 first = start(QStringLiteral("pushrun"), QStringLiteral("push"), returns);
+    ASSERT_TRUE(await(
+        [&] {
+            return returns.status.has_value();
+        },
+        2000));
+    EXPECT_EQ(returns.out, QStringLiteral("push:x\n"));
+    ASSERT_FALSE(rec.applied.isEmpty());
+    EXPECT_EQ(rec.applied[0].value(QStringLiteral("command_run")).toULongLong(), first);
+    ASSERT_EQ(endedRuns.size(), 1);
+    EXPECT_EQ(endedRuns[0].second, first);
+    // A run that the user cancels while it waits: the same.
+    Client& cancelled = newClient();
+    const quint64 second = start(QStringLiteral("pushrun"), QStringLiteral("hold"), cancelled);
+    // The push's result resumes the handler, which then opens its dialog.
+    ASSERT_TRUE(await(
+        [&] {
+            return bool(pendingReply);
+        },
+        2000));
+    host->cancelCommand(second, 130);
+    EXPECT_EQ(cancelled.status, 130);
+    ASSERT_EQ(endedRuns.size(), 2);
+    EXPECT_EQ(endedRuns[1].first, endedRuns[0].first);
+    EXPECT_EQ(endedRuns[1].second, second);
 }
 
 TEST_F(ScriptHostTest, ShaderParameterExampleDiscoversThenTargetsReturnedInstance)

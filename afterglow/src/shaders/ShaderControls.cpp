@@ -86,6 +86,9 @@ void ShaderControls::rebuild(AfterglowRender::ShaderChains& chains)
     add(chains.cursor, QStringLiteral("cursor"));
     add(chains.pane, QStringLiteral("pane"));
     add(chains.window, QStringLiteral("window"));
+    // A push keeps its instance: a script that holds the ID can still release it.
+    for (const Push& push : std::as_const(m_pushes))
+        m_instances.append({push.program, push.chain, m_library.parameters(push.program->id()), push.pane});
 }
 
 AfterglowRender::ShaderParameterMap ShaderControls::values(quint32 pane) const
@@ -102,6 +105,8 @@ QVariantList ShaderControls::describe(quint32 pane) const
     QVariantList result;
     const auto overrides = values(pane);
     for (const auto& instance : m_instances) {
+        if (instance.pane != 0 && instance.pane != pane)
+            continue;
         const auto& program = *instance.program;
         PhosphorShaders::BaseUniforms u{};
         std::memcpy(u.customParams, program.params().data(), sizeof u.customParams);
@@ -157,6 +162,9 @@ QString ShaderControls::update(const QString& owner, const QList<quint32>& panes
     const bool window = instance->layer == QLatin1String("window");
     if (window && scope != QLatin1String("window"))
         return QStringLiteral("Window shader instances require window scope");
+    // A pushed instance runs on its own pane only: the scope reaches no other.
+    if (instance->pane != 0 && !panes.contains(instance->pane))
+        return QStringLiteral("The pushed shader instance belongs to another pane");
     AfterglowRender::ShaderParameterValues packed;
     if (!values.isEmpty()) {
         const auto error = m_library.validateParameters(instance->program->id(), values, packed);
@@ -181,7 +189,7 @@ QString ShaderControls::update(const QString& owner, const QList<quint32>& panes
             return QStringLiteral("Unknown transition option");
     if (duration > 0 && !m_clock)
         return QStringLiteral("No animation clock");
-    const auto targets = window ? QList<quint32>{0} : panes;
+    const auto targets = window ? QList<quint32>{0} : instance->pane != 0 ? QList<quint32>{instance->pane} : panes;
     auto matches = [&](const auto& item) {
         return item.owner == owner && item.instance == id && targets.contains(item.pane);
     };
@@ -257,16 +265,110 @@ QString ShaderControls::update(const QString& owner, const QList<quint32>& panes
     m_overrides.append(replacements);
     return {};
 }
-void ShaderControls::clearOwner(const QString& owner)
+QList<quint32> ShaderControls::clearOwner(const QString& owner)
 {
     m_overrides.removeIf([&](const auto& item) {
         return item.owner == owner;
     });
+    return releaseIf([&](const Push& push) {
+        return push.owner == owner;
+    });
 }
-void ShaderControls::removePane(quint32 pane)
+bool ShaderControls::removePane(quint32 pane)
 {
     m_overrides.removeIf([&](const auto& item) {
         return item.pane == pane;
     });
+    return !releaseIf([&](const Push& push) {
+                return push.pane == pane;
+            }).isEmpty();
+}
+QString ShaderControls::push(const QString& owner, quint64 run, quint32 pane, const QString& chain,
+                             const AfterglowRender::ShaderProgramPtr& program, QString& instance)
+{
+    if (chain != QLatin1String("background") && chain != QLatin1String("text") && chain != QLatin1String("cursor")
+        && chain != QLatin1String("pane"))
+        return QStringLiteral("A pushed shader goes in the background, text, cursor or pane chain");
+    if (std::count_if(m_pushes.begin(), m_pushes.end(),
+                      [pane](const Push& push) {
+                          return push.pane == pane;
+                      })
+        >= MaxPushesPerPane)
+        return QStringLiteral("A pane runs at most %1 pushed shaders").arg(MaxPushesPerPane);
+    // The same budget as the configured packs and the overrides together.
+    QSet<qint64> imageKeys;
+    qint64 imageBytes = 0;
+    auto countImages = [&](const auto& images) {
+        for (const auto& image : images)
+            if (!image.isNull() && !imageKeys.contains(image.cacheKey())) {
+                imageKeys.insert(image.cacheKey());
+                imageBytes += image.sizeInBytes();
+            }
+    };
+    for (const auto& configured : m_instances)
+        countImages(configured.program->images());
+    for (const auto& item : m_overrides)
+        countImages(item.packed.images);
+    countImages(program->images());
+    if (imageBytes > ShaderLibrary::MaxDecodedImageBytes)
+        return QStringLiteral("Shader images exceed the %1 MiB decoded-image budget")
+            .arg(ShaderLibrary::MaxDecodedImageBytes >> 20);
+    instance = QStringLiteral("push:") + QUuid::createUuid().toString(QUuid::WithoutBraces);
+    Push item{owner, run, pane, chain, program->instance(instance)};
+    m_instances.append({item.program, chain, m_library.parameters(program->id()), pane});
+    m_pushes.append(std::move(item));
+    return {};
+}
+quint32 ShaderControls::release(const QString& owner, const QString& instance)
+{
+    const auto panes = releaseIf([&](const Push& push) {
+        return push.owner == owner && push.program->instanceId() == instance;
+    });
+    return panes.isEmpty() ? 0 : panes.front();
+}
+QList<quint32> ShaderControls::releaseRun(const QString& owner, quint64 run)
+{
+    if (run == 0)
+        return {};
+    return releaseIf([&](const Push& push) {
+        return push.owner == owner && push.run == run;
+    });
+}
+template<typename Test>
+QList<quint32> ShaderControls::releaseIf(Test test)
+{
+    QList<quint32> panes;
+    QSet<QString> instances;
+    m_pushes.removeIf([&](const Push& push) {
+        if (!test(push))
+            return false;
+        if (!panes.contains(push.pane))
+            panes.append(push.pane);
+        instances.insert(push.program->instanceId());
+        return true;
+    });
+    if (instances.isEmpty())
+        return panes;
+    m_instances.removeIf([&](const Instance& item) {
+        return instances.contains(item.program->instanceId());
+    });
+    m_overrides.removeIf([&](const Override& item) {
+        return instances.contains(item.instance);
+    });
+    return panes;
+}
+AfterglowRender::PaneShaderChains ShaderControls::paneChains(quint32 pane) const
+{
+    AfterglowRender::PaneShaderChains chains;
+    for (const Push& push : m_pushes) {
+        if (push.pane != pane)
+            continue;
+        auto& chain = push.chain == QLatin1String("background") ? chains.background
+            : push.chain == QLatin1String("text")               ? chains.text
+            : push.chain == QLatin1String("cursor")             ? chains.cursor
+                                                                : chains.pane;
+        chain.push_back(push.program);
+    }
+    return chains;
 }
 }

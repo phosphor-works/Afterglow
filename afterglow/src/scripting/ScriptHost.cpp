@@ -530,6 +530,8 @@ const EffectKind Kinds[] = {
     {"save_shader_preset", true, false, {"instance", "name"}, false},
     {"scene_state", true, false, {}, false},
     {"shader_parameters", true, false, {"instance", "scope"}, false},
+    {"push_shader", true, false, {"pack", "chain"}, false},
+    {"release_shader", true, false, {"instance"}, false},
 };
 
 /// Kinds outside the effect budget. A sleep is bounded by MaxSleeping and its
@@ -543,7 +545,7 @@ bool budgetFree(const QString& kind)
 {
     return kind == QLatin1String("sleep") || kind == QLatin1String("end_key_mode") || kind == QLatin1String("cancel")
         || kind == QLatin1String("undock") || kind == QLatin1String("output") || kind == QLatin1String("output_error")
-        || kind == QLatin1String("exit");
+        || kind == QLatin1String("exit") || kind == QLatin1String("release_shader");
 }
 
 /// The flow ID of a request ID that the await runtime gave, else -1.
@@ -1367,6 +1369,9 @@ void ScriptHost::finishRun(const ScriptPtr& script, quint64 handle, int status, 
     const std::shared_ptr<Script::Run> run = it->second;
     script->runs.erase(it);
     m_runScripts.remove(handle);
+    // What the run held until its end goes, however it ended.
+    if (m_callbacks.runEnded)
+        m_callbacks.runEnded(script->owner, handle);
     // The time limit can end the run from the timer's own timeout.
     if (run->timer) {
         run->timer->stop();
@@ -2147,6 +2152,27 @@ void ScriptHost::applyEffect(const ScriptPtr& script, const QVariantMap& raw, qu
             effect.insert(QStringLiteral("transition"), transition.toMap());
             if (kind == QLatin1String("shader_parameters"))
                 effect.insert(QStringLiteral("values"), values);
+        }
+        if (kind == QLatin1String("push_shader")) {
+            const auto values = raw.value(QStringLiteral("values"), QVariantMap{});
+            const auto pack = effect.value(QStringLiteral("pack")).toString();
+            const auto chain = effect.value(QStringLiteral("chain")).toString();
+            if (pack.isEmpty() || pack.size() > 128)
+                error = QStringLiteral("A pushed shader needs a pack ID of 1 to 128 characters");
+            else if (chain != QLatin1String("background") && chain != QLatin1String("text")
+                     && chain != QLatin1String("cursor") && chain != QLatin1String("pane"))
+                error = QStringLiteral("A pushed shader goes in the background, text, cursor or pane chain");
+            else if (values.typeId() != QMetaType::QVariantMap || values.toMap().size() > 52)
+                error = QStringLiteral("Shader values must be an object with at most 52 parameters");
+            effect.insert(QStringLiteral("values"), values.toMap());
+            // The run whose handler pushes it: the run's end releases it.
+            if (own && m_call.run && !m_call.ended)
+                effect.insert(QStringLiteral("command_run"), qulonglong(m_call.run));
+        }
+        if (kind == QLatin1String("release_shader")) {
+            const auto instance = effect.value(QStringLiteral("instance")).toString();
+            if (instance.isEmpty() || instance.size() > 128)
+                error = QStringLiteral("Invalid shader instance ID");
         }
         if (kind == QLatin1String("state_write")) {
             const auto value = raw.value(QStringLiteral("value"));

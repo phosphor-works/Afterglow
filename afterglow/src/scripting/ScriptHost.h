@@ -78,6 +78,9 @@ public:
         /// request IDs that start with @p prefix: the effects that an ended
         /// run waited for.
         std::function<void(const QString& owner, const QString& prefix)> closeRunWaits;
+        /// Command run @p run of the owner ended: what it held until its end
+        /// (the shader packs that it pushed) goes.
+        std::function<void(const QString& owner, quint64 run)> runEnded;
         /// Afterglow's own notice: on @p pane, or a desktop notification that
         /// belongs to no pane when it is 0 or has closed.
         std::function<void(quint32 pane, const QString& title, const QString& body)> notice;
