@@ -624,8 +624,8 @@ TEST(MuxPane, TheChangesOfTheTextCountOnlyForAWatcherOfThemFromItsStart)
         },
         std::chrono::seconds(10)));
     // The title comes within the feed, and the text's change after it, with
-    // the pane's lock, which status() waits for.
-    (void)shell.pane->status();
+    // the pane's lock, which text() waits for.
+    (void)shell.pane->text(AfterglowVt::Terminal::TextScope::Screen);
     for (MuxPane::WatchEvent& event : shell.pane->takeWatchEvents())
         events.push_back(std::move(event));
     EXPECT_EQ(count(events, MuxPane::WatchEvent::Kind::Text), 0);

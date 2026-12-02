@@ -1547,7 +1547,7 @@ function script.run_command(command, ev)
             end
             return {
                 afterglow.request("mux-sessions", afterglow.mux_sessions()),
-                afterglow.output(ev, "session=" .. tostring(created.name) .. " pane=" .. tostring(created.pane_id) .. "\n"),
+                afterglow.output(ev, "session=" .. tostring(created.name) .. " session_pane=" .. tostring(created.session_pane) .. "\n"),
             }
         end
         if not target then

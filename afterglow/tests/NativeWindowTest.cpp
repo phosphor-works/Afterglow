@@ -16679,6 +16679,64 @@ TEST_F(NativeWindow, AMuxSessionsWindowNamesItsSessionInTheTitle)
     EXPECT_EQ(window->title(), QStringLiteral("prog") + dash + QStringLiteral("renamed"));
 }
 
+// The watch of the list of sessions that scripts hear (on_mux_changed): the
+// list after a mux call, its changes, an empty list when the daemon ends, and
+// the list of a daemon that starts again. It keeps the daemon of the call,
+// after the lookup of the test ends.
+TEST_F(NativeWindow, TheWatchOfTheMuxSessionsFollowsTheDaemon)
+{
+    MuxTest::TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    Control& control = application->control();
+    QList<QStringList> lists;
+    const QMetaObject::Connection heard =
+        QObject::connect(&control, &Control::muxSessionsChanged, &control, [&lists](const QVariantList& sessions) {
+            QStringList names;
+            for (const QVariant& session : sessions)
+                names << session.toMap().value(QStringLiteral("name")).toString();
+            lists.append(names);
+        });
+    const auto lastIs = [&lists](const QStringList& names) {
+        return !lists.isEmpty() && lists.last() == names;
+    };
+    {
+        const DaemonLookup lookup(daemon);
+        bool listed = false;
+        QString listError;
+        control.listMuxSessions([&](const QString& error, const QVariantMap&) {
+            listed = true;
+            listError = error;
+        });
+        ASSERT_TRUE(waitFor([&] {
+            return listed;
+        }));
+        ASSERT_TRUE(listError.isEmpty()) << listError.toStdString();
+    }
+    EXPECT_TRUE(waitFor([&] {
+        return lastIs({QStringLiteral("keep")});
+    }));
+    ASSERT_TRUE(daemon.newSession(daemon.options(MuxTest::Waiting, "second"))) << daemon.lastError();
+    EXPECT_TRUE(waitFor([&] {
+        return lastIs({QStringLiteral("keep"), QStringLiteral("second")});
+    }));
+    // The watch does not keep the daemon: it ends with its last session.
+    for (const char* name : {"second", "keep"})
+        ASSERT_TRUE(daemon.call(AfterglowMux::Fn::KillSession, MuxTest::Json::Array{name})) << daemon.lastError();
+    EXPECT_TRUE(daemon.waitExit()) << daemon.errors();
+    EXPECT_TRUE(waitFor([&] {
+        return lastIs({});
+    }));
+    // A daemon that starts again makes its socket: the watch connects.
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    EXPECT_TRUE(waitFor(
+        [&] {
+            return lastIs({QStringLiteral("keep")});
+        },
+        10000));
+    control.watchMuxSessions(false);
+    QObject::disconnect(heard);
+}
+
 // Switch Session lists the other sessions of the daemon. The chosen one
 // shows in a window, and the window that asked detaches from its own
 // session, as tmux's switch-client. A window outside a session lists them
@@ -22932,6 +22990,23 @@ TEST_F(NativeWindow, ControlMovesBetweenPanesResizesScrollsAndTypesKeys)
                     .value(QStringLiteral("cmdline"))
                     .toStringList()
                     .isEmpty());
+    // A program status, with "ask" in base64: in each object of a pane, and
+    // also without read access, as a title (CONTROL.md, access settings).
+    EXPECT_EQ(map(left->id()).value(QStringLiteral("status")).toString(), QStringLiteral("idle"));
+    feedFromReader(left, "\x1b]7501;state=blocked:msg=YXNr\x1b\\");
+    ASSERT_TRUE(waitFor([&] {
+        return map(left->id()).value(QStringLiteral("status")).toString() == QLatin1String("blocked");
+    }));
+    const std::optional<PaneInfo> plain = control.paneInfo(left->id());
+    ASSERT_TRUE(plain);
+    EXPECT_EQ(Control::paneMap(*plain).value(QStringLiteral("status_text")).toString(), QStringLiteral("ask"));
+    EXPECT_EQ(control.clientPaneMap(map(left->id())).value(QStringLiteral("status_text")).toString(),
+              QStringLiteral("ask"));
+    // A blocked pane draws its state: idle again for the waits for no frames below.
+    feedFromReader(left, "\x1b]7501;state=clear\x1b\\");
+    ASSERT_TRUE(waitFor([&] {
+        return map(left->id()).value(QStringLiteral("status")).toString() == QLatin1String("idle");
+    }));
 
     // The edge between left and the others moves 6 cells right, then back:
     // left has no edge on its left, so its right edge moves, as in tmux. A

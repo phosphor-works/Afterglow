@@ -26,7 +26,9 @@ namespace AfterglowMux {
 /// it: the client calls Fn::Version first on each connection, and the daemon
 /// refuses a callerEnvironment, a newSession, an attach, a newPane, a
 /// breakOut, a joinPane, a selectSession or a selectPane of another version:
-/// the calls that take it as their first argument. The codecs of the attach
+/// the calls that take it as their first argument. A subscription to
+/// Signal::SessionsChanged takes no version: a client calls Fn::Version on
+/// the connection before it subscribes. The codecs of the attach
 /// stream (MuxStream.h), of the host calls on it (MuxHost.h) and of the state
 /// frames in it (AfterglowVt::StateCodec, StateSync.h) change with it.
 /// MuxProtocolTest pins the keys of the options to this number, so that a
@@ -35,6 +37,23 @@ inline constexpr int ProtocolVersion = 42;
 
 /// The phosphor-ipc target of the daemon's calls.
 inline constexpr const char* Target = "mux";
+
+namespace Signal {
+/// The event of Target that a client subscribes to, with
+/// {"type":"subscribe","target":"mux","signal":"sessionsChanged"}: one
+/// connection holds one such subscription. Its one argument is the list of
+/// sessions, as Fn::ListSessions gives it. The first event comes right
+/// after the answer to the subscription. Then one comes when the list
+/// changes, at most once in SessionsChangedIntervalMs: a change of
+/// SessionInfo::used or SessionInfo::created alone sends none, and the
+/// event that a change in the interval makes comes at its end. The
+/// subscription ends with the connection, or with an unsubscribe. A daemon
+/// whose only connections hold this subscription is idle: it ends after
+/// its last session, and so does the subscription.
+inline constexpr const char* SessionsChanged = "sessionsChanged";
+} // namespace Signal
+/// The shortest time between two events of Signal::SessionsChanged.
+inline constexpr int SessionsChangedIntervalMs = 200;
 
 /// The events of the control target, of a window (ControlApi's signals) and
 /// of a session in the daemon, to which `afterglow ctl watch` subscribes.
@@ -482,16 +501,29 @@ struct SessionInfo
     /// When a window showed it last, or created while no window showed it
     /// yet, in seconds since the Unix epoch: now while a window shows it.
     std::int64_t used = 0;
-    /// Aggregate OSC 7501 status counts across the session's panes.
+    /// The panes of each program status state (OSC 7501), by the newest
+    /// status record of each pane, as the control target names the states.
+    /// A pane in the state idle, or with no record, counts in none.
     int blocked = 0;
     int working = 0;
     int done = 0;
     int error = 0;
-    /// Status text of a blocked or errored pane (at most 128 bytes), else empty.
+    /// The text of the newest record of the first blocked pane that has
+    /// one. Without a blocked pane, of the first pane in the state error
+    /// that has one. Else empty. A blocked pane goes first: it waits for the
+    /// user. At most MaxAttentionText bytes (attentionText()).
     std::string attentionText{};
 };
+/// The most bytes of SessionInfo::attentionText.
+inline constexpr std::size_t MaxAttentionText = 128;
+/// @p text cut to MaxAttentionText bytes, before the UTF-8 sequence that
+/// the bound would split.
+std::string attentionText(std::string_view text);
 
 AfterglowProto::Json::Value toJson(const SessionInfo& info);
+/// nullopt for a value that is not a session of this protocol version: a
+/// missing key, a value of the wrong type or range, an attentionText of
+/// more than MaxAttentionText bytes, or another key.
 std::optional<SessionInfo> sessionInfo(const AfterglowProto::Json::Value& value);
 
 /// The session that `afterglow mux attach` shows from @p sessions, in the

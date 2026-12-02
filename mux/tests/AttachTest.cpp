@@ -4478,6 +4478,12 @@ TEST(MuxControl, TheDaemonTypesKeysAndTellsThePanesFacts)
         const auto listed = ctl.call("listPanes", {});
         return listed && !listed->toArray().empty() && listed->toArray()[0]["shell"].toString() == "prompt";
     }));
+    // A program status (OSC 7501), with "ask" in base64. After the prompt
+    // mark, which ends the activity of the records before it.
+    ASSERT_TRUE(
+        ctl.call("sendText",
+                 Json::Array{std::int64_t(first), "printf '\\033]7501;state=blocked:msg=%s\\a' YXNr; echo st''at\n"}));
+    ASSERT_TRUE(screen("\nstat"));
     const auto split = ctl.call("split", Json::Array{std::int64_t(first), "down", Json::Array{}});
     ASSERT_TRUE(split) << ctl.error.message;
     const auto splitId = split->toInteger();
@@ -4487,6 +4493,10 @@ TEST(MuxControl, TheDaemonTypesKeysAndTellsThePanesFacts)
     ASSERT_EQ(listed->toArray().size(), 2u);
     const Json::Value& pane = listed->toArray()[0];
     EXPECT_EQ(Json::write(pane["user_vars"]), R"({"mode":"v1"})");
+    EXPECT_EQ(pane["status"].toString(), "blocked") << Json::write(pane);
+    EXPECT_EQ(pane["status_text"].toString(), "ask") << Json::write(pane);
+    EXPECT_EQ(listed->toArray()[1]["status"].toString(), "idle") << Json::write(*listed);
+    EXPECT_EQ(listed->toArray()[1]["status_text"].toString(), "") << Json::write(*listed);
     EXPECT_EQ(pane["neighbors"]["down"].toInteger(), *splitId);
     EXPECT_EQ(pane["neighbors"]["up"].toInteger(), 0);
     EXPECT_EQ(listed->toArray()[1]["neighbors"]["up"].toInteger(), std::int64_t(first));

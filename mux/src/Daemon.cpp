@@ -45,11 +45,6 @@ std::int64_t unixNow()
         .count();
 }
 
-// ControlSocket::Target of the application. `afterglow ctl` in a session
-// pane calls it here, and `aglow run` calls AfterglowProto::Run::Target:
-// AFTERGLOW_SOCKET of the pane names this daemon.
-constexpr const char* ControlTarget = "control";
-
 /// Creates @p directory and its parents with mode 0700, and checks that it
 /// is ours and closed to others: the socket in it takes control of sessions.
 bool privateDirectory(const std::string& directory, std::string* error)
@@ -260,6 +255,9 @@ Daemon::Exit Daemon::run()
         // An event of `afterglow ctl watch` that waits for its interval.
         if (const int due = watchDueMs(); due >= 0 && (timeout < 0 || due < timeout))
             timeout = due;
+        // A change of the list of sessions that came in its interval.
+        if (const int due = sessionsDueMs(); due >= 0 && (timeout < 0 || due < timeout))
+            timeout = due;
         // An `ssh -O cancel` that no pidfd shows the end of, or that runs too
         // long.
         if (const int due = sshDueMs(); due >= 0 && (timeout < 0 || due < timeout))
@@ -347,6 +345,10 @@ Daemon::Exit Daemon::run()
         std::erase_if(m_attachments, [&over](const auto& a) {
             return std::find(over.begin(), over.end(), a.get()) != over.end();
         });
+        // What woke the poll, and a window that went, can change the list
+        // of sessions: a pane that exited, a status, a window's layout.
+        if (ready > 0 || !over.empty())
+            m_sessionsDirty = true;
         // The ssh sessions before the windows' answers: a client that came
         // goes to its window with them. Each step below fails item by item
         // (contained()).
@@ -395,12 +397,15 @@ Daemon::Exit Daemon::run()
         // the window that shows the session hears of it now, not at the next
         // wake, which a program that prints nothing never gives. Without a
         // call, nothing changed since the pass above.
-        if (answered)
+        if (answered) {
             pumpAttachments();
+            m_sessionsDirty = true;
+        }
         // A pane that closed, or a window that turned remote commands off,
         // ends ssh sessions.
         pruneSsh();
-        // The events of `afterglow ctl watch` of what changed.
+        // The events of `afterglow ctl watch` of what changed, and the list
+        // of sessions.
         pumpWatch();
         if (answered)
             syncAttached();
@@ -555,15 +560,15 @@ std::string Daemon::answer(const IpcRequest& request, pid_t caller, IpcServerCon
         return unsubscribe(request, connection);
     if (request.target == ControlTarget)
         return control(request, connection, caller);
-    if (request.type == "subscribe" && request.target == Target)
-        return subscribeSessions(request, connection);
-    if (request.type != "call") {
+    if (request.type != "call" && request.type != "subscribe") {
         return ipcError(request.id, IpcErrorCode::MalformedRequest,
-                        "the mux daemon answers only calls, not '" + request.type + "'");
+                        "the mux daemon answers only calls and subscriptions, not '" + request.type + "'");
     }
     if (request.target != Target) {
         return ipcError(request.id, IpcErrorCode::NoSuchTarget, "no target '" + request.target + "'");
     }
+    if (request.type == "subscribe")
+        return subscribeSessions(request, connection);
     if (request.fn == Fn::Version) {
         return ipcReply(request.id.value_or(0),
                         Json::Object{{"version", AFTERGLOW_VERSION}, {"protocol", ProtocolVersion}});
@@ -705,6 +710,15 @@ std::string Daemon::newSession(const IpcRequest& request, const IpcServerConnect
 std::string Daemon::listSessions(const IpcRequest& request, pid_t caller)
 {
     Json::Array sessions;
+    for (const SessionInfo& info : sessionInfos(caller))
+        sessions.push_back(toJson(info));
+    return ipcReply(request.id.value_or(0), std::move(sessions));
+}
+
+std::vector<SessionInfo> Daemon::sessionInfos(pid_t caller) const
+{
+    std::vector<SessionInfo> sessions;
+    sessions.reserve(m_sessions.size());
     for (const auto& session : m_sessions) {
         SessionInfo info = session->info(caller);
         // Also a window that the daemon still waits for, which may never
@@ -715,9 +729,9 @@ std::string Daemon::listSessions(const IpcRequest& request, pid_t caller)
             info.used = std::max(info.used, unixNow());
         if (const auto bound = m_bound.find(session->serial()); bound != m_bound.end())
             info.bound = int(bound->second.size());
-        sessions.push_back(toJson(info));
+        sessions.push_back(std::move(info));
     }
-    return ipcReply(request.id.value_or(0), std::move(sessions));
+    return sessions;
 }
 
 std::string Daemon::killSession(const IpcRequest& request)
@@ -849,6 +863,9 @@ void Daemon::bind(std::uint64_t serial, const IpcServerConnection& connection)
 void Daemon::endSession(std::vector<std::unique_ptr<Session>>::iterator session)
 {
     flushWatch(**session);
+    // Also an end after the step that sends the list (pumpWatch()): the
+    // next pass sends it (m_again of run()).
+    m_sessionsDirty = true;
     if (Attachment* attachment = shown((*session)->name())) {
         guarded(*attachment, [&] {
             attachment->finish(Attach::EventType::SessionEnded);
@@ -1569,7 +1586,27 @@ void Daemon::sendTo(IpcServerConnection& connection, std::string line)
 bool Daemon::idle() const
 {
     // A finished window still gets its last frames and event.
-    return m_sessions.empty() && m_connections.empty() && m_attachments.empty();
+    return m_sessions.empty() && m_attachments.empty()
+        && std::all_of(m_connections.begin(), m_connections.end(), [this](const auto& connection) {
+               return watchesSessionsOnly(*connection);
+           });
+}
+
+bool Daemon::watchesSessionsOnly(const IpcServerConnection& connection) const
+{
+    bool watches = false;
+    for (const Subscription& s : m_subscriptions) {
+        if (s.connection != &connection)
+            continue;
+        if (s.session != 0)
+            return false;
+        watches = true;
+    }
+    return watches && !connection.pending() && !m_selected.contains(&connection) && !m_relayOf.contains(&connection)
+        && !m_callerEnvironments.contains(&connection)
+        && std::none_of(m_forwards.begin(), m_forwards.end(), [&connection](const auto& forward) {
+               return forward.second.connection == &connection;
+           });
 }
 
 } // namespace AfterglowMux

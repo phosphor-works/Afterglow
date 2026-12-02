@@ -411,7 +411,7 @@ Do not use user variables to send a sequence of messages.
 
 `run_command(command, ev)` handles the script's [commands](#commands).
 `on_load`, `on_unload`, `on_config_changed`, `on_mux_changed` and `on_overview_changed` handle lifecycle, daemon and window changes.
-`on_mux_changed` runs when the local `aglow-mux` daemon's session list or aggregate OSC 7501 status changes (`ev.sessions`). It has no pane.
+`on_mux_changed` runs when the list of sessions of the mux daemon of this computer changes (`ev.sessions`). It has no pane. See [mux sessions](#mux-sessions).
 `on_overview_changed` runs when a window's pane overview opens or closes (`ev.window`, `ev.open`, `ev.highlighted`, `ev.cards`). It has no pane.
 Handlers and `metadata` must be fields of the table that the script returns.
 Afterglow does not read them through a metatable.
@@ -1306,6 +1306,42 @@ They do not count the time of processes and file reads that run while a handler 
 Deferred failures count when the operation completes.
 A dialog that the user closes, and an effect that ends with its run, give `cancelled`. They do not count as effect errors.
 Unchanged instances retain counters. Replacements start new counters.
+
+## Mux sessions
+
+The `mux_*` effects act on the sessions of the [mux daemon](MUX.md) of this computer.
+Their results come later, as for `open_project`.
+
+| Effect | Data of the result |
+| --- | --- |
+| `afterglow.mux_sessions()` | `sessions`: the sessions of the daemon. The list is empty when no daemon runs. The effect starts no daemon. |
+| `afterglow.mux_new(options)` | `name`, and `session_pane`: the daemon's ID of the first pane of the session. The daemon starts when none runs. |
+| `afterglow.mux_new` with `detach = false` | Also `window_id`, `reused`, and `pane_id`: the ID of the first pane in the window that shows the session. |
+| `afterglow.mux_attach(name)` | `name`, `window_id` and `reused`. `reused` is true when a window showed the session before the call. |
+| `afterglow.mux_detach(name)` | `name`. The session continues to run. |
+| `afterglow.mux_kill(name)` | `name`. For a session that does not exist, the error is the daemon's. |
+
+`detach` of `mux_new` is true when it is absent.
+When no window can show a session that `mux_new` started, the session ends and the effect fails.
+When the session cannot end, the error names it.
+
+Each session in `sessions`, and in `ev.sessions` of `on_mux_changed`, has these fields:
+
+| Field | Content |
+| --- | --- |
+| `name` | The name of the session |
+| `attached` | True when a window shows the session |
+| `panes` | The number of panes |
+| `jobs` | The programs that run in the foreground of its panes. The programs choose these names, so show them as plain text. |
+| `agent` | True for an [agent session](MUX.md#agent-sessions) |
+| `bound` | The number of connections that the session ends with |
+| `blocked`, `working`, `done`, `error` | The number of panes in each program status state (OSC 7501), by the newest status record of each pane. A pane in the state `idle` counts in none. |
+| `attention_text` | The status text of the first blocked pane that has a text. Without a blocked pane, the text of the first pane in the state `error` that has one. Else empty. At most 128 bytes. |
+
+Afterglow watches the list of sessions after the first `mux_*` effect that succeeds.
+Then `on_mux_changed` runs when the list changes, at most 5 times in a second.
+When the daemon ends, `ev.sessions` is empty.
+When a daemon starts again, `on_mux_changed` runs with its list.
 
 ## Helpers
 

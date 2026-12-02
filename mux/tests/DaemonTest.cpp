@@ -113,7 +113,8 @@ TEST(MuxDaemon, RefusesBadCalls)
     EXPECT_EQ(error.code, IpcErrorCode::InvalidArg);
     EXPECT_FALSE(daemon.newSession(daemon.options({"/no/such/program"}), &error));
     EXPECT_EQ(error.code, Error::SpawnFailed);
-    // Unknown mux signal is refused with NO_SUCH_SIGNAL; other request types with MALFORMED_REQUEST.
+    // A subscription to a signal that the mux target does not have, and a
+    // request of a type that the daemon does not answer.
     RawClient raw(daemon.socket());
     ASSERT_TRUE(raw.connected());
     ASSERT_TRUE(raw.send(R"({"type":"subscribe","id":7,"target":"mux","signal":"x"})"
@@ -127,6 +128,321 @@ TEST(MuxDaemon, RefusesBadCalls)
     ASSERT_TRUE(listReply);
     EXPECT_EQ((*listReply)["code"].toString(), IpcErrorCode::MalformedRequest) << Json::write(*listReply);
     EXPECT_EQ(names(daemon.sessions()), std::vector<std::string>{"keep"});
+}
+
+namespace {
+
+/// @p bytes in base64, as OSC 7501 takes a message.
+std::string base64(std::string_view bytes)
+{
+    static constexpr std::string_view Digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    for (std::size_t i = 0; i < bytes.size(); i += 3) {
+        std::uint32_t group = std::uint32_t(static_cast<unsigned char>(bytes[i])) << 16;
+        if (i + 1 < bytes.size())
+            group |= std::uint32_t(static_cast<unsigned char>(bytes[i + 1])) << 8;
+        if (i + 2 < bytes.size())
+            group |= std::uint32_t(static_cast<unsigned char>(bytes[i + 2]));
+        out += Digits[(group >> 18) & 63];
+        out += Digits[(group >> 12) & 63];
+        out += i + 1 < bytes.size() ? Digits[(group >> 6) & 63] : '=';
+        out += i + 2 < bytes.size() ? Digits[group & 63] : '=';
+    }
+    return out;
+}
+
+/// A program that writes the files DIR/1, DIR/2 and so on to its terminal,
+/// each once it exists, and then waits: a test gives it the status records
+/// to send one by one (Statuses::send()).
+struct Statuses
+{
+    std::string dir;
+    int sent = 0;
+    std::vector<std::string> argv() const
+    {
+        return {"/bin/sh", "-c",
+                "n=1; while :; do while [ ! -e '" + dir + "/'$n ]; do sleep 0.02; done; cat '" + dir
+                    + "/'$n; n=$((n + 1)); done"};
+    }
+    /// Has the program write the OSC 7501 record of @p state with the
+    /// message @p message.
+    void send(const std::string& state, const std::string& message = {})
+    {
+        const std::string file = dir + "/" + std::to_string(++sent);
+        // Whole or not at all: the program reads a file that exists.
+        std::ofstream(file + ".new") << "\x1b]7501;state=" << state
+                                     << (message.empty() ? "" : ":msg=" + base64(message)) << "\x1b\\";
+        std::filesystem::rename(file + ".new", file);
+    }
+};
+
+/// The lists of sessions of the subscription @p id that @p client reads.
+/// Each read waits @p timeoutMs at most.
+class SessionLists
+{
+public:
+    SessionLists(RawClient& client, std::int64_t id)
+        : m_client(client)
+        , m_id(id)
+    {
+    }
+    /// The next list, or nothing (no line, or a line that is not an event
+    /// of the subscription, which fails the test).
+    std::optional<std::vector<SessionInfo>> next(int timeoutMs = TestWaitMs)
+    {
+        const std::string line = m_client.line(timeoutMs);
+        if (line.empty())
+            return std::nullopt;
+        const auto event = Json::parse(line);
+        if (!event || (*event)["type"].toString() != "event" || (*event)["subscriptionId"].toInteger() != m_id
+            || !(*event)["args"].isArray() || (*event)["args"].toArray().size() != 1
+            || !(*event)["args"].toArray()[0].isArray()) {
+            ADD_FAILURE() << "not a list of sessions: " << line;
+            return std::nullopt;
+        }
+        std::vector<SessionInfo> list;
+        for (const Json::Value& item : (*event)["args"].toArray()[0].toArray()) {
+            auto info = sessionInfo(item);
+            if (!info) {
+                ADD_FAILURE() << "not a session: " << Json::write(item);
+                return std::nullopt;
+            }
+            list.push_back(std::move(*info));
+        }
+        return list;
+    }
+    /// The lists up to the first that @p done takes, which it gives.
+    std::optional<std::vector<SessionInfo>> until(const std::function<bool(const std::vector<SessionInfo>&)>& done)
+    {
+        while (auto list = next()) {
+            if (done(*list))
+                return list;
+        }
+        return std::nullopt;
+    }
+
+private:
+    RawClient& m_client;
+    std::int64_t m_id;
+};
+
+/// The session named @p name of @p list, or nullptr.
+const SessionInfo* named(const std::vector<SessionInfo>& list, const std::string& name)
+{
+    const auto it = std::find_if(list.begin(), list.end(), [&name](const SessionInfo& s) {
+        return s.name == name;
+    });
+    return it == list.end() ? nullptr : &*it;
+}
+
+/// A line of a request: @p fields as a JSON object.
+std::string request(Json::Object fields)
+{
+    return Json::write(Json::Value(std::move(fields))) + "\n";
+}
+
+} // namespace
+
+// The list of sessions comes first right after the answer to the
+// subscription, then at each change: also a status of a pane of a session
+// that no window shows and nobody watches, which wakes the daemon.
+TEST(MuxDaemon, SessionsChangedSendsTheListAtEachChange)
+{
+    TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    RawClient client(daemon.socket());
+    ASSERT_TRUE(client.connected());
+    ASSERT_TRUE(
+        client.send(request({{"type", "subscribe"}, {"id", 5}, {"target", "mux"}, {"signal", "sessionsChanged"}})));
+    const auto reply = Json::parse(client.line());
+    ASSERT_TRUE(reply);
+    EXPECT_EQ((*reply)["type"].toString(), "reply") << Json::write(*reply);
+    EXPECT_EQ((*reply)["id"].toInteger(), 5);
+    SessionLists lists(client, 5);
+    const auto first = lists.next();
+    ASSERT_TRUE(first);
+    EXPECT_EQ(names(*first), std::vector<std::string>{"keep"});
+    // Another subscriber gets the list, and the first one nothing again.
+    {
+        RawClient second(daemon.socket());
+        ASSERT_TRUE(second.connected());
+        ASSERT_TRUE(
+            second.send(request({{"type", "subscribe"}, {"id", 1}, {"target", "mux"}, {"signal", "sessionsChanged"}})));
+        ASSERT_NE(second.line().find("\"reply\""), std::string::npos);
+        ASSERT_TRUE(SessionLists(second, 1).next());
+        EXPECT_FALSE(lists.next(3 * SessionsChangedIntervalMs));
+    }
+
+    Statuses statuses{daemon.dir()};
+    ASSERT_TRUE(daemon.newSession(daemon.options(statuses.argv(), "agent"))) << daemon.lastError();
+    ASSERT_TRUE(lists.until([](const auto& list) {
+        return named(list, "agent");
+    }));
+    statuses.send("blocked", "allow the edit?");
+    const auto blocked = lists.until([](const auto& list) {
+        const SessionInfo* agent = named(list, "agent");
+        return agent && agent->blocked == 1;
+    });
+    ASSERT_TRUE(blocked) << daemon.errors();
+    EXPECT_EQ(named(*blocked, "agent")->attentionText, "allow the edit?");
+    EXPECT_EQ(named(*blocked, "agent")->error, 0);
+    // A second status: no output of a session that no window shows wakes
+    // the daemon after its first, but a status does.
+    statuses.send("error", "the build failed");
+    const auto failed = lists.until([](const auto& list) {
+        const SessionInfo* agent = named(list, "agent");
+        return agent && agent->error == 1;
+    });
+    ASSERT_TRUE(failed) << daemon.errors();
+    EXPECT_EQ(named(*failed, "agent")->blocked, 0);
+    EXPECT_EQ(named(*failed, "agent")->attentionText, "the build failed");
+    // The same status again changes nothing in the list: no event.
+    statuses.send("error", "the build failed");
+    EXPECT_FALSE(lists.next(3 * SessionsChangedIntervalMs));
+    // The text is cut at a whole UTF-8 sequence.
+    const std::string before(MaxAttentionText - 1, 'a');
+    statuses.send("blocked", before + "\xc3\xa9");
+    const auto cut = lists.until([](const auto& list) {
+        const SessionInfo* agent = named(list, "agent");
+        return agent && agent->blocked == 1;
+    });
+    ASSERT_TRUE(cut);
+    EXPECT_EQ(named(*cut, "agent")->attentionText, before);
+    // An end: the list without the session.
+    ASSERT_TRUE(daemon.call(Fn::KillSession, Json::Array{"agent"}));
+    const auto ended = lists.next();
+    ASSERT_TRUE(ended);
+    EXPECT_EQ(names(*ended), std::vector<std::string>{"keep"});
+}
+
+// The list that a session's end sends no longer names it, also when
+// `afterglow ctl watch` watches the session and hears of its end first.
+TEST(MuxDaemon, SessionsChangedAfterAnEndNamesTheSessionNoMore)
+{
+    TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    ASSERT_TRUE(daemon.newSession(daemon.options(Waiting, "agent"))) << daemon.lastError();
+    RawClient watcher(daemon.socket());
+    ASSERT_TRUE(watcher.connected());
+    ASSERT_TRUE(watcher.send(request({{"type", "call"},
+                                      {"id", 1},
+                                      {"target", "mux"},
+                                      {"fn", Fn::SelectSession},
+                                      {"args", Json::Array{ProtocolVersion, "agent"}}})));
+    ASSERT_NE(watcher.line().find("\"reply\""), std::string::npos);
+    ASSERT_TRUE(
+        watcher.send(request({{"type", "subscribe"}, {"id", 2}, {"target", "control"}, {"signal", "statusChanged"}})));
+    ASSERT_NE(watcher.line().find("\"reply\""), std::string::npos);
+    RawClient client(daemon.socket());
+    ASSERT_TRUE(client.connected());
+    ASSERT_TRUE(
+        client.send(request({{"type", "subscribe"}, {"id", 5}, {"target", "mux"}, {"signal", "sessionsChanged"}})));
+    ASSERT_NE(client.line().find("\"reply\""), std::string::npos);
+    SessionLists lists(client, 5);
+    ASSERT_TRUE(lists.next());
+    // A new session and the end of the watched one, in one read of the
+    // daemon: the list changed before the end. After the interval of the
+    // first list, so that a list could go at once.
+    std::this_thread::sleep_for(std::chrono::milliseconds(2 * SessionsChangedIntervalMs));
+    RawClient calls(daemon.socket());
+    ASSERT_TRUE(calls.connected());
+    ASSERT_TRUE(calls.send(request({{"type", "call"},
+                                    {"id", 1},
+                                    {"target", "mux"},
+                                    {"fn", Fn::NewSession},
+                                    {"args", Json::Array{ProtocolVersion, toJson(daemon.options(Waiting, "other"))}}})
+                           + request({{"type", "call"},
+                                      {"id", 2},
+                                      {"target", "mux"},
+                                      {"fn", Fn::KillSession},
+                                      {"args", Json::Array{"agent"}}})));
+    ASSERT_NE(calls.line().find("\"reply\""), std::string::npos);
+    ASSERT_NE(calls.line().find("\"reply\""), std::string::npos);
+    const auto after = lists.next();
+    ASSERT_TRUE(after) << daemon.errors();
+    EXPECT_EQ(names(*after), (std::vector<std::string>{"keep", "other"}));
+}
+
+TEST(MuxDaemon, SessionsChangedRefusesAndEnds)
+{
+    TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    RawClient client(daemon.socket());
+    ASSERT_TRUE(client.connected());
+    const auto answer = [&client](Json::Object fields) {
+        EXPECT_TRUE(client.send(request(std::move(fields))));
+        return Json::parse(client.line()).value_or(Json::Value());
+    };
+    ASSERT_EQ(
+        answer({{"type", "subscribe"}, {"id", 5}, {"target", "mux"}, {"signal", "sessionsChanged"}})["type"].toString(),
+        "reply");
+    SessionLists lists(client, 5);
+    ASSERT_TRUE(lists.next());
+    // One subscription to the list on a connection, an id once, and a
+    // target that the daemon has.
+    const Json::Value again =
+        answer({{"type", "subscribe"}, {"id", 6}, {"target", "mux"}, {"signal", "sessionsChanged"}});
+    EXPECT_EQ(again["code"].toString(), IpcErrorCode::MalformedRequest) << Json::write(again);
+    EXPECT_EQ(again["message"].toString(),
+              "already subscribed to 'mux.sessionsChanged' on this connection (subscriptionId 5)");
+    ASSERT_EQ(answer({{"type", "call"},
+                      {"id", 9},
+                      {"target", "mux"},
+                      {"fn", Fn::SelectSession},
+                      {"args", Json::Array{ProtocolVersion, "keep"}}})["type"]
+                  .toString(),
+              "reply");
+    const Json::Value sameId =
+        answer({{"type", "subscribe"}, {"id", 5}, {"target", "control"}, {"signal", "statusChanged"}});
+    EXPECT_EQ(sameId["code"].toString(), IpcErrorCode::MalformedRequest) << Json::write(sameId);
+    EXPECT_EQ(sameId["message"].toString(),
+              "subscriptionId 5 is already in use on this connection (by 'mux.sessionsChanged')");
+    const Json::Value otherTarget =
+        answer({{"type", "subscribe"}, {"id", 7}, {"target", "x"}, {"signal", "sessionsChanged"}});
+    EXPECT_EQ(otherTarget["code"].toString(), IpcErrorCode::NoSuchTarget) << Json::write(otherTarget);
+    // The end of the subscription: no list comes after its answer.
+    const Json::Value ended = answer({{"type", "unsubscribe"}, {"id", 8}, {"subscriptionId", 5}});
+    EXPECT_EQ(ended["type"].toString(), "reply") << Json::write(ended);
+    ASSERT_TRUE(daemon.newSession(daemon.options(Waiting, "after"))) << daemon.lastError();
+    EXPECT_TRUE(client.line(3 * SessionsChangedIntervalMs).empty());
+    // A subscriber that goes leaves the others theirs.
+    {
+        RawClient gone(daemon.socket());
+        ASSERT_TRUE(gone.connected());
+        ASSERT_TRUE(
+            gone.send(request({{"type", "subscribe"}, {"id", 1}, {"target", "mux"}, {"signal", "sessionsChanged"}})));
+        ASSERT_NE(gone.line().find("\"reply\""), std::string::npos);
+    }
+    RawClient stays(daemon.socket());
+    ASSERT_TRUE(stays.connected());
+    ASSERT_TRUE(
+        stays.send(request({{"type", "subscribe"}, {"id", 1}, {"target", "mux"}, {"signal", "sessionsChanged"}})));
+    ASSERT_NE(stays.line().find("\"reply\""), std::string::npos);
+    SessionLists stayed(stays, 1);
+    ASSERT_TRUE(stayed.next());
+    ASSERT_TRUE(daemon.call(Fn::KillSession, Json::Array{"after"}));
+    const auto list = stayed.next();
+    ASSERT_TRUE(list) << daemon.errors();
+    EXPECT_EQ(names(*list), std::vector<std::string>{"keep"});
+}
+
+// A subscriber to the list of sessions does not keep a daemon: it ends after
+// its last session, and the subscriber's connection with it.
+TEST(MuxDaemon, ASessionsWatcherDoesNotKeepTheDaemon)
+{
+    TestDaemon daemon;
+    ASSERT_TRUE(daemon.start(false)) << daemon.errors();
+    ASSERT_TRUE(daemon.newSession(daemon.options(Waiting, "last"))) << daemon.lastError();
+    RawClient client(daemon.socket());
+    ASSERT_TRUE(client.connected());
+    ASSERT_TRUE(
+        client.send(request({{"type", "subscribe"}, {"id", 5}, {"target", "mux"}, {"signal", "sessionsChanged"}})));
+    ASSERT_NE(client.line().find("\"reply\""), std::string::npos);
+    ASSERT_TRUE(SessionLists(client, 5).next());
+    ASSERT_TRUE(daemon.call(Fn::KillSession, Json::Array{"last"}));
+    EXPECT_EQ(daemon.waitExit(), 0) << daemon.errors();
+    while (!client.line().empty()) { }
+    EXPECT_TRUE(client.ended());
 }
 
 // A session pane's AFTERGLOW_SOCKET names the daemon: `aglow run` there, and

@@ -56,6 +56,10 @@ public:
     /// A daemon that no client reaches in this time ends, so a client that
     /// died before it connected leaves no process behind.
     static constexpr int StartWaitMs = 10000;
+    /// ControlSocket::Target of the application. `afterglow ctl` in a session
+    /// pane calls it here, and `aglow run` calls AfterglowProto::Run::Target:
+    /// AFTERGLOW_SOCKET of the pane names this daemon.
+    static constexpr const char* ControlTarget = "control";
 
     /// @p fileLimit is the soft RLIMIT_NOFILE that the programs of sessions
     /// get (see Session), -1 for the daemon's own. With @p statsFile, the
@@ -79,10 +83,9 @@ public:
     /// names the reason of each. In the directory of each socket that
     /// listens, the sockets of ssh sessions that a killed daemon left go.
     Listen listen(const std::vector<AfterglowProto::MuxSocket>& sockets, std::string* error);
-    /// Serves until it is idle (no session, no connection and no window) after its
-    /// first session, or after StartWaitMs without one, or until SIGTERM,
-    /// SIGINT or SIGHUP. A signal that the daemon got as ignored (nohup)
-    /// stays ignored.
+    /// Serves until it is idle (idle()) after its first session, or after
+    /// StartWaitMs without one, or until SIGTERM, SIGINT or SIGHUP. A signal
+    /// that the daemon got as ignored (nohup) stays ignored.
     Exit run();
 
 private:
@@ -173,23 +176,51 @@ private:
     /// without a pidfd, which no poll wakes for, and one that runs too long.
     int sshDueMs() const;
 
-    // `afterglow ctl watch` for a session (DaemonWatch.cpp).
+    // `afterglow ctl watch` for a session, and the subscription to the list
+    // of sessions (Signal::SessionsChanged), in DaemonWatch.cpp.
     /// A subscription to an event of the control target of @p session.
     std::string subscribe(const AfterglowProto::IpcRequest& request, AfterglowProto::IpcServerConnection& connection,
                           Session& session);
+    /// A subscription to Signal::SessionsChanged of Target. It sends its
+    /// answer itself, and then the list of sessions to the new subscriber:
+    /// empty then.
+    std::string subscribeSessions(const AfterglowProto::IpcRequest& request,
+                                  AfterglowProto::IpcServerConnection& connection);
+    /// The refusal of a subscription of @p connection to the signal of
+    /// @p request, of session @p session (0 for Target): past
+    /// MaxSubscriptions, a second one to the same signal, or an id that a
+    /// subscription of the connection has. Nothing when it may.
+    std::optional<std::string> subscriptionRefusal(const AfterglowProto::IpcRequest& request,
+                                                   const AfterglowProto::IpcServerConnection& connection,
+                                                   std::uint64_t session) const;
     /// The end of a subscription of @p connection, which names no target. It
     /// sends its answer itself, before it lets the connection go
     /// (holdForAnswers()): empty then.
     std::string unsubscribe(const AfterglowProto::IpcRequest& request, AfterglowProto::IpcServerConnection& connection);
+    /// pumpSessionWatches(), then pumpSessionList(): the step of the loop.
+    void pumpWatch();
     /// Sends the events of the watched sessions that came since the last
     /// pass, and those whose interval ended; ends the subscriptions of the
     /// sessions that ended or turned control off.
-    void pumpWatch();
-    /// pumpWatch() before @p session ends, when it is watched: its watchers
-    /// hear what its panes told before they closed.
+    void pumpSessionWatches(std::chrono::steady_clock::time_point now);
+    /// pumpSessionWatches() before @p session ends, when it is watched: its
+    /// watchers hear what its panes told before they closed.
     void flushWatch(const Session& session);
     /// When the next entry of an interval ends, -1 for none.
     int watchDueMs() const;
+    /// A connection subscribed to Signal::SessionsChanged.
+    bool sessionsWatched() const;
+    /// Sends the list of sessions to its subscribers when something may have
+    /// changed it (m_sessionsDirty), at most once in
+    /// SessionsChangedIntervalMs.
+    void pumpSessionList(std::chrono::steady_clock::time_point now);
+    /// Makes the list of sessions now, and sends it to the subscribers when
+    /// it differs from the last one sent, else only to @p added, a new
+    /// subscriber (nullptr for none).
+    void sendSessions(std::chrono::steady_clock::time_point now, AfterglowProto::IpcServerConnection* added);
+    /// When pumpSessionList() must send a change that came in the interval,
+    /// -1 for none.
+    int sessionsDueMs() const;
     void forgetWatches(const AfterglowProto::IpcServerConnection* connection);
     /// A watcher of session @p serial subscribed to textChanged.
     bool textWatched(std::uint64_t serial) const;
@@ -198,7 +229,9 @@ private:
     {
         AfterglowProto::IpcServerConnection* connection = nullptr;
         std::int64_t id = 0; ///< the subscribe request's, which names its events
-        std::uint64_t session = 0; ///< Session::serial()
+        /// Session::serial() of a subscription of the control target, 0 for
+        /// Signal::SessionsChanged of Target.
+        std::uint64_t session = 0;
         std::string signal;
     };
     /// What the last events of a pane said.
@@ -242,9 +275,6 @@ private:
     /// pumpWatch() for the watched session @p it at @p now, which it erases
     /// when its watch ends.
     void pumpWatchOf(std::map<std::uint64_t, SessionWatch>::iterator it, std::chrono::steady_clock::time_point now);
-    std::string subscribeSessions(const AfterglowProto::IpcRequest& request,
-                                  AfterglowProto::IpcServerConnection& connection);
-    void pumpSessionWatch(std::chrono::steady_clock::time_point now);
 
     // The command clients of session panes (`aglow run`), which the window
     // of the session serves, in DaemonCommands.cpp.
@@ -457,14 +487,25 @@ private:
         }
     }
     std::string listSessions(const AfterglowProto::IpcRequest& request, pid_t caller);
+    /// The sessions as Fn::ListSessions and Signal::SessionsChanged give
+    /// them, to @p caller, the process of the client (0 for none): see
+    /// Session::info().
+    std::vector<SessionInfo> sessionInfos(pid_t caller) const;
     /// The socket that session panes name in AFTERGLOW_SOCKET.
     const std::string& paneSocket() const;
     std::vector<std::unique_ptr<Session>>::iterator find(const std::string& name);
     std::string freeName();
     void reap();
-    /// No session, no connection and no window: nothing can need the daemon
-    /// now.
+    /// No session, no window, and no connection but those that only
+    /// subscribed to Signal::SessionsChanged (watchesSessionsOnly()):
+    /// nothing can need the daemon now. Such a subscriber does not keep a
+    /// daemon: its list would stay empty.
     bool idle() const;
+    /// @p connection holds a subscription to Signal::SessionsChanged and no
+    /// other, and nothing else of it waits: no call in its buffer, no
+    /// selected session, no relay, no environment for a new session and no
+    /// call that a window answers.
+    bool watchesSessionsOnly(const AfterglowProto::IpcServerConnection& connection) const;
 
     /// Writes m_frameStats to m_statsFile as JSON, through a file next to
     /// it that replaces it: a reader sees the whole counts or the earlier ones.
@@ -474,8 +515,14 @@ private:
     const std::string m_statsFile; ///< empty: no counts
     FrameStats m_frameStats;
     std::vector<Subscription> m_subscriptions;
-    std::string m_lastSessionsSnapshot;
-    std::chrono::steady_clock::time_point m_lastSessionsBroadcast{};
+    /// Something may have changed the list of sessions since sendSessions():
+    /// a pass of the loop that the poll woke, that answered a call or that
+    /// dropped a window, or the end of a session.
+    bool m_sessionsDirty = false;
+    /// When sendSessions() made the list last.
+    std::optional<std::chrono::steady_clock::time_point> m_sessionsSent;
+    /// The list that the subscribers got last, without the times, as JSON.
+    std::string m_sessionsSnapshot;
     std::uint64_t m_lastSessionSerial = 0;
     std::map<std::uint64_t, SessionWatch> m_watches; ///< by Session::serial()
     /// A pass dropped a window that failed after the reads: no poll would

@@ -1635,17 +1635,21 @@ void MuxPane::contextChanged()
 
 void MuxPane::programStatusChanged()
 {
-    // m_mutex held: the terminal calls it. A status walks the records: only
-    // for a watch.
+    // m_mutex held: the terminal calls it. A record can change for its
+    // progress alone, which is no news.
+    std::pair<std::string, std::string> status = statusOf(m_terminal.programStatus());
     bool wake = false;
     {
         std::lock_guard lock(m_hostMutex);
-        if (!m_watched)
+        if (status == m_status)
             return;
-        auto [state, text] = statusOf(m_terminal.programStatus());
-        wake = watchLocked({WatchEvent::Kind::Status, std::move(state), std::move(text)});
+        m_status = status;
+        if (m_watched)
+            wake = watchLocked({WatchEvent::Kind::Status, std::move(status.first), std::move(status.second)});
     }
-    if (wake)
+    // One wake until the daemon takes the change: a program that sends
+    // status after status wakes it once for them.
+    if (!m_statusChanged.exchange(true) || wake)
         m_wake();
 }
 
@@ -1697,12 +1701,10 @@ std::pair<std::string, std::string> MuxPane::statusOf(const AfterglowVt::Program
     return out;
 }
 
-std::optional<std::pair<std::string, std::string>> MuxPane::status() const
+std::pair<std::string, std::string> MuxPane::status() const
 {
-    std::lock_guard lock(m_mutex);
-    if (m_decoding)
-        return std::nullopt;
-    return statusOf(m_terminal.programStatus());
+    std::lock_guard lock(m_hostMutex);
+    return m_status;
 }
 
 void MuxPane::setOptions(const AfterglowVt::TerminalOptions& options)

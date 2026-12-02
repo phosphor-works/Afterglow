@@ -33,7 +33,9 @@ namespace Afterglow {
 /// subscription {"type":"subscribe","id":N,"target":"control","signal":S},
 /// and the daemon answers each with a reply or an error frame of its id. The
 /// events of a subscription carry its id as "subscriptionId", and an error
-/// frame of that id ends it.
+/// frame of that id ends it. Afterglow's watch of the list of sessions
+/// (Control::watchMuxSessions) subscribes on such a link too, to the mux
+/// target.
 class DaemonLink : public QObject
 {
     Q_OBJECT
@@ -99,8 +101,13 @@ public:
     /// Subscribes to the event @p event of the control target. @p answer
     /// tells whether the daemon took it. Its events come as controlEvent().
     void subscribe(const QString& event, Answer answer);
+    /// Subscribes to the event @p event of @p target: "mux" for
+    /// AfterglowMux::Signal::SessionsChanged.
+    void subscribe(const QString& target, const QString& event, Answer answer);
 
 Q_SIGNALS:
+    /// An event of a subscription that subscribe() made: @p name is its
+    /// event.
     void controlEvent(const QString& name, const QJsonArray& args);
     /// An event of no subscription: the output of a run of the commands
     /// target, which comes to the connection of the run. @p bytes is the

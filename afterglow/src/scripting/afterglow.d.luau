@@ -261,6 +261,8 @@ export type OperationData = {
     pane_ids: {[string]: number}?, tab_ids: {[string]: number}?, warnings: { string }?,
     -- Local aglow-mux session listing (afterglow.mux_sessions).
     sessions: { MuxSession }?,
+    -- mux_new: the daemon's ID of the first pane of the new session.
+    session_pane: number?,
 }
 export type ResultEvent = {
     request_id: string,
