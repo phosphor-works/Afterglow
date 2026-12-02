@@ -3,9 +3,13 @@
 #include "app/Application.h"
 #include "app/InstanceSocket.h"
 #include "app/Startup.h"
+#include "PaneLaunchOptions.h"
+#include "TerminalWindow.h"
+#include "config/Keybinds.h"
 #include "config/Settings.h"
 #include "mux/MuxClient.h"
 #include "scripting/ScriptHost.h"
+#include "shaders/ShaderLibrary.h"
 #include "shaders/ShaderRefs.h"
 #include <AfterglowProto/Socket.h>
 #include <QApplication>
@@ -217,7 +221,7 @@ int main(int argc, char** argv)
     // arguments (X11 session management) before the parser sees them.
     for (const auto& name :
          {"case", "output", "config", "child", "repo", "width", "height", "duration", "history", "samples", "panes",
-          "path", "mux-session", "mux-runtime", "mux-state", "proxy", "window-history"})
+          "path", "mux-session", "mux-runtime", "mux-state", "proxy", "window-history", "shaders", "rate"})
         parser.addOption(
             QCommandLineOption(QString::fromLatin1(name), QString::fromLatin1(name), QStringLiteral("value")));
     const QCommandLineOption accountingOption(QStringLiteral("accounting"),
@@ -238,10 +242,11 @@ int main(int argc, char** argv)
     };
     try {
         const QString mode = str("case"), out = str("output");
-        const QStringList modes{QStringLiteral("idle"),  QStringLiteral("idle-blink"), QStringLiteral("scroll"),
-                                QStringLiteral("wheel"), QStringLiteral("resize"),     QStringLiteral("history"),
-                                QStringLiteral("input"), QStringLiteral("input-load"), QStringLiteral("scripts"),
-                                QStringLiteral("attach")};
+        const QStringList modes{QStringLiteral("idle"),    QStringLiteral("idle-blink"), QStringLiteral("scroll"),
+                                QStringLiteral("wheel"),   QStringLiteral("resize"),     QStringLiteral("history"),
+                                QStringLiteral("input"),   QStringLiteral("input-load"), QStringLiteral("scripts"),
+                                QStringLiteral("attach"),  QStringLiteral("shader"),     QStringLiteral("panes"),
+                                QStringLiteral("overview")};
         if (!modes.contains(mode) || out.isEmpty() || str("config").isEmpty())
             throw std::runtime_error("Missing or invalid case/output/config");
         // The way to the pane's terminal: its own PTY (local), a session of
@@ -254,6 +259,12 @@ int main(int argc, char** argv)
             throw std::runtime_error("The scripts case has only the local path");
         if (path == QLatin1String("local") && mode == QLatin1String("attach"))
             throw std::runtime_error("The attach case needs a session path");
+        // The renderer draws the same frames on each path: the cases of the
+        // renderer have the local path only.
+        const bool rendering =
+            mode == QLatin1String("shader") || mode == QLatin1String("panes") || mode == QLatin1String("overview");
+        if (path != QLatin1String("local") && rendering)
+            throw std::runtime_error("The rendering cases have only the local path");
         if (mode != QLatin1String("scripts") && str("child").isEmpty())
             throw std::runtime_error("Missing child");
         const bool accounting = parser.isSet(accountingOption);
@@ -261,6 +272,8 @@ int main(int argc, char** argv)
         const int width = integer("width", 1920, 720, 7680), height = integer("height", 1080, 480, 4320);
         const int duration = integer("duration", 15, 1, 120), retained = integer("history", 100000, 0, 1000000);
         const int sampleCount = integer("samples", 100, 1, 1000), paneCount = integer("panes", 8, 1, 128);
+        // The rows that each pane of the panes and overview cases writes in a second.
+        const int rate = integer("rate", 60, 1, 100000);
         QJsonObject result{{QStringLiteral("case"), mode},
                            {QStringLiteral("pid"), double(getpid())},
                            {QStringLiteral("path"), path},
@@ -274,6 +287,25 @@ int main(int argc, char** argv)
         QJsonObject noEventShaders;
         for (const QString& key : ShaderEventKeys)
             noEventShaders.insert(key, QString());
+        // The shader cases name their packs (--shaders, a Shaders object).
+        if (parser.isSet(QStringLiteral("shaders"))) {
+            QJsonParseError error{};
+            const QJsonObject chosen = QJsonDocument::fromJson(str("shaders").toUtf8(), &error).object();
+            if (error.error != QJsonParseError::NoError)
+                throw std::runtime_error("--shaders needs a JSON object");
+            // A pack that is not found draws nothing, and the case would
+            // measure no shader: every pack must be in the library that the
+            // window reads, beside the config file.
+            const QStringList known = ShaderLibrary(QFileInfo(str("config")).absolutePath()).packIds();
+            for (auto it = chosen.begin(); it != chosen.end(); ++it) {
+                const QJsonArray refs = it.value().isArray() ? it.value().toArray() : QJsonArray{it.value()};
+                for (const auto& ref : refs) {
+                    if (!ref.toString().isEmpty() && !known.contains(ref.toString()))
+                        throw std::runtime_error("No shader pack " + ref.toString().toStdString());
+                }
+                noEventShaders.insert(it.key(), it.value());
+            }
+        }
         QJsonArray features{QStringLiteral("calt"), QStringLiteral("liga")};
         for (int i = 1; i <= 10; ++i)
             features.append(QStringLiteral("ss%1").arg(i, 2, 10, QLatin1Char('0')));
@@ -327,6 +359,8 @@ int main(int argc, char** argv)
         QStringList program{QStringLiteral("/bin/cat")};
         if (mode.startsWith(QLatin1String("input")))
             program = {QStringLiteral("python3"), str("child"), mode, out};
+        else if (mode == QLatin1String("panes") || mode == QLatin1String("overview"))
+            program = {QStringLiteral("python3"), str("child"), QStringLiteral("stream"), QString::number(rate)};
         else if (mode != QLatin1String("scripts"))
             program = {QStringLiteral("python3"), str("child"), QStringLiteral("fill"), out,
                        QString::number(mode.startsWith(QLatin1String("idle")) ? 0 : retained)};
@@ -446,7 +480,11 @@ int main(int argc, char** argv)
                 return 0;
             }
         }
+        // The window's own start: its renderer, its chrome and the shader
+        // packs that it compiles, before its first frame.
+        const double windowStart = nowMs();
         auto* window = app.newWindow(options);
+        result.insert(QStringLiteral("window_new_ms"), nowMs() - windowStart);
         qt.target = window;
         window->setGpuTimingEnabled(true);
         window->resize(width, height);
@@ -468,6 +506,43 @@ int main(int argc, char** argv)
         result.insert(QStringLiteral("height"), window->height());
         result.insert(QStringLiteral("dpr"), window->devicePixelRatio());
         result.insert(QStringLiteral("refresh_hz"), window->screen()->refreshRate());
+        if (mode == QLatin1String("panes") || mode == QLatin1String("overview")) {
+            // The panes case splits one tab into --panes panes, each time the
+            // pane with the most room along its longer side, so the panes make
+            // a grid. The overview case puts the panes in 4 tabs.
+            const int tabs = mode == QLatin1String("overview") ? std::min(4, paneCount) : 1;
+            PaneLaunchOptions launch;
+            launch.command = program;
+            for (int tab = 0; tab < tabs; ++tab) {
+                Pane* first = pane;
+                QString error;
+                if (tab > 0 && !(first = window->openTab(launch, &error)))
+                    throw std::runtime_error("Cannot open a tab: " + error.toStdString());
+                std::vector<Pane*> inTab{first};
+                const int count = paneCount / tabs + (tab < paneCount % tabs ? 1 : 0);
+                while (int(inTab.size()) < count) {
+                    // A cell is about twice as high as it is wide.
+                    const auto room = [](const Pane* p) {
+                        return std::max(p->cols(), 2 * p->rows());
+                    };
+                    Pane* largest = *std::max_element(inTab.begin(), inTab.end(), [&](Pane* a, Pane* b) {
+                        return room(a) < room(b);
+                    });
+                    const auto direction = largest->cols() >= 2 * largest->rows() ? SplitTree::Direction::Right
+                                                                                  : SplitTree::Direction::Down;
+                    Pane* added = window->splitPane(largest, direction, launch, &error);
+                    if (!added)
+                        throw std::runtime_error("Cannot split a pane: " + error.toStdString());
+                    inTab.push_back(added);
+                    // The split lays the panes out in the next frame.
+                    waitMs(50);
+                }
+            }
+            if (tabs > 1)
+                window->runAction(pane, Action::NextTab);
+            waitMs(1000);
+            pane = window->focusedPane();
+        }
         result.insert(QStringLiteral("cols"), pane->cols());
         result.insert(QStringLiteral("rows"), pane->rows());
         if (mode.startsWith(QLatin1String("idle"))) {
@@ -479,7 +554,7 @@ int main(int argc, char** argv)
         muxAt[QStringLiteral("before")] = muxStats;
         result.insert(QStringLiteral("memory_before"), memory());
         if (mode == QLatin1String("history") || mode == QLatin1String("scroll") || mode == QLatin1String("wheel")
-            || mode == QLatin1String("resize")) {
+            || mode == QLatin1String("resize") || mode == QLatin1String("shader")) {
             const QJsonObject filled = fill(pane, out, retained);
             result.insert(QStringLiteral("fill"), filled);
             result.insert(QStringLiteral("history_fill_ms"), filled.value(QStringLiteral("window_ms")));
@@ -503,7 +578,12 @@ int main(int argc, char** argv)
         // Frames that showed rows that the window had not got from the
         // daemon yet (Pane::framesWithAbsentRows()).
         const std::uint64_t absentBefore = pane->framesWithAbsentRows();
-        if (mode == QLatin1String("scroll")) {
+        // The frames that the overview was open for (overview case).
+        std::vector<double> overviewFrames;
+        int overviewRefused = 0;
+        if (mode == QLatin1String("scroll") || mode == QLatin1String("shader")) {
+            // The shader case scrolls as the scroll case does, so that each
+            // frame has new rows for the packs to draw over.
             QObject::connect(&driver, &QTimer::timeout, [&] {
                 const double start = nowMs();
                 // Repeated scrollbar traversal, including near-oldest and newest rows.
@@ -530,6 +610,38 @@ int main(int argc, char** argv)
             });
             driver.start(16);
             waitMs(duration * 1000);
+        } else if (mode == QLatin1String("panes")) {
+            // The panes write their rows: the window draws what they change.
+            waitMs(duration * 1000);
+        } else if (mode == QLatin1String("overview")) {
+            // Every 200 ms in turn: open the overview, move the highlight to
+            // the next card 6 times, close it.
+            qt.afterFrame = [&] {
+                if (window->overviewOpen())
+                    overviewFrames.push_back(qt.frames.back());
+            };
+            QObject::connect(&driver, &QTimer::timeout, [&] {
+                const double start = nowMs();
+                const int step = operations % 8;
+                if (step == 0) {
+                    // No exception through the event loop: the case checks after it.
+                    if (!window->openOverview())
+                        ++overviewRefused;
+                } else {
+                    const int code = step == 7 ? int(Qt::Key_Escape) : int(Qt::Key_Tab);
+                    QKeyEvent press(QEvent::KeyPress, code, Qt::NoModifier);
+                    QCoreApplication::sendEvent(window, &press);
+                    QKeyEvent release(QEvent::KeyRelease, code, Qt::NoModifier);
+                    QCoreApplication::sendEvent(window, &release);
+                }
+                ++operations;
+                operationTimes.push_back(nowMs() - start);
+            });
+            driver.start(200);
+            waitMs(duration * 1000);
+            qt.afterFrame = {};
+            if (overviewRefused)
+                throw std::runtime_error("The overview did not open");
         } else if (mode == QLatin1String("resize")) {
             QObject::connect(&driver, &QTimer::timeout, [&] {
                 const double start = nowMs();
@@ -736,6 +848,10 @@ int main(int argc, char** argv)
         result.insert(QStringLiteral("cpu_ms"), cpu);
         result.insert(QStringLiteral("cpu_percent_one_core"), 100 * cpu / wall);
         result.insert(QStringLiteral("frame_service"), distribution(qt.frames));
+        if (mode == QLatin1String("overview"))
+            result.insert(QStringLiteral("overview_frame_service"), distribution(overviewFrames));
+        if (rendering)
+            result.insert(QStringLiteral("panes"), paneCount);
         result.insert(QStringLiteral("frames_with_absent_rows"), double(pane->framesWithAbsentRows() - absentBefore));
         result.insert(QStringLiteral("terminal_gpu_elapsed"), distribution(qt.gpu));
         result.insert(QStringLiteral("frame_intervals"), distribution(qt.intervals));

@@ -68,9 +68,39 @@ def write_json(path, value):
     temporary.replace(path)
 
 
+def drm_memory(pid):
+    """The GPU memory of a process from the fdinfo of its DRM clients (amdgpu,
+    i915, xe and others): resident VRAM and GTT in KiB, each client once."""
+    clients = {}
+    try:
+        fds = list(Path(f'/proc/{pid}/fdinfo').iterdir())
+    except OSError:
+        return None
+    for fd in fds:
+        try:
+            fields = dict(line.split(':', 1) for line in fd.read_text().splitlines() if ':' in line)
+        except OSError:
+            continue
+        client = fields.get('drm-client-id')
+        if client is None:
+            continue
+        def kib(key):
+            value = fields.get(key, '').split()
+            if not value:
+                return 0
+            return int(value[0]) * {'KiB': 1, 'MiB': 1024, 'GiB': 1048576}.get(value[1] if len(value) > 1 else 'KiB', 1)
+        clients[client.strip()] = {'vram_kib': kib('drm-memory-vram'), 'gtt_kib': kib('drm-memory-gtt')}
+    if not clients:
+        return None
+    return {key: sum(c[key] for c in clients.values()) for key in ('vram_kib', 'gtt_kib')}
+
+
 def gpu_sample(pid):
     samples = []
     if not shutil.which('nvidia-smi'):
+        memory = drm_memory(pid)
+        if memory:
+            samples.append({'framebuffer_mib': memory['vram_kib'] / 1024, 'gtt_mib': memory['gtt_kib'] / 1024})
         return samples
     text = command(['nvidia-smi', 'pmon', '-s', 'um', '-c', '1'])
     for line in text.splitlines():
@@ -87,8 +117,10 @@ TICK_MS = 1000 / os.sysconf('SC_CLK_TCK')
 PATHS = ('local', 'mux', 'ssh', 'detached')
 # The cases of each path. The scripts case does not use a pane, and the attach
 # case needs a session. A detached session has no window to draw, scroll,
-# resize or type in.
-PATH_CASES = {'local': {'idle', 'idle-blink', 'scroll', 'wheel', 'resize', 'history', 'input', 'input-load', 'scripts'},
+# resize or type in. The renderer draws the same frames on each path, so the
+# rendering cases (shader, panes, overview) have the local path only.
+PATH_CASES = {'local': {'idle', 'idle-blink', 'scroll', 'wheel', 'resize', 'history', 'input', 'input-load', 'scripts',
+                        'shader', 'panes', 'overview'},
               'mux': {'idle', 'idle-blink', 'scroll', 'wheel', 'attach', 'resize', 'history', 'input', 'input-load'},
               'detached': {'idle', 'history'}}
 PATH_CASES['ssh'] = PATH_CASES['mux']
@@ -364,15 +396,64 @@ def stop(process):
             process.wait()
 
 
+# The packs of each variant of the shader case: the Shaders settings, and the
+# folders of example packs that the case copies to the user's shader folder.
+# Each pack is in a chain that its README names. "phosphor" is the scene of the
+# Phosphor example, with the chains of its config.
+SHADER_VARIANTS = {
+    'none': ({}, []),
+    'bloom': ({'window': ['bloom']}, []),
+    'cursor-trail': ({'pane': ['cursor-trail']}, []),
+    'phosphor-depths': ({'window': ['phosphor-depths']}, []),
+    'crt-curve': ({'window': ['crt-curve']}, ['examples/shaders/crt-curve']),
+    'feedback-glow': ({'pane': ['feedback-glow']}, ['examples/shaders/feedback-glow']),
+    'depth-trails': ({'background': ['depth-trails']}, ['examples/shaders/depth-trails']),
+    'orrery': ({'background': ['orrery']}, ['examples/shaders/orrery']),
+    'mesh-reactor': ({'background': ['mesh-reactor']}, ['examples/shaders/mesh-reactor']),
+    'phosphor': (None, ['examples/phosphor/shaders']),
+}
+# The packs of the overview case: Shaders.overview.
+OVERVIEW_PACKS = {'phosphor-overview': [], 'plain-overview': [], 'pane-deck': ['examples/shaders/pane-deck']}
+
+
+def case_shaders(config, mode, variant):
+    """The Shaders settings of a rendering case, after its example packs are in
+    the shader folder beside the case's config.json in @p config. None for the
+    other cases."""
+    if mode not in ('shader', 'overview'):
+        return None
+    if mode == 'overview':
+        shaders, folders = {'overview': variant}, OVERVIEW_PACKS[variant]
+    else:
+        shaders, folders = SHADER_VARIANTS[variant]
+    target = config / 'shaders'
+    for folder in folders:
+        source = REPO / folder
+        # A folder of packs (the Phosphor example), or one pack.
+        if (source / 'metadata.json').exists():
+            shutil.copytree(source, target / source.name, dirs_exist_ok=True)
+        else:
+            shutil.copytree(source, target, dirs_exist_ok=True)
+    if shaders is None:
+        example = json.loads((REPO / 'examples/phosphor/config/phosphor.json').read_text())['Shaders']
+        shaders = {key: example[key] for key in ('background', 'text', 'cursor', 'pane', 'window') if key in example}
+    return shaders
+
+
 def run_window_case(binary, output, config_root, case, path, width, height, repeat, duration, samples, ssh,
-                    window_history=None):
+                    window_history=None, variant=None):
     mode, history, panes = case
-    name = f'{path}-{width}x{height}-{mode}-h{history}-p{panes}-r{repeat}'
+    label = f'{mode}-{variant}' if variant else mode
+    name = f'{path}-{width}x{height}-{label}-h{history}-p{panes}-r{repeat}'
     result_path = output / (name + '.json')
     config = config_root / name
     config.mkdir()
+    shaders = case_shaders(config, mode, variant)
+    # The cache folder is the runner's, shared by the cases of one size: the
+    # user's caches take no part.
     env = private_environment(dict(
-        os.environ, XDG_CONFIG_HOME=str(config), QT_QUICK_CONTROLS_STYLE='Basic',
+        os.environ, XDG_CONFIG_HOME=str(config), XDG_CACHE_HOME=str(config_root / 'cache'),
+        QT_QUICK_CONTROLS_STYLE='Basic',
         QT_QPA_PLATFORMTHEME='generic', QT_LOGGING_RULES='*.debug=false',
         QT_SCALE_FACTOR='1', QT_SCREEN_SCALE_FACTORS='', QT_AUTO_SCREEN_SCALE_FACTOR='0'))
     cmd = [str(binary), '--case', mode, '--output', str(result_path), '--config', str(config / 'config.json'),
@@ -382,6 +463,8 @@ def run_window_case(binary, output, config_root, case, path, width, height, repe
            '--path', path, '--accounting']
     if window_history is not None:
         cmd += ['--window-history', str(window_history)]
+    if shaders is not None:
+        cmd += ['--shaders', json.dumps(shaders)]
     gpu = []
     samples_by_phase = {}
     start = time.monotonic()
@@ -400,6 +483,7 @@ def run_window_case(binary, output, config_root, case, path, width, height, repe
                                    env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         stack.callback(stop, process)
         ack = Path(str(result_path) + '.phase.ack')
+        sampled = 0
         while process.poll() is None:
             if time.monotonic() - start > 900:
                 raise TimeoutError(name)
@@ -414,13 +498,18 @@ def run_window_case(binary, output, config_root, case, path, width, height, repe
                 if daemon:
                     samples_by_phase[phase['phase']]['daemon_frames'] = daemon.frames()
                 ack.write_text(phase['phase'])
-            if phase.get('phase') == 'measure':
+            # Twice a second: a read of DRM fdinfo walks the buffers of the
+            # process, which the window's render thread then waits for.
+            if phase.get('phase') == 'measure' and time.monotonic() - sampled >= .5:
+                sampled = time.monotonic()
                 gpu.extend(gpu_sample(phase['pid']))
             time.sleep(.02)
         if process.returncode:
             raise RuntimeError(f'{name} failed ({process.returncode}); see {output / (name + ".log")}')
     result = json.loads(result_path.read_text())
     result['repeat'] = repeat
+    if variant:
+        result['variant'] = variant
     if daemon:
         result['daemon_start_ms'], result['session_new_ms'] = daemon.start_ms, daemon.session_ms
     result['gpu_process_samples'] = gpu
@@ -481,7 +570,12 @@ def main():
     parser.add_argument('--duration', type=int, default=15)
     parser.add_argument('--samples', type=int, default=100)
     parser.add_argument('--sizes', nargs='+', default=['1920x1080', '3840x2160'])
-    parser.add_argument('--cases', nargs='+', choices=['idle','idle-blink','scroll','wheel','attach','resize','history','input','input-load','scripts'])
+    parser.add_argument('--cases', nargs='+', choices=['idle','idle-blink','scroll','wheel','attach','resize','history',
+                                                       'input','input-load','scripts','shader','panes','overview'])
+    parser.add_argument('--shaders', nargs='+', choices=list(SHADER_VARIANTS), default=list(SHADER_VARIANTS),
+                        help='The variants of the shader case')
+    parser.add_argument('--overview-packs', nargs='+', choices=list(OVERVIEW_PACKS), default=list(OVERVIEW_PACKS),
+                        help='The packs of the overview case')
     parser.add_argument('--paths', nargs='+', choices=PATHS, default=list(PATHS))
     parser.add_argument('--window-history', type=int,
                         help='Mux.windowHistory of the window: the history rows that it keeps of a session pane')
@@ -543,7 +637,8 @@ def main():
     cases = [('idle',0,1),('idle-blink',0,1),('scroll',100000,1),('scroll',1000000,1),
              ('wheel',100000,1),('wheel',1000000,1),('attach',0,1),('attach',100000,1),('attach',1000000,1),('resize',100000,1),
              ('history',0,1),('history',100000,1),('history',1000000,1),
-             ('input',0,1),('input-load',0,1),('scripts',0,1),('scripts',0,8),('scripts',0,32)]
+             ('input',0,1),('input-load',0,1),('scripts',0,1),('scripts',0,8),('scripts',0,32),
+             ('shader',1000,1),('panes',0,1),('panes',0,4),('panes',0,16),('overview',0,4),('overview',0,16)]
     if args.cases:
         cases = [case for case in cases if case[0] in args.cases]
     results = []
@@ -581,8 +676,10 @@ def main():
                     for repeat in range(1,args.repeats+1):
                         for path in window_paths:
                             for case in path_cases(path):
-                                record(run_window_case(binary,output,desktop_root,case,path,width,height,repeat,
-                                                       args.duration,args.samples,ssh,args.window_history))
+                                variants = {'shader': args.shaders, 'overview': args.overview_packs}.get(case[0], [None])
+                                for variant in variants:
+                                    record(run_window_case(binary,output,desktop_root,case,path,width,height,repeat,
+                                                           args.duration,args.samples,ssh,args.window_history,variant))
                 finally:
                     os.environ.clear()
                     os.environ.update(previous)
