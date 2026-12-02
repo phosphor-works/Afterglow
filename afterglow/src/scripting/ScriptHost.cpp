@@ -510,6 +510,7 @@ const EffectKind Kinds[] = {
     {"focus", true, false, {}, false},
     {"close", true, true, {}, false},
     {"set_title", true, false, {"title"}, false},
+    {"set_window_title", true, false, {"title"}, false},
     {"copy", false, false, {"text"}, false},
     {"open_url", false, false, {"url"}, false},
     {"action", true, false, {"name"}, false},

@@ -522,6 +522,33 @@ return {
     EXPECT_EQ(rec.results[0].second, QStringLiteral("close needs a pane"));
 }
 
+// set_window_title reaches the window of its pane with its title, an empty
+// one included, and needs a pane.
+TEST_F(ScriptHostTest, SetWindowTitleNamesThePanesWindow)
+{
+    WRITE(user, QStringLiteral("a.luau"), R"(
+return {
+    metadata = { commands={go={summary="go",palette="go"}} },
+    run_command = function(command, ev)
+        return { afterglow.set_window_title(ev.pane, "build"), afterglow.set_window_title(ev.pane) }
+    end,
+}
+)");
+    host->setEnabled(true);
+    ASSERT_TRUE(run(QStringLiteral("a.go"), 7));
+    ASSERT_EQ(rec.applied.size(), 2);
+    EXPECT_EQ(rec.applied[0].value(QStringLiteral("kind")), QStringLiteral("set_window_title"));
+    EXPECT_EQ(rec.applied[0].value(QStringLiteral("pane")).toUInt(), 7u);
+    EXPECT_EQ(rec.applied[0].value(QStringLiteral("title")), QStringLiteral("build"));
+    EXPECT_EQ(rec.applied[1].value(QStringLiteral("title")), QString());
+    rec.applied.clear();
+    rec.results.clear();
+    ASSERT_TRUE(run(QStringLiteral("a.go"), 0));
+    EXPECT_TRUE(rec.applied.isEmpty());
+    ASSERT_FALSE(rec.results.isEmpty());
+    EXPECT_EQ(rec.results[0].second, QStringLiteral("set_window_title needs a pane"));
+}
+
 TEST_F(ScriptHostTest, StructuralEffectsAreRateLimited)
 {
     WRITE(user, QStringLiteral("a.luau"), R"(

@@ -77,6 +77,7 @@ _afterglow_actions() {
         'close_tab:close tab'
         'close_other_tabs:close the other tabs'
         'rename_tab:change tab title'
+        'rename_window:change window title'
         'move_tab_left:move tab left'
         'move_tab_right:move tab right'
         'goto_tab_1:go to tab 1'
@@ -169,6 +170,7 @@ _afterglow_ctl() {
         'close:close the pane'
         'set-title:set the pane'"'"'s title'
         'set-tab-title:set the title of the pane'"'"'s tab'
+        'set-window-title:set the title of the pane'"'"'s window'
         'resize:move an edge of the pane'
         'send-key:type keys by name'
         'scroll:scroll the pane'
@@ -309,7 +311,7 @@ _afterglow_ctl() {
             '--position[where the popup sits]:position:(center top bottom left right top-left top-right bottom-left bottom-right)' \
             '(--border --no-border)--border[draw a border]' '(--border --no-border)--no-border[draw no border]' \
             "${reads[@]}" ;;
-    set-title|set-tab-title) _arguments -S $pane '*:title:' ;;
+    set-title|set-tab-title|set-window-title) _arguments -S $pane '*:title:' ;;
     colors) _arguments $pane '--json[print JSON]' ;;
     # --all sets every pane: no --pane with it.
     set-colors) _arguments -S '(--all)--pane[the pane]:pane ID:' '(--pane)--all[every pane]' '--reset[the configured colors first]' \

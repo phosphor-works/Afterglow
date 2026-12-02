@@ -359,6 +359,7 @@ A color in `Colors` and in `Mux.agentColor` has one of the forms of [color value
 | `rename_pane` | `[]` |
 | `rename_session` | `[]` |
 | `rename_tab` | `[]` |
+| `rename_window` | `[]` |
 | `reset` | `[]` |
 | `resize_down` | `"Ctrl+Shift+Alt+Down"` |
 | `resize_left` | `"Ctrl+Shift+Alt+Left"` |

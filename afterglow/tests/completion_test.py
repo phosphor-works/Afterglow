@@ -752,6 +752,7 @@ def cases(ctl_commands, paneless, actions, options, run, overlay, screenshot, mu
     yield 'afterglow ctl send-key ', lambda got: {'ctrl+c', 'enter', 'page_up', 'f5'} <= got and all(map(key_name_parses, got))
     yield 'afterglow ctl send-key ctrl+c ', lambda got: {'ctrl+c', 'enter'} <= got and all(map(key_name_parses, got))
     yield 'afterglow ctl set-tab-title -', {'--pane'}
+    yield 'afterglow ctl set-window-title -', {'--pane'}
     yield 'afterglow ctl colors -', ctl('colors')
     yield 'afterglow ctl set-colors -', ctl('set-colors')
     # --all sets every pane: it takes no --pane.

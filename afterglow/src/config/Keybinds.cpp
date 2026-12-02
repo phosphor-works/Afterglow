@@ -77,6 +77,7 @@ const ActionInfo Actions[] = {
     {Action::CloseTab, "close_tab", "Close Tab", Structural, {"Ctrl+Shift+Q"}},
     {Action::CloseOtherTabs, "close_other_tabs", "Close Other Tabs", Structural, {}},
     {Action::RenameTab, "rename_tab", "Change Tab Title", 0, {}},
+    {Action::RenameWindow, "rename_window", "Change Window Title", 0, {}},
     {Action::MoveTabLeft, "move_tab_left", "Move Tab Left", 0, {"Ctrl+Shift+Alt+PgUp"}},
     {Action::MoveTabRight, "move_tab_right", "Move Tab Right", 0, {"Ctrl+Shift+Alt+PgDown"}},
     {Action::GotoTab1, "goto_tab_1", "Go to Tab 1", 0, {"Alt+1"}},

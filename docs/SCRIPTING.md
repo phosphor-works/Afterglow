@@ -183,6 +183,7 @@ Use direct creation helpers when you need a returned pane ID.
 
 `copy` fails when the text is longer than 4,194,304 UTF-16 units. Afterglow does not cut it.
 `notify` cuts its title to 256 UTF-16 units and its body to 2,048. `set_title` cuts the title to 256 UTF-16 units.
+`set_window_title` sets the title of the window of the pane, which the titles of its panes do not replace, and cuts it to 256 UTF-16 units. An empty title gives the title back to the focused pane.
 `send_text` fails with `operation_failed` when the program has exited, or when 32 MiB of input waits for the program already.
 `open_url` opens only `http`, `https` and `mailto` URLs. Another scheme fails.
 `open_url` also fails when the desktop cannot take the request.
@@ -1351,6 +1352,7 @@ The [typed declarations](../afterglow/src/scripting/afterglow.d.luau) give the s
 | `afterglow.focus` | `(pane: PaneRef) -> Effect` |
 | `afterglow.close` | `(pane: PaneRef) -> Effect` |
 | `afterglow.set_title` | `(pane: PaneRef, title: string) -> Effect` |
+| `afterglow.set_window_title` | `(pane: PaneRef, title: string) -> Effect` |
 | `afterglow.copy` | `(text: string) -> Effect` |
 | `afterglow.open_url` | `(url: string) -> Effect` |
 | `afterglow.action` | `(pane: PaneRef, name: string) -> Effect` |

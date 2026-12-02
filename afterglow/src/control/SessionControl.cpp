@@ -296,6 +296,11 @@ MuxClient::ControlAnswer answerNow(Control& control, TerminalWindow& window, con
             return failed(error);
         return {};
     }
+    if (fn == QLatin1String("setWindowTitle")) {
+        if (const QString error = control.setWindowTitle(id, args.at(1).toString()); !error.isEmpty())
+            return failed(error);
+        return {};
+    }
     if (fn == QLatin1String("signal")) {
         if (const QString error = control.signal(id, args.at(1).toDouble(), args.at(2).toDouble()); !error.isEmpty())
             return failed(error);

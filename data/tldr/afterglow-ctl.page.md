@@ -140,6 +140,10 @@
 
 `afterglow ctl set-tab-title {{title}}`
 
+- Set the window title:
+
+`afterglow ctl set-window-title {{title}}`
+
 - Move a pane edge by a number of cells:
 
 `afterglow ctl resize --direction {{right}} --cells {{5}}`
