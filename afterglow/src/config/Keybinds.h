@@ -55,6 +55,7 @@ enum class Action {
     SplitUp,
     ClearScreen,
     ClearScrollback,
+    SaveScrollback,
     ResetTerminal,
     RenamePane,
     RenameTab,

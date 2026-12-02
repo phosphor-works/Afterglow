@@ -4187,7 +4187,8 @@ bool TerminalWindow::handleShortcut(QKeyEvent* e)
         updateKeyMode();
     // A held chord runs these once: each repeat would open, split, close or
     // move one more (a moved pane finds itself alone in its new tab, and
-    // shows the refusal again), open the configuration again, or turn a
+    // shows the refusal again), open the configuration or a file picker
+    // again, or turn a
     // toggle back, or reload and show the problems again. The repeat is
     // taken all the same: it is no key for the program. Focus, resize,
     // scroll, font size and the tab and prompt moves repeat.
@@ -4208,6 +4209,7 @@ bool TerminalWindow::handleShortcut(QKeyEvent* e)
                                               Action::ShowLastOutput,
                                               Action::ShowFirstOutputOnScreen,
                                               Action::ShowLastVisitedOutput,
+                                              Action::SaveScrollback,
                                               Action::OpenConfig,
                                               Action::ReloadConfig,
                                               Action::ToggleFullscreen,
@@ -4421,6 +4423,10 @@ bool TerminalWindow::performAction(Action action)
             target->clearScrollback();
             scheduleRender();
         }
+        return true;
+    case Action::SaveScrollback:
+        if (target)
+            saveScrollbackAs(target);
         return true;
     case Action::ResetTerminal:
         if (target) {
@@ -5471,6 +5477,7 @@ void TerminalWindow::openContextMenu(const QPointF& pos, const LinkHover& link)
           << action(Action::CommandPalette, QStringLiteral("Command Palette\u2026"), "system-run") << separator
           << action(Action::ClearScreen, QStringLiteral("Clear"), "edit-clear-all", pane)
           << action(Action::ClearScrollback, QStringLiteral("Clear Scrollback"), "edit-clear-history", pane)
+          << action(Action::SaveScrollback, QStringLiteral("Save Scrollback\u2026"), "document-save-as", pane)
           << action(Action::ResetTerminal, QStringLiteral("Reset"), "view-refresh", pane) << separator;
     items << submenu(QStringLiteral("Split"), "view-split-left-right",
                      {action(Action::RenamePane, QStringLiteral("Change Title\u2026"), "document-edit", pane),

@@ -368,6 +368,7 @@ A color in `Colors` and in `Mux.agentColor` has one of the forms of [color value
 | `rotate_panes_clockwise` | `"Ctrl+Shift+]"` |
 | `rotate_panes_counterclockwise` | `"Ctrl+Shift+["` |
 | `save_project` | `[]` |
+| `save_scrollback` | `[]` |
 | `scroll_bottom` | `"Shift+End"` |
 | `scroll_page_down` | `"Shift+PgDown"` |
 | `scroll_page_up` | `"Shift+PgUp"` |

@@ -491,13 +491,14 @@ public:
     /// session pane gives only what its shell reported, and a pane of a
     /// session of another host gives nothing.
     QString knownDirectory() const;
-    /// At most MaxText bytes of UTF-8, as the terminal reads by default.
-    /// @p arriving, when given, says that a session pane's rows of the
-    /// scope are still on their way from the daemon: the text has blank
-    /// lines in their place. @p truncated, when given: the text stopped at
-    /// MaxText.
+    /// At most @p limit bytes of UTF-8, MaxText as the terminal reads by
+    /// default. The rows of a session pane that the window does not keep
+    /// come from the daemon, at most MaxText bytes of them. @p arriving,
+    /// when given, says that a session pane's rows of the scope are still on
+    /// their way from the daemon: the text has blank lines in their place.
+    /// @p truncated, when given: the text stopped at its limit.
     QString text(AfterglowVt::Terminal::TextScope scope, const AfterglowVt::TextFormat& format = {},
-                 bool* arriving = nullptr, bool* truncated = nullptr);
+                 bool* arriving = nullptr, bool* truncated = nullptr, std::size_t limit = MaxText);
     /// Terminal::textSince(), at most MaxText bytes, with @p stale as the
     /// terminal gives it, and @p arriving, when given, as text() has it for
     /// the rows from @p from to the cursor.

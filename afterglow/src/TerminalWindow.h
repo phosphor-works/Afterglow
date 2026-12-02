@@ -1241,6 +1241,12 @@ private:
     /// @p pane, in @p directory with @p name: the chosen path answers it,
     /// and a close without one refuses it.
     static void saveDownloadAs(Pane* pane, const QString& directory, const QString& name, quint64 serial);
+    /// Save Scrollback: the file picker of a file for the text of @p pane's
+    /// history and screen, which the pane writes there once chosen.
+    static void saveScrollbackAs(Pane* pane);
+    /// Writes the text of @p pane's history and screen to @p path, and
+    /// tells of a failure, or of a text that its limit cut.
+    static void writeScrollback(Pane* pane, const QString& path);
     /// A program's clipboard write (OSC 52 or 5522), as Terminal.clipboardWrite says.
     void clipboardWrite(Pane* pane, const AfterglowVt::ClipboardRequest& request);
     void writeClipboard(Pane* pane, const AfterglowVt::ClipboardRequest& request);

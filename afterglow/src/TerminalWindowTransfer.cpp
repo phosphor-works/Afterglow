@@ -12,6 +12,7 @@
 #include "desktop/UploadArchive.h"
 #include "mux/MuxClient.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -20,10 +21,12 @@
 #include <QMessageBox>
 #include <QProcess>
 #include <QPushButton>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <QTemporaryFile>
 #include <QtConcurrentRun>
 
+#include <limits>
 #include <memory>
 
 namespace Afterglow {
@@ -256,6 +259,66 @@ void TerminalWindow::saveDownloadAs(Pane* pane, const QString& directory, const 
     connect(pane, &Pane::downloadCancelled, dialog, &QDialog::reject);
     connect(pane, &QObject::destroyed, dialog, &QDialog::reject);
     dialog->open();
+}
+
+void TerminalWindow::saveScrollbackAs(Pane* pane)
+{
+    auto* dialog = new QFileDialog(nullptr, tr("Save the scrollback of %1").arg(sanitizedText(pane->title(), 100)));
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setAcceptMode(QFileDialog::AcceptSave);
+    dialog->setFileMode(QFileDialog::AnyFile);
+    // The directory of the shell, when it is one of this computer.
+    const QString directory = pane->knownDirectory();
+    dialog->setDirectory(!directory.isEmpty() && QFileInfo(directory).isDir() ? directory : QDir::homePath());
+    dialog->selectFile(QStringLiteral("scrollback-%1.txt")
+                           .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd-HHmmss"))));
+    keepDialogOverPane(dialog, pane);
+    const QPointer<Pane> guard(pane);
+    // The text as it is when the user chose the file.
+    connect(dialog, &QFileDialog::fileSelected, dialog, [guard](const QString& path) {
+        if (guard)
+            writeScrollback(guard, path);
+    });
+    connect(pane, &QObject::destroyed, dialog, &QDialog::reject);
+    dialog->open();
+}
+
+void TerminalWindow::writeScrollback(Pane* pane, const QString& path)
+{
+    const auto fail = [pane](const QString& body) {
+        NotificationCenter::instance().showNotice(pane, tr("Could not save the scrollback"), body);
+    };
+    // All of it: Terminal.scrollback bounds the history of a pane. The rows
+    // of a session pane that the window does not keep come from the
+    // daemon, which sends the end of them.
+    AfterglowVt::TextFormat format;
+    format.keepEnd = true;
+    bool arriving = false;
+    bool truncated = false;
+    const QString text = pane->text(AfterglowVt::Terminal::TextScope::All, format, &arriving, &truncated,
+                                    std::numeric_limits<std::size_t>::max());
+    if (arriving) {
+        fail(tr("The rows of the pane are still on their way from the session's daemon. Try again."));
+        return;
+    }
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        fail(tr("%1 cannot be written: %2").arg(path, file.errorString()));
+        return;
+    }
+    QByteArray bytes = text.toUtf8();
+    if (!bytes.isEmpty())
+        bytes.append('\n');
+    if (file.write(bytes) != bytes.size() || !file.commit()) {
+        fail(tr("%1 cannot be written: %2").arg(path, file.errorString()));
+        return;
+    }
+    if (truncated) {
+        NotificationCenter::instance().showNotice(
+            pane, tr("Scrollback saved in part"),
+            tr("%1 holds the last %2 of the scrollback: the daemon of the session sends no more at once.")
+                .arg(path, QLocale().formattedDataSize(qint64(Pane::MaxText))));
+    }
 }
 
 void TerminalWindow::askFileTransfer(Pane* pane, const QString& token, bool writing, const QStringList& paths,

@@ -1507,11 +1507,12 @@ TEST_F(ConfigTest, ActionTraitsGateTextReadsSessionsAndPaneActions)
     for (Action a : {Action::Copy, Action::Paste, Action::SelectAll, Action::ShowLastOutput,
                      Action::ShowFirstOutputOnScreen, Action::ShowLastVisitedOutput})
         EXPECT_TRUE(Keybinds::readsPaneText(a)) << Keybinds::token(a).toStdString();
-    for (Action a : {Action::Search, Action::CopyMode, Action::NewTab, Action::None})
+    // The user chooses the file of Save Scrollback: a step between.
+    for (Action a : {Action::Search, Action::CopyMode, Action::NewTab, Action::SaveScrollback, Action::None})
         EXPECT_FALSE(Keybinds::readsPaneText(a)) << Keybinds::token(a).toStdString();
-    for (Action a :
-         {Action::NewWindow, Action::OpenConfig, Action::ReloadConfig, Action::UsePackageShaders, Action::SaveProject,
-          Action::SwitchProject, Action::SwitchSession, Action::EndScriptKeyMode, Action::CancelOverlay})
+    for (Action a : {Action::NewWindow, Action::OpenConfig, Action::ReloadConfig, Action::UsePackageShaders,
+                     Action::SaveProject, Action::SwitchProject, Action::SwitchSession, Action::EndScriptKeyMode,
+                     Action::CancelOverlay, Action::SaveScrollback})
         EXPECT_TRUE(Keybinds::reachesThisComputer(a)) << Keybinds::token(a).toStdString();
     for (Action a : {Action::SplitRight, Action::NewTab, Action::CommandPalette, Action::DetachTab,
                      Action::DetachSession, Action::None})
