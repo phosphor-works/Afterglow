@@ -600,3 +600,35 @@ TEST(MuxConnect, TheNextSocketAnswersWhenTheFirstFails)
     EXPECT_EQ(error, "");
     ::close(locked);
 }
+
+// A daemon that ends after its last session closes its listener with the
+// clients that connected after its last accept still in the backlog: it
+// never accepts them, and the close resets them. Each such client counts as
+// no daemon, so `afterglow mux ls` lists no sessions, as when no daemon runs,
+// and `afterglow mux new` starts a daemon. The close ends the wait, not the
+// call's timeout.
+TEST(MuxConnect, AClientInTheBacklogOfADaemonThatEndsFindsNoDaemon)
+{
+    TestDaemon daemon;
+    const std::string path = daemon.dir() + "/ends/socket";
+    const int listener = listenAt(path);
+    ASSERT_GE(listener, 0);
+    AfterglowProto::MuxSockets sockets;
+    sockets.candidates.push_back({path, daemon.dir() + "/ends"});
+    std::string error = "not set";
+    bool connected = true;
+    const auto start = std::chrono::steady_clock::now();
+    std::thread client([&] {
+        connected = bool(connectAny(sockets, &error).connection);
+    });
+    // A connection that waits for its accept makes the listener readable.
+    pollfd waiting{listener, POLLIN, 0};
+    const bool came = ::poll(&waiting, 1, TestWaitMs) == 1;
+    ::unlink(path.c_str());
+    ::close(listener);
+    client.join();
+    ASSERT_TRUE(came) << "the client did not connect";
+    EXPECT_FALSE(connected);
+    EXPECT_EQ(error, "");
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(CallTimeoutMs));
+}
