@@ -1292,6 +1292,28 @@ QString MuxClient::detachLater(std::function<void(const QString& error)> done)
     return callLater(work, std::move(call));
 }
 
+QString MuxClient::sessionsLater(SessionsListed done)
+{
+    WaitingCall call;
+    call.finish = [done](DaemonAnswer answer) {
+        if (!answer.result)
+            return done(answer.error, {});
+        std::string error;
+        const auto list = sessionList(*answer.result, &error);
+        if (!list)
+            return done(QString::fromStdString(error), {});
+        done({}, *list);
+    };
+    call.abandon = [done](const QString& error) {
+        done(error, {});
+    };
+    const auto work = [](const AfterglowMux::Route& route, const QString& session,
+                         const AfterglowMux::Environment& environment) {
+        return callRoute(route, session, AfterglowMux::Fn::ListSessions, {}, AfterglowMux::CallTimeoutMs, environment);
+    };
+    return callLater(work, std::move(call));
+}
+
 QString MuxClient::newPaneLater(const AfterglowMux::Launch& launch, const AfterglowMux::PaneSize& size,
                                 PaneStarted done, std::optional<std::uint32_t> directoryOf)
 {

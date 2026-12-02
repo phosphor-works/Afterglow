@@ -16211,6 +16211,103 @@ TEST_F(NativeWindow, AMuxSessionsWindowNamesItsSessionInTheTitle)
     EXPECT_EQ(window->title(), QStringLiteral("prog") + dash + QStringLiteral("renamed"));
 }
 
+// Switch Session lists the other sessions of the daemon. The chosen one
+// shows in a window, and the window that asked detaches from its own
+// session, as tmux's switch-client. A window outside a session lists them
+// all and stays. afterglow ctl action opens the same chooser.
+TEST_F(NativeWindow, SwitchSessionShowsTheChosenSessionInPlaceOfTheWindowsOwn)
+{
+    MuxTest::TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    // Application::openLaunch finds the daemon by the environment.
+    const DaemonLookup lookup(daemon);
+    for (const char* name : {"from", "to"})
+        ASSERT_TRUE(shellSession(daemon, name)) << daemon.lastError();
+    QString error;
+    auto [shown, pane] = showSessionAtPrompt(*application, daemon, QStringLiteral("from"), &error);
+    ASSERT_NE(pane, nullptr) << error.toStdString();
+    QPointer<TerminalWindow> from = shown;
+    auto* chrome = from->findChild<ChromeController*>();
+    ASSERT_NE(chrome, nullptr);
+    const auto dialogOpen = [](ChromeController* c) {
+        return c->scriptDialog().value(QStringLiteral("open")).toBool();
+    };
+    const auto itemTitles = [](ChromeController* c) {
+        QStringList titles;
+        for (const QVariant& item : c->scriptDialog().value(QStringLiteral("items")).toList())
+            titles << item.toMap().value(QStringLiteral("title")).toString();
+        return titles;
+    };
+    const auto windowOf = [](const QString& session) -> TerminalWindow* {
+        for (TerminalWindow* w : TerminalWindow::windows())
+            if (!w->closing() && w->sessionName() == session)
+                return w;
+        return nullptr;
+    };
+
+    // Through afterglow ctl action: the chooser lists only the other one.
+    Control& control = application->control();
+    ASSERT_EQ(control.runClientAction(pane->id(), QStringLiteral("switch_session")), QString());
+    ASSERT_TRUE(waitFor([&] {
+        return dialogOpen(chrome);
+    }));
+    // TestDaemon keeps a session "keep" of its own.
+    EXPECT_EQ(itemTitles(chrome),
+              (QStringList{QStringLiteral("keep (detached, 1 pane)"), QStringLiteral("to (detached, 1 pane)")}));
+    // A cancel changes nothing.
+    chrome->answerScriptDialog(false, {});
+    EXPECT_FALSE(dialogOpen(chrome));
+
+    ASSERT_TRUE(from->runAction(pane, Action::SwitchSession));
+    ASSERT_TRUE(waitFor([&] {
+        return from && dialogOpen(chrome);
+    }));
+    chrome->answerScriptDialog(true, QStringLiteral("to"));
+    EXPECT_TRUE(waitFor(
+        [&] {
+            return windowOf(QStringLiteral("to")) != nullptr;
+        },
+        5000));
+    EXPECT_TRUE(waitDeleting(
+        [&] {
+            return !from;
+        },
+        5000));
+    EXPECT_TRUE(waitFor([&] {
+        return sessionDetached(daemon, "from") && sessionPaneCount(daemon, "from") == 1;
+    }));
+    QPointer<TerminalWindow> to = windowOf(QStringLiteral("to"));
+    ASSERT_NE(to, nullptr);
+    const auto closeTo = qScopeGuard([&to] {
+        destroyWindow(to);
+    });
+
+    // A window outside a session lists every session and stays open. The
+    // session that a window shows comes to the front.
+    auto* plain = application->newWindow({});
+    ASSERT_NE(plain, nullptr);
+    QPointer<TerminalWindow> plainGuard = plain;
+    const auto closePlain = qScopeGuard([&plainGuard] {
+        destroyWindow(plainGuard);
+    });
+    auto* plainChrome = plain->findChild<ChromeController*>();
+    ASSERT_NE(plainChrome, nullptr);
+    ASSERT_TRUE(plain->runAction(plain->focusedPane(), Action::SwitchSession));
+    ASSERT_TRUE(waitFor([&] {
+        return dialogOpen(plainChrome);
+    }));
+    EXPECT_EQ(itemTitles(plainChrome),
+              (QStringList{QStringLiteral("from (detached, 1 pane)"), QStringLiteral("keep (detached, 1 pane)"),
+                           QStringLiteral("to (attached, 1 pane)")}));
+    plainChrome->answerScriptDialog(true, QStringLiteral("to"));
+    QEventLoop settle;
+    QTimer::singleShot(300, &settle, &QEventLoop::quit);
+    settle.exec();
+    EXPECT_TRUE(plainGuard);
+    EXPECT_EQ(windowOf(QStringLiteral("to")), to.data());
+    EXPECT_TRUE(sessionDetached(daemon, "from"));
+}
+
 // An image of a session's program shows in its window at its size: the
 // daemon decodes and parses it, and the window draws the replica's copy.
 TEST_F(NativeWindow, AMuxSessionsImageShowsInTheWindow)

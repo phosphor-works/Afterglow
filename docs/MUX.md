@@ -191,6 +191,26 @@ A window outside a session does not offer the action.
 | `afterglow ctl` | `afterglow ctl action detach_session` |
 | Scripts | `afterglow.action(pane, "detach_session")` |
 
+### Switch to another session
+
+The action Switch Session (`switch_session`) shows a list of the other sessions of the daemon, with their state and number of panes.
+In the window of a session, the list comes from the daemon of that session, also on another host.
+In a window outside a session, it comes from the daemon of this computer, and no daemon starts.
+
+| Window | When you choose a session |
+| --- | --- |
+| The window of a session | A window shows the chosen session. Then this window detaches from its own session, which keeps running. |
+| A window outside a session | A window shows the chosen session. This window stays open. |
+
+When a window of this Afterglow shows the chosen session already, that window comes to the front.
+When a window of another Afterglow shows it, the switch fails with a notice, and this window keeps its session.
+
+| Entry point | How |
+| --- | --- |
+| Window | Switch Session in the context menu, under the name of the session, or in the command palette. The action has no default key. |
+| `afterglow ctl` | `afterglow ctl action switch_session`, which shows the list in the window of the pane |
+| Scripts | `afterglow.action(pane, "switch_session")` |
+
 ### Rename a session
 
 `afterglow mux rename OLD NEW` gives session `OLD` the name `NEW`.

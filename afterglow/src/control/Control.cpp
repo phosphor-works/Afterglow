@@ -127,6 +127,7 @@ void Control::attachWindow(TerminalWindow* window)
         m_closingPanes.insert(pane, {tab, window});
     });
     connect(window, &TerminalWindow::projectRequested, this, &Control::projectDialog);
+    connect(window, &TerminalWindow::sessionSwitchRequested, this, &Control::sessionDialog);
     connect(window, &TerminalWindow::paneMoved, this, [this](Pane* p) {
         Q_EMIT paneMoved(p->id());
     });

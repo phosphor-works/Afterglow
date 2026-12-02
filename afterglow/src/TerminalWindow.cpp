@@ -448,7 +448,7 @@ TerminalWindow::TerminalWindow(Services& services, const WindowOptions& options)
             constexpr std::array windowItems{Action::CommandPalette, Action::RenameTab,    Action::NewTab,
                                              Action::CloseTab,       Action::NewWindow,    Action::CloseWindow,
                                              Action::OpenConfig,     Action::ReloadConfig, Action::RenameSession,
-                                             Action::DetachSession};
+                                             Action::DetachSession,  Action::SwitchSession};
             if (std::find(windowItems.begin(), windowItems.end(), Action(id)) != windowItems.end())
                 performAction(Action(id));
         }
@@ -4264,6 +4264,11 @@ bool TerminalWindow::performAction(Action action)
             return false;
         Q_EMIT projectRequested(m_focused, action == Action::SaveProject);
         return true;
+    case Action::SwitchSession:
+        if (!m_focused)
+            return false;
+        Q_EMIT sessionSwitchRequested(m_focused);
+        return true;
     case Action::SwapLeft:
         return swapPane(m_focused, SplitTree::Neighbor::Left);
     case Action::SwapRight:
@@ -5390,7 +5395,8 @@ void TerminalWindow::openContextMenu(const QPointF& pos, const LinkHover& link)
     if (m_session) {
         items << submenu(tr("Session %1").arg(sessionName()), "view-list-tree",
                          {action(Action::RenameSession, QStringLiteral("Rename Session\u2026"), "document-edit"),
-                          action(Action::DetachSession, QStringLiteral("Detach Session"), "view-restore")});
+                          action(Action::DetachSession, QStringLiteral("Detach Session"), "view-restore"),
+                          action(Action::SwitchSession, QStringLiteral("Switch Session\u2026"), "view-list-tree")});
     }
     items << submenu(QStringLiteral("Window"), "window-new",
                      {action(Action::NewWindow, QStringLiteral("New Window"), "window-new"),
