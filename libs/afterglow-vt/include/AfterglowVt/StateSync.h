@@ -166,6 +166,12 @@ public:
     /// without history and images, which a program that floods its pane
     /// keeps waiting while it writes.
     bool rowsPending() const;
+    /// The passes of update() over the visible rows of a screen, which hash
+    /// each row: the largest part of the cost of a frame. For tests.
+    std::uint64_t rowPasses() const
+    {
+        return m_rowPasses;
+    }
     /// The next update() takes the rows of the screens and of the history
     /// as the terminal has them then: textMarked() says when the frames
     /// carried them. A mark replaces the one before it.
@@ -327,6 +333,13 @@ private:
     std::string m_cellSize;
     std::string m_content;
     std::uint64_t m_generation = 0; ///< Terminal::generation() at the last frame
+    /// Terminal::contentGeneration() and Terminal::m_rowMarks when the rows
+    /// were last hashed: a change of the terminal that changed neither (the
+    /// payload of an image, a title) leaves every row as it was.
+    std::uint64_t m_rowsContent = 0;
+    std::uint64_t m_rowsMarks = 0;
+    bool m_rowsHashed = false;
+    std::uint64_t m_rowPasses = 0; ///< rowPasses()
     std::uint64_t m_statusSerial = 0; ///< ProgramStatus::serial() at the last frame
     std::size_t m_replicaHistory = ~std::size_t(0);
     std::vector<std::uint64_t> m_pageRequests; ///< requestPage(), oldest first

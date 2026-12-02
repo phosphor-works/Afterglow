@@ -1048,8 +1048,18 @@ std::string StateWriter::write(const Terminal& t, std::size_t maxBytes, const Re
     // The visible rows of both screens first, then their history in the
     // bytes that are left.
     Budget budget{maxBytes};
-    bool reset = writeRows(out, t, 0, m_screens[0], budget, screensChanged);
-    reset = writeRows(out, t, 1, m_screens[1], budget, screensChanged) || reset;
+    // Every parse bumps the generation, also one that only took a part of
+    // an image's payload: each read of a large image would hash every row
+    // of both screens again. Rows that wait in their own frames
+    // (rowsPending) still go.
+    const std::uint64_t content = t.contentGeneration();
+    const bool rowsChanged = !m_rowsHashed || content != m_rowsContent || t.m_rowMarks != m_rowsMarks;
+    m_rowsHashed = true;
+    m_rowsContent = content;
+    m_rowsMarks = t.m_rowMarks;
+    const bool rowsMayDiffer = screensChanged && rowsChanged;
+    bool reset = writeRows(out, t, 0, m_screens[0], budget, rowsMayDiffer);
+    reset = writeRows(out, t, 1, m_screens[1], budget, rowsMayDiffer) || reset;
     // After the rows: a screen that started over numbers its rows anew.
     if (m_mark.wanted) {
         m_mark.wanted = false;
@@ -1205,6 +1215,7 @@ bool StateWriter::writeRows(std::string& out, const Terminal& t, int which, Scre
     // Nothing changed since the frame that sent every row that changed.
     if (!changed && !reset && !st.rowsPending)
         return reset;
+    ++m_rowPasses;
 
     // The rows that changed, with the styles and links that they use, while
     // the frame stays within its budget (Budget). Rows that wait keep their
