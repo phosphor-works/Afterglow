@@ -1463,22 +1463,25 @@ TEST(MuxAttach, ThePaneDirectoryIsThatOfTheForegroundProgram)
         const auto result = daemon.call(Fn::PaneDirectory, Json::Array{"sh", std::int64_t(w.pane)});
         return result && result->isString() ? result->toString() : std::string("(no answer)");
     };
+    // The row that a command printed, and the shell's prompt after it: a
+    // command typed before the prompt prints after "$ " on the prompt's row.
+    const auto doneAtPrompt = [&](const std::string& printed) {
+        return w.until([&] {
+            const std::string screen = w.screen();
+            const std::size_t row = screen.find("\n" + printed + " ");
+            return row != std::string::npos && screen.find("\n$ ", row + 1) != std::string::npos;
+        });
+    };
     // The shell reports no directory (OSC 7): the system has it.
     ASSERT_TRUE(w.type("cd / && echo in-root\n"));
-    ASSERT_TRUE(w.until([&] {
-        return contains(w.screen(), "\nin-root ");
-    })) << w.screen();
+    ASSERT_TRUE(doneAtPrompt("in-root")) << w.screen();
     EXPECT_EQ(directory(), "/");
     // A directory that was removed is none.
     ASSERT_TRUE(w.type("cd '" + daemon.dir() + "' && mkdir gone && cd gone && rmdir ../gone && echo removed\n"));
-    ASSERT_TRUE(w.until([&] {
-        return contains(w.screen(), "\nremoved ");
-    })) << w.screen();
+    ASSERT_TRUE(doneAtPrompt("removed")) << w.screen();
     EXPECT_EQ(directory(), "");
     ASSERT_TRUE(w.type("cd / && echo back\n"));
-    ASSERT_TRUE(w.until([&] {
-        return contains(w.screen(), "\nback ");
-    })) << w.screen();
+    ASSERT_TRUE(doneAtPrompt("back")) << w.screen();
     // A program in the foreground in another directory: one of the test's
     // own, as a system need not have /usr (a Nix build has none).
     const std::string elsewhere = daemon.dir() + "/elsewhere";
