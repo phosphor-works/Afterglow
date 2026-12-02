@@ -2460,6 +2460,10 @@ TEST(CtlBinaryTest, NavigationCommandsSendTheirCalls)
                    {}, -1, {}, QStringLiteral("set-tab-title"));
     EXPECT_EQ(call(r).value(QStringLiteral("fn")).toString(), QStringLiteral("setTabTitle"));
     EXPECT_EQ(call(r).value(QStringLiteral("args")).toArray(), (QJsonArray{3, QStringLiteral("--build logs")}));
+    r = ctlAgainst(done, pane + QStringList{QStringLiteral("work")}, {}, -1, {}, QStringLiteral("rename-session"));
+    EXPECT_EQ(r.outcome.status, 0) << qPrintable(r.outcome.err);
+    EXPECT_EQ(call(r).value(QStringLiteral("fn")).toString(), QStringLiteral("renameSession"));
+    EXPECT_EQ(call(r).value(QStringLiteral("args")).toArray(), (QJsonArray{3, QStringLiteral("work")}));
 }
 
 // In a pane of a mux session, the socket is the daemon's: split and new-tab

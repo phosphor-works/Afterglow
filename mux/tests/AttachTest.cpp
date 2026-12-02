@@ -3902,6 +3902,99 @@ TEST(MuxControl, AnAgentSessionKeepsReadAccessAndEndsWithItsBoundClients)
     EXPECT_TRUE(sessionNamed(daemon, "u"));
 }
 
+// A session takes a new name that is valid and free. Everything that named
+// it by its old name follows: the window that shows it hears of it, also one
+// that did not start its stream when it happened, and the connections that
+// selected it act on it still. Its old name names no session.
+TEST(MuxControl, ASessionTakesANewName)
+{
+    TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    for (const char* name : {"a", "b"})
+        ASSERT_TRUE(daemon.newSession(shellOptions(daemon, name))) << daemon.lastError();
+    const auto names = [&] {
+        std::vector<std::string> out;
+        for (const SessionInfo& s : daemon.sessions())
+            out.push_back(s.name);
+        std::sort(out.begin(), out.end());
+        return out;
+    };
+    Window shown;
+    ASSERT_EQ(shown.attach(daemon, "a"), "");
+    ASSERT_TRUE(shown.until([&] {
+        return shown.pane != 0;
+    }));
+    ControlClient ctl(daemon);
+    ASSERT_EQ(ctl.select("a"), "");
+
+    IpcConnection::Error error;
+    EXPECT_FALSE(daemon.call(Fn::RenameSession, Json::Array{"a", "b"}, &error));
+    EXPECT_EQ(error.code, Error::SessionExists);
+    EXPECT_EQ(error.message, "a session named 'b' exists");
+    for (const char* bad : {"", "-x", "a b", "a/b"}) {
+        EXPECT_FALSE(daemon.call(Fn::RenameSession, Json::Array{"a", bad}, &error)) << bad;
+        EXPECT_EQ(error.code, IpcErrorCode::InvalidArg) << bad;
+        EXPECT_EQ(error.message, std::string("the name must be ") + SessionNameRule) << bad;
+    }
+    EXPECT_FALSE(daemon.call(Fn::RenameSession, Json::Array{"x", "y"}, &error));
+    EXPECT_EQ(error.code, Error::NoSuchSession);
+    EXPECT_FALSE(daemon.call(Fn::RenameSession, Json::Array{"a"}, &error));
+    EXPECT_EQ(error.code, IpcErrorCode::InvalidArg);
+    // The same name is no change.
+    EXPECT_TRUE(daemon.call(Fn::RenameSession, Json::Array{"a", "a"}, &error)) << error.message;
+    EXPECT_EQ(names(), (std::vector<std::string>{"a", "b", "keep"}));
+
+    ASSERT_TRUE(daemon.call(Fn::RenameSession, Json::Array{"a", "work"}, &error)) << error.message;
+    EXPECT_EQ(names(), (std::vector<std::string>{"b", "keep", "work"}));
+    EXPECT_TRUE(sessionNamed(daemon, "work").value_or(SessionInfo{}).attached);
+    const auto renamedTo = [](const Window& w, const std::string& name) {
+        const auto calls = w.controls();
+        return std::any_of(calls.begin(), calls.end(), [&](const Json::Value& call) {
+            return call["fn"].toString() == "sessionRenamed" && call["id"].toInteger() == 0 && call["args"].isArray()
+                && call["args"].toArray().size() == 1 && call["args"].toArray()[0].toString() == name;
+        });
+    };
+    EXPECT_TRUE(shown.until([&] {
+        return renamedTo(shown, "work");
+    }));
+    // The selection follows the session, not its name.
+    EXPECT_TRUE(ctl.call("listPanes", {})) << ctl.error.message;
+    // The old name names nothing, and the new one names the session.
+    EXPECT_FALSE(daemon.call(Fn::Detach, Json::Array{"a"}, &error));
+    EXPECT_EQ(error.code, Error::NoSuchSession);
+    ASSERT_TRUE(daemon.call(Fn::Detach, Json::Array{"work"}, &error)) << error.message;
+    ASSERT_TRUE(waitFor([&] {
+        return !sessionNamed(daemon, "work").value_or(SessionInfo{}).attached;
+    }));
+
+    // A window whose attach answer named the old name hears of the new one
+    // after its layout.
+    {
+        Window late;
+        ASSERT_EQ(late.call(daemon, "work"), "");
+        ASSERT_TRUE(daemon.call(Fn::RenameSession, Json::Array{"work", "play"}, &error)) << error.message;
+        ASSERT_EQ(late.connect(), "");
+        EXPECT_TRUE(late.until([&] {
+            return renamedTo(late, "play");
+        }));
+        ASSERT_FALSE(late.events.empty());
+        EXPECT_EQ(late.events.front().type, Attach::EventType::Layout);
+    }
+    ASSERT_TRUE(waitFor([&] {
+        return !sessionNamed(daemon, "play").value_or(SessionInfo{}).attached;
+    }));
+    // A window that attaches by the new name hears of no rename: its answer
+    // had the name.
+    Window fresh;
+    ASSERT_EQ(fresh.attach(daemon, "play"), "");
+    ASSERT_TRUE(fresh.until([&] {
+        return fresh.pane != 0;
+    }));
+    EXPECT_FALSE(renamedTo(fresh, "play"));
+    ASSERT_TRUE(daemon.call(Fn::KillSession, Json::Array{"play"}, &error)) << error.message;
+    EXPECT_EQ(names(), (std::vector<std::string>{"b", "keep"}));
+}
+
 // The layout call gives the tabs and splits that the daemon keeps, with no
 // window: an agent saves a project from them. The commands of the panes
 // leave only with read access, as in listPanes.

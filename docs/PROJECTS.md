@@ -195,6 +195,10 @@ Afterglow starts the daemon, the session and the panes of the project in the bac
 The `afterglow ctl open-project` call, and the result of the `open_project` effect, come when the window of the session opens.
 While the session of a project starts, a second open of the project waits for it, and then focuses its window.
 A pane of a session closes when its program exits. The project does not hold it, as it holds a pane outside a session.
+After `afterglow mux rename` or Rename Session gives the session of a project another name, the session is no longer the project's.
+The next open of the project starts a new session with the name of the project.
+The window of the renamed session keeps its session when it closes.
+To make the session the project's again, give it the name of the project.
 A project whose name starts with `-` cannot name a session, and opens into a window.
 With `--into-session`, its open fails with `project NAME cannot name a session: the name of a session must be` and the rule for names.
 

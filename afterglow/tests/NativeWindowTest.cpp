@@ -16026,6 +16026,90 @@ TEST_F(NativeWindow, AMuxSessionsBellsUserVarsAndClipboardWritesReachTheWindow)
     destroyWindow(shown);
 }
 
+// A session's window renames its session: Rename Session in the palette and
+// the context menu asks for the name, and the control call renames it too.
+// The window follows a rename that another client made, and its project
+// lets the session go. A window outside a session offers no Rename Session.
+TEST_F(NativeWindow, AMuxSessionsWindowRenamesItsSession)
+{
+    MuxTest::TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    for (const char* name : {"named", "taken"})
+        ASSERT_TRUE(shellSession(daemon, name)) << daemon.lastError();
+    QString error;
+    auto [shown, pane] = showSessionAtPrompt(*application, daemon, QStringLiteral("named"), &error);
+    ASSERT_NE(pane, nullptr) << error.toStdString();
+    shown->setProjectName(QStringLiteral("named"));
+    auto* chrome = shown->findChild<ChromeController*>();
+    ASSERT_NE(chrome, nullptr);
+    const auto offers = [](ChromeController* c) {
+        const QVariantList actions = c->actions();
+        return std::any_of(actions.begin(), actions.end(), [](const QVariant& a) {
+            return a.toMap().value(QStringLiteral("id")).toInt() == int(Action::RenameSession);
+        });
+    };
+    EXPECT_TRUE(offers(chrome));
+    auto* plain = application->newWindow({});
+    ASSERT_NE(plain, nullptr);
+    auto* plainChrome = plain->findChild<ChromeController*>();
+    ASSERT_NE(plainChrome, nullptr);
+    EXPECT_FALSE(offers(plainChrome));
+    EXPECT_FALSE(plain->runAction(plain->focusedPane(), Action::RenameSession));
+    destroyWindow(plain);
+
+    // The prompt starts with the name. A taken name leaves it.
+    ASSERT_TRUE(shown->runAction(pane, Action::RenameSession));
+    ASSERT_TRUE(chrome->titlePromptOpen());
+    EXPECT_EQ(chrome->titlePrompt().value(QStringLiteral("text")).toString(), QStringLiteral("named"));
+    chrome->answerTitle(QStringLiteral("taken"));
+    QEventLoop settle;
+    QTimer::singleShot(200, &settle, &QEventLoop::quit);
+    settle.exec();
+    EXPECT_EQ(shown->sessionName(), QStringLiteral("named"));
+    EXPECT_EQ(shown->projectName(), QStringLiteral("named"));
+
+    ASSERT_TRUE(shown->runAction(pane, Action::RenameSession));
+    chrome->answerTitle(QStringLiteral("renamed"));
+    EXPECT_TRUE(waitFor([&] {
+        return shown && shown->sessionName() == QLatin1String("renamed");
+    }));
+    EXPECT_TRUE(sessionNamed(daemon, "renamed"));
+    EXPECT_FALSE(sessionNamed(daemon, "named"));
+    // The session is no longer the project's.
+    EXPECT_TRUE(shown->projectName().isEmpty());
+
+    // The control call answers once the daemon renamed it.
+    Control& control = application->control();
+    bool answered = false;
+    QString answer;
+    EXPECT_TRUE(control
+                    .renameSession(pane->id(), QStringLiteral("by-control"),
+                                   [&](const QString& e) {
+                                       answered = true;
+                                       answer = e;
+                                   })
+                    .isEmpty());
+    ASSERT_TRUE(waitFor([&] {
+        return answered;
+    }));
+    EXPECT_TRUE(answer.isEmpty()) << answer.toStdString();
+    EXPECT_TRUE(waitFor([&] {
+        return shown && shown->sessionName() == QLatin1String("by-control");
+    }));
+    EXPECT_EQ(control.renameSession(pane->id(), QStringLiteral("bad name"), [](const QString&) { }),
+              QStringLiteral("the name must be %1").arg(QLatin1String(AfterglowMux::SessionNameRule)));
+
+    // Another client renames it: the window follows.
+    AfterglowProto::IpcConnection::Error callError;
+    ASSERT_TRUE(
+        daemon.call(AfterglowMux::Fn::RenameSession, MuxTest::Json::Array{"by-control", "elsewhere"}, &callError))
+        << callError.message;
+    EXPECT_TRUE(waitFor([&] {
+        return shown && shown->sessionName() == QLatin1String("elsewhere");
+    }));
+    destroyWindow(shown);
+}
+
 // An image of a session's program shows in its window at its size: the
 // daemon decodes and parses it, and the window draws the replica's copy.
 TEST_F(NativeWindow, AMuxSessionsImageShowsInTheWindow)

@@ -1055,6 +1055,15 @@ void Attachment::pump(Session* session)
         sendControl(R"({"id":0,"fn":"agent","args":[]})");
         m_agentTold = true;
     }
+    // A session that got another name after the attach answer (ID 0: no
+    // answer).
+    if (session && !m_finish && m_layoutSent && !m_nameTold) {
+        sendControl(AfterglowProto::Json::write(
+            AfterglowProto::Json::Object{{"id", std::int64_t(0)},
+                                         {"fn", "sessionRenamed"},
+                                         {"args", AfterglowProto::Json::Array{m_session}}}));
+        m_nameTold = true;
+    }
     // The panes that exited first: their last calls and their PaneClosed do
     // not wait behind the calls of the live ones.
     sendClosed();

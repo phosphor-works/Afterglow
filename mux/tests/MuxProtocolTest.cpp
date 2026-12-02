@@ -72,7 +72,10 @@ TEST(MuxProtocol, SessionNames)
 // protocol: this list and ProtocolVersion change together.
 TEST(MuxProtocol, TheKeysBelongToTheProtocolVersion)
 {
-    ASSERT_EQ(ProtocolVersion, 37) << "a new protocol version: update the key lists and the calls of this test";
+    ASSERT_EQ(ProtocolVersion, 38) << "a new protocol version: update the key lists and the calls of this test";
+    // Version 38 added the renameSession call, and the daemon's call
+    // sessionRenamed to the window that shows the session (AttachTest).
+    EXPECT_EQ(std::string(Fn::RenameSession), "renameSession");
     // Version 37 added the paneText call: a window reads the text of rows
     // that its replica does not keep from the daemon (AttachTest). It added
     // windowHistory to the window's settings (below).

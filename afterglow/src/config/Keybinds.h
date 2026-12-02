@@ -91,6 +91,7 @@ enum class Action {
     DetachTab,
     SaveProject,
     SwitchProject,
+    RenameSession,
     EndScriptKeyMode, ///< always ends a script's key mode, so a script cannot keep the keyboard
     CancelOverlay, ///< ends the focused pane's overlay, whose result is cancelled
     Count, ///< not an action: the number of the values before it, for a test that goes through them

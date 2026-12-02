@@ -175,6 +175,14 @@ QString Control::setTabTitle(quint32 id, const QString& title)
     return {};
 }
 
+QString Control::renameSession(quint32 id, const QString& name, std::function<void(const QString& error)> done)
+{
+    TerminalWindow* w = nullptr;
+    if (!find(id, &w))
+        return noPane(id);
+    return w->renameSession(name, std::move(done));
+}
+
 QString Control::signal(quint32 id, double channel, double value)
 {
     Pane* p = find(id);

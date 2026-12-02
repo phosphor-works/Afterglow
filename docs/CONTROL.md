@@ -326,6 +326,7 @@ Another number fails with `CALL_FAILED`.
 | `focus` | pane | None |
 | `close` | pane | None. The pane closes without a question, also when a program runs in it. The daemon also takes the option of a [session close](#session-calls). |
 | `setTitle` | pane, title | None. An empty title gives the title back to the programs. |
+| `renameSession` | pane, name | None. Gives the mux session of the pane's window the name, after the rule of `afterglow mux new --name`. The answer comes when the daemon renamed the session. A name that another session has fails with `a session named 'NAME' exists`. A pane outside a session fails with `this window shows no mux session`. The daemon also takes it while no window shows the session. See [MUX.md](MUX.md#rename-a-session). |
 | `setTabTitle` | pane, title | None. Sets the title of the pane's tab. An empty title gives the title back to the focused pane of the tab. |
 | `getColors` | pane | An object of the pane's colors as `#rrggbb`: `foreground`, `background`, `cursor`, `selection_foreground`, `selection_background`, and `color0` to `color255`. `null` for a color that follows another: the cursor that has the text's color, and a selection that inverts the cells. |
 | `setColors` | pane, colors, reset | None. Sets colors by the names of `getColors`, as the pane's program does with OSC 4, 10, 11, 12, 17 and 19. A color is a string as a [theme](APPEARANCE.md) writes it, such as `#ff0000`, `red`, `rgb:ff/00/00` or `oklch(0.6 0.2 30)`. With `reset` true, the configured colors come back first. A program that asked for color reports (mode 2031) hears of the change. A bad name or color fails the call, and no color changes. A pane of a mux session fails with the code `session_pane`, because its daemon has its colors (`afterglow ctl --session NAME set-colors`). |
@@ -380,6 +381,7 @@ When the current directory no longer exists, `afterglow ctl` refuses a relative 
 | `set-opacity N` | `setOpacity` | Sets the background opacity of the window, from 0 to 1. |
 | `set-user-var NAME=VALUE...` | `setUserVar` | Sets user variables of the pane. |
 | `signal-program SIGNAL` | `signalProgram` | Sends a signal, such as `INT`, `TERM` or `9`, to the foreground process group of the pane. |
+| `rename-session NAME` | `renameSession` | Gives the mux session of the pane the name NAME (see [MUX.md](MUX.md#rename-a-session)). A pane outside a session fails. |
 | `window [--fullscreen\|--maximized\|--normal] [--size COLSxROWS]` | `setWindowState` | Changes the state of the window, and sizes it for one pane of COLS × ROWS cells. Give a state, a size or both. |
 
 The `THEME` of `set-colors` is a theme name or a theme file.

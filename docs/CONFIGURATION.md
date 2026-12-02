@@ -350,6 +350,7 @@ A color in `Colors` and in `Mux.agentColor` has one of the forms of [color value
 | `previous_tab` | `["Ctrl+Shift+Tab", "Ctrl+PgUp"]` |
 | `reload_config` | `"Ctrl+Shift+R"` |
 | `rename_pane` | `[]` |
+| `rename_session` | `[]` |
 | `rename_tab` | `[]` |
 | `reset` | `[]` |
 | `resize_down` | `"Ctrl+Shift+Alt+Down"` |

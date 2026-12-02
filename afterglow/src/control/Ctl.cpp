@@ -68,8 +68,8 @@ With --session NAME, the commands act on mux session NAME (afterglow mux),
 and pane IDs are those of the mux daemon. In a pane of a session, they act
 on that session. While no window shows the session, only ls, send-text,
 paste, get-text, send-key, run, wait, colors, set-colors, set-user-var,
-signal-program, split, new-tab, move-pane, detach-tab, close, focus and watch
-work. get-text
+signal-program, split, new-tab, move-pane, detach-tab, close, focus,
+rename-session and watch work. get-text
 then reads no --selection or --last-visited-output: the window has them.
 For a session, split and new-tab prepare the program with the settings of
 the default config file, not the --config or -o of a running Afterglow.
@@ -149,6 +149,7 @@ any target of the socket. They take no --session or --pane:
   set-user-var NAME=VALUE...            set user variables of the pane, as OSC 1337 SetUserVar
   signal-program SIGNAL                 send SIGNAL (INT, TERM, 9...) to the program in the
                                         foreground of the pane
+  rename-session NAME                   give the mux session of the pane the name NAME
   window [--fullscreen|--maximized|--normal] [--size COLSxROWS]
                                         change the pane's window, and size it for one pane of
                                         COLSxROWS cells
@@ -815,6 +816,7 @@ const QStringList Commands = {
     QStringLiteral("set-opacity"),
     QStringLiteral("set-user-var"),
     QStringLiteral("signal-program"),
+    QStringLiteral("rename-session"),
     QStringLiteral("window"),
 };
 
@@ -1928,6 +1930,16 @@ int runCtl(int argc, char** argv)
             return usage(QStringLiteral("signal-program takes a signal: a name such as INT or TERM, or a number"));
         act = [&, signal = args.first()](qint64 pane) {
             return run(QStringLiteral("signalProgram"), {pane, signal});
+        };
+    } else if (command == QLatin1String("rename-session")) {
+        if (const auto error = extra(1))
+            return usage(*error);
+        if (args.size() != 1)
+            return usage(QStringLiteral("rename-session takes the new name of the session"));
+        if (!AfterglowMux::validSessionName(args.first().toStdString()))
+            return usage(QStringLiteral("the name must be %1").arg(QLatin1String(AfterglowMux::SessionNameRule)));
+        act = [&, name = args.first()](qint64 pane) {
+            return run(QStringLiteral("renameSession"), {pane, name});
         };
     } else if (command == QLatin1String("window")) {
         const std::optional<QString> state = takeOneOf({"--fullscreen", "--maximized", "--normal"}, QString());

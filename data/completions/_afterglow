@@ -60,6 +60,7 @@ _afterglow_actions() {
         'detach_tab:detach tab to new window'
         'save_project:save project'
         'switch_project:switch project'
+        'rename_session:rename session'
         'end_script_key_mode:end script key mode'
         'cancel_overlay:cancel overlay'
         'split_right:split right'
@@ -171,6 +172,7 @@ _afterglow_ctl() {
         'set-opacity:set the window'"'"'s background opacity'
         'set-user-var:set user variables of the pane'
         'signal-program:send a signal to the program in the foreground'
+        'rename-session:give the mux session of the pane a new name'
         'window:change the pane'"'"'s window'
         'signal:set a shader signal'
         'notify:show a desktop notification'
@@ -349,6 +351,7 @@ _afterglow_mux() {
             'new:create a session'
             'attach:show a session in a window'
             'detach:close the window of a session, and keep the session'
+            'rename:give a session a new name'
             'ls:list the sessions'
             'kill:end a session and its programs'
         )
@@ -387,6 +390,10 @@ _afterglow_mux() {
     detach)
         shift words; (( CURRENT-- ))
         _arguments "$ssh" ':session:'
+        ;;
+    rename)
+        shift words; (( CURRENT-- ))
+        _arguments "$ssh" ':session:' ':new name:'
         ;;
     ls)
         shift words; (( CURRENT-- ))

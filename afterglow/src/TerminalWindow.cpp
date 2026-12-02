@@ -388,6 +388,25 @@ TerminalWindow::TerminalWindow(Services& services, const WindowOptions& options)
         });
     }
     connect(m_controller, &ChromeController::titleAnswered, this, [this](const QString& title) {
+        if (std::exchange(m_titleSession, false)) {
+            // An empty answer keeps the name, as a cancel does.
+            if (title.isEmpty() || title == sessionName())
+                return;
+            const QString name = sessionName();
+            // The answer comes later: the window may have gone.
+            const auto failed = [window = QPointer<TerminalWindow>(this), name](const QString& error) {
+                NotificationCenter::instance().showNotice(window ? window->m_focused.data() : nullptr,
+                                                          tr("Could not rename session %1").arg(name), error);
+            };
+            if (const QString refused = renameSession(title,
+                                                      [failed](const QString& error) {
+                                                          if (!error.isEmpty())
+                                                              failed(error);
+                                                      });
+                !refused.isEmpty())
+                failed(refused);
+            return;
+        }
         if (m_titlePane) {
             m_titlePane->setUserTitle(title);
         } else {
@@ -426,9 +445,9 @@ TerminalWindow::TerminalWindow(Services& services, const WindowOptions& options)
         } else if (paneAlive) {
             actOnPane(pane, Action(id));
         } else {
-            constexpr std::array windowItems{Action::CommandPalette, Action::RenameTab,   Action::NewTab,
-                                             Action::CloseTab,       Action::NewWindow,   Action::CloseWindow,
-                                             Action::OpenConfig,     Action::ReloadConfig};
+            constexpr std::array windowItems{Action::CommandPalette, Action::RenameTab,    Action::NewTab,
+                                             Action::CloseTab,       Action::NewWindow,    Action::CloseWindow,
+                                             Action::OpenConfig,     Action::ReloadConfig, Action::RenameSession};
             if (std::find(windowItems.begin(), windowItems.end(), Action(id)) != windowItems.end())
                 performAction(Action(id));
         }
@@ -525,6 +544,9 @@ TerminalWindow::TerminalWindow(Services& services, const WindowOptions& options)
         // An agent drives the session: the tab bar and the title say so,
         // also when an agent adopts the session later.
         connect(m_session.get(), &MuxClient::agentChanged, this, &TerminalWindow::updateAgentMarker);
+        connect(m_session.get(), &MuxClient::sessionRenamed, this, &TerminalWindow::sessionRenamed);
+        // Rename Session, which a window outside a session does not offer.
+        updatePaletteActions();
         updateAgentMarker();
         restoreSession();
     } else if (!options.empty)
@@ -1125,6 +1147,36 @@ void TerminalWindow::restoreSession()
 QString TerminalWindow::sessionName() const
 {
     return m_session ? m_session->session() : QString();
+}
+
+QString TerminalWindow::renameSession(const QString& name, std::function<void(const QString& error)> done)
+{
+    if (!m_session)
+        return QStringLiteral("this window shows no mux session");
+    if (!AfterglowMux::validSessionName(name.toStdString()))
+        return QStringLiteral("the name must be %1").arg(QLatin1String(AfterglowMux::SessionNameRule));
+    return m_session->renameLater(name, std::move(done));
+}
+
+void TerminalWindow::askSessionName()
+{
+    if (!m_session)
+        return;
+    m_titlePane = nullptr;
+    m_titleTab = 0;
+    m_titleSession = true;
+    m_controller->askTitle(QStringLiteral("Session name"), sessionName());
+}
+
+void TerminalWindow::sessionRenamed(const QString& previous)
+{
+    // The session of a project has the project's name: with another name,
+    // it is no longer the project's, and the next open of the project
+    // starts a new session.
+    if (m_projectName == previous)
+        m_projectName.clear();
+    updatePaletteActions();
+    updateTitle();
 }
 
 bool TerminalWindow::showsAgentSession() const
@@ -2613,6 +2665,7 @@ void TerminalWindow::renameTab(int index)
         return;
     }
     m_titlePane = nullptr;
+    m_titleSession = false;
     m_titleTab = m_tabs[std::size_t(index)]->id;
     m_controller->askTitle(QStringLiteral("Tab title"), m_tabs[std::size_t(index)]->title);
 }
@@ -4282,11 +4335,17 @@ bool TerminalWindow::performAction(Action action)
         if (m_focused) {
             m_titlePane = m_focused;
             m_titleTab = 0;
+            m_titleSession = false;
             m_controller->askTitle(QStringLiteral("Split title"), m_focused->userTitle());
         }
         return true;
     case Action::RenameTab:
         renameTab(m_currentTab);
+        return true;
+    case Action::RenameSession:
+        if (!m_session)
+            return false;
+        askSessionName();
         return true;
     case Action::MoveTabLeft:
         moveTab(m_currentTab, m_currentTab - 1);
@@ -4651,6 +4710,8 @@ void TerminalWindow::updatePaletteActions()
             continue;
         }
         if (a == Action::CancelOverlay && !(m_focused && m_focused->overlay()))
+            continue;
+        if (a == Action::RenameSession && !m_session)
             continue;
         // The panes of a session's window that cannot leave it.
         if ((a == Action::MovePaneToWindow || a == Action::DetachTab)
@@ -5299,6 +5360,10 @@ void TerminalWindow::openContextMenu(const QPointF& pos, const LinkHover& link)
                      {action(Action::RenameTab, QStringLiteral("Change Tab Title\u2026"), "document-edit"),
                       action(Action::NewTab, QStringLiteral("New Tab"), "tab-new"),
                       action(Action::CloseTab, QStringLiteral("Close Tab"), "tab-close")});
+    if (m_session) {
+        items << submenu(tr("Session %1").arg(sessionName()), "view-list-tree",
+                         {action(Action::RenameSession, QStringLiteral("Rename Session\u2026"), "document-edit")});
+    }
     items << submenu(QStringLiteral("Window"), "window-new",
                      {action(Action::NewWindow, QStringLiteral("New Window"), "window-new"),
                       action(Action::CloseWindow, QStringLiteral("Close Window"), "window-close")});

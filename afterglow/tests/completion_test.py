@@ -628,6 +628,7 @@ def mux_cases(commands, options):
     # The session names are the daemon's: nothing to offer, not files.
     yield 'afterglow mux attach ', lambda got: 'adir' not in got
     yield 'afterglow mux detach -', options['detach']
+    yield 'afterglow mux rename -', options['rename']
     # ls takes no word: zsh offers its option there too.
     yield 'afterglow mux ls ', lambda got: got <= {'--ssh'}
     yield 'afterglow mux ls -', options['ls']

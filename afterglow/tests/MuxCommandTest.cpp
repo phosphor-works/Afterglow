@@ -807,38 +807,54 @@ TEST_F(MuxCommandTest, WithoutADaemonThereAreNoSessions)
 TEST_F(MuxCommandTest, UsageErrorsAndCommandsThatNeedADisplay)
 {
     const std::string nameRule = std::string("the name must be ") + AfterglowMux::SessionNameRule + "\n";
-    for (const auto& [args, status, message] : std::vector<std::tuple<std::vector<std::string>, int, std::string>>{
-             {{"new", "--name"}, 2, "afterglow mux: --name needs a value\n"},
-             {{"new", "--detach", "--cwd"}, 2, "afterglow mux: --cwd needs a value\n"},
-             {{"new", "--detach", "--name", "-x"}, 2, "afterglow mux new: " + nameRule},
-             {{"new", "--detach", "--cwd", "/no/such/directory"},
-              1,
-              "afterglow mux new: no directory /no/such/directory\n"},
-             // The test has no Wayland display: no window, and no session for it.
-             {{"new"}, 1, "afterglow mux new: no Wayland display shows a window here: "},
-             {{"attach"}, 1, "afterglow mux attach: no Wayland display shows a window here: "},
-             {{"attach", "bad name"}, 2, "afterglow mux attach: the name must be "},
-             // An empty word is a name too, which the rule refuses.
-             {{"attach", ""}, 2, "afterglow mux attach: " + nameRule},
-             {{"attach", "a", "b"}, 2, "afterglow mux: unknown argument of attach: b\n"},
-             // No display: refused before ssh runs.
-             {{"attach", "--ssh", "host"}, 1, "afterglow mux attach: no Wayland display shows a window here: "},
-             {{"detach"}, 2, "afterglow mux: detach takes the name of a session, outside a session pane\n"},
-             {{"detach", "a", "b"}, 2, "afterglow mux: unknown argument of detach: b\n"},
-             {{"detach", "bad name"}, 2, "afterglow mux detach: the name must be "},
-             {{"detach", ""}, 2, "afterglow mux detach: " + nameRule},
-             // A pane of this computer names no session of another host.
-             {{"detach", "--ssh", "host"}, 2, "afterglow mux: detach --ssh takes the name of a session\n"},
-             // No daemon: no session to detach, and none starts.
-             {{"detach", "work"}, 1, "afterglow mux detach: no sessions\n"},
-             {{"new", "--ssh", "host"}, 1, "afterglow mux new: no Wayland display shows a window here: "},
-             {{"kill", "--ssh", "host"}, 2, "afterglow mux: kill takes the name of a session\n"},
-             {{"kill", ""}, 2, "afterglow mux kill: " + nameRule},
-             {{"ls", "x"}, 2, "afterglow mux: ls takes no arguments but --ssh DESTINATION\n"},
-             // Bytes that are not UTF-8 come back as '?', at once.
-             {{"new", "--bad\xff\xfe"}, 2, "afterglow mux: unknown option of new: --bad??\n"},
-             {{"\xff"}, 2, "afterglow mux: unknown command: ?\n"},
-         }) {
+    for (
+        const auto& [args, status, message] : std::vector<std::tuple<std::vector<std::string>, int, std::string>>{
+            {{"new", "--name"}, 2, "afterglow mux: --name needs a value\n"},
+            {{"new", "--detach", "--cwd"}, 2, "afterglow mux: --cwd needs a value\n"},
+            {{"new", "--detach", "--name", "-x"}, 2, "afterglow mux new: " + nameRule},
+            {{"new", "--detach", "--cwd", "/no/such/directory"},
+             1,
+             "afterglow mux new: no directory /no/such/directory\n"},
+            // The test has no Wayland display: no window, and no session for it.
+            {{"new"}, 1, "afterglow mux new: no Wayland display shows a window here: "},
+            {{"attach"}, 1, "afterglow mux attach: no Wayland display shows a window here: "},
+            {{"attach", "bad name"}, 2, "afterglow mux attach: the name must be "},
+            // An empty word is a name too, which the rule refuses.
+            {{"attach", ""}, 2, "afterglow mux attach: " + nameRule},
+            {{"attach", "a", "b"}, 2, "afterglow mux: unknown argument of attach: b\n"},
+            // No display: refused before ssh runs.
+            {{"attach", "--ssh", "host"}, 1, "afterglow mux attach: no Wayland display shows a window here: "},
+            {{"detach"}, 2, "afterglow mux: detach takes the name of a session, outside a session pane\n"},
+            {{"detach", "a", "b"}, 2, "afterglow mux: unknown argument of detach: b\n"},
+            {{"detach", "bad name"}, 2, "afterglow mux detach: the name must be "},
+            {{"detach", ""}, 2, "afterglow mux detach: " + nameRule},
+            // A pane of this computer names no session of another host.
+            {{"detach", "--ssh", "host"}, 2, "afterglow mux: detach --ssh takes the name of a session\n"},
+            // No daemon: no session to detach, and none starts.
+            {{"detach", "work"}, 1, "afterglow mux detach: no sessions\n"},
+            {{"rename"},
+             2,
+             "afterglow mux: rename takes the name of a session and its new name, or the new name in a session pane\n"},
+            {{"rename", "new"},
+             2,
+             "afterglow mux: rename takes the name of a session and its new name, or the new name in a session pane\n"},
+            {{"rename", "a", "b", "c"}, 2, "afterglow mux: unknown argument of rename: c\n"},
+            {{"rename", "a", "-b"}, 2, "afterglow mux: unknown argument of rename: -b\n"},
+            {{"rename", "a", "bad name"}, 2, "afterglow mux rename: " + nameRule},
+            {{"rename", "", "b"}, 2, "afterglow mux rename: " + nameRule},
+            {{"rename", "--ssh", "host", "b"},
+             2,
+             "afterglow mux: rename --ssh takes the name of a session and its new name\n"},
+            // No daemon: no session to rename, and none starts.
+            {{"rename", "a", "b"}, 1, "afterglow mux rename: no sessions\n"},
+            {{"new", "--ssh", "host"}, 1, "afterglow mux new: no Wayland display shows a window here: "},
+            {{"kill", "--ssh", "host"}, 2, "afterglow mux: kill takes the name of a session\n"},
+            {{"kill", ""}, 2, "afterglow mux kill: " + nameRule},
+            {{"ls", "x"}, 2, "afterglow mux: ls takes no arguments but --ssh DESTINATION\n"},
+            // Bytes that are not UTF-8 come back as '?', at once.
+            {{"new", "--bad\xff\xfe"}, 2, "afterglow mux: unknown option of new: --bad??\n"},
+            {{"\xff"}, 2, "afterglow mux: unknown command: ?\n"},
+        }) {
         const Result r = mux(args);
         EXPECT_EQ(r.status, status) << args.front() << " " << r.err;
         EXPECT_TRUE(r.err.starts_with(message)) << r.err;
@@ -868,6 +884,39 @@ TEST_F(MuxCommandTest, DetachInASessionPaneFindsTheSessionOfThePane)
     const Result bad = mux({"detach"});
     EXPECT_EQ(bad.status, 1);
     EXPECT_EQ(bad.err, "afterglow mux detach: AFTERGLOW_PANE_ID names no pane of the mux daemon\n");
+}
+
+// rename gives a session a new name, which must be free. In a session pane,
+// one name renames the session that holds the pane, which detach then finds
+// by the pane's ID under its new name.
+TEST_F(MuxCommandTest, RenameGivesASessionANewName)
+{
+    for (const char* name : {"first", "second"})
+        ASSERT_EQ(mux(newWaiting(name)).status, 0);
+    const Result taken = mux({"rename", "first", "second"});
+    EXPECT_EQ(taken.status, 1);
+    EXPECT_EQ(taken.err, "afterglow mux rename: a session named 'second' exists\n");
+    const Result missing = mux({"rename", "none", "other"});
+    EXPECT_EQ(missing.status, 1);
+    EXPECT_EQ(missing.err, "afterglow mux rename: no session named 'none'\n");
+    const Result renamed = mux({"rename", "first", "work"});
+    EXPECT_EQ(renamed.status, 0) << renamed.err;
+    EXPECT_EQ(renamed.out, "");
+    const Result listed = mux({"ls"});
+    EXPECT_NE(listed.out.find("work"), std::string::npos) << listed.out;
+    EXPECT_EQ(listed.out.find("first"), std::string::npos) << listed.out;
+    // The first pane of the daemon, ID 1, with the AFTERGLOW_SESSION that it
+    // started with.
+    m_environment.push_back("AFTERGLOW_SESSION=first");
+    m_environment.push_back("AFTERGLOW_PANE_ID=1");
+    const Result own = mux({"rename", "play"});
+    EXPECT_EQ(own.status, 0) << own.err;
+    const Result detached = mux({"detach"});
+    EXPECT_EQ(detached.err, "afterglow mux detach: no window shows session 'play'\n");
+    m_environment.back() = "AFTERGLOW_PANE_ID=99";
+    const Result none = mux({"rename", "other"});
+    EXPECT_EQ(none.status, 1);
+    EXPECT_EQ(none.err, "afterglow mux rename: no session has pane 99\n");
 }
 
 // `afterglow mux COMMAND --ssh` reaches the daemon of another host through

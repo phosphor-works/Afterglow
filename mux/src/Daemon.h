@@ -278,6 +278,10 @@ private:
                                   const AfterglowProto::IpcServerConnection& connection);
     std::string killSession(const AfterglowProto::IpcRequest& request);
     std::string adoptSession(const AfterglowProto::IpcRequest& request);
+    std::string renameSession(const AfterglowProto::IpcRequest& request);
+    /// Gives @p session the name @p to, for Fn::RenameSession and the
+    /// renameSession call of the control target: the answer to @p request.
+    std::string renameSession(const AfterglowProto::IpcRequest& request, Session& session, const std::string& to);
     /// bindSession (@p bind) and unbindSession.
     std::string bindSession(const AfterglowProto::IpcRequest& request,
                             const AfterglowProto::IpcServerConnection& connection, bool bind);

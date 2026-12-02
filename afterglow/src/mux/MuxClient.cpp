@@ -1257,6 +1257,22 @@ void MuxClient::callAnswered(quint64 id, DaemonAnswer& answer)
     waiting.mapped().finish(std::move(answer));
 }
 
+QString MuxClient::renameLater(const QString& name, std::function<void(const QString& error)> done)
+{
+    WaitingCall call;
+    call.finish = [done](DaemonAnswer answer) {
+        done(answer.result ? QString() : answer.error);
+    };
+    call.abandon = done;
+    const auto work = [name](const AfterglowMux::Route& route, const QString& session,
+                             const AfterglowMux::Environment& environment) {
+        return callRoute(route, session, AfterglowMux::Fn::RenameSession,
+                         Json::Array{session.toStdString(), name.toStdString()}, AfterglowMux::CallTimeoutMs,
+                         environment);
+    };
+    return callLater(work, std::move(call));
+}
+
 QString MuxClient::newPaneLater(const AfterglowMux::Launch& launch, const AfterglowMux::PaneSize& size,
                                 PaneStarted done, std::optional<std::uint32_t> directoryOf)
 {
@@ -1672,6 +1688,15 @@ void MuxClient::handleFrames()
                                              << ", which only the daemon makes, with ID 0";
                         else if (!std::exchange(m_agent, true))
                             Q_EMIT agentChanged();
+                    } else if (call.value(QLatin1String("fn")).toString() == QLatin1String("sessionRenamed")) {
+                        // The daemon's own call (ID 0), as for agent.
+                        const QString name = call.value(QLatin1String("args")).toArray().at(0).toString();
+                        if (id.toInteger() != 0 || !AfterglowMux::validSessionName(name.toStdString())) {
+                            qCWarning(lcMux) << "session" << m_session << "got a sessionRenamed call that is not the"
+                                             << "daemon's, or a name that is not valid";
+                        } else if (name != m_session) {
+                            Q_EMIT sessionRenamed(std::exchange(m_session, name));
+                        }
                     } else if (call.value(QLatin1String("fn")).toString() == QLatin1String("paneLeft")) {
                         // `afterglow ctl --session` moved the pane to another
                         // session: its PaneClosed comes behind this event.

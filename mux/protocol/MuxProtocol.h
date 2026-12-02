@@ -31,7 +31,7 @@ namespace AfterglowMux {
 /// frames in it (AfterglowVt::StateCodec, StateSync.h) change with it.
 /// MuxProtocolTest pins the keys of the options to this number, so that a
 /// new key changes it too.
-inline constexpr int ProtocolVersion = 37;
+inline constexpr int ProtocolVersion = 38;
 
 /// The phosphor-ipc target of the daemon's calls.
 inline constexpr const char* Target = "mux";
@@ -100,6 +100,12 @@ inline constexpr const char* AdoptSession = "adoptSession";
 /// (a stopped client): that client is still there. A session that was
 /// adopted is refused.
 inline constexpr const char* BindSession = "bindSession";
+/// (name, new name) -> null: session `name` takes the new name, which must be
+/// valid (validSessionName(), INVALID_ARG) and free (Error::SessionExists).
+/// The same name is no change. The window that shows the session hears of
+/// it with the sessionRenamed call of the control target (ID 0: no answer).
+/// The panes that run keep the old AFTERGLOW_SESSION.
+inline constexpr const char* RenameSession = "renameSession";
 /// (name) -> null: the session no longer ends with this connection.
 inline constexpr const char* UnbindSession = "unbindSession";
 /// (protocol, name, {takeover, eventQueue, history}) -> {name, window,
