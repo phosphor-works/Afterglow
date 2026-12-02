@@ -456,6 +456,9 @@ SHADER_VARIANTS = {
 }
 # The packs of the overview case: Shaders.overview.
 OVERVIEW_PACKS = {'phosphor-overview': [], 'plain-overview': [], 'pane-deck': ['examples/shaders/pane-deck']}
+# The variants of the wheel case: Animation.scroll on (the view eases) and off
+# (the view moves by whole rows at once).
+WHEEL_ANIMATION = {'eased': 1, 'immediate': 0}
 
 
 def case_shaders(config, mode, variant):
@@ -514,6 +517,8 @@ def run_window_case(binary, output, config_root, case, path, width, height, repe
         cmd += ['--shaders', json.dumps(shaders)]
     if mode == 'transfer':
         cmd += ['--transfer-data', variant]
+    if mode == 'wheel':
+        cmd += ['--scroll-animation', str(WHEEL_ANIMATION[variant])]
     gpu = []
     samples_by_phase = {}
     start = time.monotonic()
@@ -638,6 +643,8 @@ def main():
                         help='The files of the transfer case: random bytes, or the rows of a log')
     parser.add_argument('--overview-packs', nargs='+', choices=list(OVERVIEW_PACKS), default=list(OVERVIEW_PACKS),
                         help='The packs of the overview case')
+    parser.add_argument('--wheel-scroll', nargs='+', choices=list(WHEEL_ANIMATION), default=list(WHEEL_ANIMATION),
+                        help='The variants of the wheel case: the scroll eased or immediate')
     parser.add_argument('--paths', nargs='+', choices=PATHS, default=list(PATHS))
     parser.add_argument('--window-history', type=int,
                         help='Mux.windowHistory of the window: the history rows that it keeps of a session pane')
@@ -740,7 +747,8 @@ def main():
                         for path in window_paths:
                             for case in path_cases(path):
                                 variants = {'shader': args.shaders, 'overview': args.overview_packs,
-                                            'transfer': args.transfer_data}.get(case[0], [None])
+                                            'transfer': args.transfer_data,
+                                            'wheel': args.wheel_scroll}.get(case[0], [None])
                                 for variant in variants:
                                     record(run_window_case(binary,output,desktop_root,case,path,width,height,repeat,
                                                            args.duration,args.samples,ssh,args.window_history,variant))
