@@ -515,6 +515,43 @@ TEST(Client, CompressionSkipsCompressedFormats)
     EXPECT_TRUE(zipped(C::Never).empty());
 }
 
+TEST(Client, AutoCompressionSkipsBytesThatDoNotCompress)
+{
+    TempDir dir;
+    // Random bytes behind a header of zeros: the samples of the middle and
+    // the end do not compress, so the file goes as it is.
+    std::string packed(1 << 20, '\0');
+    std::uint64_t state = 0x9E3779B97F4A7C15ull;
+    for (std::size_t i = 1024; i < packed.size(); ++i) {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        packed[i] = char(state);
+    }
+    dir.write("files/disk.img", packed);
+    std::string log;
+    for (int i = 0; log.size() < packed.size(); ++i)
+        log += "row " + std::to_string(i) + " of the log of a program\n";
+    dir.write("files/program.log", log);
+    using C = TransferClientOptions::Compress;
+    const auto zipped = [&](C strategy) {
+        auto options = optionsIn(dir);
+        options.compress = strategy;
+        std::string error;
+        auto sender = makeTransferSender(options, {"files", "/d/"}, error);
+        std::set<std::string> out;
+        for (const auto& [name, m] : announced(*sender)) {
+            if (m.contains("zip")) {
+                out.insert(TransferPath::baseName(name));
+            }
+        }
+        return out;
+    };
+    EXPECT_EQ(zipped(C::Auto), (std::set<std::string>{"program.log"}));
+    // Always compresses whatever the bytes are.
+    EXPECT_EQ(zipped(C::Always), (std::set<std::string>{"disk.img", "program.log"}));
+}
+
 TEST(Client, EmptyPathsAndRelativeDirectoriesAreRefused)
 {
     TempDir dir;

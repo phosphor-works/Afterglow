@@ -85,7 +85,7 @@ const Cli::Command command{
          "auto",
          {"auto", "never", "always"},
          "Whether to compress the data. auto leaves out files that are compressed already, such as archives, "
-         "images, audio and video."},
+         "images, audio and video, and files to send whose bytes do not compress."},
         {"--permissions-bypass -p",
          Cli::Option::Kind::String,
          "",
