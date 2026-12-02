@@ -29,8 +29,10 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
+import types
 from pathlib import Path
 
 # One KWin configuration for every runner: the user's KWin plugins must not
@@ -171,8 +173,10 @@ class Home:
 
     def daemon(self, fn, args=(), absent=None):
         """One call of the daemon's mux target, as a raw phosphor-ipc client: its answer, or None when no daemon
-        answers (it closed the connection, or it sent no line in 5 s). @p absent when none runs: its socket is
-        gone, or refuses the connection."""
+        answers (it closed the connection in the middle of a line, or it sent no line in 5 s). @p absent when none
+        runs: its socket is gone, or refuses the connection, or it closed the connection before any answer. A
+        daemon that ends after its last session drops a client that connected while it closed its listener, and
+        the clients of afterglow take that as no daemon too (MuxConnect, Version::ended)."""
         path = self.runtime / 'aglow-mux' / 'socket'
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
@@ -185,9 +189,12 @@ class Home:
                            + '\n').encode())
                 data = b''
                 while not data.endswith(b'\n'):
-                    chunk = s.recv(65536)
+                    try:
+                        chunk = s.recv(65536)
+                    except ConnectionResetError:
+                        chunk = b''
                     if not chunk:
-                        return None
+                        return absent if not data else None
                     data += chunk
             return json.loads(data.splitlines()[0])
         except (OSError, ValueError):
@@ -376,6 +383,35 @@ def case(function):
 def window_case(function):
     WINDOW_CASES.add(function.__name__)
     return case(function)
+
+
+@case
+def daemon_that_ends_while_a_client_connects(home):
+    """A daemon that closes a connection before any answer, as one that ends after its last session closes a
+    connection that came while it closed its listener: no daemon, as afterglow's clients take it. One that ends
+    a connection in the middle of its answer does not answer."""
+    with tempfile.TemporaryDirectory(dir=home.root) as root:
+        fake = types.SimpleNamespace(runtime=Path(root))
+        (fake.runtime / 'aglow-mux').mkdir()
+        for sent, expected in ((b'', 'absent'), (b'{"type": "re', None)):
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+                path = fake.runtime / 'aglow-mux' / 'socket'
+                listener.bind(str(path))
+                listener.listen(1)
+
+                def drop():
+                    connection, _ = listener.accept()
+                    with connection:
+                        connection.recv(65536)
+                        if sent:
+                            connection.sendall(sent)
+
+                thread = threading.Thread(target=drop)
+                thread.start()
+                got = Home.daemon(fake, 'listSessions', absent='absent')
+                thread.join(5)
+                path.unlink()
+            check(got == expected, (sent, got))
 
 
 @case
