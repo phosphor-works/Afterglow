@@ -10376,6 +10376,59 @@ TEST_F(NativeWindow, ClosingTheOverviewEndsTheScriptKeyModeItDrove)
     EXPECT_EQ(keys, 0);
 }
 
+// A script's key mode that ends for another cause than the script's own
+// end_key_mode says why, through Control to on_key_mode_ended: the end key,
+// a handler error, the overview that it drove, its mode in another window,
+// and the close of its window.
+TEST_F(NativeWindow, AScriptKeyModeThatEndsOtherwiseSaysWhy)
+{
+    Control& control = application->control();
+    QStringList ended;
+    QObject listener;
+    QObject::connect(&control, &Control::scriptKeyModeEnded, &listener,
+                     [&ended](const QString& owner, quint32 windowId, const QString& reason) {
+                         ended << QStringLiteral("%1 %2 %3").arg(owner).arg(windowId).arg(reason);
+                     });
+    const QString owner = QStringLiteral("script@1");
+    auto* pane = window->focusedPane();
+    ASSERT_NE(pane, nullptr);
+    const auto in = [&owner](TerminalWindow* w, const char* reason) {
+        return QStringLiteral("%1 %2 %3").arg(owner).arg(w->id()).arg(QLatin1String(reason));
+    };
+    const auto start = [&](Pane* on) {
+        return control.scriptKeyMode(owner, on->id(), QStringLiteral("Keys"));
+    };
+    // The script's own end says nothing: it knows.
+    ASSERT_TRUE(start(pane).isEmpty());
+    control.endScriptKeyMode(owner);
+    EXPECT_TRUE(ended.isEmpty()) << ended.join(QLatin1Char('|')).toStdString();
+    ASSERT_TRUE(start(pane).isEmpty());
+    ASSERT_TRUE(window->runAction(pane, Action::EndScriptKeyMode));
+    EXPECT_EQ(ended, QStringList{in(window, "end_key")});
+    // A handler error ends it through the failed callback of ScriptControl.
+    ASSERT_TRUE(start(pane).isEmpty());
+    control.endScriptKeyMode(owner, QStringLiteral("error"));
+    EXPECT_EQ(ended.last(), in(window, "error"));
+    QVariantMap state;
+    ASSERT_TRUE(window->scriptOverview(owner, pane, QStringLiteral("open"), state).isEmpty());
+    ASSERT_TRUE(start(pane).isEmpty());
+    ASSERT_TRUE(window->scriptOverview(owner, pane, QStringLiteral("close"), state).isEmpty());
+    EXPECT_EQ(ended.last(), in(window, "overview"));
+    // Its mode in another window replaces this one, which then says so.
+    WindowOptions options;
+    options.command = {QStringLiteral("cat")};
+    auto* other = application->newWindow(options);
+    ASSERT_NE(other, nullptr);
+    ASSERT_TRUE(start(pane).isEmpty());
+    ASSERT_TRUE(start(other->focusedPane()).isEmpty());
+    EXPECT_EQ(ended.last(), in(window, "replaced"));
+    const int count = int(ended.size());
+    destroyWindow(other);
+    ASSERT_EQ(int(ended.size()), count + 1) << ended.join(QLatin1Char('|')).toStdString();
+    EXPECT_TRUE(ended.last().startsWith(owner) && ended.last().endsWith(QStringLiteral(" window_closed")))
+        << ended.last().toStdString();
+}
+
 // A directory with a file, src/main.cpp, and a directory, docs, for path links.
 struct PathTree
 {
@@ -16680,9 +16733,9 @@ TEST_F(NativeWindow, AMuxSessionsWindowNamesItsSessionInTheTitle)
 }
 
 // The watch of the list of sessions that scripts hear (on_mux_changed): the
-// list after a mux call, its changes, an empty list when the daemon ends, and
-// the list of a daemon that starts again. It keeps the daemon of the call,
-// after the lookup of the test ends.
+// list once it is on, its changes, an empty list when the daemon ends, and
+// the list of a daemon that starts again. It keeps the daemon that it found
+// when it went on, after the lookup of the test ends.
 TEST_F(NativeWindow, TheWatchOfTheMuxSessionsFollowsTheDaemon)
 {
     MuxTest::TestDaemon daemon;
@@ -16701,6 +16754,7 @@ TEST_F(NativeWindow, TheWatchOfTheMuxSessionsFollowsTheDaemon)
     };
     {
         const DaemonLookup lookup(daemon);
+        control.watchMuxSessions(true);
         bool listed = false;
         QString listError;
         control.listMuxSessions([&](const QString& error, const QVariantMap&) {

@@ -543,10 +543,11 @@ afterglow = {
     move_tab = function(pane, index) return { kind = "move_tab", pane = paneId(pane), index = index } end,
     -- operation: "open", "close" (back to where it was) or "choose" (the highlighted pane).
     overview = function(pane, operation) return { kind = "overview", pane = paneId(pane), operation = operation or "open" } end,
-    -- Moves the highlight to target, in a spatial direction ("left"|"right"|"up"|"down"), or by step cards.
+    -- Moves the highlight to target, by step cards, or toward a direction: "left", "right", "up" or
+    -- "down". The host refuses a direction with a target.
     overview_move = function(pane, step_or_dir, target)
         if type(step_or_dir) == "string" then
-            return { kind = "overview_move", pane = paneId(pane), direction = step_or_dir, step = 0, target = target and paneId(target) or 0 }
+            return { kind = "overview_move", pane = paneId(pane), direction = step_or_dir, target = target and paneId(target) }
         end
         return { kind = "overview_move", pane = paneId(pane), step = step_or_dir or 0, target = target and paneId(target) or 0 }
     end,
@@ -557,26 +558,21 @@ afterglow = {
         return { kind = "pulse", pane = paneId(pane), effect = required(effect, "afterglow.pulse", "an effect"),
             duration_ms = o.duration_ms or 600, color = o.color or 4 }
     end,
-    -- Multi-session fleet helpers for the local aglow-mux daemon.
+    -- The sessions of the mux daemon of this computer. mux_new passes its options on as they are, so
+    -- that the host refuses one of the wrong type. A nil option takes its default.
     mux_sessions = function() return { kind = "mux_sessions" } end,
     mux_new = function(options)
         local o = options or {}
         return {
             kind = "mux_new",
-            name = o.name or "",
-            cwd = o.cwd or "",
+            name = o.name,
+            cwd = o.cwd,
             command = list(o.command),
-            agent = o.agent == true,
-            detach = o.detach ~= false,
+            agent = o.agent,
+            detach = o.detach,
         }
     end,
-    mux_attach = function(name)
-        return { kind = "mux_attach", name = required(name, "afterglow.mux_attach", "a session name") }
-    end,
-    mux_detach = function(name)
-        return { kind = "mux_detach", name = required(name, "afterglow.mux_detach", "a session name") }
-    end,
-    mux_kill = function(name)
-        return { kind = "mux_kill", name = required(name, "afterglow.mux_kill", "a session name") }
-    end,
+    mux_attach = function(name) return { kind = "mux_attach", name = name } end,
+    mux_detach = function(name) return { kind = "mux_detach", name = name } end,
+    mux_kill = function(name) return { kind = "mux_kill", name = name } end,
 }

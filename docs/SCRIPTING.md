@@ -123,7 +123,7 @@ The `exec` and `read_file` helpers use the task name as the request ID.
 So their results also reach `on_result` when you do not wait for them.
 
 A helper that takes a pane uses the event's pane when the pane is `nil`.
-Some events have no pane: `on_load`, `on_unload`, `on_config_changed`, and a command that runs without a pane.
+Some events have no pane: `on_load`, `on_unload`, `on_config_changed`, `on_mux_changed`, `on_overview_changed`, `on_key_mode_ended`, and a command that runs without a pane.
 `on_timer`, `on_file_changed` and results also have no pane when the handler that started them had none.
 The [typed declarations](../afterglow/src/scripting/afterglow.d.luau) mark the other events whose `pane` can be `nil`.
 In these events, such an effect fails with `invalid_effect`.
@@ -247,7 +247,8 @@ A loop that does not end still fails at the limit.
 If Afterglow cannot read the CPU time, it uses the time on a clock.
 
 A list with more than 64 effects applies nothing and causes an error.
-A disabled script stays disabled until its source or package configuration changes.
+A disabled script stays disabled until its source, its `package.json` or its `config.json` changes.
+A change to `Scripts.config` does not load it again.
 Turning scripting off and on again also loads it again.
 Refused operations also count toward result limits.
 Only effects with a request ID, or that a handler waits for, get results.
@@ -261,6 +262,7 @@ As a result, such a run that waits for each of more than 128 lines in a second d
 Wait for each line only when `ev.source` is `shell` or `remote`.
 Do not wait for each line when `ev.source` is `control`, because `afterglow ctl action` also starts runs with that source.
 `on_load`, `on_key`, `on_dock_click`, `on_dock_hover` and `on_dock_layout` calls do not count toward a handler call limit.
+`on_config_changed`, `on_mux_changed`, `on_overview_changed` and `on_key_mode_ended` calls do not count either. No later call tells their news again.
 `run_command` calls do not count either. The [command limits](#command-limits) bound them.
 The `start`, `end` and `cancel` calls of `on_dock_drag` do not count either.
 An `on_dock_click` from an accessibility client's press counts, because a client can press without a limit.
@@ -275,7 +277,8 @@ The next change to the file sends a new one.
 A dropped `on_dock_wheel` call is not sent again. Its steps are lost.
 `dock` effects have their own limit and do not count toward the effect limit.
 Structural effects create, close or move panes, tabs or windows.
-They are `split`, `new_tab`, `new_window`, `close`, `move_pane`, `detach_tab`, `open_directory` and `open_project`.
+They are `split`, `new_tab`, `new_window`, `close`, `move_pane`, `detach_tab`, `open_directory`, `open_project`, `mux_new`, `mux_detach` and `mux_kill`.
+`mux_attach` is structural only when it opens a window. An attach of a session that a window shows already only focuses that window.
 `move_tab` and the `move_tab_left` and `move_tab_right` actions change the order of the tabs. They are not structural.
 Generic actions that do the same use the same structural budget.
 
@@ -302,6 +305,8 @@ These calls wait:
   So the call that waits gets the newest event, and a watcher's `exists` is that of the last change.
   When the script cancels the timer or the watcher while its call waits, the call does not run.
 - `on_key`, and the clicks, hovers, layouts and the `start`, `end` and `cancel` calls of dock events.
+- `on_config_changed`, `on_mux_changed`, `on_overview_changed` and `on_key_mode_ended`. A later call does not tell their news again.
+  An `on_config_changed` that waited gets `ev.config` and `ev.keybinds` as they are when its handler starts.
 - The start of a command run, and the cleanup of a run that ended.
 - An event that comes after the script has time again, but before the calls that wait have run. It runs after them, with a new snapshot.
 
@@ -336,6 +341,17 @@ When a program clears its last status, or the terminal resets, `ev.state` is `id
 
 `session` is the mux session that the window shows, else empty. `session_host` is the ssh destination of its daemon, empty for this computer.
 `agent` is `true` when that session is an [agent session](MUX.md#agent-sessions), else `false`.
+
+The pane fields have the values of the [pane object](CONTROL.md#pane-object) of the control socket:
+
+| Pane field | Value |
+| --- | --- |
+| `status` | The state of the newest program status record (OSC 7501): `idle`, `working`, `done`, `blocked` or `error`. `idle` when the pane has no record. |
+| `status_text` | The text of that record. Empty when the pane has no record. |
+| `shell` | What the shell does, from its OSC 133 marks: `none`, `prompt`, `continuation` or `running` |
+| `input` | `true` when the command line at the prompt has typed text before the cursor |
+| `last_exit` | The exit code of the last command of the shell, or `nil` when it is not known |
+| `session`, `session_host`, `session_pane` | Only for a pane of a mux session: the name of the session, the ssh destination of its daemon (empty for this computer), and the daemon's ID of the pane. `nil` for other panes. |
 
 `cwd` is the local directory that the shell reported last, or the working directory of the pane's foreground process.
 It is `""` when it is not known.
@@ -410,14 +426,35 @@ A program can set a title or a variable faster than Afterglow delivers the event
 Do not use user variables to send a sequence of messages.
 
 `run_command(command, ev)` handles the script's [commands](#commands).
-`on_load`, `on_unload`, `on_config_changed`, `on_mux_changed` and `on_overview_changed` handle lifecycle, daemon and window changes.
-`on_mux_changed` runs when the list of sessions of the mux daemon of this computer changes (`ev.sessions`). It has no pane. See [mux sessions](#mux-sessions).
-`on_overview_changed` runs when a window's pane overview opens or closes (`ev.window`, `ev.open`, `ev.highlighted`, `ev.cards`). It has no pane.
+`on_load`, `on_unload`, `on_config_changed`, `on_mux_changed`, `on_overview_changed` and `on_key_mode_ended` handle lifecycle, daemon and window changes.
+They have no pane.
+`on_mux_changed` runs when the list of sessions of the mux daemon of this computer changes (`ev.sessions`). See [mux sessions](#mux-sessions).
+`on_overview_changed` runs when a window's pane overview opens or closes. A move of the highlight does not send it.
+It has `ev.window`, `ev.open`, `ev.highlighted` and `ev.cards`, as the [pane overview](#pane-overview) gives them.
+`on_key_mode_ended` runs when the script's key mode ends for another cause than its own `end_key_mode` (see [key modes](#key-modes)).
 Handlers and `metadata` must be fields of the table that the script returns.
 Afterglow does not read them through a metatable.
-`on_config_changed` runs after the Afterglow configuration changes. It has no pane, and receives `ev.config` (the script's effective configuration from `Scripts.config.<id>`, merged over package defaults) and `ev.keybinds` (`leader` and this script's bound `commands`).
-`on_load` receives the same `ev.config` and `ev.keybinds` for both packages and single-file scripts.
-A change to a package's own `config.json` replaces the package instance instead.
+
+`on_config_changed` runs after the Afterglow configuration changes. It has `ev.config` and `ev.keybinds`.
+`on_load` has the same `ev.config` and `ev.keybinds`, for packages and single-file scripts.
+`ev.config` is the configuration of the script:
+
+1. The `config` of `package.json`. A single-file script has none.
+2. The options of `config.json` beside `package.json` replace the options of the same name.
+3. The options of `Scripts.config.<id>` replace the options of the same name again.
+
+Each step replaces an option whole. An object option does not merge into the object of an earlier step.
+`Scripts.config` ignores a `null` option, so the value of the package stays.
+A change to `Scripts.config` sends `on_config_changed`, and does not load the script again.
+A change to `config.json` or `package.json` replaces the package instance, which gets `on_load`.
+
+`ev.keybinds` has `leader` and `commands`. `leader` is `Keybinds.leader`, empty when it is not set or does not work.
+`commands` maps each command of the script to the key chords that run it, single keys first.
+A chord is a list of keys with `", "` between them, such as `"Ctrl+Space, F"`.
+A chord of a [key table](INPUT.md#keybinds) starts with the keys that open the table, also through the tables that open it.
+Each key is in Qt's portable text form, as in the configuration file, and does not change with the language of the desktop.
+The keys that `on_key` gets have another form (see [key modes](#key-modes)). Convert one form to the other before you compare them.
+
 A single-file script's `on_load` has the 20 ms event limit. A package's `on_load` has 100 ms.
 
 `on_timer` and `on_file_changed` contain the task name.
@@ -882,7 +919,7 @@ return {
 | `edge` | Required. `top`, `bottom`, `left` or `right`. |
 | `size` | Rows for `top` and `bottom`, 1 to 8. Columns for `left` and `right`, 1 to 80. The default is 1. |
 | `tab_bar` | `true` draws a `top` area in place of the tab bar. The default is `false`. Only a `top` area with the `window` scope can have `true`. |
-| `hide_in_overview` | `true` hides a `window` area visually and from pointer/accessibility events while the pane overview shows, without resizing panes. The default is `false`. |
+| `hide_in_overview` | `true` hides a `window` area while the pane overview shows. The default is `false`. See [the overview](#areas-in-the-overview). A `pane` area with `true` refuses the effect. |
 | `scope` | `window` puts the area at an edge of the pane's window. `pane` puts it at an edge of the pane. The default is `window`. |
 | `fill` | A palette index from 0 to 255, or `"#rrggbb"`. It is the background of the complete area. Without it, the area uses the theme's background. When the background is translucent, the fill has the same opacity as the pane background. A `window` area follows `Window.backgroundOpacity`, or the opacity that `afterglow ctl set-opacity` sets. A `pane` area follows its pane, also a `backgroundOpacity` override of a script. |
 | `lines` | A list of lines from the top. A line is a list of runs from the left. Without `lines`, the area is empty. |
@@ -922,7 +959,7 @@ Accessibility clients see each item as a button. Its press sends the event of a 
 See [desktop integration](DESKTOP.md#docked-areas).
 Clicks and the mouse wheel on an area never reach the panes.
 A click on a pane area does not focus its pane. The script can return `focus(ev.pane)` to do that.
-While the pane overview is open, a window area takes clicks too.
+While the pane overview is open, a window area takes clicks too, unless it has `hide_in_overview`.
 A click on an item then sends `on_dock_click`, and the overview stays open.
 A pane area gets no clicks while the overview is open (see [pane areas](#pane-areas)).
 A prompt that is open over the overview takes the click first.
@@ -1037,6 +1074,14 @@ A click switches tabs, a middle click closes a tab and a right click opens its t
 The package also has a `+` button, moves through the tabs with the wheel and shows the tab under the pointer.
 Drag a tab to move it.
 
+### Areas in the overview
+
+A `window` area with `hide_in_overview` does not show while the pane overview is open.
+The panes keep their size, and the area keeps its size, so it sends no `on_dock_layout`.
+It takes no clicks, hovers, wheel turns or drags, and an accessibility client does not see its items.
+A pointer that was on one of its items leaves the item: the script gets `on_dock_hover` without `item`.
+When the overview closes, the area shows again with the same text.
+
 ### Pane areas
 
 A `dock` with `scope = "pane"` puts the area at an edge of the pane.
@@ -1119,6 +1164,21 @@ With `Keybinds.remapModifiers`, it and `cancel_overlay` also match the modifiers
 The script does not receive that key.
 Key releases are not reported.
 
+When the key mode ends for another cause than the script's own `end_key_mode`, the script gets `on_key_mode_ended`.
+`ev.window` is the window of the mode, and `ev.reason` tells why it ended:
+
+| `reason` | Cause |
+| --- | --- |
+| `end_key` | The user pressed the `end_script_key_mode` key |
+| `error` | A handler of the script failed |
+| `overview` | The mode started while the pane overview was open, and the overview closed |
+| `replaced` | The script started a key mode in another window |
+| `window_closed` | The window of the mode closed |
+
+A dialog of the script does not end its key mode. The keys go to the dialog while it is open, and to `on_key` again after it.
+A disable, replacement or removal of the script sends no `on_key_mode_ended`, because the script stops.
+Use the event to clear the state that the script keeps for the mode, such as a label in a docked area.
+
 ## Pane overview
 
 `overview(pane, operation)` drives the pane overview of the pane's window.
@@ -1128,8 +1188,18 @@ The default operation is `open`.
 When the chosen pane is in another tab, that tab shows as the overview closes.
 `overview_move(pane, step)` moves the highlight by `step` cards. `step` is a whole number from -32 to 32.
 The default `step` is 0.
-`overview_move(pane, direction)` moves the highlight spatially in `"left"`, `"right"`, `"up"` or `"down"` across splits and tabs (matching native overview navigation).
 `overview_move(pane, 0, target)` highlights the pane `target`. `target` is a pane record or ID.
+A `target` takes priority over a `step`.
+`overview_move(pane, direction)` moves the highlight as the arrow keys of the overview do. `direction` is `"left"`, `"right"`, `"up"` or `"down"`.
+The overview pack sets how the arrow keys move, with `overviewNavigation` (see [panes and the overview](SHADER-API.md#panes-and-the-overview)):
+
+| `overviewNavigation` | `left`, `right` | `up`, `down` |
+| --- | --- | --- |
+| `order` (the default) | The card before or after, in the order of `cards` | The first card of the tab before or after |
+| `direction` | The nearest card on that side, in the layout that the pack draws | The same |
+
+With `order`, a move past the last card goes on at the first. With `direction`, a move past the edge of the layout leaves the highlight where it is.
+Another `direction`, or a `direction` with a `step` or a `target`, is refused with `invalid_effect`.
 Results contain the overview: `open`, `highlighted` and `cards`.
 The snapshot's window records contain the same `overview` table.
 `cards` lists the pane IDs of every tab in tab order while the overview is open, otherwise the panes of the current tab.
@@ -1291,7 +1361,8 @@ The [creation example](../examples/scripts/create-and-title.luau) uses launch op
 `error` is the load error of a `failed` or `last-good` script, why a script is `superseded`, or why a script is `disabled`. Else it is empty.
 For a `disabled` script whose file changed and does not load, `error` is the load error. `disabled_reason` always tells why a script was disabled.
 `version` is the package version. A single-file script has none.
-`status` is `active`, `disabled`, `last-good`, `failed` or `superseded`.
+`status` is `active`, `disabled`, `last-good`, `failed`, `superseded` or `unused-config`.
+An `unused-config` entry names an ID of `Scripts.config` that no loaded script has, in `id`. Its options reach no script.
 An error in a package module names the module file and its line.
 Timing fields are `last_call_ms`, `max_call_ms` and `total_call_ms`: the last call, the longest call and all calls together.
 `cpu_ms` is the CPU time of the calls in the last second, which `Scripts.cpuBudget` limits.
@@ -1311,6 +1382,7 @@ Unchanged instances retain counters. Replacements start new counters.
 
 The `mux_*` effects act on the sessions of the [mux daemon](MUX.md) of this computer.
 Their results come later, as for `open_project`.
+They do not reach a daemon of another host.
 
 | Effect | Data of the result |
 | --- | --- |
@@ -1321,9 +1393,27 @@ Their results come later, as for `open_project`.
 | `afterglow.mux_detach(name)` | `name`. The session continues to run. |
 | `afterglow.mux_kill(name)` | `name`. For a session that does not exist, the error is the daemon's. |
 
-`detach` of `mux_new` is true when it is absent.
+`afterglow.mux_new` takes these options. Each option can be absent, which gives its default:
+
+| Option | Value |
+| --- | --- |
+| `name` | The name of the session: 1 to 64 ASCII letters, digits, `_` or `-`, with a letter, a digit or `_` first. Absent or empty, the daemon names it. |
+| `cwd` | The directory of the first pane, as for `split`. The default is the home directory. |
+| `command` | The program of the first pane, as for `split`. The default is the shell. |
+| `agent` | `true` starts an [agent session](MUX.md#agent-sessions). It needs `Scripts.allowAgentSessions`. The default is `false`. |
+| `detach` | `false` shows the session in a window. The default is `true`: the session runs with no window. |
+
+An option of another type, or a name that breaks the rule, refuses the effect with `invalid_effect`. Such an effect uses no budget.
+The helpers pass the values as the script gives them, so `mux_attach(7)` is refused, not attached to a session named `7`.
+`mux_new` with `agent` set to `true` fails with `operation_failed` while `Scripts.allowAgentSessions` is off.
+The clients of an agent session can read the text of its panes. Afterglow reads the setting at each effect.
 When no window can show a session that `mux_new` started, the session ends and the effect fails.
 When the session cannot end, the error names it.
+A directory that does not exist, a daemon that cannot start and an error of the daemon give `operation_failed`.
+
+`mux_new`, `mux_detach` and `mux_kill` are [structural effects](#execution-limits). `mux_detach` closes the windows that show the session.
+`mux_attach` is structural only when it opens a window. When a window shows the session, it focuses that window and uses the budget of other effects only.
+`mux_sessions` is not structural.
 
 Each session in `sessions`, and in `ev.sessions` of `on_mux_changed`, has these fields:
 
@@ -1338,10 +1428,13 @@ Each session in `sessions`, and in `ev.sessions` of `on_mux_changed`, has these 
 | `blocked`, `working`, `done`, `error` | The number of panes in each program status state (OSC 7501), by the newest status record of each pane. A pane in the state `idle` counts in none. |
 | `attention_text` | The status text of the first blocked pane that has a text. Without a blocked pane, the text of the first pane in the state `error` that has one. Else empty. At most 128 bytes. |
 
-Afterglow watches the list of sessions after the first `mux_*` effect that succeeds.
-Then `on_mux_changed` runs when the list changes, at most 5 times in a second.
+Afterglow watches the list of sessions while a running script has an `on_mux_changed` handler.
+The watch connects to the daemon when one runs, and starts no daemon.
+`on_mux_changed` then runs when the list changes, at most 5 times in a second.
 When the daemon ends, `ev.sessions` is empty.
 When a daemon starts again, `on_mux_changed` runs with its list.
+`on_mux_changed` tells changes only. A script that loads while the list stays the same gets no call.
+Use `mux_sessions` in `on_load` to get the list at the start.
 
 ## Helpers
 

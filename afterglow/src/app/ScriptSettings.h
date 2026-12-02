@@ -6,6 +6,7 @@
 #include "../config/Settings.h"
 #include "../scripting/ScriptHost.h"
 
+#include <QKeySequence>
 #include <QObject>
 
 namespace Afterglow {
@@ -17,12 +18,17 @@ inline ScriptHost::CommandLimits commandLimits(const Settings& settings)
             settings.scriptCommandOutputLimit, settings.control.allowRemoteReadText};
 }
 
-/// Resolved script keybindings and leader key, as the script host exposes them in ev.keybinds.
-inline ScriptHost::KeybindSnapshot scriptKeybinds(const Settings& settings)
+/// Keybinds.leader and the chords of the script commands, as ev.keybinds gives them.
+inline ScriptHost::KeybindSnapshot keybindSnapshot(const Settings& settings)
 {
     ScriptHost::KeybindSnapshot snapshot;
     snapshot.leader = settings.keyModes.leader();
-    snapshot.scripts = settings.keybinds.scriptBindings();
+    const auto singles = settings.keybinds.scriptKeys();
+    for (auto it = singles.cbegin(); it != singles.cend(); ++it) {
+        for (int combo : it.value())
+            snapshot.scripts[it.key()].append(
+                QKeySequence(QKeyCombination::fromCombined(combo)).toString(QKeySequence::PortableText));
+    }
     const auto modes = settings.keyModes.scriptBindings();
     for (auto it = modes.cbegin(); it != modes.cend(); ++it) {
         auto& list = snapshot.scripts[it.key()];
@@ -34,7 +40,8 @@ inline ScriptHost::KeybindSnapshot scriptKeybinds(const Settings& settings)
     return snapshot;
 }
 
-/// Applies Scripts.enabled, Scripts.config, keybinds and the command limits to @p scripts now, and on
+/// Applies Scripts.enabled, Scripts.config, Scripts.allowAgentSessions, the
+/// key bindings and the command limits to @p scripts now, and on
 /// each change of @p settings. Call it once the CommandSocket exists, which
 /// follows the same settings: its slot then runs first. So when
 /// Scripts.enabled goes off, the runs of `aglow run` fail with that
@@ -47,7 +54,8 @@ inline void followScriptSettings(ScriptHost& scripts, SettingsStore& settings)
         scripts.setCommandLimits(commandLimits(s));
         scripts.setCpuBudget(s.scriptCpuBudget);
         scripts.setScriptConfigs(s.scriptConfigs);
-        scripts.setKeybinds(scriptKeybinds(s));
+        scripts.setAllowAgentSessions(s.scriptsAllowAgentSessions);
+        scripts.setKeybinds(keybindSnapshot(s));
         scripts.setEnabled(s.scripts);
     };
     apply();

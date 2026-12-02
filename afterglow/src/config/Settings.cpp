@@ -1177,14 +1177,26 @@ PhosphorConfig::Schema buildSchema()
                QStringLiteral(
                    "Milliseconds of CPU time that the handlers of one script can use in each second. Time that "
                    "the system gives to other programs does not count. Past the budget, Afterglow "
-                   "drops the script's events, and delays its results, timers, keys and command runs. Each second "
+                   "drops most of the script's events. It delays its results, timers, keys and command runs, and the "
+                   "events whose news no later event tells, such as on_config_changed. Each second "
                    "in which a call of the script waits counts. After 5 such seconds, each less than 3 seconds "
                    "after the one before, Afterglow disables the script. Dropped events do not count.")),
         {QStringLiteral("config"), QVariantMap{}, QMetaType::QVariantMap,
          QStringLiteral(
-             "Per-script and per-package configuration objects, keyed by script or package ID. Each entry is an "
-             "object merged over a package's package.json config defaults and any config.json beside it, and "
-             "delivered to packages and single-file scripts in ev.config on on_load and on_config_changed.")},
+             "Options for scripts and packages. Each key is a script or package ID, and its value is an object of "
+             "options. An option replaces the option of the same name in the package's package.json and "
+             "config.json. It replaces an object option completely, and does not merge into it. The script gets "
+             "the result in ev.config of on_load and on_config_changed. A change does not load the script again. "
+             "An entry that is not an object, or that has more than %1 KiB of JSON, is ignored. A null option is "
+             "ignored, so the package's own value stays. afterglow ctl scripts reports an ID that names no "
+             "loaded script.")
+             .arg(Settings::MaxScriptConfigBytes / 1024)},
+        {QStringLiteral("allowAgentSessions"), d.scriptsAllowAgentSessions, QMetaType::Bool,
+         QStringLiteral(
+             "Allow Luau scripts to start agent sessions with afterglow.mux_new and agent set to true. The clients "
+             "of an agent session can read the text of its panes, also while Control.allowReadText is off. While "
+             "this is off, such an effect fails, and mux_new without agent still works. A change applies to the "
+             "next effect.")},
     };
     const AudioSettings& audio = d.audio;
     schema.groups[AudioGroup] = {
@@ -1365,10 +1377,14 @@ PhosphorConfig::Schema buildSchema()
          }},
     };
     schema.groups[Keys] = {
-        stringKey(QStringLiteral("leader"), {},
-                  QStringLiteral(
-                      "Key that Leader stands for in sequences. With an empty value, a binding that uses Leader is an "
-                      "error.")),
+        stringKey(
+            QStringLiteral("leader"), {},
+            QStringLiteral(
+                "Key that Leader stands for in sequences, such as Ctrl+Space. It can be a sequence of up to "
+                "4 keys. With an empty value, a binding that uses Leader is an error. Afterglow reports a value that "
+                "is not a key sequence, or whose first key has a single-key binding, and the bindings that use "
+                "Leader then do nothing. Scripts get the leader in ev.keybinds.leader, empty when it does not "
+                "work.")),
         intKey(QStringLiteral("sequenceTimeout"), KeyModes::DefaultSequenceTimeout, 100, 10000,
                QStringLiteral("Milliseconds before Afterglow cancels an incomplete sequence.")),
         intKey(QStringLiteral("tableTimeout"), KeyModes::DefaultTableTimeout, 100, 60000,
@@ -2017,6 +2033,20 @@ Settings SettingsStore::read()
     auto problem = [&problems](const QString& text) {
         problems << text;
     };
+    // A map of objects by name (Shaders.params, Scripts.config). A number or
+    // a list in it would otherwise set nothing, without a word.
+    auto objectEntries = [&mapValue, &problem](const QString& group, const QString& key, const QString& what) {
+        QVariantMap map = mapValue(group, key);
+        for (auto it = map.begin(); it != map.end();) {
+            if (it.value().typeId() == QMetaType::QVariantMap) {
+                ++it;
+                continue;
+            }
+            problem(QStringLiteral("%1.%2.%3 must be an object of %4. Ignoring it").arg(group, key, it.key(), what));
+            it = map.erase(it);
+        }
+        return map;
+    };
     // A list entry that is not a string would otherwise turn into text the
     // user did not write, or into nothing.
     auto strings = [&st, &problem](const QString& group, const QString& key) {
@@ -2599,14 +2629,32 @@ Settings SettingsStore::read()
     s.scriptCommandRunLimit = st.read<int>(ScriptsGroup, QStringLiteral("commandRunLimit"));
     s.scriptCommandOutputLimit = qint64(st.read<int>(ScriptsGroup, QStringLiteral("commandOutputLimit"))) << 10;
     s.scriptCpuBudget = st.read<int>(ScriptsGroup, QStringLiteral("cpuBudget"));
-    s.scriptConfigs = mapValue(ScriptsGroup, QStringLiteral("config"));
+    s.scriptsAllowAgentSessions = st.read<bool>(ScriptsGroup, QStringLiteral("allowAgentSessions"));
+    s.scriptConfigs = objectEntries(ScriptsGroup, QStringLiteral("config"), QStringLiteral("option values"));
     for (auto it = s.scriptConfigs.begin(); it != s.scriptConfigs.end();) {
-        if (it.value().typeId() == QMetaType::QVariantMap) {
-            ++it;
+        QVariantMap options = it.value().toMap();
+        // null in JSON, which would reach the script as nil and hide the
+        // package's own value. Dropped, the package's value stays.
+        for (auto option = options.begin(); option != options.end();) {
+            if (option.value().isNull()) {
+                problem(QStringLiteral("Scripts.config.%1.%2 is null. Ignoring it").arg(it.key(), option.key()));
+                option = options.erase(option);
+            } else {
+                ++option;
+            }
+        }
+        // Each script gets its entry in every on_config_changed: one entry
+        // has the bound of a package's config.json.
+        if (QJsonDocument::fromVariant(options).toJson(QJsonDocument::Compact).size()
+            > Settings::MaxScriptConfigBytes) {
+            problem(QStringLiteral("Scripts.config.%1 has more than %2 KiB of JSON. Ignoring it")
+                        .arg(it.key())
+                        .arg(Settings::MaxScriptConfigBytes / 1024));
+            it = s.scriptConfigs.erase(it);
             continue;
         }
-        problem(QStringLiteral("Scripts.config.%1 must be an object of option values").arg(it.key()));
-        it = s.scriptConfigs.erase(it);
+        it.value() = options;
+        ++it;
     }
 
     // Audio
@@ -2656,16 +2704,7 @@ Settings SettingsStore::read()
                  .tabTransition = shaderRef("tabTransition"),
                  .paneEffects = shaderRef("paneEffects"),
                  .overlayTransition = shaderRef("overlayTransition")};
-    s.shaderParams = mapValue(Shaders, QStringLiteral("params"));
-    for (auto it = s.shaderParams.begin(); it != s.shaderParams.end();) {
-        if (it.value().typeId() == QMetaType::QVariantMap) {
-            ++it;
-            continue;
-        }
-        // A number or a list would otherwise set no parameter, without a word.
-        problem(QStringLiteral("Shaders.params.%1 must be an object of parameter values").arg(it.key()));
-        it = s.shaderParams.erase(it);
-    }
+    s.shaderParams = objectEntries(Shaders, QStringLiteral("params"), QStringLiteral("parameter values"));
 
     // Hints: checked once here, not on every show_hints, which uses only the
     // entries that pass.

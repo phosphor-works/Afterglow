@@ -4,6 +4,7 @@
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <algorithm>
+#include <optional>
 
 namespace Afterglow {
 namespace {
@@ -53,6 +54,38 @@ bool modifierOnly(int key)
     }
 }
 
+/// The keys of @p text as bindings match them, with the modifiers of
+/// Keybinds::combinations so that keypad keys match. Nothing when a key does
+/// not parse. @p firstUnknown: the first key does not parse, which
+/// Keybinds::fromMap reports for a root binding.
+std::optional<QList<int>> sequenceKeys(const QString& text, bool* firstUnknown = nullptr)
+{
+    const QKeySequence sequence = QKeySequence::fromString(text, QKeySequence::PortableText);
+    if (firstUnknown)
+        *firstUnknown = sequence.isEmpty() || sequence[0].key() == Qt::Key_unknown;
+    if (sequence.isEmpty())
+        return std::nullopt;
+    QList<int> keys;
+    for (int i = 0; i < sequence.count(); ++i) {
+        if (sequence[i].key() == Qt::Key_unknown || sequence[i].key() == 0)
+            return std::nullopt;
+        keys << QKeyCombination(sequence[i].keyboardModifiers() & Keybinds::RelevantMods, sequence[i].key())
+                    .toCombined();
+    }
+    return keys;
+}
+
+/// @p keys as text, one key after the other with ", " between them. Unlike a
+/// QKeySequence, it can hold more than four keys: the chord of a nested
+/// key table.
+QString keysText(const QList<int>& keys, QKeySequence::SequenceFormat format)
+{
+    QStringList parts;
+    for (int key : keys)
+        parts << QKeySequence(key).toString(format);
+    return parts.join(QStringLiteral(", "));
+}
+
 void arm(KeyModes::State& state)
 {
     if (!state.active()) {
@@ -68,12 +101,8 @@ void arm(KeyModes::State& state)
 
 QString KeyModes::State::label() const
 {
-    QStringList keys;
-    for (int key : prefix)
-        keys << QKeySequence(key).toString(QKeySequence::NativeText);
-    return table.isEmpty()
-        ? keys.join(QStringLiteral(", "))
-        : table + (keys.isEmpty() ? QString() : QStringLiteral(": ") + keys.join(QStringLiteral(", ")));
+    const QString keys = keysText(prefix, QKeySequence::NativeText);
+    return table.isEmpty() ? keys : table + (keys.isEmpty() ? QString() : QStringLiteral(": ") + keys);
 }
 
 KeyModes KeyModes::fromConfig(const QVariantMap& bindings, const QVariantMap& tables, const QString& leader,
@@ -82,18 +111,30 @@ KeyModes KeyModes::fromConfig(const QVariantMap& bindings, const QVariantMap& ta
     KeyModes result;
     result.m_sequenceTimeout = sequenceTimeout;
     result.m_tableTimeout = tableTimeout;
-    if (const QString trimmed = leader.trimmed(); !trimmed.isEmpty()) {
-        const QKeySequence seq = QKeySequence::fromString(trimmed, QKeySequence::PortableText);
-        bool valid = !seq.isEmpty();
-        for (int i = 0; i < seq.count(); ++i)
-            valid &= seq[i].key() != Qt::Key_unknown && seq[i].key() != 0;
-        if (valid)
-            result.m_leader = seq.toString(QKeySequence::NativeText);
-    }
     auto error = [&](const QString& text) {
         if (errors)
             errors->append(text);
     };
+    // Checked once: a leader that does not work is one problem, not one for
+    // each binding that uses it, and those bindings bind nothing.
+    const QString leaderText = leader.trimmed();
+    bool leaderValid = false;
+    if (!leaderText.isEmpty()) {
+        const auto keys = keyCount(leaderText) <= MaxSequenceKeys ? sequenceKeys(leaderText) : std::nullopt;
+        if (!keys) {
+            error(QStringLiteral("leader \"%1\" is not a sequence of 1 to %2 keys. The bindings that use Leader "
+                                 "bind nothing")
+                      .arg(leaderText)
+                      .arg(MaxSequenceKeys));
+        } else if (singles.isBound(keys->front())) {
+            error(QStringLiteral("leader \"%1\" starts with a key that has a single-key binding. Unbind it first. "
+                                 "The bindings that use Leader bind nothing")
+                      .arg(leaderText));
+        } else {
+            leaderValid = true;
+            result.m_leader = keysText(*keys, QKeySequence::PortableText);
+        }
+    }
     QStringList actions;
     for (Action a : Keybinds::allActions())
         actions << Keybinds::token(a);
@@ -154,34 +195,28 @@ KeyModes KeyModes::fromConfig(const QVariantMap& bindings, const QVariantMap& ta
                     continue;
                 const bool leaderUsed = Keybinds::usesLeader(text);
                 if (leaderUsed) {
-                    if (leader.isEmpty()) {
+                    if (leaderText.isEmpty()) {
                         error(QStringLiteral("Leader used without Keybinds.leader"));
                         continue;
                     }
+                    // The leader's own problem says it once.
+                    if (!leaderValid)
+                        continue;
                     // Only a leading Leader token is substituted.
-                    text.replace(0, 6, leader.trimmed());
+                    text.replace(0, 6, result.m_leader);
                 }
                 if (keyCount(text) > MaxSequenceKeys) {
                     error(QStringLiteral("%1 has more than %2 keys").arg(text).arg(MaxSequenceKeys));
                     continue;
                 }
-                const QKeySequence sequence = QKeySequence::fromString(text, QKeySequence::PortableText);
-                Binding binding{{}, target};
-                bool valid = !sequence.isEmpty();
-                for (int i = 0; i < sequence.count(); ++i) {
-                    valid &= sequence[i].key() != Qt::Key_unknown && sequence[i].key() != 0;
-                    // The same modifiers as Keybinds::combinations, so keypad keys match.
-                    binding.keys << QKeyCombination(sequence[i].keyboardModifiers() & Keybinds::RelevantMods,
-                                                    sequence[i].key())
-                                        .toCombined();
-                }
-                if (!valid) {
-                    const bool reported =
-                        root && !leaderUsed && (sequence.isEmpty() || sequence[0].key() == Qt::Key_unknown);
-                    if (!reported)
+                bool firstUnknown = false;
+                const auto keys = sequenceKeys(text, &firstUnknown);
+                if (!keys) {
+                    if (!(root && !leaderUsed && firstUnknown))
                         error(QStringLiteral("invalid key sequence %1").arg(text));
                     continue;
                 }
+                const Binding binding{*keys, target};
                 // Root single keys are Keybinds' own, except a bare Leader and table entries.
                 if (root && binding.keys.size() == 1 && !tableAction && !leaderUsed)
                     continue;
@@ -283,56 +318,79 @@ KeyModes::Result KeyModes::press(const QKeyEvent* event, State& state, qint64 no
     return {};
 }
 
+const QList<KeyModes::Binding>& KeyModes::table(const QString& name) const
+{
+    static const QList<Binding> none;
+    const auto it = m_tables.constFind(name);
+    return it == m_tables.constEnd() ? none : *it;
+}
+
 QStringList KeyModes::bindingsOf(const QString& target) const
 {
     QStringList out;
-    for (const auto& binding : m_tables.value(QString())) {
-        if (binding.target != target)
-            continue;
-        int keys[MaxSequenceKeys] = {};
-        for (qsizetype i = 0; i < binding.keys.size() && i < MaxSequenceKeys; ++i)
-            keys[i] = binding.keys[i];
-        out << QKeySequence(keys[0], keys[1], keys[2], keys[3]).toString(QKeySequence::NativeText);
+    for (const auto& binding : table(QString())) {
+        if (binding.target == target)
+            out << keysText(binding.keys, QKeySequence::NativeText);
     }
     return out;
 }
 
 QHash<QString, QStringList> KeyModes::scriptBindings() const
 {
-    auto formatKeys = [](const QList<int>& seq) {
-        int keys[MaxSequenceKeys] = {};
-        for (qsizetype i = 0; i < seq.size() && i < MaxSequenceKeys; ++i)
-            keys[i] = seq[i];
-        return QKeySequence(keys[0], keys[1], keys[2], keys[3]).toString(QKeySequence::NativeText);
-    };
     QHash<QString, QStringList> out;
-    auto record = [&out](const QString& target, const QString& text) {
-        if (text.isEmpty() || !target.startsWith(Keybinds::ScriptPrefix))
+    auto record = [&out](const QString& target, const QString& keys) {
+        if (!target.startsWith(Keybinds::ScriptPrefix))
             return;
-        const QString cmd = target.mid(Keybinds::ScriptPrefix.size());
-        auto& list = out[cmd];
-        if (!list.contains(text))
-            list.append(text);
+        auto& list = out[target.mid(Keybinds::ScriptPrefix.size())];
+        if (!list.contains(keys))
+            list.append(keys);
     };
-    const auto rootBindings = m_tables.value(QString());
-    for (const auto& binding : rootBindings) {
-        if (binding.target.startsWith(Keybinds::ScriptPrefix)) {
-            record(binding.target, formatKeys(binding.keys));
-        }
-    }
-    for (const auto& rootBinding : rootBindings) {
-        if (!rootBinding.target.startsWith(Keybinds::TablePrefix))
-            continue;
-        const QString tableName = rootBinding.target.mid(Keybinds::TablePrefix.size());
-        const QString prefix = formatKeys(rootBinding.keys);
-        if (prefix.isEmpty())
-            continue;
-        for (const auto& entry : m_tables.value(tableName)) {
-            if (!entry.target.startsWith(Keybinds::ScriptPrefix))
+    const QList<Binding>& root = table(QString());
+    for (const auto& binding : root)
+        record(binding.target, keysText(binding.keys, QKeySequence::PortableText));
+    // The chords that open each table, the shortest first: level by level
+    // from the root, each table at the first level that reaches it, so a
+    // table that opens another one ends.
+    QStringList order; ///< tables in the order that they were reached
+    QHash<QString, QStringList> chords;
+    auto reach = [&](const QString& from, const QList<Binding>& bindings, QHash<QString, QStringList>& found,
+                     QStringList& next) {
+        for (const auto& binding : bindings) {
+            if (!binding.target.startsWith(Keybinds::TablePrefix))
                 continue;
-            const QString suffix = formatKeys(entry.keys);
-            if (!suffix.isEmpty())
-                record(entry.target, prefix + QStringLiteral(", ") + suffix);
+            const QString name = binding.target.mid(Keybinds::TablePrefix.size());
+            if (chords.contains(name))
+                continue;
+            const QString keys = keysText(binding.keys, QKeySequence::PortableText);
+            const QStringList prefixes = from.isNull() ? QStringList{QString()} : chords.value(from);
+            if (!found.contains(name))
+                next << name;
+            for (const QString& prefix : prefixes) {
+                const QString chord = prefix.isEmpty() ? keys : prefix + QStringLiteral(", ") + keys;
+                if (!found[name].contains(chord))
+                    found[name] << chord;
+            }
+        }
+    };
+    QHash<QString, QStringList> found;
+    QStringList level;
+    reach(QString(), root, found, level);
+    while (!level.isEmpty()) {
+        for (const QString& name : std::as_const(level))
+            chords.insert(name, found.value(name));
+        order << level;
+        QHash<QString, QStringList> deeper;
+        QStringList next;
+        for (const QString& name : std::as_const(level))
+            reach(name, table(name), deeper, next);
+        found = std::move(deeper);
+        level = std::move(next);
+    }
+    for (const QString& name : std::as_const(order)) {
+        for (const auto& entry : table(name)) {
+            const QString keys = keysText(entry.keys, QKeySequence::PortableText);
+            for (const QString& chord : chords.value(name))
+                record(entry.target, chord + QStringLiteral(", ") + keys);
         }
     }
     return out;

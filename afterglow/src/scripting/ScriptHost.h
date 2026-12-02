@@ -87,6 +87,14 @@ public:
         /// Whether the pane exists, without building its record. Without
         /// it, the host asks paneInfo.
         std::function<bool(quint32 pane)> paneExists;
+        /// Whether a window shows mux session @p name, or opens to show it:
+        /// mux_attach and mux_detach of such a session open or close no
+        /// window, and are not structural. Without it, they always are.
+        std::function<bool(const QString& name)> muxSessionShown;
+        /// Called with true when a running script handles on_mux_changed,
+        /// and with false when none does any more: only then is the list of
+        /// the mux daemon's sessions watched.
+        std::function<void(bool wanted)> watchMuxSessions;
     };
 
     /// Where a command run's output goes. A run with no client (the palette,
@@ -177,9 +185,10 @@ public:
     /// Handler calls for one script each second, once for events and once
     /// for its timers and watchers: a title storm must not stop its timers.
     /// Keys, pointer clicks on docks, dock hovers, dock layouts, the start,
-    /// end and cancel of a dock drag and on_load are not counted: dropping
-    /// one would lose a state that no later call tells again. Wheel turns,
-    /// drag moves and accessibility presses on docks count.
+    /// end and cancel of a dock drag, on_load and the events of
+    /// waitingEvent() are not counted: dropping one would lose a state that
+    /// no later call tells again. Wheel turns, drag moves and accessibility
+    /// presses on docks count.
     static constexpr int MaxCallbacksPerSecond = 64;
     /// Scripts.cpuBudget: CPU time of the handlers of one script in each second, in ms.
     static constexpr int DefaultCpuBudgetMs = 250;
@@ -240,29 +249,42 @@ public:
     {
         return m_limits;
     }
-    /// Active keybindings exposed to scripts in ev.keybinds on on_load and on_config_changed.
+    /// The key bindings that scripts get in ev.keybinds, in on_load and
+    /// on_config_changed. Keys are in QKeySequence::PortableText.
     struct KeybindSnapshot
     {
-        QString leader; ///< formatted Keybinds.leader (NativeText), empty when unset
-        /// "<script id>.<command>" -> ordered list of formatted bindings (single keys, then sequences/tables).
+        QString leader; ///< Keybinds.leader, empty when it is unset or does not work
+        /// The chords of each script command, by "<script id>.<command>":
+        /// its single keys, then its sequences and key table chords.
         QHash<QString, QStringList> scripts;
-        bool operator==(const KeybindSnapshot&) const = default;
     };
+    /// Whether an event of @p handler states news that no later call of it
+    /// tells again: past the callback limit or the CPU budget, its call
+    /// waits instead of being dropped. on_config_changed, on_mux_changed,
+    /// on_overview_changed and on_key_mode_ended.
+    static bool waitingEvent(const QString& handler);
 
     /// Scripts.cpuBudget, in ms of handler CPU time in each second.
     void setCpuBudget(int ms)
     {
         m_cpuBudgetMs = ms;
     }
-    /// Scripts.config: script/package id -> { option: value } merged over defaults.
+    /// Scripts.config: an object of options for each script or package ID.
+    /// Each option replaces the one of the same name in the package's
+    /// config (a shallow merge) in ev.config.
     void setScriptConfigs(const QVariantMap& configs)
     {
         m_scriptConfigs = configs;
     }
-    /// Resolved keybindings delivered to scripts in ev.keybinds.
+    /// The key bindings that ev.keybinds gives.
     void setKeybinds(const KeybindSnapshot& keybinds)
     {
         m_keybinds = keybinds;
+    }
+    /// Scripts.allowAgentSessions: whether mux_new can start an agent session.
+    void setAllowAgentSessions(bool allowed)
+    {
+        m_allowAgentSessions = allowed;
     }
     /// The shader directories of loaded packages, by package ID.
     QMap<QString, QString> packageShaders() const
@@ -321,7 +343,10 @@ private:
     void applyEffect(const ScriptPtr& script, const QVariantMap& effect, quint32 eventPane);
     QVariantMap state() const;
     QVariantMap effectiveConfig(const Script& script) const;
-    QVariantMap scriptKeybinds(const QString& scriptId) const;
+    /// ev.keybinds of script @p scriptId: the leader, and its commands' chords by command name.
+    QVariantMap keybindsEvent(const QString& scriptId) const;
+    /// Tells watchMuxSessions whether a running script handles on_mux_changed, when that changed.
+    void updateMuxWatch();
     /// @p counted: whether it counts toward MaxResultsPerSecond.
     void queueResult(const ScriptPtr& script, const QString& request, const QString& kind, const EffectResult& result,
                      quint32 eventPane, int timeoutMs, bool counted = true);
@@ -417,6 +442,8 @@ private:
     int m_cpuBudgetMs = DefaultCpuBudgetMs;
     QVariantMap m_scriptConfigs;
     KeybindSnapshot m_keybinds;
+    bool m_allowAgentSessions = false;
+    bool m_muxWatched = false; ///< what watchMuxSessions was told last
     quint64 m_nextRun = 0;
     QHash<quint64, std::weak_ptr<Script>> m_runScripts; ///< the script of each live run
     CallContext m_call;

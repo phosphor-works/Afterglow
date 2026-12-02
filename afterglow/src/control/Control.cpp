@@ -169,6 +169,7 @@ void Control::attachWindow(TerminalWindow* window)
         });
     }
     connect(window, &TerminalWindow::scriptKey, this, &Control::scriptKey);
+    connect(window, &TerminalWindow::scriptKeyModeEnded, this, &Control::scriptKeyModeEnded);
     connect(window, &TerminalWindow::scriptDockEvent, this, &Control::scriptDockEvent);
     connect(window, &TerminalWindow::tabSwitched, this, [this, window](quint32 from, quint32 to, int direction) {
         Q_EMIT tabSwitched(window->focusedPane() ? window->focusedPane()->id() : 0, from, to, direction);
@@ -907,16 +908,16 @@ QString Control::scriptKeyMode(const QString& owner, quint32 id, const QString& 
     if (error.isEmpty()) {
         for (auto other : m_windows)
             if (other && other != window)
-                other->endScriptKeyMode(owner);
+                other->endScriptKeyMode(owner, QStringLiteral("replaced"));
     }
     return error;
 }
 
-void Control::endScriptKeyMode(const QString& owner)
+void Control::endScriptKeyMode(const QString& owner, const QString& reason)
 {
     for (auto window : m_windows)
         if (window)
-            window->endScriptKeyMode(owner);
+            window->endScriptKeyMode(owner, reason);
 }
 
 QString Control::overview(const QString& owner, quint32 id, const QString& operation, QVariantMap& result,

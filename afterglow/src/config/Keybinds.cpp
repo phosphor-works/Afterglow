@@ -544,23 +544,17 @@ bool Keybinds::isScriptTarget(const QString& target)
 QStringList Keybinds::bindingsOfScript(const QString& command) const
 {
     QStringList out;
-    for (int combo : m_order) {
-        if (const auto it = m_scriptByKey.constFind(combo); it != m_scriptByKey.constEnd() && *it == command) {
-            out.append(QKeySequence(QKeyCombination::fromCombined(combo)).toString(QKeySequence::NativeText));
-        }
-    }
+    for (int combo : scriptKeys().value(command))
+        out.append(QKeySequence(QKeyCombination::fromCombined(combo)).toString(QKeySequence::NativeText));
     return out;
 }
 
-QHash<QString, QStringList> Keybinds::scriptBindings() const
+QHash<QString, QList<int>> Keybinds::scriptKeys() const
 {
-    QHash<QString, QStringList> out;
+    QHash<QString, QList<int>> out;
     for (int combo : m_order) {
-        if (const auto it = m_scriptByKey.constFind(combo); it != m_scriptByKey.constEnd()) {
-            const QString text = QKeySequence(QKeyCombination::fromCombined(combo)).toString(QKeySequence::NativeText);
-            if (!text.isEmpty())
-                out[*it].append(text);
-        }
+        if (const auto it = m_scriptByKey.constFind(combo); it != m_scriptByKey.constEnd())
+            out[*it].append(combo);
     }
     return out;
 }

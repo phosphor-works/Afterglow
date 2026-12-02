@@ -112,15 +112,19 @@ The entry module must export `run_command(command, ev)`.
 
 ## Configuration and assets
 
-An optional `config.json` beside the manifest adds or replaces top-level `config` values.
-Users can also override top-level options for any package (including system-installed packages) or single-file script in Afterglow's main configuration under `Scripts.config.<id>`, which merges over `package.json` and any `config.json` beside it and updates live through `on_config_changed(ev)`.
-`on_load(ev)` receives `ev.package`, `ev.config`, `ev.keybinds` and `ev.storage`.
+An optional `config.json` beside `package.json` adds options, or replaces the options of the same name in `config`.
+A user can set options for a package in the Afterglow configuration, under `Scripts.config.<id>`.
+This also works for a package in a system directory, and for a single-file script.
+These options replace the options of the same name of `package.json` and `config.json` (see [events and lifecycle](SCRIPTING.md#events-and-lifecycle)).
+A change to them sends `on_config_changed(ev)` with the new `ev.config`, and does not load the package again.
+`on_load(ev)` receives `ev.terminal`, `ev.package`, `ev.config`, `ev.keybinds` and `ev.storage`.
 
 | Object | Contents |
 | --- | --- |
-| `ev.package` | ID, version, API version, user home directory (`home`), effective configuration (`config`) and asset paths |
-| `ev.config` | Effective configuration object (`package.json` `config`, overlaid with sibling `config.json` and `Scripts.config.<id>`) |
-| `ev.keybinds` | Formatted `Keybinds.leader` (`leader`) and this package's bound commands (`commands`: command name to list of key strings) |
+| `ev.terminal` | The [terminal snapshot](SCRIPTING.md#terminal-state) |
+| `ev.package` | ID, version, API version, user home directory (`home`), asset paths, and `config`. `config` is the configuration at load time, the same as `ev.config` of `on_load`. It does not change: read `ev.config` of `on_config_changed` for a later change. |
+| `ev.config` | The configuration: `config` of `package.json`, with the options of `config.json`, then those of `Scripts.config.<id>`, each over the one before |
+| `ev.keybinds` | `leader`: `Keybinds.leader`. `commands`: each command of this package to the key chords that run it. The keys are in Qt's portable text form (see [events and lifecycle](SCRIPTING.md#events-and-lifecycle)). |
 | `ev.storage` | Stored value, schema version and revision |
 
 Assets can be themes, shader presets or images.
@@ -249,7 +253,7 @@ This command lists active, disabled, failed, last-good and superseded instances.
 It includes paths, errors and execution counters.
 Correct the file to try loading it again.
 A package that failed on its stored state loads again when you correct or remove `state/scripts/<id>.json`.
-A disabled package loads again when its source or configuration changes.
+A disabled package loads again when its source, its `package.json` or its `config.json` changes. A change to `Scripts.config` does not load it again.
 
 Module memory survives a reload when the source does not change.
 Replacement, removal and process exit remove that memory.
@@ -259,11 +263,11 @@ The stored data remains available for a later installation.
 
 ## Bundled packages
 
-Afterglow installs standard packages from `data/packages/` into `<datadir>/phosphor-works/afterglow/scripts/`:
+Afterglow installs the bundled packages from `data/packages/` into `<datadir>/phosphor-works/afterglow/scripts/`:
 
 | Package | Function |
 | --- | --- |
-| [Agent Fleet](../data/packages/agent-fleet/README.md) | Multi-session agent sidebar, top attention bar, bottom hint/hover footer, per-pane status headers, triage & overview key modes, worktree spawner, MCP commands, and reactive Vulkan rim & overview shaders |
+| [Agent Fleet](../data/packages/agent-fleet/README.md) | Shows the agents that run in panes and mux sessions: a sidebar, an attention bar, a footer and a header on each pane. It has key modes to triage the agents, starts agents in worktrees, and ships a rim shader and an overview shader. |
 
 ## Example packages
 

@@ -7,6 +7,7 @@
 #include "desktop/DragDrop.h"
 #include "desktop/FileTransfer.h"
 #include "scripting/ScriptHost.h"
+#include "app/ScriptSettings.h"
 
 #include "MuxProtocol.h"
 #include "MuxStart.h"
@@ -3590,6 +3591,53 @@ TEST(KeyModes, AMalformedScriptTargetInATableIsReported)
     EXPECT_EQ(modes.press(&g, state, 50).target, QStringLiteral("script:a.go"));
 }
 
+TEST(KeyModes, ScriptBindingsGiveRootSequencesAndTheChordsOfNestedTables)
+{
+    QStringList errors;
+    const auto modes = modesFor({{QStringLiteral("script:fleet.menu"), QStringLiteral("Leader, F")},
+                                 {QStringLiteral("script:fleet.triage"), QStringLiteral("Ctrl+Shift+F")},
+                                 {QStringLiteral("table:fleet"), QStringLiteral("Leader, G")}},
+                                {{QStringLiteral("fleet"),
+                                  QVariantMap{{QStringLiteral("script:fleet.spawn"), QStringLiteral("S")},
+                                              {QStringLiteral("table:more"), QStringLiteral("M")}}},
+                                 // A table that opens the one that opened it ends the walk.
+                                 {QStringLiteral("more"),
+                                  QVariantMap{{QStringLiteral("script:fleet.kill"), QStringLiteral("K")},
+                                              {QStringLiteral("table:fleet"), QStringLiteral("B")}}}},
+                                QStringLiteral("Ctrl+Space"), &errors);
+    ASSERT_TRUE(errors.isEmpty()) << errors.join(QLatin1Char('\n')).toStdString();
+    auto portable = [](const char* keys) {
+        return QKeySequence(QString::fromLatin1(keys)).toString(QKeySequence::PortableText);
+    };
+    const auto scripts = modes.scriptBindings();
+    EXPECT_EQ(scripts.value(QStringLiteral("fleet.menu")), QStringList{portable("Ctrl+Space, F")});
+    EXPECT_EQ(scripts.value(QStringLiteral("fleet.spawn")), QStringList{portable("Ctrl+Space, G, S")});
+    // Four keys of a table in a table: the chord is text, not one QKeySequence.
+    EXPECT_EQ(scripts.value(QStringLiteral("fleet.kill")),
+              QStringList{portable("Ctrl+Space, G, M") + QStringLiteral(", ") + portable("K")});
+    // A root single key is Keybinds' own (Keybinds::scriptKeys).
+    EXPECT_FALSE(scripts.contains(QStringLiteral("fleet.triage")));
+    EXPECT_EQ(modes.leader(), portable("Ctrl+Space"));
+}
+
+TEST(KeyModes, ALeaderThatDoesNotWorkIsOneProblemAndBindsNothing)
+{
+    const QVariantMap bindings{{QStringLiteral("split_right"), QStringLiteral("Leader, E")},
+                               {QStringLiteral("split_down"), QStringLiteral("Leader, O")},
+                               {QStringLiteral("command_palette"), QStringLiteral("Leader")}};
+    // Ctrl+Shift+C copies by default: a leader there would take the copy key.
+    for (const char* leader : {"Ctrl+Nope", "Ctrl+A, B, C, D, E", "Ctrl+Shift+C"}) {
+        QStringList errors;
+        const auto modes = modesFor(bindings, {}, QString::fromLatin1(leader), &errors);
+        ASSERT_EQ(errors.size(), 1) << leader << ": " << errors.join(QLatin1Char('\n')).toStdString();
+        EXPECT_TRUE(errors[0].contains(QLatin1String("The bindings that use Leader bind nothing")))
+            << errors[0].toStdString();
+        EXPECT_TRUE(modes.leader().isEmpty()) << leader;
+        EXPECT_TRUE(modes.bindingsOf(QStringLiteral("split_right")).isEmpty()) << leader;
+        EXPECT_TRUE(modes.bindingsOf(QStringLiteral("command_palette")).isEmpty()) << leader;
+    }
+}
+
 TEST_F(ConfigTest, StringSettingsOfAnotherJsonTypeUseTheDefault)
 {
     // PhosphorConfig reads false as "false": the pager would run false.
@@ -3741,14 +3789,10 @@ TEST_F(ConfigTest, EverySettingReachesTheSettings)
     const QString path = write(QStringLiteral("config.json"), "{}");
     const Settings defaults = SettingsStore(path).settings();
     const QJsonObject reference = SettingsStore::reference().value(QStringLiteral("groups")).toObject();
-    // These two change only the bindings that use them (see the KeyModes tests).
-    const QStringList unused{QStringLiteral("Keybinds.leader"), QStringLiteral("Keybinds.tables")};
     const PhosphorConfig::Schema schema = SettingsStore::schema();
     for (auto group = schema.groups.cbegin(); group != schema.groups.cend(); ++group) {
         for (const auto& def : group.value()) {
             const QString name = group.key() + QLatin1Char('.') + def.key;
-            if (unused.contains(name))
-                continue;
             const QJsonObject entry = reference.value(group.key()).toObject().value(def.key).toObject();
             const QJsonValue current = QJsonValue::fromVariant(def.defaultValue);
             QJsonValue value;
@@ -3787,6 +3831,11 @@ TEST_F(ConfigTest, EverySettingReachesTheSettings)
                                                {QStringLiteral("action"), QStringLiteral("open")}}};
             } else if (name == QLatin1String("Keybinds.bindings")) {
                 value = QJsonObject{{QStringLiteral("new_tab"), QStringLiteral("Ctrl+Alt+F12")}};
+            } else if (name == QLatin1String("Keybinds.leader")) {
+                value = QStringLiteral("Ctrl+Alt+F11");
+            } else if (name == QLatin1String("Keybinds.tables")) {
+                value = QJsonObject{
+                    {QStringLiteral("resize"), QJsonObject{{QStringLiteral("resize_left"), QStringLiteral("H")}}}};
             } else if (name == QLatin1String("Terminal.shellIntegration")) {
                 value = QStringLiteral("no-title no-sudo");
             } else if (name == QLatin1String("Keybinds.remapModifiers")) {
@@ -4384,21 +4433,25 @@ TEST_F(ConfigTest, ARelativeWorkingDirectoryIsReported)
     }
 }
 
-TEST_F(ConfigTest, ScriptCpuBudgetAndRemoteReadTextHaveDefaultsOverridesAndRanges)
+TEST_F(ConfigTest, ScriptCpuBudgetRemoteReadTextAndAgentSessionsHaveDefaultsOverridesAndRanges)
 {
     const auto path = write(QStringLiteral("cpu.json"), "{}");
     const Settings defaults = SettingsStore(path).settings();
     EXPECT_EQ(defaults.scriptCpuBudget, ScriptHost::DefaultCpuBudgetMs);
     EXPECT_FALSE(defaults.control.allowRemoteReadText);
     EXPECT_EQ(ScriptHost::CommandLimits{}.remoteReadText, defaults.control.allowRemoteReadText);
+    // An agent session gives its clients the text of its panes: off unless asked for.
+    EXPECT_FALSE(defaults.scriptsAllowAgentSessions);
     const Settings set =
         SettingsStore(
             path,
-            QJsonObject{{QStringLiteral("Scripts"), QJsonObject{{QStringLiteral("cpuBudget"), 100}}},
+            QJsonObject{{QStringLiteral("Scripts"),
+                         QJsonObject{{QStringLiteral("cpuBudget"), 100}, {QStringLiteral("allowAgentSessions"), true}}},
                         {QStringLiteral("Control"), QJsonObject{{QStringLiteral("allowRemoteReadText"), true}}}})
             .settings();
     EXPECT_EQ(set.scriptCpuBudget, 100);
     EXPECT_TRUE(set.control.allowRemoteReadText);
+    EXPECT_TRUE(set.scriptsAllowAgentSessions);
     EXPECT_EQ(
         SettingsStore(path, QJsonObject{{QStringLiteral("Scripts"), QJsonObject{{QStringLiteral("cpuBudget"), 1}}}})
             .settings()
@@ -4411,42 +4464,83 @@ TEST_F(ConfigTest, ScriptCpuBudgetAndRemoteReadTextHaveDefaultsOverridesAndRange
         1000);
 }
 
-TEST_F(ConfigTest, ScriptsConfigReadsObjectsAndRejectsNonObjects)
+TEST_F(ConfigTest, ScriptsConfigKeepsObjectEntriesAndIgnoresTheRestWithAProblem)
 {
-    const QString path =
+    const QString big = QString(int(Settings::MaxScriptConfigBytes), QLatin1Char('x'));
+    const QJsonObject config{
+        {QStringLiteral("agent-fleet"),
+         QJsonObject{{QStringLiteral("sidebar_width"), 36},
+                     {QStringLiteral("leader_label"), QStringLiteral("SPC")},
+                     {QStringLiteral("pulses"), QJsonValue::Null},
+                     {QStringLiteral("hidden"), QJsonArray{QStringLiteral("a"), QStringLiteral("b")}}}},
+        {QStringLiteral("number"), 123},
+        {QStringLiteral("list"), QJsonArray{1, 2}},
+        {QStringLiteral("large"), QJsonObject{{QStringLiteral("text"), big}}}};
+    SettingsStore store(
         write(QStringLiteral("scripts_config.json"),
-              R"({"Scripts":{"config":{"agent-fleet":{"sidebar_width":36,"leader_label":"SPC"},"bad":123}}})");
-    SettingsStore store(path);
-    const QVariantMap cfgs = store.settings().scriptConfigs;
-    ASSERT_TRUE(cfgs.contains(QStringLiteral("agent-fleet")));
-    EXPECT_FALSE(cfgs.contains(QStringLiteral("bad")));
-    const QVariantMap fleet = cfgs.value(QStringLiteral("agent-fleet")).toMap();
+              QJsonDocument(QJsonObject{{QStringLiteral("Scripts"), QJsonObject{{QStringLiteral("config"), config}}}})
+                  .toJson()));
+    const QVariantMap configs = store.settings().scriptConfigs;
+    EXPECT_EQ(configs.keys(), QStringList{QStringLiteral("agent-fleet")});
+    const QVariantMap fleet = configs.value(QStringLiteral("agent-fleet")).toMap();
     EXPECT_EQ(fleet.value(QStringLiteral("sidebar_width")).toInt(), 36);
     EXPECT_EQ(fleet.value(QStringLiteral("leader_label")).toString(), QStringLiteral("SPC"));
-    EXPECT_TRUE(mentions(store.problems(), QStringLiteral("Scripts.config.bad must be an object")));
+    // An option can be a list: only an entry must be an object.
+    EXPECT_EQ(fleet.value(QStringLiteral("hidden")).toStringList(),
+              (QStringList{QStringLiteral("a"), QStringLiteral("b")}));
+    // A null option would hide the package's own value: it goes.
+    EXPECT_FALSE(fleet.contains(QStringLiteral("pulses")));
+    for (const char* problem : {"Scripts.config.number must be an object of option values. Ignoring it",
+                                "Scripts.config.list must be an object of option values. Ignoring it",
+                                "Scripts.config.agent-fleet.pulses is null. Ignoring it",
+                                "Scripts.config.large has more than 64 KiB of JSON. Ignoring it"})
+        EXPECT_TRUE(mentions(store.problems(), QString::fromLatin1(problem)))
+            << problem << "\n"
+            << store.problems().join(QLatin1Char('\n')).toStdString();
+    EXPECT_EQ(store.problems().size(), 4) << store.problems().join(QLatin1Char('\n')).toStdString();
 }
 
-TEST(KeyModes, ScriptBindingsIncludeLeaderChordsAndTables)
+TEST_F(ConfigTest, ScriptsConfigFollowsTheFileAndAnOverrideReplacesIt)
 {
-    QStringList errors;
-    const QVariantMap bindings{
-        {QStringLiteral("script:agent-fleet.menu"), QStringLiteral("Leader, F")},
-        {QStringLiteral("script:agent-fleet.triage"), QStringLiteral("Ctrl+Shift+A")},
-        {QStringLiteral("table:fleet"), QStringLiteral("Leader, G")},
+    const auto app = watchApplication();
+    const auto entry = [](const char* id, int width) {
+        return QJsonDocument(QJsonObject{{QStringLiteral("Scripts"),
+                                          QJsonObject{{QStringLiteral("config"),
+                                                       QJsonObject{{QString::fromLatin1(id),
+                                                                    QJsonObject{{QStringLiteral("width"), width}}}}}}}})
+            .toJson();
     };
-    const QVariantMap tables{
-        {QStringLiteral("fleet"), QVariantMap{{QStringLiteral("script:agent-fleet.spawn"), QStringLiteral("S")}}},
+    const QString path = write(QStringLiteral("config.json"), entry("one", 1));
+    SettingsStore store(path);
+    EXPECT_EQ(store.settings().scriptConfigs.value(QStringLiteral("one")).toMap().value(QStringLiteral("width")), 1);
+    write(QStringLiteral("config.json"), entry("two", 2));
+    EXPECT_TRUE(waitUntil([&] {
+        return store.settings().scriptConfigs.keys() == QStringList{QStringLiteral("two")};
+    }));
+    // -o Scripts.config={...} replaces the file's entries, as for any object setting.
+    QJsonObject o;
+    ASSERT_TRUE(SettingsStore::addOverride(o, QStringLiteral("Scripts.config={\"three\":{\"width\":3}}")));
+    SettingsStore overridden(path, o);
+    EXPECT_EQ(overridden.settings().scriptConfigs.keys(), QStringList{QStringLiteral("three")});
+    EXPECT_TRUE(overridden.problems().isEmpty()) << overridden.problems().join(QLatin1Char('\n')).toStdString();
+}
+
+TEST_F(ConfigTest, TheKeybindSnapshotHasEachChordOfAScriptCommandOnceInPortableText)
+{
+    const QString path = write(QStringLiteral("config.json"), R"({"Keybinds": {
+        "leader": "ctrl+space",
+        "bindings": {"script:a.go": ["Ctrl+Alt+G", "Leader, G", "Ctrl+Alt+H"], "table:t": "Leader, T",
+                     "script:b.other": "Ctrl+Alt+O"},
+        "tables": {"t": {"script:a.go": "G"}}}})");
+    const Settings settings = SettingsStore(path).settings();
+    const ScriptHost::KeybindSnapshot snapshot = keybindSnapshot(settings);
+    auto portable = [](const char* keys) {
+        return QKeySequence(QString::fromLatin1(keys)).toString(QKeySequence::PortableText);
     };
-    const Keybinds singles = Keybinds::fromMap(bindings, &errors);
-    const KeyModes modes =
-        KeyModes::fromConfig(bindings, tables, QStringLiteral("Ctrl+Space"), 1000, 5000, singles, &errors);
-    EXPECT_TRUE(errors.isEmpty()) << errors.join(QLatin1Char('\n')).toStdString();
-    EXPECT_EQ(modes.leader(), QStringLiteral("Ctrl+Space"));
-
-    const auto singleScripts = singles.scriptBindings();
-    EXPECT_EQ(singleScripts.value(QStringLiteral("agent-fleet.triage")), QStringList{QStringLiteral("Ctrl+Shift+A")});
-
-    const auto modeScripts = modes.scriptBindings();
-    EXPECT_EQ(modeScripts.value(QStringLiteral("agent-fleet.menu")), QStringList{QStringLiteral("Ctrl+Space, F")});
-    EXPECT_EQ(modeScripts.value(QStringLiteral("agent-fleet.spawn")), QStringList{QStringLiteral("Ctrl+Space, G, S")});
+    EXPECT_EQ(snapshot.leader, portable("Ctrl+Space"));
+    // The single keys first, then the sequences and the chords of the tables.
+    EXPECT_EQ(snapshot.scripts.value(QStringLiteral("a.go")),
+              (QStringList{portable("Ctrl+Alt+G"), portable("Ctrl+Alt+H"), portable("Ctrl+Space, G"),
+                           portable("Ctrl+Space, T, G")}));
+    EXPECT_EQ(snapshot.scripts.value(QStringLiteral("b.other")), QStringList{portable("Ctrl+Alt+O")});
 }
