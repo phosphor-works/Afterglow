@@ -6606,7 +6606,7 @@ TEST_F(NativeWindow, ScriptKeyModeOverviewTabSwitchAndPulse)
     EXPECT_EQ(window->overviewHighlight(), second);
     ASSERT_EQ(keys.size(), 4);
     EXPECT_EQ(keys.last().value(QStringLiteral("key")), QStringLiteral("Right"));
-    ASSERT_TRUE(window->scriptOverviewMove(second, nullptr, 1, state).isEmpty());
+    ASSERT_TRUE(window->scriptOverviewMove(second, nullptr, 1, {}, state).isEmpty());
     EXPECT_EQ(state.value(QStringLiteral("highlighted")).toUInt(), first->id());
     ASSERT_TRUE(window->scriptOverview(QStringLiteral("script@1"), second, QStringLiteral("choose"), state).isEmpty());
     EXPECT_FALSE(state.value(QStringLiteral("open")).toBool());
@@ -14243,6 +14243,253 @@ TEST_F(NativeWindow, TheScrollBarAtTheBottomShowsTheLiveScreen)
     EXPECT_TRUE(pane->withTerminal([](AfterglowVt::Terminal& t) {
         return t.screen().viewportTop() == t.screen().historySize();
     }));
+}
+
+TEST_F(NativeWindow, OverviewAndTabSwitchDoNotScrollPaneToTop)
+{
+    // Opening the overview clears Chrome.qml's history map, and switching to a
+    // tab with less scrollback grows ScrollBar.size. Neither may emit a
+    // scrollHistory(0) back into the pane and jump it to the top of history.
+    Pane* first = window->focusedPane();
+    ASSERT_NE(first, nullptr);
+    feedFromReader(first, std::string(std::size_t(first->rows()) + 80, '\n'));
+    ASSERT_GE(historySize(first), 80u);
+    ASSERT_EQ(viewportOffset(first), 0u);
+    expectIdle(window);
+
+    ASSERT_TRUE(window->runAction(first, Action::PaneOverview));
+    ASSERT_TRUE(window->overviewOpen());
+    drain(200);
+    EXPECT_EQ(viewportOffset(first), 0u);
+
+    QVariantMap state;
+    ASSERT_TRUE(window->scriptOverview(QStringLiteral("test@1"), first, QStringLiteral("choose"), state).isEmpty());
+    ASSERT_TRUE(waitFor([&] {
+        return !window->overviewOpen();
+    }));
+    drain(200);
+    EXPECT_EQ(viewportOffset(first), 0u);
+
+    // Switching to a fresh tab with zero scrollback and back preserves live bottom too.
+    ASSERT_TRUE(window->runAction(first, Action::NewTab));
+    Pane* second = window->focusedPane();
+    ASSERT_NE(second, first);
+    drain(150);
+    EXPECT_EQ(viewportOffset(first), 0u);
+    window->revealPane(first);
+    drain(150);
+    EXPECT_EQ(viewportOffset(first), 0u);
+}
+
+TEST_F(NativeWindow, HideInOverviewWindowDockYieldsToOverviewWithoutResizingPanes)
+{
+    Pane* pane = window->focusedPane();
+    ASSERT_NE(pane, nullptr);
+    expectIdle(window);
+
+    QList<QVariantMap> overviewEvents;
+    QObject::connect(window, &TerminalWindow::overviewChanged, window, [&](quint32 winId, const QVariantMap& state) {
+        QVariantMap ev = state;
+        ev.insert(QStringLiteral("window"), winId);
+        overviewEvents.append(ev);
+    });
+
+    QVariantMap effect = dockEffect(QStringLiteral("sidebar"), QStringLiteral("left"), 20,
+                                    {dockRun(QStringLiteral("item"), QStringLiteral("click"))});
+    effect.insert(QStringLiteral("hide_in_overview"), true);
+    ASSERT_TRUE(window->setScriptDock(QStringLiteral("a@1"), effect).isEmpty());
+    auto findSidebar = [&]() -> const DockArea* {
+        for (const DockArea* d : window->accessibleDocks())
+            if (d->id() == QLatin1String("sidebar"))
+                return d;
+        return nullptr;
+    };
+    ASSERT_TRUE(waitFor([&] {
+        const DockArea* s = findSidebar();
+        return s != nullptr && !s->rect().isEmpty();
+    }));
+    const DockArea* sidebar = findSidebar();
+    ASSERT_NE(sidebar, nullptr);
+    const int colsWithSidebar = pane->cols();
+    const QRect sidebarRect = sidebar->rect();
+    const qreal dpr = window->devicePixelRatio();
+    const QPointF overSidebar = QRectF(sidebarRect).center() / dpr;
+
+    EXPECT_TRUE(window->accessibleDocks().contains(sidebar));
+
+    ASSERT_TRUE(window->runAction(pane, Action::PaneOverview));
+    ASSERT_TRUE(window->overviewOpen());
+    ASSERT_FALSE(overviewEvents.isEmpty());
+    EXPECT_TRUE(overviewEvents.last().value(QStringLiteral("open")).toBool());
+    EXPECT_FALSE(window->accessibleDocks().contains(sidebar));
+    // Panes keep their exact grid size: no SIGWINCH reflow on overview open.
+    EXPECT_EQ(pane->cols(), colsWithSidebar);
+
+    // A click where the hidden sidebar sits goes to the overview and closes it.
+    clickLeft(window, overSidebar);
+    ASSERT_TRUE(waitFor([&] {
+        return !window->overviewOpen();
+    }));
+    ASSERT_GE(overviewEvents.size(), 2);
+    EXPECT_FALSE(overviewEvents.last().value(QStringLiteral("open")).toBool());
+    EXPECT_TRUE(window->accessibleDocks().contains(sidebar));
+    EXPECT_EQ(pane->cols(), colsWithSidebar);
+
+    window->clearScriptOwner(QStringLiteral("a@1"));
+}
+
+TEST_F(NativeWindow, PaneOverviewCloseHasNoBackdropGhosting)
+{
+    restartApplication(
+        QStringLiteral("overview-ghost.conf"),
+        testSettings({{QStringLiteral("Animation"),
+                       QJsonObject{{QStringLiteral("overviewDuration"), 900},
+                                   {QStringLiteral("overviewCurve"), QStringLiteral("linear")}}},
+                      {QStringLiteral("Control"), QJsonObject{{QStringLiteral("allowReadText"), true}}}}),
+        {QStringLiteral("cat")});
+    if (HasFatalFailure())
+        return;
+
+    auto* first = window->focusedPane();
+    ASSERT_NE(first, nullptr);
+    first->withTerminal([](AfterglowVt::Terminal& t) {
+        t.feed("\x1b[48;2;0;80;255m\x1b[2J");
+    });
+    ASSERT_TRUE(window->runAction(first, Action::NewTab));
+    ASSERT_TRUE(waitFor([&] {
+        return !window->tabSwitching();
+    }));
+    auto* second = window->focusedPane();
+    ASSERT_NE(second, first);
+    second->withTerminal([](AfterglowVt::Terminal& t) {
+        t.feed("\x1b[48;2;255;40;40m\x1b[2J");
+    });
+    window->revealPane(first);
+    ASSERT_TRUE(waitFor([&] {
+        return !window->tabSwitching();
+    }));
+    expectIdle(window);
+
+    // Open overview on tab 0 (blue) and wait for it to finish opening.
+    ASSERT_TRUE(window->runAction(first, Action::PaneOverview));
+    ASSERT_TRUE(window->overviewOpen());
+    drain(1100);
+    const QRectF r2 = window->overviewCardRect(second);
+    ASSERT_FALSE(r2.isEmpty());
+
+    // Select tab 1 (bright red): while closing, the backdrop margin outside the
+    // zooming card must stay dark neutral — NOT ghost the full-screen red tab.
+    Capture control(directory, QStringLiteral("overview-ghost-ctl.conf"), window);
+    clickLeft(window, r2.center());
+    ASSERT_TRUE(waitFor([&] {
+        return !window->overviewOpen();
+    }));
+    drain(250);
+    const auto midShot = captureShot(control.control, second, CaptureScope::Window);
+    ASSERT_TRUE(midShot.error.isEmpty()) << midShot.error.toStdString();
+    ASSERT_FALSE(midShot.image.isNull());
+    const QRgb corner = pixelAt(midShot.image, 0.02, 0.02);
+    EXPECT_FALSE(reddish(corner)) << "Mid-close backdrop ghosted red tab: rgb(" << qRed(corner) << "," << qGreen(corner)
+                                  << "," << qBlue(corner) << ")";
+
+    // Once closed, tab 1 (bright red) fills the window cleanly.
+    drain(900);
+    expectIdle(window);
+    const auto endShot = captureShot(control.control, second, CaptureScope::Window);
+    ASSERT_TRUE(endShot.error.isEmpty()) << endShot.error.toStdString();
+    EXPECT_TRUE(reddish(pixelAt(endShot.image, 0.5, 0.5)));
+}
+
+TEST_F(NativeWindow, PaneOverviewLeaderChordTogglesClosedAndDirectionalScriptMove)
+{
+    restartApplication(
+        QStringLiteral("overview-leader.conf"),
+        testSettings({{QStringLiteral("Keybinds"),
+                       QJsonObject{{QStringLiteral("leader"), QStringLiteral("Ctrl+Space")},
+                                   {QStringLiteral("bindings"),
+                                    QJsonObject{{QStringLiteral("pane_overview"), QStringLiteral("Leader, D")}}}}}}),
+        {QStringLiteral("cat")});
+    if (HasFatalFailure())
+        return;
+
+    auto* top = window->focusedPane();
+    ASSERT_NE(top, nullptr);
+    ASSERT_TRUE(window->runAction(top, Action::SplitDown));
+    auto* bottom = window->focusedPane();
+    ASSERT_NE(bottom, top);
+    window->revealPane(top);
+    auto* chrome = window->findChild<ChromeController*>();
+    ASSERT_NE(chrome, nullptr);
+    EXPECT_FALSE(chrome->overviewOpen());
+
+    // Open native overview via Leader, D (Ctrl+Space then D).
+    ASSERT_TRUE(pressKey(window, Qt::Key_Space, Qt::ControlModifier));
+    ASSERT_TRUE(pressKey(window, Qt::Key_D, Qt::NoModifier, QStringLiteral("d")));
+    ASSERT_TRUE(window->overviewOpen());
+    EXPECT_TRUE(chrome->overviewOpen());
+    EXPECT_EQ(window->overviewHighlight(), top);
+
+    // Directional scriptOverviewMove navigates vertically between splits inside the same tab.
+    QVariantMap state;
+    ASSERT_TRUE(window->scriptOverviewMove(top, nullptr, 0, QStringLiteral("down"), state).isEmpty());
+    EXPECT_EQ(state.value(QStringLiteral("highlighted")).toUInt(), bottom->id());
+    ASSERT_TRUE(window->scriptOverviewMove(top, nullptr, 0, QStringLiteral("up"), state).isEmpty());
+    EXPECT_EQ(state.value(QStringLiteral("highlighted")).toUInt(), top->id());
+
+    // Pressing Ctrl+Space inside overview starts the leader prefix instead of triggering Space = choose.
+    ASSERT_TRUE(pressKey(window, Qt::Key_Space, Qt::ControlModifier));
+    EXPECT_TRUE(window->overviewOpen());
+    EXPECT_TRUE(chrome->keyMode().contains(QStringLiteral("Ctrl+Space"))) << chrome->keyMode().toStdString();
+
+    // Pressing D completes Leader, D and toggles overview closed.
+    ASSERT_TRUE(pressKey(window, Qt::Key_D, Qt::NoModifier, QStringLiteral("d")));
+    EXPECT_FALSE(window->overviewOpen());
+    EXPECT_FALSE(chrome->overviewOpen());
+    EXPECT_TRUE(chrome->keyMode().isEmpty());
+}
+
+TEST_F(NativeWindow, RevealPanePreservesMaximizedAndFullscreenState)
+{
+    auto* first = window->focusedPane();
+    ASSERT_NE(first, nullptr);
+    ASSERT_TRUE(window->runAction(first, Action::NewTab));
+    ASSERT_TRUE(waitFor([&] {
+        return !window->tabSwitching();
+    }));
+    auto* second = window->focusedPane();
+    ASSERT_NE(second, first);
+
+    // Maximize the window, then switch tabs via revealPane (as script afterglow.focus does).
+    window->showMaximized();
+    ASSERT_TRUE(waitFor([&] {
+        return window->windowStates().testFlag(Qt::WindowMaximized);
+    }));
+    drain(200);
+    const QSize maxSize = window->size();
+
+    window->revealPane(first);
+    ASSERT_TRUE(waitFor([&] {
+        return !window->tabSwitching();
+    }));
+    drain(250);
+    EXPECT_EQ(window->focusedPane(), first);
+    EXPECT_TRUE(window->windowStates().testFlag(Qt::WindowMaximized));
+    EXPECT_EQ(window->size(), maxSize);
+
+    // Same for fullscreen: switching tabs via revealPane must not drop WindowFullScreen.
+    window->showFullScreen();
+    ASSERT_TRUE(waitFor([&] {
+        return window->windowStates().testFlag(Qt::WindowFullScreen);
+    }));
+    drain(200);
+
+    window->revealPane(second);
+    ASSERT_TRUE(waitFor([&] {
+        return !window->tabSwitching();
+    }));
+    drain(250);
+    EXPECT_EQ(window->focusedPane(), second);
+    EXPECT_TRUE(window->windowStates().testFlag(Qt::WindowFullScreen));
 }
 
 TEST_F(NativeWindow, AHeldFrameIsDrawnWhenItsHoldTimesOutAndNotBefore)

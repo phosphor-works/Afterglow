@@ -1180,6 +1180,11 @@ PhosphorConfig::Schema buildSchema()
                    "drops the script's events, and delays its results, timers, keys and command runs. Each second "
                    "in which a call of the script waits counts. After 5 such seconds, each less than 3 seconds "
                    "after the one before, Afterglow disables the script. Dropped events do not count.")),
+        {QStringLiteral("config"), QVariantMap{}, QMetaType::QVariantMap,
+         QStringLiteral(
+             "Per-script and per-package configuration objects, keyed by script or package ID. Each entry is an "
+             "object merged over a package's package.json config defaults and any config.json beside it, and "
+             "delivered to packages and single-file scripts in ev.config on on_load and on_config_changed.")},
     };
     const AudioSettings& audio = d.audio;
     schema.groups[AudioGroup] = {
@@ -2594,6 +2599,15 @@ Settings SettingsStore::read()
     s.scriptCommandRunLimit = st.read<int>(ScriptsGroup, QStringLiteral("commandRunLimit"));
     s.scriptCommandOutputLimit = qint64(st.read<int>(ScriptsGroup, QStringLiteral("commandOutputLimit"))) << 10;
     s.scriptCpuBudget = st.read<int>(ScriptsGroup, QStringLiteral("cpuBudget"));
+    s.scriptConfigs = mapValue(ScriptsGroup, QStringLiteral("config"));
+    for (auto it = s.scriptConfigs.begin(); it != s.scriptConfigs.end();) {
+        if (it.value().typeId() == QMetaType::QVariantMap) {
+            ++it;
+            continue;
+        }
+        problem(QStringLiteral("Scripts.config.%1 must be an object of option values").arg(it.key()));
+        it = s.scriptConfigs.erase(it);
+    }
 
     // Audio
     s.audio.enabled = st.read<bool>(AudioGroup, QStringLiteral("enabled"));

@@ -149,9 +149,9 @@ protected:
         ASSERT_TRUE(f.flush()) << f.fileName().toStdString();
     }
 
-    void installPackage(const QString& name)
+    void installPackage(const QString& name, const QString& root = QStringLiteral(AFTERGLOW_EXAMPLE_PACKAGES))
     {
-        const QDir package(QStringLiteral(AFTERGLOW_EXAMPLE_PACKAGES) + QStringLiteral("/") + name);
+        const QDir package(root + QStringLiteral("/") + name);
         QDirIterator sources(package.path(), QDir::Files, QDirIterator::Subdirectories);
         while (sources.hasNext()) {
             const QString source = sources.next();
@@ -8874,6 +8874,868 @@ TEST_F(ScriptHostTest, ADisabledScriptShowsTheLoadErrorOfANewerEdit)
     EXPECT_TRUE(d[QStringLiteral("error")].toString().contains(QLatin1String("flaky.luau")))
         << d[QStringLiteral("error")].toString().toStdString();
     EXPECT_TRUE(d[QStringLiteral("disabled_reason")].toString().contains(QLatin1String("failures in a row")));
+}
+
+TEST_F(ScriptHostTest, AgentFleetLoadsRendersDocksAndUsesMuxEffects)
+{
+    installPackage(QStringLiteral("agent-fleet"), QStringLiteral(AFTERGLOW_DATA_PACKAGES));
+    if (HasFatalFailure())
+        return;
+    WRITE(user, QStringLiteral("agent-fleet/config.json"), R"({"git":false})");
+    if (HasFatalFailure())
+        return;
+    windows = {QVariantMap{{QStringLiteral("id"), 1},
+                           {QStringLiteral("project"), QStringLiteral("")},
+                           {QStringLiteral("session"), QStringLiteral("")},
+                           {QStringLiteral("agent"), false},
+                           {QStringLiteral("active_pane"), 7},
+                           {QStringLiteral("active_tab"), 10},
+                           {QStringLiteral("cols"), 120}}};
+    tabs = {QVariantMap{{QStringLiteral("id"), 10},
+                        {QStringLiteral("window"), 1},
+                        {QStringLiteral("index"), 0},
+                        {QStringLiteral("title"), QStringLiteral("main")},
+                        {QStringLiteral("active"), true},
+                        {QStringLiteral("active_pane"), 7}}};
+    host->setEnabled(true);
+    pump();
+
+    const auto d = firstDiagnostic();
+    ASSERT_EQ(d[QStringLiteral("status")].toString(), QStringLiteral("active"))
+        << d[QStringLiteral("error")].toString().toStdString();
+    EXPECT_EQ(d[QStringLiteral("handler_errors")].toULongLong(), 0u);
+    EXPECT_EQ(d[QStringLiteral("effect_errors")].toULongLong(), 0u);
+
+    bool sawSidebar = false, sawTopbar = false, sawFooter = false, sawPaneHeader = false, sawMuxSessions = false;
+    for (const QVariantMap& eff : rec.applied) {
+        const QString kind = eff.value(QStringLiteral("kind")).toString();
+        if (kind == QLatin1String("dock")) {
+            const QString id = eff.value(QStringLiteral("id")).toString();
+            if (id == QLatin1String("fleet_sidebar"))
+                sawSidebar = true;
+            else if (id == QLatin1String("fleet_topbar"))
+                sawTopbar = true;
+            else if (id == QLatin1String("fleet_footer"))
+                sawFooter = true;
+            else if (id == QLatin1String("fleet_pane"))
+                sawPaneHeader = true;
+        } else if (kind == QLatin1String("mux_sessions")) {
+            sawMuxSessions = true;
+        }
+    }
+    EXPECT_TRUE(sawSidebar);
+    EXPECT_TRUE(sawTopbar);
+    EXPECT_TRUE(sawFooter);
+    EXPECT_TRUE(sawPaneHeader);
+    EXPECT_TRUE(sawMuxSessions);
+
+    // Report blocked state via script command and confirm signal + pulse emit cleanly.
+    rec.applied.clear();
+    Client& client = newClient();
+    start(QStringLiteral("agent-fleet"), QStringLiteral("report"), client,
+          {QStringLiteral("blocked"), QStringLiteral("Allow Bash")});
+    ASSERT_TRUE(await([&] {
+        return client.status.has_value();
+    }));
+    EXPECT_EQ(*client.status, 0);
+    EXPECT_EQ(client.out, QStringLiteral("blocked\n"));
+    bool sawSignal = false, sawPulse = false;
+    for (const QVariantMap& eff : rec.applied) {
+        const QString kind = eff.value(QStringLiteral("kind")).toString();
+        if (kind == QLatin1String("signal") && eff.value(QStringLiteral("value")).toDouble() == 2.0)
+            sawSignal = true;
+        if (kind == QLatin1String("pulse"))
+            sawPulse = true;
+    }
+    EXPECT_TRUE(sawSignal);
+    EXPECT_TRUE(sawPulse);
+}
+
+TEST_F(ScriptHostTest, AgentFleetTracksSubagentsRollsUpAttentionAndClearsFinished)
+{
+    installPackage(QStringLiteral("agent-fleet"), QStringLiteral(AFTERGLOW_DATA_PACKAGES));
+    if (HasFatalFailure())
+        return;
+    WRITE(user, QStringLiteral("agent-fleet/config.json"), R"({"git":false,"ports":false})");
+    if (HasFatalFailure())
+        return;
+    windows = {QVariantMap{{QStringLiteral("id"), 1},
+                           {QStringLiteral("project"), QStringLiteral("")},
+                           {QStringLiteral("session"), QStringLiteral("")},
+                           {QStringLiteral("agent"), false},
+                           {QStringLiteral("active_pane"), 7},
+                           {QStringLiteral("active_tab"), 10},
+                           {QStringLiteral("cols"), 120}}};
+    tabs = {QVariantMap{{QStringLiteral("id"), 10},
+                        {QStringLiteral("window"), 1},
+                        {QStringLiteral("index"), 0},
+                        {QStringLiteral("title"), QStringLiteral("main")},
+                        {QStringLiteral("active"), true},
+                        {QStringLiteral("active_pane"), 7}}};
+    host->setEnabled(true);
+    pump();
+
+    auto dockContains = [&](const QString& dockId, const QString& needle) {
+        for (int i = rec.applied.size() - 1; i >= 0; --i) {
+            const QVariantMap& eff = rec.applied[i];
+            if (eff.value(QStringLiteral("kind")) != QLatin1String("dock") || eff.value(QStringLiteral("id")) != dockId)
+                continue;
+            const QVariantList lines = eff.value(QStringLiteral("lines")).toList();
+            for (const QVariant& lineVar : lines) {
+                for (const QVariant& runVar : lineVar.toList()) {
+                    const QVariantMap run = runVar.toMap();
+                    if (run.value(QStringLiteral("text")).toString().contains(needle)
+                        || run.value(QStringLiteral("item")).toString().contains(needle))
+                        return true;
+                }
+            }
+            return false;
+        }
+        return false;
+    };
+
+    auto runSub = [&](const QStringList& args) -> QString {
+        rec.applied.clear();
+        Client& c = newClient();
+        start(QStringLiteral("agent-fleet"), QStringLiteral("subagent"), c, args);
+        EXPECT_TRUE(await([&] {
+            return c.status.has_value();
+        }));
+        EXPECT_EQ(c.status.value_or(-1), 0) << c.err.toStdString();
+        return c.out;
+    };
+
+    // 1. Start two subagents on an idle pane -> effective state rolls up to working with ↳2 badges & nested tree.
+    EXPECT_EQ(runSub({QStringLiteral("start"), QStringLiteral("sub-1"), QStringLiteral("Researcher"),
+                      QStringLiteral("Scanning code")}),
+              QStringLiteral("working\n"));
+    EXPECT_EQ(runSub({QStringLiteral("start"), QStringLiteral("sub-2"), QStringLiteral("Reviewer"),
+                      QStringLiteral("Checking diff")}),
+              QStringLiteral("working\n"));
+
+    EXPECT_TRUE(dockContains(QStringLiteral("fleet_sidebar"), QStringLiteral("subagent:7:sub-1")));
+    EXPECT_TRUE(dockContains(QStringLiteral("fleet_sidebar"), QStringLiteral("subagent:7:sub-2")));
+    EXPECT_TRUE(dockContains(QStringLiteral("fleet_sidebar"), QStringLiteral("↳2")));
+    EXPECT_TRUE(dockContains(QStringLiteral("fleet_pane"), QStringLiteral("↳2")));
+    EXPECT_TRUE(dockContains(QStringLiteral("fleet_topbar"), QStringLiteral("↳2")));
+
+    // 2. Escalate sub-2 to blocked -> parent pane enters NEEDS ATTENTION + rim signal 2 + NEED INPUT.
+    EXPECT_EQ(runSub({QStringLiteral("update"), QStringLiteral("sub-2"), QStringLiteral("blocked"),
+                      QStringLiteral("Allow Bash: ctest")}),
+              QStringLiteral("blocked\n"));
+    bool sawBlockedSignal = false;
+    for (const QVariantMap& eff : rec.applied) {
+        if (eff.value(QStringLiteral("kind")) == QLatin1String("signal")
+            && eff.value(QStringLiteral("value")).toDouble() == 2.0)
+            sawBlockedSignal = true;
+    }
+    EXPECT_TRUE(sawBlockedSignal);
+    EXPECT_TRUE(dockContains(QStringLiteral("fleet_sidebar"), QStringLiteral("NEEDS ATTENTION")));
+    EXPECT_TRUE(dockContains(QStringLiteral("fleet_sidebar"), QStringLiteral("[Reviewer] Allow Bash")));
+    EXPECT_TRUE(dockContains(QStringLiteral("fleet_topbar"), QStringLiteral("NEED INPUT")));
+
+    // 3. Stop sub-2 -> effective state stays working because sub-1 is still active.
+    EXPECT_EQ(
+        runSub({QStringLiteral("stop"), QStringLiteral("sub-2"), QStringLiteral("done"), QStringLiteral("Approved")}),
+        QStringLiteral("working\n"));
+    EXPECT_TRUE(dockContains(QStringLiteral("fleet_sidebar"), QStringLiteral("ok")));
+
+    // 4. Hovering a subagent row in sidebar shows its detail in fleet_footer.
+    rec.applied.clear();
+    host->dispatch(QStringLiteral("on_dock_hover"), 7,
+                   {{QStringLiteral("dock"), QStringLiteral("fleet_sidebar")},
+                    {QStringLiteral("scope"), QStringLiteral("window")},
+                    {QStringLiteral("window"), 1},
+                    {QStringLiteral("item"), QStringLiteral("subagent:7:sub-1")}});
+    pump();
+    EXPECT_TRUE(dockContains(QStringLiteral("fleet_footer"), QStringLiteral("Researcher")));
+    EXPECT_TRUE(dockContains(QStringLiteral("fleet_footer"), QStringLiteral("Scanning code")));
+
+    // 5. Finish remaining subagents and clear finished -> pane returns cleanly to idle.
+    EXPECT_EQ(runSub({QStringLiteral("finish-all"), QStringLiteral("done"), QStringLiteral("Done")}),
+              QStringLiteral("idle\n"));
+    EXPECT_EQ(runSub({QStringLiteral("clear-finished")}), QStringLiteral("idle\n"));
+    EXPECT_FALSE(dockContains(QStringLiteral("fleet_sidebar"), QStringLiteral("subagent:7:")));
+
+    const auto d = firstDiagnostic();
+    EXPECT_EQ(d[QStringLiteral("handler_errors")].toULongLong(), 0u);
+    EXPECT_EQ(d[QStringLiteral("effect_errors")].toULongLong(), 0u);
+}
+
+TEST_F(ScriptHostTest, AgentFleetScansClaudeSubagentsFromScreenWithoutDuplicates)
+{
+    installPackage(QStringLiteral("agent-fleet"), QStringLiteral(AFTERGLOW_DATA_PACKAGES));
+    if (HasFatalFailure())
+        return;
+    WRITE(user, QStringLiteral("agent-fleet/config.json"), R"({"git":false,"ports":false})");
+    if (HasFatalFailure())
+        return;
+    paneState[7][QStringLiteral("command")] = QStringLiteral("claude --resume");
+    paneState[7][QStringLiteral("title")] = QStringLiteral("nocti");
+    windows = {QVariantMap{{QStringLiteral("id"), 1},
+                           {QStringLiteral("project"), QStringLiteral("")},
+                           {QStringLiteral("session"), QStringLiteral("")},
+                           {QStringLiteral("agent"), false},
+                           {QStringLiteral("active_pane"), 7},
+                           {QStringLiteral("active_tab"), 10},
+                           {QStringLiteral("cols"), 120}}};
+    tabs = {QVariantMap{{QStringLiteral("id"), 10},
+                        {QStringLiteral("window"), 1},
+                        {QStringLiteral("index"), 0},
+                        {QStringLiteral("title"), QStringLiteral("nocti")},
+                        {QStringLiteral("active"), true},
+                        {QStringLiteral("active_pane"), 7}}};
+
+    QString screenSnapshot = QStringLiteral(
+        "❯ yes fix it\n"
+        "────────────────────────────────────────────────\n"
+        "  ⏵⏵ auto mode on · 5 background tasks · ↓ to manage\n"
+        "\n"
+        "  ● main\n"
+        "  ◯ general-purpose  waiting on 1 shell · Afterglow usability gaps 3 · since 10:40 AM\n"
+        "  ◯ general-purpose  Waiting for Lambent gate to finish     2h 33m 49s · ↓ 300.9k tokens\n"
+        "  ◯ general-purpose  Pushing image fix and opening PR        1h 16m 7s · ↓ 291.6k tokens\n");
+
+    applyHook = [&](const QVariantMap& e) -> ScriptHost::EffectResult {
+        if (e.value(QStringLiteral("kind")) == QLatin1String("read_text"))
+            return {{}, {{QStringLiteral("text"), screenSnapshot}, {QStringLiteral("available"), true}}, {}};
+        return {};
+    };
+
+    host->setEnabled(true);
+    pump();
+
+    auto sidebarText = [&]() -> QStringList {
+        QStringList out;
+        for (int i = rec.applied.size() - 1; i >= 0; --i) {
+            const QVariantMap& eff = rec.applied[i];
+            if (eff.value(QStringLiteral("kind")) != QLatin1String("dock")
+                || eff.value(QStringLiteral("id")) != QLatin1String("fleet_sidebar"))
+                continue;
+            for (const QVariant& lineVar : eff.value(QStringLiteral("lines")).toList()) {
+                QString row;
+                for (const QVariant& runVar : lineVar.toList())
+                    row += runVar.toMap().value(QStringLiteral("text")).toString();
+                out << row;
+            }
+            return out;
+        }
+        return out;
+    };
+
+    // Wait for the scheduled redraw timer after on_result(subscan:7).
+    ASSERT_TRUE(await([&] {
+        return sidebarText().join(QLatin1Char('\n')).contains(QStringLiteral("↳3"));
+    }));
+    const QString joined = sidebarText().join(QLatin1Char('\n'));
+    EXPECT_TRUE(joined.contains(QStringLiteral("Afterglow usab"))) << joined.toStdString();
+    EXPECT_TRUE(joined.contains(QStringLiteral("2h33"))) << joined.toStdString();
+    EXPECT_TRUE(joined.contains(QStringLiteral("1h16"))) << joined.toStdString();
+
+    // Now a hook arrives for one of the 3 subagents with its real .meta.json description & live tool text ->
+    // it must promote in place, keeping count at ↳3 (NOT ↳4!).
+    rec.applied.clear();
+    Client& c = newClient();
+    start(QStringLiteral("agent-fleet"), QStringLiteral("subagent"), c,
+          {QStringLiteral("update"), QStringLiteral("a8e9ef4bef37fba2b"), QStringLiteral("working"),
+           QStringLiteral("--name"), QStringLiteral("Fix AnimatedValue retarget bug"),
+           QStringLiteral("Waiting for Lambent gate to finish")});
+    ASSERT_TRUE(await([&] {
+        return c.status.has_value();
+    }));
+    EXPECT_EQ(c.status.value_or(-1), 0);
+    const QString afterHook = sidebarText().join(QLatin1Char('\n'));
+    EXPECT_TRUE(afterHook.contains(QStringLiteral("↳3"))) << afterHook.toStdString();
+    EXPECT_FALSE(afterHook.contains(QStringLiteral("↳4"))) << afterHook.toStdString();
+    EXPECT_TRUE(afterHook.contains(QStringLiteral("Fix AnimatedV"))) << afterHook.toStdString();
+
+    const auto d = firstDiagnostic();
+    EXPECT_EQ(d[QStringLiteral("handler_errors")].toULongLong(), 0u);
+    EXPECT_EQ(d[QStringLiteral("effect_errors")].toULongLong(), 0u);
+}
+
+TEST_F(ScriptHostTest, AgentFleetTogglesSidebarAndFooterPerWindow)
+{
+    installPackage(QStringLiteral("agent-fleet"), QStringLiteral(AFTERGLOW_DATA_PACKAGES));
+    if (HasFatalFailure())
+        return;
+    WRITE(user, QStringLiteral("agent-fleet/config.json"), R"({"git":false,"ports":false,"subagent_scan":false})");
+    if (HasFatalFailure())
+        return;
+    windows = {QVariantMap{{QStringLiteral("id"), 1},
+                           {QStringLiteral("project"), QStringLiteral("")},
+                           {QStringLiteral("session"), QStringLiteral("")},
+                           {QStringLiteral("agent"), false},
+                           {QStringLiteral("active_pane"), 7},
+                           {QStringLiteral("active_tab"), 10},
+                           {QStringLiteral("cols"), 120}},
+               QVariantMap{{QStringLiteral("id"), 2},
+                           {QStringLiteral("project"), QStringLiteral("")},
+                           {QStringLiteral("session"), QStringLiteral("")},
+                           {QStringLiteral("agent"), false},
+                           {QStringLiteral("active_pane"), 9},
+                           {QStringLiteral("active_tab"), 20},
+                           {QStringLiteral("cols"), 120}}};
+    tabs = {QVariantMap{{QStringLiteral("id"), 10},
+                        {QStringLiteral("window"), 1},
+                        {QStringLiteral("index"), 0},
+                        {QStringLiteral("title"), QStringLiteral("w1")},
+                        {QStringLiteral("active"), true},
+                        {QStringLiteral("active_pane"), 7}},
+            QVariantMap{{QStringLiteral("id"), 20},
+                        {QStringLiteral("window"), 2},
+                        {QStringLiteral("index"), 0},
+                        {QStringLiteral("title"), QStringLiteral("w2")},
+                        {QStringLiteral("active"), true},
+                        {QStringLiteral("active_pane"), 9}}};
+    host->setEnabled(true);
+    pump();
+
+    // Hide sidebar on window 1 only (pane 7): window 1 undocks fleet_sidebar; window 2 (pane 9) does NOT.
+    rec.applied.clear();
+    Client& c = newClient();
+    start(QStringLiteral("agent-fleet"), QStringLiteral("toggle-sidebar"), c, {}, 7);
+    ASSERT_TRUE(await([&] {
+        return c.status.has_value();
+    }));
+    EXPECT_EQ(c.status.value_or(-1), 0);
+    EXPECT_EQ(c.out, QStringLiteral("sidebar: off\n"));
+
+    bool undockedWin1 = false;
+    bool undockedWin2 = false;
+    for (const QVariantMap& eff : rec.applied) {
+        if (eff.value(QStringLiteral("kind")) == QLatin1String("undock")
+            && eff.value(QStringLiteral("id")) == QLatin1String("fleet_sidebar")) {
+            const quint32 pid = eff.value(QStringLiteral("pane")).toUInt();
+            if (pid == 7)
+                undockedWin1 = true;
+            if (pid == 9)
+                undockedWin2 = true;
+        }
+    }
+    EXPECT_TRUE(undockedWin1);
+    EXPECT_FALSE(undockedWin2);
+
+    // Click hide_footer on window 2 only (window=2, pane=9): window 2 undocks fleet_footer; window 1 untouched.
+    rec.applied.clear();
+    host->dispatch(QStringLiteral("on_dock_click"), 9,
+                   {{QStringLiteral("dock"), QStringLiteral("fleet_footer")},
+                    {QStringLiteral("scope"), QStringLiteral("window")},
+                    {QStringLiteral("window"), 2},
+                    {QStringLiteral("item"), QStringLiteral("hide_footer")},
+                    {QStringLiteral("button"), QStringLiteral("left")}});
+    pump();
+    bool footerUndockedWin1 = false;
+    bool footerUndockedWin2 = false;
+    for (const QVariantMap& eff : rec.applied) {
+        if (eff.value(QStringLiteral("kind")) == QLatin1String("undock")
+            && eff.value(QStringLiteral("id")) == QLatin1String("fleet_footer")) {
+            const quint32 pid = eff.value(QStringLiteral("pane")).toUInt();
+            if (pid == 7)
+                footerUndockedWin1 = true;
+            if (pid == 9)
+                footerUndockedWin2 = true;
+        }
+    }
+    EXPECT_FALSE(footerUndockedWin1);
+    EXPECT_TRUE(footerUndockedWin2);
+
+    const auto d = firstDiagnostic();
+    EXPECT_EQ(d[QStringLiteral("handler_errors")].toULongLong(), 0u);
+    EXPECT_EQ(d[QStringLiteral("effect_errors")].toULongLong(), 0u);
+}
+
+TEST_F(ScriptHostTest, HideInOverviewDockValidationAndOverviewChangedEvent)
+{
+    WRITE(user, QStringLiteral("ov.luau"), R"(
+local script = {}
+function script.on_load(ev)
+    return {
+        afterglow.dock(ev.terminal.active_pane, {
+            id = "bar",
+            edge = "left",
+            size = 12,
+            hide_in_overview = true,
+            lines = { { { text = "ok" } } },
+        }),
+        afterglow.dock(ev.terminal.active_pane, {
+            id = "bad_pane",
+            edge = "top",
+            scope = "pane",
+            hide_in_overview = true,
+            lines = { { { text = "no" } } },
+        }),
+    }
+end
+function script.on_overview_changed(ev)
+    return afterglow.notify("ov", ev.open and "ov:open" or "ov:closed", 7)
+end
+return script
+)");
+    host->setEnabled(true);
+    pump();
+
+    bool sawGood = false;
+    for (const QVariantMap& eff : rec.applied) {
+        if (eff.value(QStringLiteral("kind")) == QLatin1String("dock")
+            && eff.value(QStringLiteral("id")) == QLatin1String("bar")) {
+            EXPECT_TRUE(eff.value(QStringLiteral("hide_in_overview")).toBool());
+            sawGood = true;
+        }
+    }
+    EXPECT_TRUE(sawGood);
+    const auto d = firstDiagnostic();
+    EXPECT_GE(d[QStringLiteral("effect_errors")].toULongLong(), 1u);
+
+    rec.applied.clear();
+    host->dispatch(
+        QStringLiteral("on_overview_changed"), 0,
+        {{QStringLiteral("window"), 1}, {QStringLiteral("open"), false}, {QStringLiteral("highlighted"), 0}});
+    pump();
+    bool sawClosed = false;
+    for (const QVariantMap& eff : rec.applied) {
+        if (eff.value(QStringLiteral("kind")) == QLatin1String("notify")
+            && eff.value(QStringLiteral("body")) == QLatin1String("ov:closed"))
+            sawClosed = true;
+    }
+    EXPECT_TRUE(sawClosed);
+}
+
+TEST_F(ScriptHostTest, ScriptsConfigAndKeybindsDeliverToPackageAndSingleFileAndUpdateLive)
+{
+    // 1. Single-file script receiving Scripts.config and ev.keybinds on on_load + on_config_changed.
+    WRITE(user, QStringLiteral("solo.luau"), R"(
+local script = {}
+local function report(ev)
+    local mode = (ev.config and ev.config.mode) or "none"
+    local leader = (ev.keybinds and ev.keybinds.leader) or ""
+    local ping = (ev.keybinds and ev.keybinds.commands and ev.keybinds.commands.ping and ev.keybinds.commands.ping[1]) or ""
+    return afterglow.notify("solo", mode .. "|" .. leader .. "|" .. ping, 7)
+end
+function script.on_load(ev) return report(ev) end
+function script.on_config_changed(ev) return report(ev) end
+return script
+)");
+
+    // 2. Package with manifest defaults overridden by Scripts.config.<id>, reverting cleanly when removed.
+    ASSERT_TRUE(QDir(user.path()).mkpath(QStringLiteral("pkgcfg")));
+    WRITE(user, QStringLiteral("pkgcfg/package.json"), R"({
+        "id": "pkgcfg",
+        "version": "1.0.0",
+        "api_version": 1,
+        "entry": "main",
+        "modules": {"main": "init.luau"},
+        "config": {"width": 20, "label": "default"}
+    })");
+    WRITE(user, QStringLiteral("pkgcfg/init.luau"), R"(
+local script = {}
+local function report(ev)
+    local c = ev.config or (ev.package and ev.package.config) or {}
+    return afterglow.notify("pkgcfg", tostring(c.width) .. ":" .. tostring(c.label), 7)
+end
+function script.on_load(ev) return report(ev) end
+function script.on_config_changed(ev) return report(ev) end
+return script
+)");
+
+    host->setScriptConfigs({
+        {QStringLiteral("solo"), QVariantMap{{QStringLiteral("mode"), QStringLiteral("fast")}}},
+        {QStringLiteral("pkgcfg"), QVariantMap{{QStringLiteral("width"), 42}}},
+    });
+    ScriptHost::KeybindSnapshot kb;
+    kb.leader = QStringLiteral("Ctrl+Space");
+    kb.scripts.insert(QStringLiteral("solo.ping"), {QStringLiteral("Ctrl+Space, P")});
+    kb.scripts.insert(QStringLiteral("other.secret"), {QStringLiteral("Ctrl+Space, X")});
+    host->setKeybinds(kb);
+
+    host->setEnabled(true);
+    pump();
+
+    auto hasNotify = [&](const QString& title, const QString& body) {
+        for (const QVariantMap& eff : rec.applied) {
+            if (eff.value(QStringLiteral("kind")) == QLatin1String("notify")
+                && eff.value(QStringLiteral("title")) == title && eff.value(QStringLiteral("body")) == body)
+                return true;
+        }
+        return false;
+    };
+    EXPECT_TRUE(hasNotify(QStringLiteral("solo"), QStringLiteral("fast|Ctrl+Space|Ctrl+Space, P")));
+    EXPECT_TRUE(hasNotify(QStringLiteral("pkgcfg"), QStringLiteral("42:default")));
+
+    // Update Scripts.config and keybinds live, then dispatch on_config_changed.
+    rec.applied.clear();
+    host->setScriptConfigs({
+        {QStringLiteral("solo"), QVariantMap{{QStringLiteral("mode"), QStringLiteral("quiet")}}},
+        {QStringLiteral("pkgcfg"), QVariantMap{{QStringLiteral("label"), QStringLiteral("custom")}}},
+    });
+    kb.scripts.insert(QStringLiteral("solo.ping"), {QStringLiteral("Alt+P")});
+    host->setKeybinds(kb);
+    host->dispatch(QStringLiteral("on_config_changed"), 0);
+    pump();
+
+    EXPECT_TRUE(hasNotify(QStringLiteral("solo"), QStringLiteral("quiet|Ctrl+Space|Alt+P")));
+    // Removing width override reverts pkgcfg.width to package.json default 20 while applying label="custom".
+    EXPECT_TRUE(hasNotify(QStringLiteral("pkgcfg"), QStringLiteral("20:custom")));
+}
+
+TEST_F(ScriptHostTest, AgentFleetFooterReflectsLeaderKeybindsAndMenuModeDispatchesActions)
+{
+    installPackage(QStringLiteral("agent-fleet"), QStringLiteral(AFTERGLOW_DATA_PACKAGES));
+    if (HasFatalFailure())
+        return;
+
+    windows = {QVariantMap{{QStringLiteral("id"), 1},
+                           {QStringLiteral("project"), QStringLiteral("")},
+                           {QStringLiteral("session"), QStringLiteral("")},
+                           {QStringLiteral("agent"), false},
+                           {QStringLiteral("active_pane"), 7},
+                           {QStringLiteral("active_tab"), 10},
+                           {QStringLiteral("cols"), 140}}};
+    tabs = {QVariantMap{{QStringLiteral("id"), 10},
+                        {QStringLiteral("window"), 1},
+                        {QStringLiteral("index"), 0},
+                        {QStringLiteral("title"), QStringLiteral("main")},
+                        {QStringLiteral("active"), true},
+                        {QStringLiteral("active_pane"), 7}}};
+
+    host->setScriptConfigs({
+        {QStringLiteral("agent-fleet"),
+         QVariantMap{{QStringLiteral("git"), false},
+                     {QStringLiteral("ports"), false},
+                     {QStringLiteral("subagent_scan"), false},
+                     {QStringLiteral("sidebar_width"), 34}}},
+    });
+    ScriptHost::KeybindSnapshot kb;
+    kb.leader = QStringLiteral("Ctrl+Space");
+    kb.scripts.insert(QStringLiteral("agent-fleet.menu"), {QStringLiteral("Ctrl+Space, F")});
+    kb.scripts.insert(QStringLiteral("agent-fleet.triage"), {QStringLiteral("Ctrl+Space, A")});
+    host->setKeybinds(kb);
+
+    host->setEnabled(true);
+    pump();
+
+    auto latestDock = [&](const QString& dockId) -> QVariantMap {
+        QVariantMap found;
+        for (const QVariantMap& eff : rec.applied) {
+            if (eff.value(QStringLiteral("kind")) == QLatin1String("dock") && eff.value(QStringLiteral("id")) == dockId)
+                found = eff;
+        }
+        return found;
+    };
+    auto dockText = [&](const QString& dockId) -> QString {
+        QString text;
+        const QVariantMap dock = latestDock(dockId);
+        for (const QVariant& lineVar : dock.value(QStringLiteral("lines")).toList()) {
+            for (const QVariant& runVar : lineVar.toList())
+                text += runVar.toMap().value(QStringLiteral("text")).toString();
+        }
+        return text;
+    };
+
+    // Initial load applies Scripts.config.sidebar_width=34 and displays real leader bindings in fleet_footer.
+    EXPECT_EQ(latestDock(QStringLiteral("fleet_sidebar")).value(QStringLiteral("size")).toInt(), 34);
+    const QString initialFooter = dockText(QStringLiteral("fleet_footer"));
+    EXPECT_TRUE(initialFooter.contains(QStringLiteral("Ctrl+Space F"))) << initialFooter.toStdString();
+    EXPECT_TRUE(initialFooter.contains(QStringLiteral("Ctrl+Space A"))) << initialFooter.toStdString();
+    EXPECT_FALSE(initialFooter.contains(QStringLiteral("Ctrl+Shift+A"))) << initialFooter.toStdString();
+
+    // Live config update: setting leader_label="SPC" updates fleet_footer via on_config_changed.
+    rec.applied.clear();
+    host->setScriptConfigs({
+        {QStringLiteral("agent-fleet"),
+         QVariantMap{{QStringLiteral("git"), false},
+                     {QStringLiteral("ports"), false},
+                     {QStringLiteral("subagent_scan"), false},
+                     {QStringLiteral("sidebar_width"), 38},
+                     {QStringLiteral("leader_label"), QStringLiteral("SPC")}}},
+    });
+    host->dispatch(QStringLiteral("on_config_changed"), 0);
+    pump();
+    EXPECT_EQ(latestDock(QStringLiteral("fleet_sidebar")).value(QStringLiteral("size")).toInt(), 38);
+    const QString spcFooter = dockText(QStringLiteral("fleet_footer"));
+    EXPECT_TRUE(spcFooter.contains(QStringLiteral("SPC F"))) << spcFooter.toStdString();
+    EXPECT_TRUE(spcFooter.contains(QStringLiteral("SPC A"))) << spcFooter.toStdString();
+
+    // Trigger script:agent-fleet.menu -> enters key_mode and renders Fleet menu bar in footer & topbar.
+    rec.applied.clear();
+    Client& c = newClient();
+    start(QStringLiteral("agent-fleet"), QStringLiteral("menu"), c, {}, 7);
+    ASSERT_TRUE(await([&] {
+        return c.status.has_value();
+    }));
+    EXPECT_EQ(c.status.value_or(-1), 0);
+
+    bool sawKeyMode = false;
+    for (const QVariantMap& eff : rec.applied) {
+        if (eff.value(QStringLiteral("kind")) == QLatin1String("key_mode")
+            && eff.value(QStringLiteral("label")).toString().contains(QStringLiteral("Fleet")))
+            sawKeyMode = true;
+    }
+    EXPECT_TRUE(sawKeyMode);
+    EXPECT_TRUE(dockText(QStringLiteral("fleet_footer")).contains(QStringLiteral("FLEET")));
+    EXPECT_TRUE(dockText(QStringLiteral("fleet_footer")).contains(QStringLiteral("Triage")));
+    EXPECT_TRUE(dockText(QStringLiteral("fleet_topbar")).contains(QStringLiteral("FLEET")));
+
+    // Pressing "b" inside Fleet menu toggles sidebar off and ends key_mode.
+    rec.applied.clear();
+    host->dispatch(QStringLiteral("on_key"), 7,
+                   {{QStringLiteral("key"), QStringLiteral("b")},
+                    {QStringLiteral("text"), QStringLiteral("b")},
+                    {QStringLiteral("ctrl"), false},
+                    {QStringLiteral("shift"), false},
+                    {QStringLiteral("alt"), false},
+                    {QStringLiteral("meta"), false},
+                    {QStringLiteral("repeat"), false}});
+    pump();
+
+    bool sawEndKeyMode = false;
+    bool sawSidebarUndock = false;
+    for (const QVariantMap& eff : rec.applied) {
+        if (eff.value(QStringLiteral("kind")) == QLatin1String("end_key_mode"))
+            sawEndKeyMode = true;
+        if (eff.value(QStringLiteral("kind")) == QLatin1String("undock")
+            && eff.value(QStringLiteral("id")) == QLatin1String("fleet_sidebar"))
+            sawSidebarUndock = true;
+    }
+    EXPECT_TRUE(sawEndKeyMode);
+    EXPECT_TRUE(sawSidebarUndock);
+
+    // Re-open menu and press "2" -> focuses the 2nd pane in window 1 (pane 8) and ends key_mode.
+    rec.applied.clear();
+    Client& c2 = newClient();
+    start(QStringLiteral("agent-fleet"), QStringLiteral("menu"), c2, {}, 7);
+    ASSERT_TRUE(await([&] {
+        return c2.status.has_value();
+    }));
+    rec.applied.clear();
+    host->dispatch(QStringLiteral("on_key"), 7,
+                   {{QStringLiteral("key"), QStringLiteral("2")},
+                    {QStringLiteral("text"), QStringLiteral("2")},
+                    {QStringLiteral("ctrl"), false},
+                    {QStringLiteral("shift"), false},
+                    {QStringLiteral("alt"), false},
+                    {QStringLiteral("meta"), false},
+                    {QStringLiteral("repeat"), false}});
+    pump();
+
+    bool sawFocus8 = false;
+    bool sawEnd2 = false;
+    for (const QVariantMap& eff : rec.applied) {
+        if (eff.value(QStringLiteral("kind")) == QLatin1String("focus")
+            && eff.value(QStringLiteral("pane")).toUInt() == 8u)
+            sawFocus8 = true;
+        if (eff.value(QStringLiteral("kind")) == QLatin1String("end_key_mode"))
+            sawEnd2 = true;
+    }
+    EXPECT_TRUE(sawFocus8);
+    EXPECT_TRUE(sawEnd2);
+
+    const auto d = firstDiagnostic();
+    EXPECT_EQ(d[QStringLiteral("handler_errors")].toULongLong(), 0u);
+    EXPECT_EQ(d[QStringLiteral("effect_errors")].toULongLong(), 0u);
+}
+
+TEST_F(ScriptHostTest, AgentFleetOverviewSupportsLeaderChordsSpatialDirectionAndLiveConfig)
+{
+    installPackage(QStringLiteral("agent-fleet"), QStringLiteral(AFTERGLOW_DATA_PACKAGES));
+    if (HasFatalFailure())
+        return;
+
+    bool ovOpen = false;
+    quint32 ovHighlighted = 7;
+    auto syncWindowOverview = [&] {
+        windows = {QVariantMap{{QStringLiteral("id"), 1},
+                               {QStringLiteral("project"), QStringLiteral("")},
+                               {QStringLiteral("session"), QStringLiteral("")},
+                               {QStringLiteral("agent"), false},
+                               {QStringLiteral("active_pane"), 7},
+                               {QStringLiteral("active_tab"), 10},
+                               {QStringLiteral("cols"), 120},
+                               {QStringLiteral("overview"),
+                                QVariantMap{{QStringLiteral("open"), ovOpen},
+                                            {QStringLiteral("highlighted"), ovOpen ? ovHighlighted : 0},
+                                            {QStringLiteral("cards"), QVariantList{7, 8}}}}}};
+    };
+    syncWindowOverview();
+    tabs = {QVariantMap{{QStringLiteral("id"), 10},
+                        {QStringLiteral("window"), 1},
+                        {QStringLiteral("index"), 0},
+                        {QStringLiteral("title"), QStringLiteral("main")},
+                        {QStringLiteral("active"), true},
+                        {QStringLiteral("active_pane"), 7}}};
+
+    applyHook = [&](const QVariantMap& eff) -> ScriptHost::EffectResult {
+        if (eff.value(QStringLiteral("kind")) == QLatin1String("overview")) {
+            const QString op = eff.value(QStringLiteral("operation")).toString();
+            ovOpen = (op == QLatin1String("open"));
+            syncWindowOverview();
+            return {{},
+                    {{QStringLiteral("open"), ovOpen},
+                     {QStringLiteral("highlighted"), ovOpen ? ovHighlighted : 0},
+                     {QStringLiteral("cards"), QVariantList{7, 8}}},
+                    {}};
+        }
+        return {};
+    };
+
+    host->setScriptConfigs({
+        {QStringLiteral("agent-fleet"),
+         QVariantMap{{QStringLiteral("git"), false},
+                     {QStringLiteral("ports"), false},
+                     {QStringLiteral("subagent_scan"), false},
+                     {QStringLiteral("leader_label"), QStringLiteral("SPC")}}},
+    });
+    ScriptHost::KeybindSnapshot kb;
+    kb.leader = QStringLiteral("Ctrl+Space");
+    kb.scripts.insert(QStringLiteral("agent-fleet.overview"), {QStringLiteral("Ctrl+Space, D")});
+    kb.scripts.insert(QStringLiteral("agent-fleet.menu"), {QStringLiteral("Ctrl+Space, F")});
+    kb.scripts.insert(QStringLiteral("agent-fleet.triage"), {QStringLiteral("Ctrl+Space, A")});
+    host->setKeybinds(kb);
+
+    host->setEnabled(true);
+    pump();
+
+    // Open overview via command.
+    rec.applied.clear();
+    Client& c = newClient();
+    start(QStringLiteral("agent-fleet"), QStringLiteral("overview"), c, {}, 7);
+    ASSERT_TRUE(await([&] {
+        return c.status.has_value();
+    }));
+    EXPECT_EQ(c.status.value_or(-1), 0);
+    ASSERT_TRUE(ovOpen);
+
+    auto lastKeyModeLabel = [&]() -> QString {
+        QString label;
+        for (const QVariantMap& eff : rec.applied) {
+            if (eff.value(QStringLiteral("kind")) == QLatin1String("key_mode"))
+                label = eff.value(QStringLiteral("label")).toString();
+        }
+        return label;
+    };
+    EXPECT_TRUE(lastKeyModeLabel().contains(QStringLiteral("v Diff"))) << lastKeyModeLabel().toStdString();
+
+    // 1. Directional hjkl uses spatial overview_move direction="down".
+    rec.applied.clear();
+    host->dispatch(QStringLiteral("on_key"), 7,
+                   {{QStringLiteral("key"), QStringLiteral("j")},
+                    {QStringLiteral("text"), QStringLiteral("j")},
+                    {QStringLiteral("ctrl"), false},
+                    {QStringLiteral("shift"), false},
+                    {QStringLiteral("alt"), false},
+                    {QStringLiteral("meta"), false},
+                    {QStringLiteral("repeat"), false}});
+    pump();
+    bool sawDownDir = false;
+    for (const QVariantMap& eff : rec.applied) {
+        if (eff.value(QStringLiteral("kind")) == QLatin1String("overview_move")
+            && eff.value(QStringLiteral("direction")) == QLatin1String("down"))
+            sawDownDir = true;
+    }
+    EXPECT_TRUE(sawDownDir);
+
+    // 2. Pressing Ctrl+Space (Leader) does NOT choose/close; it enters leader-pending badge with configured chords.
+    rec.applied.clear();
+    host->dispatch(QStringLiteral("on_key"), 7,
+                   {{QStringLiteral("key"), QStringLiteral("Space")},
+                    {QStringLiteral("text"), QString()},
+                    {QStringLiteral("ctrl"), true},
+                    {QStringLiteral("shift"), false},
+                    {QStringLiteral("alt"), false},
+                    {QStringLiteral("meta"), false},
+                    {QStringLiteral("repeat"), false}});
+    pump();
+    EXPECT_TRUE(ovOpen);
+    EXPECT_TRUE(lastKeyModeLabel().contains(QStringLiteral("SPC"))) << lastKeyModeLabel().toStdString();
+    EXPECT_TRUE(lastKeyModeLabel().contains(QStringLiteral("d Close"))) << lastKeyModeLabel().toStdString();
+    EXPECT_TRUE(lastKeyModeLabel().contains(QStringLiteral("f Menu"))) << lastKeyModeLabel().toStdString();
+
+    // 3. Pressing Escape cancels pending leader prefix while keeping overview open.
+    rec.applied.clear();
+    host->dispatch(QStringLiteral("on_key"), 7,
+                   {{QStringLiteral("key"), QStringLiteral("Escape")},
+                    {QStringLiteral("text"), QString()},
+                    {QStringLiteral("ctrl"), false},
+                    {QStringLiteral("shift"), false},
+                    {QStringLiteral("alt"), false},
+                    {QStringLiteral("meta"), false},
+                    {QStringLiteral("repeat"), false}});
+    pump();
+    EXPECT_TRUE(ovOpen);
+    EXPECT_FALSE(lastKeyModeLabel().contains(QStringLiteral("SPC"))) << lastKeyModeLabel().toStdString();
+
+    // 4. Live config change: overview_hints=false updates the live overview badge immediately.
+    rec.applied.clear();
+    host->setScriptConfigs({
+        {QStringLiteral("agent-fleet"),
+         QVariantMap{{QStringLiteral("git"), false},
+                     {QStringLiteral("ports"), false},
+                     {QStringLiteral("subagent_scan"), false},
+                     {QStringLiteral("leader_label"), QStringLiteral("SPC")},
+                     {QStringLiteral("overview_hints"), false}}},
+    });
+    host->dispatch(QStringLiteral("on_config_changed"), 0);
+    pump();
+    EXPECT_EQ(lastKeyModeLabel(), QStringLiteral("Overview · Esc"));
+
+    // 5. Pressing Leader then D closes overview cleanly.
+    rec.applied.clear();
+    host->dispatch(QStringLiteral("on_key"), 7,
+                   {{QStringLiteral("key"), QStringLiteral("Space")},
+                    {QStringLiteral("text"), QString()},
+                    {QStringLiteral("ctrl"), true},
+                    {QStringLiteral("shift"), false},
+                    {QStringLiteral("alt"), false},
+                    {QStringLiteral("meta"), false},
+                    {QStringLiteral("repeat"), false}});
+    host->dispatch(QStringLiteral("on_key"), 7,
+                   {{QStringLiteral("key"), QStringLiteral("d")},
+                    {QStringLiteral("text"), QStringLiteral("d")},
+                    {QStringLiteral("ctrl"), false},
+                    {QStringLiteral("shift"), false},
+                    {QStringLiteral("alt"), false},
+                    {QStringLiteral("meta"), false},
+                    {QStringLiteral("repeat"), false}});
+    pump();
+    EXPECT_FALSE(ovOpen);
+    bool sawEndMode = false;
+    for (const QVariantMap& eff : rec.applied) {
+        if (eff.value(QStringLiteral("kind")) == QLatin1String("end_key_mode"))
+            sawEndMode = true;
+    }
+    EXPECT_TRUE(sawEndMode);
+
+    // 6. Re-open overview and press Leader then F -> closes overview and enters Fleet Menu.
+    Client& c2 = newClient();
+    start(QStringLiteral("agent-fleet"), QStringLiteral("overview"), c2, {}, 7);
+    ASSERT_TRUE(await([&] {
+        return c2.status.has_value();
+    }));
+    ASSERT_TRUE(ovOpen);
+    rec.applied.clear();
+    host->dispatch(QStringLiteral("on_key"), 7,
+                   {{QStringLiteral("key"), QStringLiteral("Space")},
+                    {QStringLiteral("text"), QString()},
+                    {QStringLiteral("ctrl"), true},
+                    {QStringLiteral("shift"), false},
+                    {QStringLiteral("alt"), false},
+                    {QStringLiteral("meta"), false},
+                    {QStringLiteral("repeat"), false}});
+    host->dispatch(QStringLiteral("on_key"), 7,
+                   {{QStringLiteral("key"), QStringLiteral("f")},
+                    {QStringLiteral("text"), QStringLiteral("f")},
+                    {QStringLiteral("ctrl"), false},
+                    {QStringLiteral("shift"), false},
+                    {QStringLiteral("alt"), false},
+                    {QStringLiteral("meta"), false},
+                    {QStringLiteral("repeat"), false}});
+    pump();
+    EXPECT_FALSE(ovOpen);
+    EXPECT_TRUE(lastKeyModeLabel().contains(QStringLiteral("Fleet"))) << lastKeyModeLabel().toStdString();
+
+    const auto d = firstDiagnostic();
+    EXPECT_EQ(d[QStringLiteral("handler_errors")].toULongLong(), 0u);
+    EXPECT_EQ(d[QStringLiteral("effect_errors")].toULongLong(), 0u);
 }
 
 int main(int argc, char** argv)

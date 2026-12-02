@@ -173,6 +173,7 @@ void Control::attachWindow(TerminalWindow* window)
     connect(window, &TerminalWindow::tabSwitched, this, [this, window](quint32 from, quint32 to, int direction) {
         Q_EMIT tabSwitched(window->focusedPane() ? window->focusedPane()->id() : 0, from, to, direction);
     });
+    connect(window, &TerminalWindow::overviewChanged, this, &Control::overviewChanged);
     connect(window, &TerminalWindow::focusedPaneChanged, this, [this](Pane* p) {
         if (p) {
             Q_EMIT focusChanged(p->id());
@@ -302,13 +303,26 @@ PaneInfo Control::describe(TerminalWindow* w, Pane* p, bool facts, bool cmdline)
     info.focused = w->isActive() && w->focusedPane() == p;
     info.context = p->contextLabel();
     info.tabId = w->tabIdOf(p);
-    if (!facts)
-        return info;
-    info.facts = true;
+    quint64 statusSerial = 0;
+    for (const PaneStatusRecord& r : p->status()) {
+        if (r.serial >= statusSerial) {
+            statusSerial = r.serial;
+            info.status = statusStateName(r.state);
+            info.statusText = r.message.isEmpty() ? r.title : r.message;
+        }
+    }
+    if (const MuxClient* session = p->isSessionPane() ? p->session() : nullptr) {
+        info.session = session->session();
+        info.sessionHost = session->host();
+        info.sessionPane = p->sessionPaneId();
+    }
     const Pane::ShellFacts shell = p->shellFacts();
     info.shell = shell.state;
     info.input = shell.input;
     info.lastExit = shell.lastExit;
+    if (!facts)
+        return info;
+    info.facts = true;
     info.userVars = p->userVars();
     if (const auto process = p->foreground(cmdline)) {
         PaneInfo::Foreground foreground{process->pid, {}, QString::fromStdString(process->cwd)};
@@ -322,11 +336,6 @@ PaneInfo Control::describe(TerminalWindow* w, Pane* p, bool facts, bool cmdline)
     for (std::size_t side = 0; side < info.neighbors.size(); ++side) {
         if (const Pane* n = around[std::size_t(Neighbors[side])])
             info.neighbors[side] = n->id();
-    }
-    if (const MuxClient* session = p->isSessionPane() ? p->session() : nullptr) {
-        info.session = session->session();
-        info.sessionHost = session->host();
-        info.sessionPane = p->sessionPaneId();
     }
     return info;
 }
@@ -467,12 +476,27 @@ QString Control::statusStateName(AfterglowVt::StatusState state)
 
 QVariantMap Control::paneMap(const PaneInfo& p)
 {
-    QVariantMap map{{QStringLiteral("id"), p.id},           {QStringLiteral("window"), p.window},
-                    {QStringLiteral("tab"), p.tab},         {QStringLiteral("tab_id"), p.tabId},
-                    {QStringLiteral("title"), p.title},     {QStringLiteral("cwd"), p.workingDirectory},
-                    {QStringLiteral("command"), p.command}, {QStringLiteral("cols"), p.cols},
-                    {QStringLiteral("rows"), p.rows},       {QStringLiteral("focused"), p.focused},
-                    {QStringLiteral("context"), p.context}};
+    QVariantMap map{{QStringLiteral("id"), p.id},
+                    {QStringLiteral("window"), p.window},
+                    {QStringLiteral("tab"), p.tab},
+                    {QStringLiteral("tab_id"), p.tabId},
+                    {QStringLiteral("title"), p.title},
+                    {QStringLiteral("cwd"), p.workingDirectory},
+                    {QStringLiteral("command"), p.command},
+                    {QStringLiteral("cols"), p.cols},
+                    {QStringLiteral("rows"), p.rows},
+                    {QStringLiteral("focused"), p.focused},
+                    {QStringLiteral("context"), p.context},
+                    {QStringLiteral("status"), p.status},
+                    {QStringLiteral("status_text"), p.statusText},
+                    {QStringLiteral("shell"), QString::fromLatin1(AfterglowVt::shellStateName(p.shell))},
+                    {QStringLiteral("input"), p.input},
+                    {QStringLiteral("last_exit"), p.lastExit ? QVariant(*p.lastExit) : QVariant::fromValue(nullptr)}};
+    if (!p.session.isEmpty()) {
+        map.insert(QStringLiteral("session"), p.session);
+        map.insert(QStringLiteral("session_host"), p.sessionHost);
+        map.insert(QStringLiteral("session_pane"), p.sessionPane);
+    }
     if (!p.facts)
         return map;
     QVariantMap userVars;
@@ -488,17 +512,9 @@ QVariantMap Control::paneMap(const PaneInfo& p)
     QVariantMap neighbors;
     for (std::size_t side = 0; side < p.neighbors.size(); ++side)
         neighbors.insert(neighborName(Neighbors[side]), p.neighbors[side]);
-    map.insert(QStringLiteral("shell"), QString::fromLatin1(AfterglowVt::shellStateName(p.shell)));
-    map.insert(QStringLiteral("input"), p.input);
-    map.insert(QStringLiteral("last_exit"), p.lastExit ? QVariant(*p.lastExit) : QVariant::fromValue(nullptr));
     map.insert(QStringLiteral("user_vars"), userVars);
     map.insert(QStringLiteral("foreground"), foreground);
     map.insert(QStringLiteral("neighbors"), neighbors);
-    if (!p.session.isEmpty()) {
-        map.insert(QStringLiteral("session"), p.session);
-        map.insert(QStringLiteral("session_host"), p.sessionHost);
-        map.insert(QStringLiteral("session_pane"), p.sessionPane);
-    }
     return map;
 }
 
@@ -925,7 +941,7 @@ QString Control::overview(const QString& owner, quint32 id, const QString& opera
     return pane ? window->scriptOverview(owner, pane, operation, result, code) : noPane(id);
 }
 
-QString Control::overviewMove(quint32 id, quint32 target, int step, QVariantMap& result)
+QString Control::overviewMove(quint32 id, quint32 target, int step, const QString& direction, QVariantMap& result)
 {
     TerminalWindow* window = nullptr;
     Pane* pane = find(id, &window);
@@ -935,7 +951,7 @@ QString Control::overviewMove(quint32 id, quint32 target, int step, QVariantMap&
     Pane* to = target ? find(target, &targetWindow) : nullptr;
     if (target && (!to || targetWindow != window))
         return QStringLiteral("pane %1 is not in this window's overview").arg(target);
-    return window->scriptOverviewMove(pane, to, step, result);
+    return window->scriptOverviewMove(pane, to, step, direction, result);
 }
 
 QString Control::pulse(quint32 id, int effect, int durationMs, int color)

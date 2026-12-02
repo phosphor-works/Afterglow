@@ -150,7 +150,7 @@ ScriptHost::Callbacks scriptCallbacks(Control& control)
                 return control.moveTab(pane, int(e.value(QStringLiteral("index")).toDouble()));
             if (kind == QLatin1String("overview_move")) {
                 return control.overviewMove(pane, e.value(QStringLiteral("target")).toUInt(),
-                                            int(e.value(QStringLiteral("step")).toDouble()), data);
+                                            int(e.value(QStringLiteral("step")).toDouble()), s("direction"), data);
             }
             if (kind == QLatin1String("pulse")) {
                 // ScriptHost has turned a pulse name into its number.
@@ -222,6 +222,33 @@ ScriptHost::Callbacks scriptCallbacks(Control& control)
                         {}, [finish](const QString& error, const QVariantMap& data) {
                             finish({error, data, error.isEmpty() ? QString() : QStringLiteral("operation_failed")});
                         });
+                },
+                std::move(complete));
+        }
+        if (kind == QLatin1String("mux_sessions") || kind == QLatin1String("mux_new")
+            || kind == QLatin1String("mux_attach") || kind == QLatin1String("mux_detach")
+            || kind == QLatin1String("mux_kill")) {
+            const QString name = e.value(QStringLiteral("name")).toString();
+            const QString cwd = e.value(QStringLiteral("cwd")).toString();
+            const QStringList command = e.value(QStringLiteral("command")).toStringList();
+            const bool agent = e.value(QStringLiteral("agent")).toBool();
+            const bool detach = e.value(QStringLiteral("detach"), true).toBool();
+            return deferrable(
+                [&](Completion finish) {
+                    const Control::MuxReply reply = [finish](const QString& error, const QVariantMap& data) {
+                        finish(laterResult(error, data));
+                    };
+                    if (kind == QLatin1String("mux_sessions")) {
+                        control.listMuxSessions(reply);
+                    } else if (kind == QLatin1String("mux_new")) {
+                        control.newMuxSession(name, cwd, command, agent, detach, reply);
+                    } else if (kind == QLatin1String("mux_attach")) {
+                        control.attachMuxSession(name, reply);
+                    } else if (kind == QLatin1String("mux_detach")) {
+                        control.detachMuxSession(name, reply);
+                    } else {
+                        control.killMuxSession(name, reply);
+                    }
                 },
                 std::move(complete));
         }
@@ -364,6 +391,20 @@ void connectScriptEvents(ScriptHost& host, Control& control)
                           {{QStringLiteral("from_tab"), from},
                            {QStringLiteral("to_tab"), to},
                            {QStringLiteral("direction"), direction}});
+        },
+        Queued);
+    QObject::connect(
+        &control, &Control::muxSessionsChanged, &host,
+        [&host](const QVariantList& sessions) {
+            host.dispatch(QStringLiteral("on_mux_changed"), 0, {{QStringLiteral("sessions"), sessions}});
+        },
+        Queued);
+    QObject::connect(
+        &control, &Control::overviewChanged, &host,
+        [&host](quint32 window, const QVariantMap& overview) {
+            QVariantMap extra = overview;
+            extra.insert(QStringLiteral("window"), window);
+            host.dispatch(QStringLiteral("on_overview_changed"), 0, extra);
         },
         Queued);
     QObject::connect(

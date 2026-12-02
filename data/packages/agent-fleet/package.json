@@ -1,0 +1,118 @@
+{
+  "id": "agent-fleet",
+  "version": "1.0.0",
+  "api_version": 1,
+  "state_version": 1,
+  "entry": "main",
+  "modules": {
+    "main": "init.luau",
+    "state": "state.luau",
+    "sidebar": "sidebar.luau",
+    "topbar": "topbar.luau",
+    "footer": "footer.luau",
+    "pane_header": "pane_header.luau",
+    "triage": "triage.luau",
+    "overview_mode": "overview_mode.luau",
+    "spawn": "spawn.luau",
+    "fleet_menu": "fleet_menu.luau"
+  },
+  "config": {
+    "sidebar": true,
+    "sidebar_width": 30,
+    "topbar": true,
+    "footer": true,
+    "pane_headers": true,
+    "git": true,
+    "git_refresh_seconds": 15,
+    "ports": true,
+    "port_poll_seconds": 10,
+    "mux_poll_seconds": 15,
+    "subagent_scan": true,
+    "subagent_scan_seconds": 3,
+    "pulses": true,
+    "leader_label": "",
+    "overview_hints": true,
+    "approve_text": "1\n",
+    "deny_text": "3\n"
+  },
+  "shaders": {
+    "path": "shaders",
+    "suggests": {
+      "pane": "rim",
+      "overview": "overview"
+    }
+  },
+  "commands": {
+    "menu": {
+      "summary": "Open one-chord Fleet command menu (leader key mode)",
+      "palette": "Open fleet command menu"
+    },
+    "toggle-sidebar": {
+      "summary": "Show or hide the agent fleet sidebar",
+      "palette": "Toggle fleet sidebar"
+    },
+    "toggle-topbar": {
+      "summary": "Show or hide the agent fleet top attention bar",
+      "palette": "Toggle fleet attention bar"
+    },
+    "toggle-headers": {
+      "summary": "Show or hide per-pane agent status headers",
+      "palette": "Toggle agent pane headers"
+    },
+    "toggle-footer": {
+      "summary": "Show or hide the bottom fleet hint and hover-preview footer bar",
+      "palette": "Toggle fleet footer bar"
+    },
+    "overview": {
+      "summary": "Open the fleet pane overview with scripted triage keys",
+      "palette": "Open fleet overview"
+    },
+    "next-attention": {
+      "summary": "Focus the highest-priority pane needing attention",
+      "palette": "Jump to next agent needing attention"
+    },
+    "triage": {
+      "summary": "Enter keyboard attention triage mode",
+      "palette": "Open attention triage mode"
+    },
+    "diff": {
+      "summary": "Open a git diff popup overlay for the pane",
+      "palette": "Show git diff overlay"
+    },
+    "spawn": {
+      "summary": "Spawn an agent in a split, tab, worktree, or background mux session",
+      "palette": "Spawn agent / worktree…"
+    },
+    "report": {
+      "summary": "Report semantic agent state for the pane",
+      "usage": "STATE [MESSAGE]",
+      "remote": true
+    },
+    "subagent": {
+      "summary": "Track child subagents running inside a pane (start, update, stop, finish-all, clear, clear-finished)",
+      "usage": "<start|update|stop|finish-all|clear|clear-finished> [ARGS...]",
+      "remote": true
+    },
+    "attach": {
+      "summary": "Attach a detached aglow-mux session in a window",
+      "usage": "SESSION"
+    },
+    "spawn-worker": {
+      "summary": "Spawn a labeled worker agent pane or detached mux session (for MCP/CLI orchestrators)",
+      "usage": "NAME [--detach] [--cwd DIR] [--] [COMMAND...]"
+    },
+    "render-preview": {
+      "summary": "Display a local PNG/image or headless URL screenshot inline via aglow icat",
+      "usage": "PATH_OR_URL"
+    },
+    "notify-done": {
+      "summary": "Mark pane done with a portal pulse and desktop notification",
+      "usage": "[MESSAGE]",
+      "remote": true
+    },
+    "use-shaders": {
+      "summary": "Open Use Package Shaders to enable the agent rim shader",
+      "palette": "Use agent fleet rim shader"
+    }
+  }
+}

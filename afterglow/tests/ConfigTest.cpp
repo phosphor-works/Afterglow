@@ -3793,6 +3793,9 @@ TEST_F(ConfigTest, EverySettingReachesTheSettings)
                 value = QStringLiteral("ctrl:super super:ctrl");
             } else if (name == QLatin1String("Shaders.params")) {
                 value = QJsonObject{{QStringLiteral("bloom"), QJsonObject{{QStringLiteral("strength"), 0.5}}}};
+            } else if (name == QLatin1String("Scripts.config")) {
+                value =
+                    QJsonObject{{QStringLiteral("agent-fleet"), QJsonObject{{QStringLiteral("sidebar_width"), 36}}}};
             } else if (name == QLatin1String("Mouse.commandOutputModifier")) {
                 value = QStringLiteral("alt");
             } else if (name == QLatin1String("Window.workingDirectory")
@@ -4406,4 +4409,44 @@ TEST_F(ConfigTest, ScriptCpuBudgetAndRemoteReadTextHaveDefaultsOverridesAndRange
             .settings()
             .scriptCpuBudget,
         1000);
+}
+
+TEST_F(ConfigTest, ScriptsConfigReadsObjectsAndRejectsNonObjects)
+{
+    const QString path =
+        write(QStringLiteral("scripts_config.json"),
+              R"({"Scripts":{"config":{"agent-fleet":{"sidebar_width":36,"leader_label":"SPC"},"bad":123}}})");
+    SettingsStore store(path);
+    const QVariantMap cfgs = store.settings().scriptConfigs;
+    ASSERT_TRUE(cfgs.contains(QStringLiteral("agent-fleet")));
+    EXPECT_FALSE(cfgs.contains(QStringLiteral("bad")));
+    const QVariantMap fleet = cfgs.value(QStringLiteral("agent-fleet")).toMap();
+    EXPECT_EQ(fleet.value(QStringLiteral("sidebar_width")).toInt(), 36);
+    EXPECT_EQ(fleet.value(QStringLiteral("leader_label")).toString(), QStringLiteral("SPC"));
+    EXPECT_TRUE(mentions(store.problems(), QStringLiteral("Scripts.config.bad must be an object")));
+}
+
+TEST(KeyModes, ScriptBindingsIncludeLeaderChordsAndTables)
+{
+    QStringList errors;
+    const QVariantMap bindings{
+        {QStringLiteral("script:agent-fleet.menu"), QStringLiteral("Leader, F")},
+        {QStringLiteral("script:agent-fleet.triage"), QStringLiteral("Ctrl+Shift+A")},
+        {QStringLiteral("table:fleet"), QStringLiteral("Leader, G")},
+    };
+    const QVariantMap tables{
+        {QStringLiteral("fleet"), QVariantMap{{QStringLiteral("script:agent-fleet.spawn"), QStringLiteral("S")}}},
+    };
+    const Keybinds singles = Keybinds::fromMap(bindings, &errors);
+    const KeyModes modes =
+        KeyModes::fromConfig(bindings, tables, QStringLiteral("Ctrl+Space"), 1000, 5000, singles, &errors);
+    EXPECT_TRUE(errors.isEmpty()) << errors.join(QLatin1Char('\n')).toStdString();
+    EXPECT_EQ(modes.leader(), QStringLiteral("Ctrl+Space"));
+
+    const auto singleScripts = singles.scriptBindings();
+    EXPECT_EQ(singleScripts.value(QStringLiteral("agent-fleet.triage")), QStringList{QStringLiteral("Ctrl+Shift+A")});
+
+    const auto modeScripts = modes.scriptBindings();
+    EXPECT_EQ(modeScripts.value(QStringLiteral("agent-fleet.menu")), QStringList{QStringLiteral("Ctrl+Space, F")});
+    EXPECT_EQ(modeScripts.value(QStringLiteral("agent-fleet.spawn")), QStringList{QStringLiteral("Ctrl+Space, G, S")});
 }

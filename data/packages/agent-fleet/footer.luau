@@ -1,0 +1,268 @@
+-- SPDX-FileCopyrightText: 2026 Phosphor Works Team
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- Bottom Window Dock: dynamic keybind hints (leader-aware), Fleet command menu bar,
+-- and live hover preview for sidebar items.
+-- Automatically hides while Pane Overview is open so there is no duplicate mode text.
+local st = require("state")
+local T = st.THEME
+
+local M = {}
+
+local function formatShortcut(raw: string, leader: string, leaderLabel: string, compact: boolean): string
+    local s = raw
+    if leader ~= "" and leaderLabel ~= "" and string.sub(s, 1, #leader) == leader then
+        local rest = string.sub(s, #leader + 1)
+        if rest == "" or string.sub(rest, 1, 2) == ", " then
+            s = leaderLabel .. rest
+        end
+    end
+    s = string.gsub(s, ", ", " ")
+    if compact then
+        s = string.gsub(s, "Ctrl%+", "C-")
+        s = string.gsub(s, "Shift%+", "S-")
+        s = string.gsub(s, "Alt%+", "A-")
+        s = string.gsub(s, "Meta%+", "M-")
+    end
+    return s
+end
+
+local function hintWidth(key: string?, label: string): number
+    if key and key ~= "" then
+        return st.displayWidth(" " .. key .. " ") + st.displayWidth(" " .. label .. "  ")
+    end
+    return st.displayWidth(" " .. label .. " ") + 1
+end
+
+local function hint(runs: { any }, key: string?, label: string, item: string?, hoveredItem: string?)
+    local isHover = item ~= nil and hoveredItem == item
+    if key and key ~= "" then
+        table.insert(runs, {
+            text = " " .. key .. " ",
+            fg = isHover and T.text_strong or T.accent,
+            bg = isHover and T.hover_bg or T.surface,
+            bold = true,
+            item = item,
+        })
+        table.insert(runs, {
+            text = " " .. label .. "  ",
+            fg = isHover and T.text_strong or T.text_muted,
+            bg = T.bar_bg,
+            item = item,
+        })
+    else
+        table.insert(runs, {
+            text = " " .. label .. " ",
+            fg = isHover and T.text_strong or T.text_muted,
+            bg = isHover and T.hover_bg or T.surface,
+            item = item,
+        })
+        table.insert(runs, {
+            text = " ",
+            bg = T.bar_bg,
+        })
+    end
+end
+
+local function firstBinding(cmds: any, name: string): string?
+    if type(cmds) ~= "table" then
+        return nil
+    end
+    local list = cmds[name]
+    if type(list) == "table" and type(list[1]) == "string" and list[1] ~= "" then
+        return list[1]
+    end
+    return nil
+end
+
+function M.build(
+    terminal: any,
+    window: any,
+    panesMeta: { [number]: st.PaneMeta },
+    muxSessions: { st.MuxSession },
+    sidebarHover: string?,
+    footerHover: string?,
+    activeMode: string?,
+    dockCols: number?,
+    keybinds: any?,
+    config: any?
+)
+    local runs = {}
+    local cols = dockCols or window.cols or 100
+
+    if activeMode == "menu" then
+        local badge = " ⚡ FLEET "
+        local escKey = " Esc "
+        local escLabel = " Close "
+        local rightCols = st.displayWidth(escKey) + st.displayWidth(escLabel)
+        table.insert(runs, { text = badge, fg = T.bar_bg, bg = T.accent, bold = true, item = "end_mode" })
+        table.insert(runs, { text = " ", bg = T.bar_bg })
+        local used = st.displayWidth(badge) + 1
+        local leftBudget = math.max(0, cols - rightCols - 1)
+        local menuSpecs = {
+            { key = "a", label = "Triage", item = "open_triage" },
+            { key = "d", label = "Overview", item = "open_overview" },
+            { key = "g", label = "Spawn", item = "spawn_agent" },
+            { key = "b", label = "Sidebar", item = "toggle_sidebar" },
+            { key = "v", label = "Diff", item = "open_diff" },
+            { key = "n", label = "Next", item = "next_attention" },
+            { key = "f", label = "Footer", item = "hide_footer" },
+            { key = "1-9", label = "Pane", item = nil },
+        }
+        for _, sp in ipairs(menuSpecs) do
+            local w = hintWidth(sp.key, sp.label)
+            if used + w <= leftBudget then
+                hint(runs, sp.key, sp.label, sp.item, footerHover)
+                used += w
+            end
+        end
+        table.insert(runs, { spacer = true, bg = T.bar_bg })
+        local escHover = footerHover == "end_mode"
+        table.insert(runs, {
+            text = escKey,
+            fg = escHover and T.text_strong or T.text,
+            bg = escHover and T.hover_bg or T.surface,
+            bold = true,
+            item = "end_mode",
+        })
+        table.insert(runs, {
+            text = escLabel,
+            fg = escHover and T.text_strong or T.text_muted,
+            bg = T.bar_bg,
+            item = "end_mode",
+        })
+    elseif activeMode == "triage" then
+        local activePane = window.active_pane ~= 0 and afterglow.panes(terminal, "pane", window.active_pane)[1] or nil
+        local meta = activePane and panesMeta[activePane.id] or nil
+        local stateName = activePane and st.paneState(activePane, meta) or "blocked"
+        local palette = st.COLORS[stateName] or st.COLORS.blocked
+        local label = activePane and st.paneLabel(activePane, meta, terminal) or "agent"
+        local badge = " " .. (st.ICON[stateName] or "▲") .. " " .. label .. " "
+        local effDetail = st.effectiveDetail(meta)
+        local detail = effDetail ~= "" and effDetail or (activePane and activePane.cwd or "Reviewing attention queue")
+        table.insert(runs, { text = badge, fg = palette.fg, bg = palette.bg, bold = true, item = "end_mode" })
+        table.insert(runs, { text = "  " .. st.truncate(detail, math.max(12, cols - st.displayWidth(badge) - 4)), fg = T.text, bg = T.bar_bg })
+        table.insert(runs, { spacer = true, bg = T.bar_bg })
+    elseif sidebarHover then
+        local paneIdStr = string.match(sidebarHover, "^pane:(%d+)$")
+        local subPaneStr, subId = string.match(sidebarHover, "^subagent:(%d+):(.+)$")
+        local muxName = string.match(sidebarHover, "^mux:(.+)$")
+        if subPaneStr and subId then
+            local paneId = tonumber(subPaneStr)
+            local p = paneId and afterglow.panes(terminal, "pane", paneId)[1] or nil
+            local meta = paneId and panesMeta[paneId] or nil
+            local sa = meta and meta.subagents and meta.subagents[subId] or nil
+            if p and sa then
+                local palette = st.COLORS[sa.state] or st.COLORS.idle
+                local badge = " " .. (st.ICON[sa.state] or "○") .. " " .. st.paneLabel(p, meta, terminal) .. " › " .. sa.name .. " "
+                table.insert(runs, { text = badge, fg = palette.fg, bg = palette.bg, bold = true })
+                local msg = sa.text ~= "" and sa.text or (st.LABEL[sa.state] or "WORKING")
+                local rightHint = " L:Focus Parent · R:Menu "
+                local msgBudget = math.max(10, cols - st.displayWidth(badge) - st.displayWidth(rightHint) - 4)
+                table.insert(runs, { text = "  " .. st.truncate(msg, msgBudget), fg = T.text, bg = T.bar_bg })
+                table.insert(runs, { spacer = true, bg = T.bar_bg })
+                table.insert(runs, { text = rightHint, fg = T.text_subtle, bg = T.bar_bg })
+            end
+        elseif paneIdStr then
+            local paneId = tonumber(paneIdStr)
+            local p = paneId and afterglow.panes(terminal, "pane", paneId)[1] or nil
+            local meta = paneId and panesMeta[paneId] or nil
+            if p then
+                local stateName = st.paneState(p, meta)
+                local palette = st.COLORS[stateName] or st.COLORS.idle
+                local badge = " " .. (st.ICON[stateName] or "○") .. " " .. st.paneLabel(p, meta, terminal) .. " "
+                table.insert(runs, { text = badge, fg = palette.fg, bg = palette.bg, bold = true })
+                local effDetail = st.effectiveDetail(meta)
+                local activeSubs = st.activeSubagentCount(meta)
+                local msg = effDetail ~= "" and effDetail or (p.cwd or "")
+                if activeSubs > 0 then
+                    msg = string.format("↳%d sub · %s", activeSubs, msg)
+                end
+                local rightHint = " L:Focus · R:Menu · M:Close "
+                local msgBudget = math.max(10, cols - st.displayWidth(badge) - st.displayWidth(rightHint) - 4)
+                table.insert(runs, { text = "  " .. st.truncate(msg, msgBudget), fg = T.text, bg = T.bar_bg })
+                table.insert(runs, { spacer = true, bg = T.bar_bg })
+                table.insert(runs, { text = rightHint, fg = T.text_subtle, bg = T.bar_bg })
+            end
+        elseif muxName then
+            for _, sess in ipairs(muxSessions) do
+                if sess.name == muxName then
+                    local badge = " ◆ mux:" .. sess.name .. " "
+                    table.insert(runs, { text = badge, fg = T.mux_fg, bg = T.mux_bg, bold = true })
+                    local detail = sess.attention_text ~= "" and sess.attention_text
+                        or string.format("%d panes · %d working · %d blocked · %d done", sess.panes, sess.working, sess.blocked, sess.done)
+                    local rightHint = " L:Attach · R:Menu · M:Kill "
+                    local msgBudget = math.max(10, cols - st.displayWidth(badge) - st.displayWidth(rightHint) - 4)
+                    table.insert(runs, { text = "  " .. st.truncate(detail, msgBudget), fg = T.text, bg = T.bar_bg })
+                    table.insert(runs, { spacer = true, bg = T.bar_bg })
+                    table.insert(runs, { text = rightHint, fg = T.text_subtle, bg = T.bar_bg })
+                    break
+                end
+            end
+        end
+    end
+
+    if #runs == 0 then
+        local counts = st.counts(terminal, panesMeta)
+        local summary = (counts.subagents or 0) > 0
+            and string.format("%d %s · ↳%d ", counts.total, counts.total == 1 and "pane" or "panes", counts.subagents)
+            or string.format("%d %s ", counts.total, counts.total == 1 and "pane" or "panes")
+        local rightCols = st.displayWidth(summary) + 3 -- " × "
+        local leftBudget = math.max(0, cols - rightCols - 1)
+
+        local cmds = (keybinds and keybinds.commands) or {}
+        local leader = (keybinds and type(keybinds.leader) == "string") and keybinds.leader or ""
+        local leaderLabel = (config and type(config.leader_label) == "string") and config.leader_label or ""
+
+        local entries = {}
+        local menuRaw = firstBinding(cmds, "menu")
+        if menuRaw then
+            table.insert(entries, { raw = menuRaw, label = "Fleet", item = "open_menu" })
+        end
+        table.insert(entries, { raw = firstBinding(cmds, "triage"), label = "Triage", item = "open_triage" })
+        table.insert(entries, { raw = firstBinding(cmds, "overview"), label = "Overview", item = "open_overview" })
+        table.insert(entries, { raw = firstBinding(cmds, "spawn"), label = "Spawn", item = "spawn_agent" })
+        table.insert(entries, { raw = firstBinding(cmds, "toggle-sidebar"), label = "Sidebar", item = "toggle_sidebar" })
+
+        local wideTotal = 1
+        for _, e in ipairs(entries) do
+            local k = e.raw and formatShortcut(e.raw, leader, leaderLabel, false) or nil
+            wideTotal += hintWidth(k, e.label)
+        end
+        local compact = wideTotal > leftBudget
+
+        table.insert(runs, { text = " ", bg = T.bar_bg })
+        local used = 1
+        for _, e in ipairs(entries) do
+            local k = e.raw and formatShortcut(e.raw, leader, leaderLabel, compact) or nil
+            local itemW = hintWidth(k, e.label)
+            if used + itemW <= leftBudget then
+                hint(runs, k, e.label, e.item, footerHover)
+                used += itemW
+            end
+        end
+        table.insert(runs, { spacer = true, bg = T.bar_bg })
+        if cols >= rightCols + 2 then
+            table.insert(runs, { text = summary, fg = T.text_subtle, bg = T.bar_bg })
+        end
+        local hideHover = footerHover == "hide_footer"
+        table.insert(runs, {
+            text = " × ",
+            fg = hideHover and T.text_strong or T.text_muted,
+            bg = hideHover and T.hover_bg or T.bar_bg,
+            item = "hide_footer",
+        })
+    end
+
+    return {
+        id = "fleet_footer",
+        edge = "bottom",
+        size = 1,
+        hide_in_overview = true,
+        scope = "window",
+        fill = T.bar_bg,
+        lines = { runs },
+    }
+end
+
+return M

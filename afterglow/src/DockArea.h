@@ -60,6 +60,12 @@ public:
     {
         return m_tabBar;
     }
+    /// Hidden visually and from pointer/accessibility while the pane overview shows,
+    /// without changing pane layout or resizing panes (window scope only).
+    bool hidesInOverview() const noexcept
+    {
+        return m_hideInOverview;
+    }
     /// The order docks on one edge stack in, from the window's or the pane's
     /// edge inward: the order of the last change of place.
     quint64 order() const noexcept
@@ -146,6 +152,7 @@ private:
     Edge m_edge = Edge::Top;
     int m_size = 1;
     bool m_tabBar = false;
+    bool m_hideInOverview = false;
     quint64 m_order = 0;
     QVariant m_fill;
     QVariantList m_lines;

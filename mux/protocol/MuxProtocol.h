@@ -31,7 +31,7 @@ namespace AfterglowMux {
 /// frames in it (AfterglowVt::StateCodec, StateSync.h) change with it.
 /// MuxProtocolTest pins the keys of the options to this number, so that a
 /// new key changes it too.
-inline constexpr int ProtocolVersion = 41;
+inline constexpr int ProtocolVersion = 42;
 
 /// The phosphor-ipc target of the daemon's calls.
 inline constexpr const char* Target = "mux";
@@ -482,6 +482,13 @@ struct SessionInfo
     /// When a window showed it last, or created while no window showed it
     /// yet, in seconds since the Unix epoch: now while a window shows it.
     std::int64_t used = 0;
+    /// Aggregate OSC 7501 status counts across the session's panes.
+    int blocked = 0;
+    int working = 0;
+    int done = 0;
+    int error = 0;
+    /// Status text of a blocked or errored pane (at most 128 bytes), else empty.
+    std::string attentionText{};
 };
 
 AfterglowProto::Json::Value toJson(const SessionInfo& info);

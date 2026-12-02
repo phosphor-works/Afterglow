@@ -319,7 +319,7 @@ public:
     /// @p code "busy".
     QString scriptOverview(const QString& owner, Pane* pane, const QString& operation, QVariantMap& result,
                            QString* code = nullptr);
-    QString scriptOverviewMove(Pane* pane, Pane* target, int step, QVariantMap& result);
+    QString scriptOverviewMove(Pane* pane, Pane* target, int step, const QString& direction, QVariantMap& result);
     /// The overview for scripts: open, highlighted and its cards, by pane ID.
     QVariantMap overviewState() const;
     /// Runs @p spec over @p pane (an overlay): it shows in the pane's place,
@@ -545,6 +545,9 @@ public:
     {
         return m_overview.open ? m_overview.highlighted.data() : nullptr;
     }
+    /// Drawn rectangle of @p pane's card in logical window coordinates while a
+    /// directional (flat-grid) overview is open; empty otherwise.
+    QRectF overviewCardRect(const Pane* pane) const;
     /// A tab switch is animating (Shaders.tabTransition).
     bool tabSwitching() const
     {
@@ -588,6 +591,8 @@ Q_SIGNALS:
                          bool limited);
     /// The current tab changed; @p direction is 1 toward the right.
     void tabSwitched(quint32 fromTab, quint32 toTab, int direction);
+    /// The pane overview opened or closed in this window.
+    void overviewChanged(quint32 windowId, const QVariantMap& overview);
 
 protected:
     bool event(QEvent* e) override;
@@ -1784,6 +1789,7 @@ private:
     /// The overview pack draws each tab as a picture of its layout
     /// (ShaderProgram::overviewByDirection()): the arrow keys go by direction.
     bool m_overviewByDirection = false;
+    OverviewLayoutParams m_overviewLayoutParams;
     double m_overviewWheel = 0; ///< wheel travel (120 for a step) not yet a whole step
     /// The overview's cards: while it shows, every tab's panes in tab order,
     /// then layout order; otherwise the current tab's.

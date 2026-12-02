@@ -47,6 +47,7 @@ set_tests_properties(afterglow_session_end PROPERTIES TIMEOUT 60)
 qt_add_executable(afterglow_scripting_tests ScriptHostTest.cpp ScriptPackageTest.cpp)
 target_link_libraries(afterglow_scripting_tests PRIVATE afterglow_scripting GTest::gtest)
 target_compile_definitions(afterglow_scripting_tests PRIVATE
+    AFTERGLOW_DATA_PACKAGES="${PROJECT_SOURCE_DIR}/data/packages"
     AFTERGLOW_EXAMPLE_PACKAGES="${PROJECT_SOURCE_DIR}/examples/packages"
     AFTERGLOW_EXAMPLE_SCRIPTS="${PROJECT_SOURCE_DIR}/examples/scripts"
     AFTERGLOW_PHOSPHOR_SCRIPTS="${PROJECT_SOURCE_DIR}/examples/phosphor/scripts"

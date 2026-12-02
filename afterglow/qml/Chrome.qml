@@ -176,7 +176,7 @@ Item {
         // The Basic and Fusion handles show only while active or always on.
         // Whether the bar shows at all is up to visible and opacity below.
         policy: QQC.ScrollBar.AlwaysOn
-        size: root.controller.history.size === undefined ? 1 : root.controller.history.size
+        size: 1
         visible: size < 1
         active: hovered || pressed
         Accessible.name: qsTr("Scrollback position")
@@ -208,8 +208,13 @@ Item {
         onPressedChanged: if (!pressed)
             reveal()
         property bool syncing: false
-        function syncPosition(): void {
+        // Update size and position together while syncing so ScrollBar's
+        // internal clamp on size changes never fires scrollHistory(0) back to
+        // the pane (for instance when the overview clears history or focus
+        // moves to a pane with shorter scrollback).
+        function syncHistory(): void {
             syncing = true;
+            size = root.controller.history.size === undefined ? 1 : root.controller.history.size;
             position = root.controller.history.position || 0;
             syncing = false;
         }
@@ -217,19 +222,20 @@ Item {
             if (!syncing)
                 root.controller.scrollHistory(position);
         }
-        Component.onCompleted: syncPosition()
+        Component.onCompleted: syncHistory()
         Connections {
             target: root.controller
             function onHistoryChanged(): void {
                 const history = root.controller.history;
-                const offset = 1 - (history.position || 0) - (history.size === undefined ? 1 : history.size);
+                const sizeNow = history.size === undefined ? 1 : history.size;
+                const offset = 1 - (history.position || 0) - sizeNow;
+                if (!historyScroll.pressed)
+                    historyScroll.syncHistory();
                 if (Math.abs(offset - historyScroll.fromBottom) > 1e-9) {
                     historyScroll.fromBottom = offset;
-                    if (historyScroll.visible)
+                    if (sizeNow < 1)
                         historyScroll.reveal();
                 }
-                if (!historyScroll.pressed)
-                    historyScroll.syncPosition();
             }
         }
     }
@@ -308,12 +314,13 @@ Item {
     Rectangle {
         id: keyModeBadge
         anchors.bottom: root.bottom
-        anchors.right: root.right
+        anchors.right: root.controller.overviewOpen ? undefined : root.right
+        anchors.horizontalCenter: root.controller.overviewOpen ? root.horizontalCenter : undefined
         anchors.margins: 12
-        anchors.bottomMargin: root.paneBottomInset + 12
+        anchors.bottomMargin: root.controller.overviewOpen ? 8 : root.paneBottomInset + 12
         anchors.rightMargin: root.paneRightInset + 12
         visible: root.controller.keyMode.length > 0
-        width: Math.min(keyModeLabel.implicitWidth + 16, scriptStatusBadge.visible ? root.badgeShare : root.paneArea.width * 0.6)
+        width: Math.min(keyModeLabel.implicitWidth + 16, root.controller.overviewOpen ? Math.max(0, root.width - 24) : (scriptStatusBadge.visible ? root.badgeShare : root.paneArea.width * 0.6))
         height: keyModeLabel.implicitHeight + 16
         color: systemPalette.highlight
         radius: 4

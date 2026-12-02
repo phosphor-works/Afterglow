@@ -332,7 +332,7 @@ When a program clears its last status, or the terminal resets, `ev.state` is `id
 | --- | --- |
 | Window | `id`, `focused`, `active_tab`, `active_pane`, `project`, `project_directory`, `overview`, `session`, `session_host`, `agent`, `cols`, `rows` |
 | Tab | `id`, `window`, `index`, `title`, `active`, `active_pane`, `sync_input` |
-| Pane | `id`, `window`, `tab_id`, `tab`, `title`, `cwd`, `command`, `cols`, `rows`, `focused`, `context` |
+| Pane | `id`, `window`, `tab_id`, `tab`, `title`, `cwd`, `command`, `cols`, `rows`, `focused`, `context`, `status`, `status_text`, `shell`, `input`, `last_exit`, and for a session pane `session`, `session_host`, `session_pane` |
 
 `session` is the mux session that the window shows, else empty. `session_host` is the ssh destination of its daemon, empty for this computer.
 `agent` is `true` when that session is an [agent session](MUX.md#agent-sessions), else `false`.
@@ -410,10 +410,13 @@ A program can set a title or a variable faster than Afterglow delivers the event
 Do not use user variables to send a sequence of messages.
 
 `run_command(command, ev)` handles the script's [commands](#commands).
-`on_load`, `on_unload` and `on_config_changed` handle lifecycle changes.
+`on_load`, `on_unload`, `on_config_changed`, `on_mux_changed` and `on_overview_changed` handle lifecycle, daemon and window changes.
+`on_mux_changed` runs when the local `aglow-mux` daemon's session list or aggregate OSC 7501 status changes (`ev.sessions`). It has no pane.
+`on_overview_changed` runs when a window's pane overview opens or closes (`ev.window`, `ev.open`, `ev.highlighted`, `ev.cards`). It has no pane.
 Handlers and `metadata` must be fields of the table that the script returns.
 Afterglow does not read them through a metatable.
-`on_config_changed` runs after the Afterglow configuration changes. It has no pane.
+`on_config_changed` runs after the Afterglow configuration changes. It has no pane, and receives `ev.config` (the script's effective configuration from `Scripts.config.<id>`, merged over package defaults) and `ev.keybinds` (`leader` and this script's bound `commands`).
+`on_load` receives the same `ev.config` and `ev.keybinds` for both packages and single-file scripts.
 A change to a package's own `config.json` replaces the package instance instead.
 A single-file script's `on_load` has the 20 ms event limit. A package's `on_load` has 100 ms.
 
@@ -879,6 +882,7 @@ return {
 | `edge` | Required. `top`, `bottom`, `left` or `right`. |
 | `size` | Rows for `top` and `bottom`, 1 to 8. Columns for `left` and `right`, 1 to 80. The default is 1. |
 | `tab_bar` | `true` draws a `top` area in place of the tab bar. The default is `false`. Only a `top` area with the `window` scope can have `true`. |
+| `hide_in_overview` | `true` hides a `window` area visually and from pointer/accessibility events while the pane overview shows, without resizing panes. The default is `false`. |
 | `scope` | `window` puts the area at an edge of the pane's window. `pane` puts it at an edge of the pane. The default is `window`. |
 | `fill` | A palette index from 0 to 255, or `"#rrggbb"`. It is the background of the complete area. Without it, the area uses the theme's background. When the background is translucent, the fill has the same opacity as the pane background. A `window` area follows `Window.backgroundOpacity`, or the opacity that `afterglow ctl set-opacity` sets. A `pane` area follows its pane, also a `backgroundOpacity` override of a script. |
 | `lines` | A list of lines from the top. A line is a list of runs from the left. Without `lines`, the area is empty. |
@@ -1124,6 +1128,7 @@ The default operation is `open`.
 When the chosen pane is in another tab, that tab shows as the overview closes.
 `overview_move(pane, step)` moves the highlight by `step` cards. `step` is a whole number from -32 to 32.
 The default `step` is 0.
+`overview_move(pane, direction)` moves the highlight spatially in `"left"`, `"right"`, `"up"` or `"down"` across splits and tabs (matching native overview navigation).
 `overview_move(pane, 0, target)` highlights the pane `target`. `target` is a pane record or ID.
 Results contain the overview: `open`, `highlighted` and `cards`.
 The snapshot's window records contain the same `overview` table.
@@ -1316,7 +1321,7 @@ The [typed declarations](../afterglow/src/scripting/afterglow.d.luau) give the s
 | `afterglow.key_mode` | `(pane: PaneRef, label: string?) -> Effect` |
 | `afterglow.end_key_mode` | `() -> Effect` |
 | `afterglow.overview` | `(pane: PaneRef, operation: ("open" \| "close" \| "choose")?) -> Effect` |
-| `afterglow.overview_move` | `(pane: PaneRef, step: number?, target: PaneRef?) -> Effect` |
+| `afterglow.overview_move` | `(pane: PaneRef, step_or_dir: (number \| "left" \| "right" \| "up" \| "down")?, target: PaneRef?) -> Effect` |
 | `afterglow.pulse` | `(pane: PaneRef, effect: ("portal" \| "flash" \| "shake" \| string \| number), options: { duration_ms: number?, color: number? }?) -> Effect` |
 | `afterglow.semantic_regions` | `(pane: PaneRef) -> Effect` |
 | `afterglow.read_region` | `(pane: PaneRef, region: string, max_bytes: number?) -> Effect` |
@@ -1370,6 +1375,11 @@ The [typed declarations](../afterglow/src/scripting/afterglow.d.luau) give the s
 | `afterglow.signal` | `(pane: PaneRef, channel: number, value: number?) -> Effect` |
 | `afterglow.signals` | `(pane: PaneRef, values: { SignalValue }, scope: ("pane" \| "tab" \| "window")?) -> Effect` |
 | `afterglow.log` | `(message: string) -> Effect` |
+| `afterglow.mux_sessions` | `() -> Effect` |
+| `afterglow.mux_new` | `(options: { name: string?, cwd: string?, command: (string \| { string })?, agent: boolean?, detach: boolean? }?) -> Effect` |
+| `afterglow.mux_attach` | `(name: string) -> Effect` |
+| `afterglow.mux_detach` | `(name: string) -> Effect` |
+| `afterglow.mux_kill` | `(name: string) -> Effect` |
 
 ## See also
 

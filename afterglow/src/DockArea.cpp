@@ -62,15 +62,17 @@ DockArea::Change DockArea::setContent(const QVariantMap& effect, quint64 order)
                                                           : Edge::Top;
     const int size = std::max(1, effect.value(QStringLiteral("size")).toInt());
     const bool tabBar = edge == Edge::Top && effect.value(QStringLiteral("tab_bar")).toBool();
+    const bool hideInOverview = m_pane == 0 && effect.value(QStringLiteral("hide_in_overview")).toBool();
     const QVariant fill = effect.value(QStringLiteral("fill"));
     const QVariantList lines = effect.value(QStringLiteral("lines")).toList();
     const bool placed = m_order == 0 || edge != m_edge || size != m_size || tabBar != m_tabBar;
     // Scripts send the same area again on every event they redraw on.
-    if (!placed && fill == m_fill && lines == m_lines)
+    if (!placed && hideInOverview == m_hideInOverview && fill == m_fill && lines == m_lines)
         return Change::None;
     m_edge = edge;
     m_size = size;
     m_tabBar = tabBar;
+    m_hideInOverview = hideInOverview;
     // Only a move changes the stacking order: new content stays in place.
     if (placed)
         m_order = order;

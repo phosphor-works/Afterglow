@@ -1,0 +1,90 @@
+-- SPDX-FileCopyrightText: 2026 Phosphor Works Team
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- Per-pane Top Dock: 1-row semantic status strip (also rendered inside Pane Overview cards).
+local st = require("state")
+local T = st.THEME
+
+local M = {}
+
+function M.build(terminal: any, pane: any, meta: st.PaneMeta?, gitBranch: string?, hoveredItem: string?, tick: number)
+    local stateName = st.paneState(pane, meta)
+    local palette = st.COLORS[stateName] or st.COLORS.idle
+    local icon = st.ICON[stateName] or "○"
+    local badge = " " .. icon .. " " .. (st.LABEL[stateName] or "IDLE") .. " "
+
+    local label = st.paneLabel(pane, meta, terminal)
+    local branchPart = ""
+    if gitBranch and gitBranch ~= "" then
+        branchPart = "  ⎇  " .. gitBranch
+    elseif pane.context and pane.context ~= "" then
+        branchPart = "  @" .. pane.context
+    end
+    local activePort = meta and (meta.port ~= "" and meta.port or meta.detected_port) or ""
+    if activePort ~= "" then
+        branchPart = branchPart .. "  :" .. activePort
+    end
+    if meta and meta.pr ~= "" then
+        branchPart = branchPart .. "  " .. meta.pr
+    end
+    if meta and meta.progress ~= "" then
+        branchPart = branchPart .. "  [" .. meta.progress .. "]"
+    end
+    local activeSubs = st.activeSubagentCount(meta)
+    local subBadge = activeSubs > 0 and (" ↳" .. tostring(activeSubs) .. " ") or ""
+    local effDetail = st.effectiveDetail(meta)
+    local msgPart = effDetail ~= "" and ("  — " .. effDetail) or ""
+    local age = (meta and meta.since and stateName ~= "idle") and (st.formatAge(tick - meta.since) .. " ") or ""
+
+    local rightCols = st.displayWidth(age) + 11 -- " diff " (6) + " " (1) + " × " (3) + pad (1)
+    local subBadgeW = subBadge ~= "" and (st.displayWidth(subBadge) + 1) or 0
+    local availMid = math.max(6, (pane.cols or 80) - st.displayWidth(badge) - subBadgeW - rightCols - 2)
+
+    local labelText = st.truncate(label, math.min(availMid, 28))
+    local rem = availMid - st.displayWidth(labelText)
+    local detailText = rem > 4 and st.truncate(branchPart .. msgPart, rem) or ""
+
+    local diffHover = hoveredItem == "diff"
+    local closeHover = hoveredItem == "close"
+
+    local runs = {
+        { text = badge, fg = palette.fg, bg = palette.bg, bold = true, item = "focus" },
+        { text = " " .. labelText, fg = pane.focused and T.text_strong or T.text, bg = T.header_bg, bold = pane.focused, item = "focus" },
+    }
+    if subBadge ~= "" then
+        table.insert(runs, { text = " ", bg = T.header_bg, item = "focus" })
+        table.insert(runs, { text = subBadge, fg = T.mux_fg, bg = T.mux_bg, bold = true, item = "focus" })
+    end
+    if detailText ~= "" then
+        table.insert(runs, { text = detailText, fg = T.text_muted, bg = T.header_bg, item = "focus" })
+    end
+    table.insert(runs, { spacer = true, bg = T.header_bg, item = "focus" })
+
+    if age ~= "" then
+        table.insert(runs, { text = age, fg = T.text_muted, bg = T.header_bg, item = "focus" })
+    end
+    table.insert(runs, {
+        text = " diff ",
+        fg = diffHover and T.text_strong or T.text_muted,
+        bg = diffHover and T.hover_bg or T.surface,
+        item = "diff",
+    })
+    table.insert(runs, { text = " ", bg = T.header_bg })
+    table.insert(runs, {
+        text = " × ",
+        fg = closeHover and T.danger_fg or T.text_subtle,
+        bg = closeHover and T.danger_bg or T.header_bg,
+        item = "close",
+    })
+
+    return {
+        id = "fleet_pane",
+        edge = "top",
+        size = 1,
+        scope = "pane",
+        fill = T.header_bg,
+        lines = { runs },
+    }
+end
+
+return M

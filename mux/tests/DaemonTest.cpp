@@ -113,14 +113,19 @@ TEST(MuxDaemon, RefusesBadCalls)
     EXPECT_EQ(error.code, IpcErrorCode::InvalidArg);
     EXPECT_FALSE(daemon.newSession(daemon.options({"/no/such/program"}), &error));
     EXPECT_EQ(error.code, Error::SpawnFailed);
-    // A request of another type than "call".
+    // Unknown mux signal is refused with NO_SUCH_SIGNAL; other request types with MALFORMED_REQUEST.
     RawClient raw(daemon.socket());
     ASSERT_TRUE(raw.connected());
     ASSERT_TRUE(raw.send(R"({"type":"subscribe","id":7,"target":"mux","signal":"x"})"
                          "\n"));
     const auto reply = Json::parse(raw.line());
     ASSERT_TRUE(reply);
-    EXPECT_EQ((*reply)["code"].toString(), IpcErrorCode::MalformedRequest) << Json::write(*reply);
+    EXPECT_EQ((*reply)["code"].toString(), IpcErrorCode::NoSuchSignal) << Json::write(*reply);
+    ASSERT_TRUE(raw.send(R"({"type":"list","id":8})"
+                         "\n"));
+    const auto listReply = Json::parse(raw.line());
+    ASSERT_TRUE(listReply);
+    EXPECT_EQ((*listReply)["code"].toString(), IpcErrorCode::MalformedRequest) << Json::write(*listReply);
     EXPECT_EQ(names(daemon.sessions()), std::vector<std::string>{"keep"});
 }
 

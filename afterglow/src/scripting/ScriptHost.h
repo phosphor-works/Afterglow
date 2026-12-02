@@ -240,10 +240,29 @@ public:
     {
         return m_limits;
     }
+    /// Active keybindings exposed to scripts in ev.keybinds on on_load and on_config_changed.
+    struct KeybindSnapshot
+    {
+        QString leader; ///< formatted Keybinds.leader (NativeText), empty when unset
+        /// "<script id>.<command>" -> ordered list of formatted bindings (single keys, then sequences/tables).
+        QHash<QString, QStringList> scripts;
+        bool operator==(const KeybindSnapshot&) const = default;
+    };
+
     /// Scripts.cpuBudget, in ms of handler CPU time in each second.
     void setCpuBudget(int ms)
     {
         m_cpuBudgetMs = ms;
+    }
+    /// Scripts.config: script/package id -> { option: value } merged over defaults.
+    void setScriptConfigs(const QVariantMap& configs)
+    {
+        m_scriptConfigs = configs;
+    }
+    /// Resolved keybindings delivered to scripts in ev.keybinds.
+    void setKeybinds(const KeybindSnapshot& keybinds)
+    {
+        m_keybinds = keybinds;
     }
     /// The shader directories of loaded packages, by package ID.
     QMap<QString, QString> packageShaders() const
@@ -301,6 +320,8 @@ private:
     void applyResult(const ScriptPtr& script, const QVariant& result, quint32 eventPane);
     void applyEffect(const ScriptPtr& script, const QVariantMap& effect, quint32 eventPane);
     QVariantMap state() const;
+    QVariantMap effectiveConfig(const Script& script) const;
+    QVariantMap scriptKeybinds(const QString& scriptId) const;
     /// @p counted: whether it counts toward MaxResultsPerSecond.
     void queueResult(const ScriptPtr& script, const QString& request, const QString& kind, const EffectResult& result,
                      quint32 eventPane, int timeoutMs, bool counted = true);
@@ -394,6 +415,8 @@ private:
     QElapsedTimer m_clock;
     CommandLimits m_limits;
     int m_cpuBudgetMs = DefaultCpuBudgetMs;
+    QVariantMap m_scriptConfigs;
+    KeybindSnapshot m_keybinds;
     quint64 m_nextRun = 0;
     QHash<quint64, std::weak_ptr<Script>> m_runScripts; ///< the script of each live run
     CallContext m_call;

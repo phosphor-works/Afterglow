@@ -96,6 +96,39 @@ std::string Daemon::subscribe(const IpcRequest& request, IpcServerConnection& co
     return ipcReply(id, nullptr);
 }
 
+std::string Daemon::subscribeSessions(const IpcRequest& request, IpcServerConnection& connection)
+{
+    if (request.signal != "sessionsChanged") {
+        return ipcError(request.id, IpcErrorCode::NoSuchSignal, "target 'mux' has no signal '" + request.signal + "'");
+    }
+    const std::int64_t id = request.id.value_or(0);
+    const auto mine =
+        std::count_if(m_subscriptions.begin(), m_subscriptions.end(), [&connection](const Subscription& s) {
+            return s.connection == &connection;
+        });
+    if (std::size_t(mine) >= MaxSubscriptions) {
+        return ipcError(request.id, IpcErrorCode::MalformedRequest,
+                        "subscription cap of " + std::to_string(MaxSubscriptions) + " per socket exceeded");
+    }
+    for (const Subscription& s : m_subscriptions) {
+        if (s.connection != &connection)
+            continue;
+        if (s.session == 0 && s.signal == request.signal) {
+            return ipcError(request.id, IpcErrorCode::MalformedRequest,
+                            "already subscribed to 'mux.sessionsChanged' on this connection (subscriptionId "
+                                + std::to_string(s.id) + ")");
+        }
+        if (s.id == id) {
+            return ipcError(request.id, IpcErrorCode::MalformedRequest,
+                            "subscriptionId " + std::to_string(id) + " is already in use on this connection");
+        }
+    }
+    m_subscriptions.push_back(Subscription{&connection, id, 0, request.signal});
+    m_lastSessionsSnapshot.clear();
+    connection.keepAtEnd(true);
+    return ipcReply(id, nullptr);
+}
+
 std::string Daemon::unsubscribe(const IpcRequest& request, IpcServerConnection& connection)
 {
     const bool any = std::any_of(m_subscriptions.begin(), m_subscriptions.end(), [&](const Subscription& s) {
@@ -271,6 +304,44 @@ void Daemon::pumpWatch()
                     s.connection->close();
             }
         }
+    }
+    pumpSessionWatch(now);
+}
+
+void Daemon::pumpSessionWatch(std::chrono::steady_clock::time_point now)
+{
+    const bool any = std::any_of(m_subscriptions.begin(), m_subscriptions.end(), [](const Subscription& s) {
+        return s.session == 0 && s.signal == "sessionsChanged";
+    });
+    if (!any) {
+        m_lastSessionsSnapshot.clear();
+        return;
+    }
+    if (!m_lastSessionsSnapshot.empty()
+        && std::chrono::duration_cast<std::chrono::milliseconds>(now - m_lastSessionsBroadcast).count() < 200) {
+        return;
+    }
+    Json::Array sessions;
+    for (const auto& session : m_sessions) {
+        SessionInfo info = session->info(0);
+        info.attached = shown(session->name()) != nullptr;
+        if (const auto bound = m_bound.find(session->serial()); bound != m_bound.end())
+            info.bound = int(bound->second.size());
+        sessions.push_back(toJson(info));
+    }
+    std::string serialized = Json::write(Json::Value(sessions));
+    if (serialized == m_lastSessionsSnapshot)
+        return;
+    m_lastSessionsSnapshot = std::move(serialized);
+    m_lastSessionsBroadcast = now;
+    const Json::Array args{std::move(sessions)};
+    for (const Subscription& s : m_subscriptions) {
+        if (s.session != 0 || s.signal != "sessionsChanged")
+            continue;
+        if (!contained("mux sessionsChanged", [&] {
+                sendTo(*s.connection, ipcEvent(s.id, args));
+            }))
+            s.connection->close();
     }
 }
 
