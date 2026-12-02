@@ -59,6 +59,10 @@ protected:
         // The sockets and their locks go there: never in the user's own.
         m_runtime = m_dir.filePath(QStringLiteral("runtime"));
         ASSERT_TRUE(QDir().mkpath(m_runtime));
+        // Qt takes a runtime directory only with mode 0700. Else it makes
+        // runtime-USER in TMPDIR, which no test removes.
+        ASSERT_TRUE(
+            QFile::setPermissions(m_runtime, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         qputenv("XDG_RUNTIME_DIR", m_runtime.toUtf8());
         // The session that runs the tests may run in a pane of the user's Afterglow.
         qunsetenv("AFTERGLOW_SOCKET");

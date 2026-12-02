@@ -19320,12 +19320,18 @@ TEST_F(NativeWindow, RemoteSocketsOpenOnlyForTheProcessesOfTheirPane)
     const QString runtime = directory.filePath(QStringLiteral("runtime"));
     const QString bin = directory.filePath(QStringLiteral("ssh-bin"));
     ASSERT_TRUE(QDir().mkpath(runtime) && QDir().mkpath(bin));
+    // Qt takes a runtime directory only with mode 0700. Else it makes
+    // runtime-USER in TMPDIR, which no test removes.
+    ASSERT_TRUE(
+        QFile::setPermissions(runtime, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
     QFile ssh(bin + QStringLiteral("/ssh"));
     ASSERT_TRUE(ssh.open(QIODevice::WriteOnly));
     ssh.write("#!/bin/sh\nexit 255\n");
     ssh.close();
     ASSERT_TRUE(runnableScript(ssh.fileName()));
     const Saved privateRuntime("XDG_RUNTIME_DIR", QFile::encodeName(runtime));
+    // Qt takes it: what the window asks Qt for is in the test's directory.
+    EXPECT_EQ(QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation), runtime);
     const Saved fakeSsh("PATH", QFile::encodeName(bin) + ':' + qgetenv("PATH"));
     // One child of the program, and one in a terminal session of its own:
     // in a script, with no job control, setsid(1) makes that session at
