@@ -430,6 +430,9 @@ struct Settings
     /// gets (the last output, the first on the screen, the last visited, or
     /// a clicked command's).
     std::size_t pagerOutputLimit = std::size_t(1024) << 10;
+    /// Terminal.silenceSeconds: the seconds without new text after which
+    /// Monitor for Silence tells of a pane.
+    int silenceSeconds = 10;
     /// Terminal.shellIntegration: "enabled" or "disabled", or the switches
     /// that turn parts off, as Kitty's shell_integration ("no-title no-sudo"):
     /// read() leaves it in lowercase, each switch once, apart by one space.

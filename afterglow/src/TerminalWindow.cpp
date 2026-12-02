@@ -743,6 +743,33 @@ void TerminalWindow::bindPane(Pane* pane)
         updateChrome();
         scheduleRender();
     });
+    // Monitor for Activity and Monitor for Silence: the state is the pane's,
+    // which keeps it when it moves to another window.
+    connect(pane, &Pane::textChanged, this, [this, guard = QPointer<Pane>(pane)] {
+        if (!guard)
+            return;
+        guard->noteNewText();
+        if (!guard->monitorsActivity())
+            return;
+        // The user sees the pane: no notice, and the next text after the
+        // user looks away tells again.
+        if (isActive() && guard == m_focused) {
+            guard->setActivityTold(false);
+            return;
+        }
+        if (guard->activityTold())
+            return;
+        guard->setActivityTold(true);
+        NotificationCenter::instance().showNotice(guard, tr("Activity"),
+                                                  tr("New output in %1").arg(sanitizedText(guard->title(), 100)));
+    });
+    connect(pane, &Pane::silenceReached, this, [guard = QPointer<Pane>(pane)](int ms) {
+        if (guard) {
+            NotificationCenter::instance().showNotice(
+                guard, tr("Silence"),
+                tr("No new output in %1 for %2 s").arg(sanitizedText(guard->title(), 100)).arg(ms / 1000));
+        }
+    });
     connect(pane, &Pane::commandEnded, this,
             [this, guard = QPointer<Pane>(pane)](const QString& command, int exitCode, qint64 ms) {
                 if (!guard || !m_notifyOnFinish.remove(guard.data())) {
@@ -1417,6 +1444,8 @@ struct TerminalWindow::BreakOut
     {
         QString userTitle;
         bool notifyOnFinish = false;
+        bool monitorActivity = false;
+        int monitorSilenceMs = 0;
         QHash<QByteArray, ClipboardGrant> grants;
         std::vector<ScriptAppearance> appearance;
         QString pointerShape;
@@ -1585,6 +1614,8 @@ std::shared_ptr<const TerminalWindow::BreakOut> TerminalWindow::finishBreakOut(c
         BreakOut::Kept& k = carried->panes[p->sessionPaneId()];
         k.userTitle = p->userTitle();
         k.notifyOnFinish = m_notifyOnFinish.contains(p);
+        k.monitorActivity = p->monitorsActivity();
+        k.monitorSilenceMs = p->silenceMs();
         if (const auto grants = m_clipboardGrants.find(p); grants != m_clipboardGrants.end())
             k.grants = grants->second;
         for (const ScriptAppearance& look : m_scriptAppearance) {
@@ -1644,6 +1675,8 @@ void TerminalWindow::adoptBreakOut(const std::shared_ptr<const BreakOut>& kept)
             p->setUserTitle(k.userTitle);
         if (k.notifyOnFinish)
             m_notifyOnFinish.insert(p);
+        p->setMonitorActivity(k.monitorActivity);
+        p->setMonitorSilence(k.monitorSilenceMs);
         if (!k.grants.isEmpty())
             m_clipboardGrants[p] = k.grants;
         // After the looks this window gave already, in their old order.
@@ -2974,6 +3007,9 @@ void TerminalWindow::setFocusedPane(Pane* pane)
     if (pane == m_focused) {
         return;
     }
+    // The user looks at the pane: its next activity away from it tells again.
+    if (pane)
+        pane->setActivityTold(false);
     // Close while the old pane still owns the search and its pending job.
     m_controller->setSearchOpen(false);
     // The palette's actions are for the pane it opened on: a choice made
@@ -4503,6 +4539,15 @@ bool TerminalWindow::performAction(Action action)
             }
         }
         return true;
+    case Action::MonitorActivity:
+        if (m_focused)
+            m_focused->setMonitorActivity(!m_focused->monitorsActivity());
+        return true;
+    case Action::MonitorSilence:
+        if (m_focused)
+            m_focused->setMonitorSilence(m_focused->monitorsSilence() ? 0
+                                                                      : m_settings.settings().silenceSeconds * 1000);
+        return true;
     case Action::ClosePane:
         if (m_focused) {
             const QPointer<Pane> pane = m_focused.data();
@@ -5481,6 +5526,14 @@ void TerminalWindow::openContextMenu(const QPointF& pos, const LinkHover& link)
                                 "preferences-desktop-notification-bell", pane)
                              .toMap();
     notify.insert(QStringLiteral("checked"), pane && m_notifyOnFinish.contains(m_focused.data()));
+    QVariantMap activity = action(Action::MonitorActivity, QStringLiteral("Monitor for Activity"),
+                                  "preferences-desktop-notification", pane)
+                               .toMap();
+    activity.insert(QStringLiteral("checked"), pane && m_focused->monitorsActivity());
+    QVariantMap silence =
+        action(Action::MonitorSilence, QStringLiteral("Monitor for Silence"), "preferences-desktop-notification", pane)
+            .toMap();
+    silence.insert(QStringLiteral("checked"), pane && m_focused->monitorsSilence());
     items << action(Action::Copy, QStringLiteral("Copy"), "edit-copy", pane && inputPane(m_focused)->hasSelection())
           // The offered types, not the text: reading it would wait on the source application.
           << action(Action::Paste, QStringLiteral("Paste"), "edit-paste",
@@ -5489,7 +5542,9 @@ void TerminalWindow::openContextMenu(const QPointF& pos, const LinkHover& link)
                         return data && data->hasText();
                     }())
           << action(Action::SelectAll, QStringLiteral("Select All"), "edit-select-all", pane)
-          << action(Action::Search, QStringLiteral("Find\u2026"), "edit-find") << notify
+          << action(Action::Search, QStringLiteral("Find\u2026"), "edit-find")
+          << submenu(QStringLiteral("Notify"), "preferences-desktop-notification-bell",
+                     {QVariant(notify), QVariant(activity), QVariant(silence)})
           << action(Action::CommandPalette, QStringLiteral("Command Palette\u2026"), "system-run") << separator
           << action(Action::ClearScreen, QStringLiteral("Clear"), "edit-clear-all", pane)
           << action(Action::ClearScrollback, QStringLiteral("Clear Scrollback"), "edit-clear-history", pane)

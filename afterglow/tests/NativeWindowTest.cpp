@@ -2500,6 +2500,8 @@ TEST_F(NativeWindow, AccessiblePaneRunsThePaneActionsOfThePalette)
                                     Action::ResetTerminal,
                                     Action::RenamePane,
                                     Action::NotifyOnFinish,
+                                    Action::MonitorActivity,
+                                    Action::MonitorSilence,
                                     Action::ShowLastOutput,
                                     Action::ShowFirstOutputOnScreen,
                                     Action::ShowLastVisitedOutput,
@@ -2542,7 +2544,7 @@ TEST_F(NativeWindow, AccessiblePaneRunsThePaneActionsOfThePalette)
         if (paneActions.contains(action))
             expected.append(Keybinds::title(action));
     expected.append(QAccessibleActionInterface::setFocusAction());
-    EXPECT_EQ(expected.size(), 49);
+    EXPECT_EQ(expected.size(), 51);
     EXPECT_EQ(actions->actionNames(), expected);
     EXPECT_EQ(actions->keyBindingsForAction(QStringLiteral("Copy")), QStringList{QStringLiteral("Ctrl+Shift+C")});
     // Titles only: the token of a pane action, and the title of an action
@@ -16826,6 +16828,117 @@ TEST_F(NativeWindow, FontSizeActionsChangeOneWindowOrAll)
         return pane->cols() == cols && otherPane && otherPane->cols() == otherCols;
     })) << cols
         << " " << pane->cols();
+}
+
+// Monitor for Activity tells once of new output in a pane that the user
+// does not look at, and again after the user looked at it. Monitor for
+// Silence tells of a pane without new output for Terminal.silenceSeconds,
+// and again after new output. A second toggle turns each off.
+TEST_F(NativeWindow, MonitorsTellOfActivityAndOfSilenceInAPane)
+{
+    restartApplication(QStringLiteral("monitor.conf"),
+                       testSettings({{QStringLiteral("Terminal"), QJsonObject{{QStringLiteral("silenceSeconds"), 1}}}}),
+                       catWithoutEcho());
+    if (HasFatalFailure())
+        return;
+    RegisteredNotificationServer notices;
+    ASSERT_TRUE(notices.registered);
+    const auto told = [&](const QString& title) {
+        return int(notices.server.titles.count(title));
+    };
+    auto* chrome = window->findChild<ChromeController*>();
+    ASSERT_NE(chrome, nullptr);
+    Pane* first = window->focusedPane();
+    ASSERT_NE(first, nullptr);
+    PaneLaunchOptions launch;
+    launch.command = catWithoutEcho();
+    QString error;
+    Pane* watched = window->splitPane(first, SplitTree::Direction::Right, launch, &error);
+    ASSERT_NE(watched, nullptr) << error.toStdString();
+    // Output through the PTY, which tells of new text: cat writes back each
+    // line that the pane sends it.
+
+    ASSERT_TRUE(window->runAction(watched, Action::MonitorActivity));
+    EXPECT_TRUE(watched->monitorsActivity());
+    ASSERT_TRUE(window->runAction(first, Action::FocusLeft));
+    ASSERT_EQ(window->focusedPane(), first);
+    ASSERT_TRUE(watched->sendInput("first output\n"));
+    EXPECT_TRUE(waitFor([&] {
+        return told(QStringLiteral("Activity")) == 1;
+    })) << notices.server.titles.join(QLatin1Char('|')).toStdString();
+    // Once until the user looks at the pane.
+    ASSERT_TRUE(watched->sendInput("more output\n"));
+    ASSERT_TRUE(settleQueued());
+    EXPECT_EQ(told(QStringLiteral("Activity")), 1);
+    ASSERT_TRUE(window->runAction(watched, Action::FocusRight));
+    ASSERT_TRUE(window->runAction(first, Action::FocusLeft));
+    ASSERT_TRUE(watched->sendInput("after a look\n"));
+    EXPECT_TRUE(waitFor([&] {
+        return told(QStringLiteral("Activity")) == 2;
+    }));
+    // The pane menu holds the three toggles in its Notify submenu, with
+    // their check marks, and none of them at its top level.
+    window->openPaneMenu(watched);
+    ASSERT_TRUE(chrome->contextMenuOpen());
+    const auto titleOf = [](const QVariant& entry) {
+        return entry.toMap().value(QStringLiteral("title")).toString();
+    };
+    QVariantList notify;
+    int notifyMenus = 0;
+    for (const QVariant& item : chrome->contextMenu().value(QStringLiteral("items")).toList()) {
+        EXPECT_FALSE(titleOf(item).startsWith(QLatin1String("Monitor for"))) << titleOf(item).toStdString();
+        EXPECT_NE(titleOf(item), QLatin1String("Notify on Next Command Finish"));
+        if (titleOf(item) == QLatin1String("Notify")) {
+            ++notifyMenus;
+            notify = item.toMap().value(QStringLiteral("items")).toList();
+        }
+    }
+    ASSERT_EQ(notifyMenus, 1);
+    ASSERT_EQ(notify.size(), 3);
+    EXPECT_EQ(titleOf(notify[0]), QStringLiteral("Notify on Next Command Finish"));
+    EXPECT_EQ(titleOf(notify[1]), QStringLiteral("Monitor for Activity"));
+    EXPECT_EQ(titleOf(notify[2]), QStringLiteral("Monitor for Silence"));
+    EXPECT_FALSE(notify[0].toMap().value(QStringLiteral("checked")).toBool());
+    EXPECT_TRUE(notify[1].toMap().value(QStringLiteral("checked")).toBool());
+    EXPECT_FALSE(notify[2].toMap().value(QStringLiteral("checked")).toBool());
+    // Off, from the menu: no notice.
+    chrome->activateMenuItem(notify[1].toMap().value(QStringLiteral("id")).toInt());
+    EXPECT_FALSE(watched->monitorsActivity());
+    ASSERT_TRUE(window->runAction(first, Action::FocusLeft));
+    ASSERT_TRUE(watched->sendInput("unwatched\n"));
+    ASSERT_TRUE(settleQueued());
+    EXPECT_EQ(told(QStringLiteral("Activity")), 2);
+
+    // Silence: one second without output, once, and again after output.
+    ASSERT_TRUE(application->control().runClientAction(watched->id(), QStringLiteral("monitor_silence")).isEmpty());
+    EXPECT_TRUE(watched->monitorsSilence());
+    EXPECT_TRUE(waitFor(
+        [&] {
+            return told(QStringLiteral("Silence")) == 1;
+        },
+        3000));
+    // More than the second runs with events and no output: no second notice.
+    EXPECT_FALSE(waitFor(
+        [] {
+            return false;
+        },
+        1500));
+    EXPECT_EQ(told(QStringLiteral("Silence")), 1);
+    ASSERT_TRUE(watched->sendInput("awake\n"));
+    EXPECT_TRUE(waitFor(
+        [&] {
+            return told(QStringLiteral("Silence")) == 2;
+        },
+        3000));
+    ASSERT_TRUE(window->runAction(watched, Action::MonitorSilence));
+    EXPECT_FALSE(watched->monitorsSilence());
+    ASSERT_TRUE(watched->sendInput("quiet now\n"));
+    EXPECT_FALSE(waitFor(
+        [] {
+            return false;
+        },
+        1500));
+    EXPECT_EQ(told(QStringLiteral("Silence")), 2);
 }
 
 // Change Window Title fixes the title of the window, which the title of the

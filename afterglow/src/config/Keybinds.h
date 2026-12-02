@@ -66,6 +66,8 @@ enum class Action {
     RenameWindow,
     CloseWindow,
     NotifyOnFinish,
+    MonitorActivity,
+    MonitorSilence,
     MoveTabLeft,
     MoveTabRight,
     GotoTab1,

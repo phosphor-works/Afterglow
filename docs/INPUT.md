@@ -102,6 +102,8 @@ A held key also runs these actions once:
 - `toggle_pane_zoom`
 - `toggle_sync_input`
 - `notify_on_finish`
+- `monitor_activity`
+- `monitor_silence`
 
 `toggle_fullscreen` does nothing in a quick terminal. There, its key goes to the program, with the repeats of a held key.
 The other actions, such as focus, resize, scroll and font size, repeat while you hold the key.
@@ -296,6 +298,20 @@ The file picker starts in the directory of the shell, else in your home director
 For a pane of a mux session, the daemon sends the rows that the window does not keep, at most 1 MiB of them.
 The file then holds the last 1 MiB, and a notice tells you.
 `afterglow ctl get-text --scrollback > FILE` saves the text without a file picker.
+
+### Monitor a pane
+
+Two monitors tell you with a notice when a pane changes, as Konsole's Monitor for Activity and Monitor for Silence and tmux's `monitor-activity` and `monitor-silence` do.
+Each action turns its monitor of the focused pane on or off.
+They are in the Notify submenu of the context menu, with a check mark when they are on, and in the command palette.
+The submenu also holds Notify on Next Command Finish. The monitors have no default keys.
+
+| Action | Notice |
+| --- | --- |
+| `monitor_activity` | New output in the pane while you do not look at it: the pane is not the focused pane of the active window. It tells once, and again after you look at the pane. |
+| `monitor_silence` | No new output in the pane for `Terminal.silenceSeconds` seconds, 10 by default. It tells again after new output and the same time without output. The time counts from when you turn the monitor on, and a change of the setting applies when you turn it on again. |
+
+The monitors stay on when the pane moves to another tab, window or session.
 
 ## Text hints
 

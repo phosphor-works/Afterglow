@@ -2223,6 +2223,18 @@ TEST_F(ConfigTest, ContextDurationDefaultOverrideAndClamps)
     EXPECT_EQ(high.settings().animation.contextDuration, 5000);
 }
 
+TEST_F(ConfigTest, SilenceSecondsHaveADefaultAndAClamp)
+{
+    SettingsStore defaults(write(QStringLiteral("default.json"), "{}"));
+    EXPECT_EQ(defaults.settings().silenceSeconds, 10);
+    SettingsStore custom(write(QStringLiteral("custom.json"), R"({"Terminal": {"silenceSeconds": 30}})"));
+    EXPECT_EQ(custom.settings().silenceSeconds, 30);
+    SettingsStore low(write(QStringLiteral("low.json"), R"({"Terminal": {"silenceSeconds": 0}})"));
+    EXPECT_EQ(low.settings().silenceSeconds, 1);
+    SettingsStore high(write(QStringLiteral("high.json"), R"({"Terminal": {"silenceSeconds": 999999}})"));
+    EXPECT_EQ(high.settings().silenceSeconds, 86400);
+}
+
 TEST_F(ConfigTest, PagerOutputLimitIsKibibytesWithAClamp)
 {
     SettingsStore defaults(write(QStringLiteral("default.json"), "{}"));
