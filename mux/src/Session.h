@@ -37,6 +37,13 @@ public:
     {
         return m_name;
     }
+    /// The panes that start later get the new name in AFTERGLOW_SESSION.
+    /// Those that run keep the old one: a client in a pane asks by its
+    /// AFTERGLOW_PANE_ID (Fn::PaneSession, Fn::SelectPane).
+    void rename(std::string name)
+    {
+        m_name = std::move(name);
+    }
     /// The daemon's number of the session: a later session of the same name
     /// has another.
     std::uint64_t serial() const

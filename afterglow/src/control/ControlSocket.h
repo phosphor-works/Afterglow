@@ -95,6 +95,9 @@ public:
     /// Sets the title of the tab of @p pane, or gives the title back to the
     /// focused pane with an empty one.
     Q_INVOKABLE void setTabTitle(double pane, const QString& title);
+    /// Gives the mux session of the pane's window the name @p name, and
+    /// answers once the daemon did.
+    Q_INVOKABLE void renameSession(double pane, const QString& name);
     /// The colours of the pane by name: foreground, background, cursor,
     /// selection_foreground, selection_background, color0 to color255.
     Q_INVOKABLE QVariantMap getColors(double pane);

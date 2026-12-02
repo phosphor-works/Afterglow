@@ -403,6 +403,10 @@ public:
     }
     /// The name of the session that the window shows, empty for none.
     QString sessionName() const;
+    /// Gives the session that the window shows the name @p name: a refusal
+    /// at once, else empty, and @p done gets the daemon's words for a
+    /// failure, or empty, later on the GUI thread, once.
+    QString renameSession(const QString& name, std::function<void(const QString& error)> done);
     /// The window shows an agent session (MuxClient::agent).
     bool showsAgentSession() const;
     /// The ssh destination of the daemon of that session, empty for this
@@ -777,6 +781,10 @@ private:
     /// Takes or refuses a drag of a tab, as a target window.
     bool tabDrop(QDropEvent* drop, QEvent::Type type);
     void renameTab(int index);
+    /// Asks for a new name of the session that the window shows.
+    void askSessionName();
+    /// The session got another name in place of @p previous.
+    void sessionRenamed(const QString& previous);
     /// The menu of the tab at @p index, at @p pos (logical pixels).
     void openTabMenu(int index, const QPointF& pos);
     void runTabMenuItem(int id);
@@ -1860,6 +1868,7 @@ private:
     /// with this Tab::id (0: none).
     QPointer<Pane> m_titlePane;
     quint32 m_titleTab = 0;
+    bool m_titleSession = false; ///< the title prompt asks for the session's name
     /// Panes that notify when their next command finishes.
     QSet<const Pane*> m_notifyOnFinish;
     QByteArray m_pendingPaste;

@@ -387,6 +387,10 @@ public:
     QString scroll(quint32 pane, const QString& unit, double amount);
     static constexpr qint64 MaxScrollAmount = 1'000'000'000;
     QString setTabTitle(quint32 pane, const QString& title);
+    /// Gives the mux session of @p pane's window the name @p name: a refusal
+    /// at once, else empty, and @p done gets the daemon's words for a
+    /// failure, or empty, later, once.
+    QString renameSession(quint32 pane, const QString& name, std::function<void(const QString& error)> done);
     /// The colours of @p pane by the names of Terminal::namedColors.
     QString colors(quint32 pane, QVariantMap& out);
     /// Sets the colours of @p colors (a name to a colour as a theme writes

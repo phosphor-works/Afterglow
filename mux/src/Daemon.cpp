@@ -566,6 +566,8 @@ std::string Daemon::answer(const IpcRequest& request, pid_t caller, IpcServerCon
         return killSession(request);
     if (request.fn == Fn::AdoptSession)
         return adoptSession(request);
+    if (request.fn == Fn::RenameSession)
+        return renameSession(request);
     if (request.fn == Fn::BindSession || request.fn == Fn::UnbindSession)
         return bindSession(request, connection, request.fn == Fn::BindSession);
     if (request.fn == Fn::Attach)
@@ -740,6 +742,55 @@ std::string Daemon::adoptSession(const IpcRequest& request)
     m_bound.erase((*it)->serial());
     // A window that shows it, or that the daemon waits for, marks it after
     // its layout (Attachment::pump()).
+    return ipcReply(request.id.value_or(0), nullptr);
+}
+
+std::string Daemon::renameSession(const IpcRequest& request)
+{
+    if (request.args.size() != 2 || !request.args[0].isString() || !request.args[1].isString())
+        return ipcError(request.id, IpcErrorCode::InvalidArg, "renameSession takes (name, new name)");
+    const std::string& name = request.args[0].toString();
+    const auto it = find(name);
+    if (it == m_sessions.end())
+        return ipcError(request.id, Error::NoSuchSession, "no session named '" + name + "'");
+    return renameSession(request, **it, request.args[1].toString());
+}
+
+std::string Daemon::renameSession(const IpcRequest& request, Session& session, const std::string& to)
+{
+    if (!validSessionName(to))
+        return ipcError(request.id, IpcErrorCode::InvalidArg, std::string("the name must be ") + SessionNameRule);
+    const std::string name = session.name();
+    if (to == name)
+        return ipcReply(request.id.value_or(0), nullptr);
+    if (find(to) != m_sessions.end())
+        return ipcError(request.id, Error::SessionExists, "a session named '" + to + "' exists");
+    // Everything that names the session by its name, also the windows that
+    // finish and still send what waits: they find it by that name.
+    session.rename(to);
+    for (const auto& attachment : m_attachments) {
+        if (attachment->session() == name)
+            attachment->renameSession(to);
+    }
+    if (m_attaching && m_attaching->session() == name)
+        m_attaching->renameSession(to);
+    for (auto& [connection, selected] : m_selected) {
+        if (selected.serial == session.serial())
+            selected.name = to;
+    }
+    for (auto& [id, forward] : m_forwards) {
+        if (forward.session == name)
+            forward.session = to;
+    }
+    for (auto& [id, relay] : m_relays) {
+        if (relay.session == name)
+            relay.session = to;
+    }
+    for (auto& [connection, sessions] : m_overlaySessions) {
+        if (sessions.erase(name))
+            sessions.insert(to);
+    }
+    // The window that shows it learns the name in its next pump().
     return ipcReply(request.id.value_or(0), nullptr);
 }
 

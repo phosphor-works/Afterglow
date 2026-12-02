@@ -447,6 +447,24 @@ void ControlApi::runAction(double pane, const QString& action)
         failed(m_control.runClientAction(*id, action));
 }
 
+void ControlApi::renameSession(double pane, const QString& name)
+{
+    const auto id = paneId(pane);
+    if (!id)
+        return;
+    const PendingReply reply = deferCall(QStringLiteral("renaming a session needs a client connection"));
+    if (!reply)
+        return;
+    const QString refused = m_control.renameSession(*id, name, [reply](const QString& error) {
+        if (error.isEmpty())
+            reply->finish(QJsonValue());
+        else
+            reply->fail(error);
+    });
+    if (!refused.isEmpty())
+        reply->fail(refused);
+}
+
 Control::PaneMoved ControlApi::movedReply(const PendingReply& reply)
 {
     // Control answers on its thread, the router's, as IpcPendingReply wants.

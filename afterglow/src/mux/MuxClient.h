@@ -127,6 +127,9 @@ class MuxClient : public QObject
 Q_SIGNALS:
     /// The session became an agent session (agent()).
     void agentChanged();
+    /// The session got another name (session()) in place of @p previous,
+    /// with `afterglow mux rename` or a window's Rename Session.
+    void sessionRenamed(const QString& previous);
 
 public:
     /// The most input of one pane that waits while the channel is full, in
@@ -265,6 +268,12 @@ public:
     /// same thread: for a session of another host.
     QString newPaneLater(const AfterglowMux::Launch& launch, const AfterglowMux::PaneSize& size, PaneStarted done,
                          std::optional<std::uint32_t> directoryOf = std::nullopt);
+    /// Gives the session the name @p name (Fn::RenameSession), off the GUI
+    /// thread: a refusal at once, else empty, and @p done gets the daemon's
+    /// words for a failure, or empty, later on this thread, once.
+    /// session() changes when the daemon's sessionRenamed call comes
+    /// (sessionRenamed()), which can be before @p done.
+    QString renameLater(const QString& name, std::function<void(const QString& error)> done);
     /// The window binds no pane to @p id, which newPaneLater() gave (it
     /// closes, or its tab went): its program ends, and the clients of its
     /// program that wait for it find no pane. Nothing for a pane that is

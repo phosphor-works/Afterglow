@@ -12,7 +12,7 @@
 
 _afterglow_ctl_commands="ls run wait send-text paste get-text split move-pane detach-tab new-tab new-window focus close set-title
 set-tab-title resize send-key scroll signal notify scripts open-directory projects save-project open-project action
-watch overlay screenshot colors set-colors set-font-size set-opacity set-user-var signal-program window"
+watch overlay screenshot colors set-colors set-font-size set-opacity set-user-var signal-program rename-session window"
 # The generic commands of the suite's clients (PhosphorIpcCli). They take no
 # --session.
 _afterglow_ctl_generic="call list schema subscribe"
@@ -22,7 +22,7 @@ f4 f5 f6 f7 f8 f9 f10 f11 f12 ctrl+c ctrl+d ctrl+l ctrl+z"
 # The keybind actions that ctl action runs (afterglow/src/config/Keybinds.cpp).
 _afterglow_actions="swap_left swap_right swap_up swap_down rotate_panes_clockwise rotate_panes_counterclockwise
 pane_overview use_package_shaders move_pane_to_tab move_pane_to_window detach_tab save_project switch_project
-end_script_key_mode cancel_overlay split_right split_down split_left split_up rename_pane close_pane new_window
+rename_session end_script_key_mode cancel_overlay split_right split_down split_left split_up rename_pane close_pane new_window
 new_tab close_tab rename_tab move_tab_left move_tab_right goto_tab_1 goto_tab_2 goto_tab_3 goto_tab_4 goto_tab_5
 goto_tab_6 goto_tab_7 goto_tab_8 goto_tab_9 close_window toggle_fullscreen next_tab previous_tab show_hints
 show_last_output show_first_output_on_screen show_last_visited_output copy_mode copy paste select_all clear_screen reset notify_on_finish focus_left focus_right focus_up
@@ -362,7 +362,7 @@ _afterglow_mux()
         if [[ $cur == -* ]]; then
             _afterglow_matching -h --help
         else
-            _afterglow_matching server new attach detach ls kill
+            _afterglow_matching server new attach detach rename ls kill
         fi
         return
     fi
@@ -396,7 +396,7 @@ _afterglow_mux()
         esac
         _afterglow_unused --name --cwd --detach --agent --ssh
         ;;
-    kill | attach | detach | ls)
+    kill | attach | detach | rename | ls)
         if [[ $prev == --ssh ]]; then
             _afterglow_hosts
             return

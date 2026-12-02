@@ -103,6 +103,7 @@ A signal that the daemon gets as ignored stays ignored. As a result, `nohup afte
 | `afterglow mux new` | Creates a session and shows it in a window. Options: `--name NAME`, `--cwd DIR`, `--detach`, `--agent`, `--ssh DESTINATION`, `-- COMMAND...`. With `--agent`, an [agent session](#agent-sessions). |
 | `afterglow mux attach [NAME]` | Shows a session in a window. Options: `--no-takeover`, `--ssh DESTINATION`. |
 | `afterglow mux detach [NAME]` | Closes the window of the session. The session keeps running. Option: `--ssh DESTINATION`. |
+| `afterglow mux rename [OLD] NEW` | Gives session `OLD` the name `NEW`. In a session pane, `OLD` defaults to the session that holds that pane. Option: `--ssh DESTINATION`, which needs `OLD`. See [rename a session](#rename-a-session). |
 | `afterglow mux ls` | Lists the sessions, with the columns `NAME`, `STATE`, `PANES` and `AGENT`. `AGENT` is `yes` for an [agent session](#agent-sessions), or `yes, bound to N` when N connections bound it. For another session, it is `no`. Option: `--ssh DESTINATION`. |
 | `afterglow mux kill NAME` | Ends a session and its programs. Options: `--force`, `--ssh DESTINATION`. |
 | `afterglow mux server` | Runs `aglow-mux` in the foreground |
@@ -170,6 +171,34 @@ The Reset and Clear actions of a pane reset or clear the terminal of that pane i
 With `Mux.onClose` at `detach`, closing the window, or its last tab or pane, asks nothing about the programs of the session.
 The same is true for a window that a project opened into its session.
 They keep running. `Terminal.confirmClose` still asks about the programs of overlays, which end.
+
+### Rename a session
+
+`afterglow mux rename OLD NEW` gives session `OLD` the name `NEW`.
+`NEW` follows the rule of `--name`: 1 to 64 ASCII letters, digits, `_` or `-`, with a letter, a digit or `_` first.
+The same name changes nothing.
+
+| Entry point | How |
+| --- | --- |
+| Shell | `afterglow mux rename OLD NEW`, or `afterglow mux rename NEW` in a session pane |
+| Window | Rename Session (`rename_session`) in the context menu, under the name of the session, or in the command palette. The action has no default key. |
+| `afterglow ctl` | `afterglow ctl rename-session NEW`, for the session of the pane. It works through the daemon also while no window shows the session (`--session OLD`). |
+| Scripts | `afterglow.action(pane, "rename_session")`, which asks for the name in the window |
+
+After the rename:
+
+- The window that shows the session follows the new name. `afterglow mux attach NEW` and `afterglow ctl --session NEW` find the session.
+- The old name names no session, and a new session can take it.
+- A connection of `afterglow ctl --session OLD` that selected the session before acts on it still.
+- New panes get the new name in `AFTERGLOW_SESSION`. The programs that run keep the old value, because no process changes the environment of another. `afterglow ctl` and `afterglow mux detach` in those panes find the session by `AFTERGLOW_PANE_ID`, so they still work.
+- A session of a [project](PROJECTS.md#projects-and-mux-sessions) has the name of the project. With another name, the session is no longer the project's.
+
+| Problem | Message | Exit status |
+| --- | --- | --- |
+| No session has the name `OLD` | `afterglow mux rename: no session named 'OLD'` | 1 |
+| A session has the name `NEW` already | `afterglow mux rename: a session named 'NEW' exists` | 1 |
+| `OLD` or `NEW` breaks the rule for names | `afterglow mux rename: the name must be` and the rule | 2 |
+| One name, outside a session pane | The usage | 2 |
 
 ### Detach in a session pane
 
@@ -656,6 +685,7 @@ A window that answers a command follows its own settings too.
 | `close` | The daemon closes the pane, and its program ends. When it is the last pane of the session, the session ends, whatever `Mux.onClose` says. | As without a window |
 | `split` | The daemon starts the program. The pane goes beside its pane, on the side that the command names, and gets the focus. | The daemon starts the program, and the window places the pane in the same way |
 | `new-tab` | The daemon starts the program. The pane gets a new tab after the tab of its pane, and that tab shows. | The daemon starts the program, and the window places the pane in the same way |
+| `rename-session` | The daemon renames the session (see [rename a session](#rename-a-session)) | The daemon renames the session, and the window follows the new name |
 | `focus` | The daemon keeps the focus for the next window | The window focuses the pane |
 | `focus --direction` | The daemon finds the pane beside the pane in the session's layout, and keeps the focus for the next window | The window finds the pane and focuses it |
 | `move-pane`, `detach-tab` | The daemon moves the pane in its layout. A move to a new window makes a new session, as in a window (see [move panes and tabs](#move-panes-and-tabs)). No window shows the new session. A move to a pane of another session joins that session (see [move a pane to another session](#move-a-pane-to-another-session)). | The window moves the pane, as a drag in the window does. A move to a pane of another session joins that session, as without a window. |

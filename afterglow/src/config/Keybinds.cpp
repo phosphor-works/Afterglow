@@ -60,6 +60,7 @@ const ActionInfo Actions[] = {
     {Action::DetachTab, "detach_tab", "Detach Tab to New Window", Structural, {}},
     {Action::SaveProject, "save_project", "Save Project", ThisComputer, {}},
     {Action::SwitchProject, "switch_project", "Switch Project", ThisComputer | Structural, {}},
+    {Action::RenameSession, "rename_session", "Rename Session", 0, {}},
     {Action::EndScriptKeyMode, "end_script_key_mode", "End Script Key Mode", ThisComputer, {"Ctrl+Shift+Escape"}},
     {Action::CancelOverlay, "cancel_overlay", "Cancel Overlay", ThisComputer, {"Ctrl+Shift+Alt+Escape"}},
     {Action::SplitRight, "split_right", "Split Right", OfPane | Structural, {"Ctrl+Shift+E"}},

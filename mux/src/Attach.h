@@ -270,6 +270,14 @@ public:
     {
         m_agentTold = told;
     }
+    /// The session got the name @p name (Fn::RenameSession). The window
+    /// hears of it with the sessionRenamed call of the control target after
+    /// its layout (pump()): the attach answer may have named the old one.
+    void renameSession(std::string name)
+    {
+        m_session = std::move(name);
+        m_nameTold = false;
+    }
     /// A window shows the session's panes now: connected, and not finishing.
     bool showing() const
     {
@@ -460,6 +468,7 @@ private:
     bool m_finishSent = false;
     bool m_layoutSent = false; ///< the first event, before any PaneOpened
     bool m_agentTold = false; ///< the window knows that the session is an agent's (setAgentTold())
+    bool m_nameTold = true; ///< the window knows the session's name (renameSession())
     std::vector<std::string> m_controlReplies; ///< Attach::InputType::ControlReply, for the daemon
     std::string m_controlReplyParts; ///< the ControlReplyPart frames of the reply that comes
     /// By pane: the UploadAnswerPart frames of the answer that comes. The

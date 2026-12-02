@@ -11,7 +11,7 @@
 # The keybind actions that ctl action runs (afterglow/src/config/Keybinds.cpp).
 set -g __afterglow_actions swap_left swap_right swap_up swap_down rotate_panes_clockwise \
     rotate_panes_counterclockwise pane_overview use_package_shaders move_pane_to_tab move_pane_to_window \
-    detach_tab save_project switch_project end_script_key_mode cancel_overlay split_right split_down split_left \
+    detach_tab save_project switch_project rename_session end_script_key_mode cancel_overlay split_right split_down split_left \
     split_up rename_pane close_pane new_window new_tab close_tab rename_tab move_tab_left move_tab_right \
     goto_tab_1 goto_tab_2 goto_tab_3 goto_tab_4 goto_tab_5 goto_tab_6 goto_tab_7 goto_tab_8 goto_tab_9 \
     close_window toggle_fullscreen next_tab previous_tab show_hints show_last_output show_first_output_on_screen \
@@ -158,7 +158,8 @@ function __afterglow_ctl
                 colors\t"Print the pane's colors" set-colors\t'Set colors of the pane' \
                 set-font-size\t'Set the font size' set-opacity\t"Set the window's background opacity" \
                 set-user-var\t'Set user variables of the pane' \
-                signal-program\t'Send a signal to the program in the foreground' window\t"Change the pane's window" \
+                signal-program\t'Send a signal to the program in the foreground' \
+                rename-session\t'Give the mux session of the pane a new name' window\t"Change the pane's window" \
                 signal\t'Set a shader signal' notify\t'Show a desktop notification' \
                 scripts\t'Show script diagnostics' open-directory\t'Open a directory' \
                 projects\t'List saved projects' save-project\t'Save the window layout' \
@@ -382,7 +383,8 @@ function __afterglow_mux
         else
             __afterglow_print server\t'Run aglow-mux in the foreground' new\t'Create a session' \
                 attach\t'Show a session in a window' detach\t'Close the window of a session, and keep the session' \
-                ls\t'List the sessions' kill\t'End a session and its programs'
+                rename\t'Give a session a new name' ls\t'List the sessions' \
+                kill\t'End a session and its programs'
         end
         return
     end
@@ -412,7 +414,7 @@ function __afterglow_mux
                 end
             case --ssh
                 # server takes no option.
-                if contains -- $command new attach detach ls kill
+                if contains -- $command new attach detach rename ls kill
                     if test $i -eq $n
                         __fish_print_hostnames
                         return
@@ -441,7 +443,7 @@ function __afterglow_mux
     end
     # A session of another host. An empty word is the name of the session,
     # or nothing for ls.
-    if contains -- $command new attach detach ls kill; and not contains -- --ssh $argv
+    if contains -- $command new attach detach rename ls kill; and not contains -- --ssh $argv
         if test $command = new; or string match -q -- '-*' "$cur"
             set -a offer --ssh\t'A session of another host'
         end

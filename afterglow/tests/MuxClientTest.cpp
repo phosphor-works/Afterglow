@@ -1129,6 +1129,60 @@ TEST(MuxClient, NewPaneLaterKeepsAPaneWhosePaneOpenedCameFirst)
         5000));
 }
 
+// renameLater() gives the session a new name off the GUI thread. The client
+// follows the daemon's sessionRenamed call, also for a rename that another
+// client made, and its later calls name the session by its new name. A name
+// that another session has is refused, and the client keeps its name.
+TEST(MuxClient, RenameLaterGivesTheSessionANewName)
+{
+    MuxTest::TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    Shown shown = show(daemon, "old");
+    ASSERT_TRUE(shown.client && shown.first);
+    ASSERT_TRUE(daemon.newSession(daemon.options({MuxTest::programInPath("cat")}, "taken"))) << daemon.lastError();
+    QStringList renames;
+    QObject::connect(shown.client.get(), &MuxClient::sessionRenamed, [&](const QString& previous) {
+        renames << previous + QStringLiteral(">") + shown.client->session();
+    });
+    struct Outcome
+    {
+        bool called = false;
+        QString error;
+    };
+    const auto rename = [&](const QString& name) {
+        auto outcome = std::make_shared<Outcome>();
+        const QString refused = shown.client->renameLater(name, [outcome](const QString& error) {
+            outcome->called = true;
+            outcome->error = error;
+        });
+        EXPECT_TRUE(refused.isEmpty()) << refused.toStdString();
+        EXPECT_TRUE(waitFor([&] {
+            return outcome->called;
+        })) << daemon.errors();
+        return outcome->error;
+    };
+    EXPECT_EQ(rename(QStringLiteral("taken")), QStringLiteral("a session named 'taken' exists"));
+    EXPECT_EQ(shown.client->session(), QStringLiteral("old"));
+
+    EXPECT_EQ(rename(QStringLiteral("new")), QString());
+    ASSERT_TRUE(waitFor([&] {
+        return shown.client->session() == QLatin1String("new");
+    })) << daemon.errors();
+    EXPECT_EQ(renames, QStringList{QStringLiteral("old>new")});
+    // Its calls name the session by the new name: a new pane starts.
+    const auto pane = newPane(*shown.client, shown.client, {MuxTest::programInPath("cat")});
+    EXPECT_TRUE(pane);
+
+    // A rename by another client of the daemon.
+    AfterglowProto::IpcConnection::Error error;
+    ASSERT_TRUE(daemon.call(AfterglowMux::Fn::RenameSession, MuxTest::Json::Array{"new", "other"}, &error))
+        << error.message;
+    ASSERT_TRUE(waitFor([&] {
+        return shown.client->session() == QLatin1String("other");
+    })) << daemon.errors();
+    EXPECT_EQ(renames, (QStringList{QStringLiteral("old>new"), QStringLiteral("new>other")}));
+}
+
 // A pane that newPaneLater() gave and that the window does not place (it
 // closed while the daemon started the program): its program ends, and the
 // session keeps only the panes that the window shows.

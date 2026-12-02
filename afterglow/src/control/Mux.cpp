@@ -72,6 +72,10 @@ Commands:
   detach [NAME]               Close the window of a session, and keep the
                               session. In a session pane, NAME defaults to
                               the session of that pane.
+  rename [OLD] NEW            Give session OLD the name NEW, which must be
+                              free, with the rule of --name. Windows and
+                              afterglow ctl --session follow it. In a session
+                              pane, OLD defaults to the session of that pane.
   ls                          List the sessions.
   kill NAME [--force]         End a session and its programs. With
                               Terminal.confirmClose on, it asks first when a
@@ -520,6 +524,33 @@ int attachSession(int argc, char** argv)
     return openWindow("attach", *name, takeover, host);
 }
 
+/// The session that holds the pane of AFTERGLOW_PANE_ID now, in a session
+/// pane: one that broke out of its window keeps the AFTERGLOW_SESSION of its
+/// first session, and a session that got another name keeps none of it.
+/// Nothing, with @p error, when the daemon names none.
+std::optional<std::string> paneSession(IpcConnection& connection, std::string* error)
+{
+    const char* paneId = std::getenv("AFTERGLOW_PANE_ID");
+    char* end = nullptr;
+    const long long pane = paneId && *paneId ? std::strtoll(paneId, &end, 10) : -1;
+    if (pane <= 0 || pane > 0xffffffffLL || *end != '\0') {
+        *error = "AFTERGLOW_PANE_ID names no pane of the mux daemon";
+        return std::nullopt;
+    }
+    IpcConnection::Error callError;
+    const auto session = connection.call(AfterglowMux::Target, AfterglowMux::Fn::PaneSession,
+                                         Json::Array{std::int64_t(pane)}, CallTimeoutMs, &callError);
+    if (!session) {
+        *error = printable(callError.message);
+        return std::nullopt;
+    }
+    if (!AfterglowMux::validSessionName(session->toString())) {
+        *error = "the daemon sent a session name that is not valid";
+        return std::nullopt;
+    }
+    return session->toString();
+}
+
 int detachSession(int argc, char** argv)
 {
     std::optional<std::string> name;
@@ -551,24 +582,61 @@ int detachSession(int argc, char** argv)
     Reached reached = reachDaemon(host, &error);
     if (!reached.connection)
         return fail("detach", error.empty() ? std::string("no sessions") : error);
-    IpcConnection::Error callError;
     if (!name) {
-        const char* paneId = std::getenv("AFTERGLOW_PANE_ID");
-        char* end = nullptr;
-        const long long pane = paneId && *paneId ? std::strtoll(paneId, &end, 10) : -1;
-        if (pane <= 0 || pane > 0xffffffffLL || *end != '\0')
-            return fail("detach", "AFTERGLOW_PANE_ID names no pane of the mux daemon");
-        const auto session = reached.connection->call(AfterglowMux::Target, AfterglowMux::Fn::PaneSession,
-                                                      Json::Array{std::int64_t(pane)}, CallTimeoutMs, &callError);
-        if (!session)
-            return fail("detach", printable(callError.message));
-        name = session->toString();
-        if (!AfterglowMux::validSessionName(*name))
-            return fail("detach", "the daemon sent a session name that is not valid");
+        name = paneSession(*reached.connection, &error);
+        if (!name)
+            return fail("detach", error);
     }
+    IpcConnection::Error callError;
     if (!reached.connection->call(AfterglowMux::Target, AfterglowMux::Fn::Detach, Json::Array{*name}, CallTimeoutMs,
                                   &callError)) {
         return fail("detach", printable(callError.message));
+    }
+    return 0;
+}
+
+int renameSession(int argc, char** argv)
+{
+    std::vector<std::string> names;
+    std::optional<std::string> host;
+    std::string problem;
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (takeSsh(argc, argv, i, host, &problem)) {
+            if (!problem.empty())
+                return usage(problem);
+            continue;
+        }
+        if (arg.starts_with('-') || names.size() == 2)
+            return usage("unknown argument of rename: " + printable(arg));
+        names.push_back(arg);
+    }
+    // With one name, the session of this session pane, as detach takes it.
+    const char* own = std::getenv("AFTERGLOW_SESSION");
+    const bool inSessionPane = own && *own && !host;
+    if (names.empty() || (names.size() == 1 && !inSessionPane))
+        return usage(host ? "rename --ssh takes the name of a session and its new name"
+                          : "rename takes the name of a session and its new name, or the new name in a session pane");
+    for (const std::string& name : names) {
+        if (const auto problem = nameProblem("rename", name))
+            return *problem;
+    }
+    std::string error;
+    Reached reached = reachDaemon(host, &error);
+    if (!reached.connection)
+        return fail("rename", error.empty() ? std::string("no sessions") : error);
+    std::string name;
+    if (names.size() == 2) {
+        name = names.front();
+    } else if (const auto session = paneSession(*reached.connection, &error)) {
+        name = *session;
+    } else {
+        return fail("rename", error);
+    }
+    IpcConnection::Error callError;
+    if (!reached.connection->call(AfterglowMux::Target, AfterglowMux::Fn::RenameSession,
+                                  Json::Array{name, names.back()}, CallTimeoutMs, &callError)) {
+        return fail("rename", printable(callError.message));
     }
     return 0;
 }
@@ -679,6 +747,8 @@ int runMux(int argc, char** argv)
         return attachSession(argc - 1, argv + 1);
     if (command == "detach")
         return detachSession(argc - 1, argv + 1);
+    if (command == "rename")
+        return renameSession(argc - 1, argv + 1);
     return usage("unknown command: " + printable(command));
 }
 

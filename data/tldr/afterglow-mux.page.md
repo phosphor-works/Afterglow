@@ -1,6 +1,6 @@
 # afterglow-mux
 
-> Create, attach, detach, list and end persistent sessions of the mux daemon.
+> Create, attach, detach, rename, list and end persistent sessions of the mux daemon.
 > Each command except `server` also accepts `--ssh DESTINATION` for the daemon on another host.
 
 - Run the daemon in the foreground:
@@ -34,6 +34,10 @@
 - Close a session's window while the session keeps running:
 
 `afterglow mux detach {{name}}`
+
+- Give a session a new name:
+
+`afterglow mux rename {{old_name}} {{new_name}}`
 
 - List sessions with their state, pane count and agent flag:
 

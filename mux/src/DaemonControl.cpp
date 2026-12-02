@@ -95,11 +95,12 @@ bool among(std::string_view fn, std::initializer_list<std::string_view> names)
 /// The calls whose first argument is a pane.
 bool takesPane(std::string_view fn)
 {
-    return among(fn, {"sendText",    "getText",       "split",          "newTab",        "focus",        "close",
-                      "setTitle",    "signal",        "notify",         "runAction",     "movePane",     "detachTab",
-                      "saveProject", "overlay",       "screenshot",     "focusNeighbor", "resizePane",   "sendKeys",
-                      "scroll",      "setTabTitle",   "getColors",      "setColors",     "setFontSize",  "setOpacity",
-                      "setUserVar",  "signalProgram", "setWindowState", "mark",          "shellRegions", "paste"});
+    return among(fn, {"sendText",     "getText",       "split",          "newTab",        "focus",        "close",
+                      "setTitle",     "signal",        "notify",         "runAction",     "movePane",     "detachTab",
+                      "saveProject",  "overlay",       "screenshot",     "focusNeighbor", "resizePane",   "sendKeys",
+                      "scroll",       "setTabTitle",   "getColors",      "setColors",     "setFontSize",  "setOpacity",
+                      "setUserVar",   "signalProgram", "setWindowState", "mark",          "shellRegions", "paste",
+                      "renameSession"});
 }
 
 /// The calls that only a window answers.
@@ -393,6 +394,12 @@ std::string Daemon::control(const IpcRequest& request, IpcServerConnection& conn
     Attachment* const shownWindow = shown(session.name());
     Attachment* const window = shownWindow && shownWindow->showing() ? shownWindow : nullptr;
 
+    // The session of the pane, as a window renames the session that it shows.
+    if (fn == "renameSession") {
+        if (args.size() != 2 || !args[1].isString())
+            return ipcError(request.id, IpcErrorCode::InvalidArg, "renameSession takes (pane, name)");
+        return renameSession(request, session, args[1].toString());
+    }
     if (fn == "listPanes") {
         Json::Array panes;
         for (const std::uint32_t id : session.layout().panes()) {
