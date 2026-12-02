@@ -233,6 +233,7 @@ public:
         int index;
         quint32 activePane;
         QString title;
+        bool syncInput = false; ///< Tab::syncInput
     };
     QList<TabInfo> tabs() const;
     quint32 activeTabId() const;
@@ -404,6 +405,9 @@ public:
                        Pane* after = nullptr);
     QString detachTabTo(Pane* pane, TerminalWindow* destination);
     /// The window shows a mux session: all of its panes are the session's.
+    /// Whether the input of the tab of @p pane goes to all of its panes
+    /// (Action::ToggleSyncInput).
+    bool syncsInput(const Pane* pane) const;
     bool showsSession() const
     {
         return m_session != nullptr;
@@ -673,6 +677,15 @@ private:
     /// The pane whose program gets @p pane's input: its overlay's while one
     /// runs over it.
     static Pane* inputPane(Pane* pane);
+    /// The programs that get a copy of the input typed into @p target: those
+    /// of the other panes of its tab while the tab has Tab::syncInput, else
+    /// none.
+    QList<Pane*> syncedPanes(Pane* target) const;
+    /// Sends @p bytes, input typed into @p target, to syncedPanes() too.
+    void mirrorInput(Pane* target, std::string_view bytes);
+    /// Sends @p text, a paste into @p target, to syncedPanes() too, encoded
+    /// for the modes of each.
+    void mirrorPaste(Pane* target, const QByteArray& text);
     /// The pane whose program the pointer at @p pos (logical) reaches over
     /// @p pane: inputPane(), or none where a popup leaves the pane showing.
     /// A click there focuses the pane, reaches no program and leaves the
@@ -1376,6 +1389,9 @@ private:
         std::unique_ptr<SplitTree> splits;
         QPointer<Pane> focused;
         QString title; ///< set by the user; empty follows the focused pane
+        /// What the user types into a pane of the tab goes to every pane of
+        /// it (Action::ToggleSyncInput), as tmux's synchronize-panes.
+        bool syncInput = false;
     };
     /// What the tab bar, scripts and control clients show for @p tab, whose shown pane
     /// is @p focused: the user's title or the pane's, with script suffixes.

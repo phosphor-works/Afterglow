@@ -112,6 +112,7 @@ _afterglow_actions() {
         'focus_down:focus pane below'
         'equalize_splits:equalize splits'
         'toggle_pane_zoom:toggle pane zoom'
+        'toggle_sync_input:send the input of the tab to all of its panes'
         'resize_left:resize pane left'
         'resize_right:resize pane right'
         'resize_up:resize pane up'

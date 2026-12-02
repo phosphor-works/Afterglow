@@ -10735,6 +10735,98 @@ bool overlaySettled(TerminalWindow* window, const Pane* pane)
     });
 }
 
+// Input to All Panes: while the tab has it on, what the user types into
+// one pane goes to every pane of the tab, a split that opens later too, with
+// a badge on screen. Another tab, and afterglow ctl send-text, which names a
+// pane, keep their input to one pane. afterglow ctl action and
+// afterglow.action toggle it, and scripts see it.
+TEST_F(NativeWindow, InputToAllPanesGoesToEveryPaneOfTheTab)
+{
+    Pane* first = window->focusedPane();
+    ASSERT_NE(first, nullptr);
+    PaneLaunchOptions cat;
+    cat.command = catWithoutEcho();
+    QString error;
+    QPointer<Pane> second = window->splitPane(first, SplitTree::Direction::Right, cat, &error);
+    ASSERT_NE(second, nullptr) << error.toStdString();
+    QPointer<Pane> left = window->splitPane(first, SplitTree::Direction::Down, cat, &error);
+    ASSERT_NE(left, nullptr) << error.toStdString();
+    window->revealPane(second);
+    auto* chrome = window->findChild<ChromeController*>();
+    ASSERT_NE(chrome, nullptr);
+    const auto badge = [&] {
+        auto* layer = window->findChild<ChromeLayer*>();
+        if (!layer || !layer->rootItem())
+            return false;
+        for (QQuickItem* item : visualDescendants(layer->rootItem()))
+            if (item->objectName() == QLatin1String("syncInputBadge") && item->isVisible())
+                return true;
+        return false;
+    };
+    const auto syncOf = [&](Pane* pane) {
+        for (const QVariant& tab : application->control().state().value(QStringLiteral("tabs")).toList())
+            if (tab.toMap().value(QStringLiteral("id")).toUInt() == window->tabIdOf(pane))
+                return tab.toMap().value(QStringLiteral("sync_input"));
+        return QVariant();
+    };
+    EXPECT_FALSE(chrome->syncInput());
+    EXPECT_EQ(syncOf(second), QVariant(false));
+
+    ASSERT_TRUE(window->runAction(second, Action::ToggleSyncInput));
+    EXPECT_TRUE(chrome->syncInput());
+    EXPECT_TRUE(waitFor(badge));
+    EXPECT_EQ(syncOf(second), QVariant(true));
+    // A split that opens now gets the input too.
+    QPointer<Pane> third = window->splitPane(second, SplitTree::Direction::Down, cat, &error);
+    ASSERT_NE(third, nullptr) << error.toStdString();
+    window->revealPane(second);
+    typeText(window, QStringLiteral("both\r"));
+    for (Pane* pane : {second.data(), left.data(), third.data()})
+        EXPECT_TRUE(waitFor([&] {
+            return screenOf(pane).contains(QStringLiteral("both"));
+        })) << screenOf(pane).toStdString();
+    // A paste too.
+    QGuiApplication::clipboard()->setText(QStringLiteral("pasted"));
+    ASSERT_TRUE(window->runAction(second, Action::Paste));
+    typeText(window, QStringLiteral("\r"));
+    for (Pane* pane : {second.data(), left.data(), third.data()})
+        EXPECT_TRUE(waitFor([&] {
+            return screenOf(pane).contains(QStringLiteral("pasted"));
+        })) << screenOf(pane).toStdString();
+    // A client that names a pane writes to it alone.
+    Control& control = application->control();
+    EXPECT_EQ(control.sendText(second->id(), QStringLiteral("alone\n")), QString());
+    EXPECT_TRUE(waitFor([&] {
+        return screenOf(second).contains(QStringLiteral("alone"));
+    }));
+    EXPECT_FALSE(screenOf(left).contains(QStringLiteral("alone")));
+
+    // Another tab has its own state, and no badge.
+    QPointer<Pane> other = window->openTab(cat, &error);
+    ASSERT_NE(other, nullptr) << error.toStdString();
+    EXPECT_FALSE(chrome->syncInput());
+    EXPECT_EQ(syncOf(other), QVariant(false));
+    typeText(window, QStringLiteral("solo\r"));
+    EXPECT_TRUE(waitFor([&] {
+        return screenOf(other).contains(QStringLiteral("solo"));
+    }));
+    EXPECT_FALSE(screenOf(second).contains(QStringLiteral("solo")));
+
+    // afterglow ctl action and afterglow.action turn it off and on.
+    window->revealPane(second);
+    EXPECT_TRUE(chrome->syncInput());
+    EXPECT_EQ(control.runClientAction(second->id(), QStringLiteral("toggle_sync_input")), QString());
+    EXPECT_FALSE(chrome->syncInput());
+    EXPECT_EQ(syncOf(second), QVariant(false));
+    typeText(window, QStringLiteral("uno\r"));
+    EXPECT_TRUE(waitFor([&] {
+        return screenOf(second).contains(QStringLiteral("uno"));
+    }));
+    EXPECT_FALSE(screenOf(left).contains(QStringLiteral("uno")));
+    EXPECT_EQ(control.runScriptAction(second->id(), QStringLiteral("toggle_sync_input")), QString());
+    EXPECT_TRUE(chrome->syncInput());
+}
+
 TEST_F(NativeWindow, AnOverlayOverOnePaneTakesItsInputAndReturnsItsResult)
 {
     Pane* pane = window->focusedPane();

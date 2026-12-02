@@ -331,6 +331,29 @@ Item {
         }
     }
 
+    // Tab::syncInput: what the user types goes to every pane of the tab.
+    Rectangle {
+        id: syncInputBadge
+        objectName: "syncInputBadge"
+        anchors.top: root.top
+        anchors.right: root.right
+        anchors.topMargin: root.paneArea.y + 12
+        anchors.rightMargin: root.paneRightInset + 12
+        visible: root.controller.syncInput
+        width: syncInputLabel.implicitWidth + 16
+        height: syncInputLabel.implicitHeight + 12
+        color: systemPalette.highlight
+        radius: 4
+        QQC.Label {
+            id: syncInputLabel
+            anchors.fill: syncInputBadge
+            anchors.margins: 6
+            horizontalAlignment: Text.AlignHCenter
+            text: qsTr("Input to all panes")
+            color: systemPalette.highlightedText
+        }
+    }
+
     Rectangle {
         id: scriptStatusBadge
         anchors.bottom: root.bottom

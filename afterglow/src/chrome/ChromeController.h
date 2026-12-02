@@ -23,6 +23,8 @@ class ChromeController : public QObject
     Q_PROPERTY(QVariantMap history READ history NOTIFY historyChanged)
     Q_PROPERTY(bool searchRegex READ searchRegex WRITE setSearchRegex NOTIFY searchRegexChanged)
     Q_PROPERTY(QString keyMode READ keyMode NOTIFY keyModeChanged)
+    /// The tab on screen sends what the user types to all of its panes.
+    Q_PROPERTY(bool syncInput READ syncInput NOTIFY syncInputChanged)
     Q_PROPERTY(QStringList tabTitles READ tabTitles NOTIFY tabsChanged)
     Q_PROPERTY(QVariantList tabStatus READ tabStatus NOTIFY tabStatusChanged)
     Q_PROPERTY(QVariantList tabContexts READ tabContexts NOTIFY tabContextsChanged)
@@ -105,6 +107,17 @@ public:
         if (m_searchRegex != value) {
             m_searchRegex = value;
             Q_EMIT searchRegexChanged();
+        }
+    }
+    bool syncInput() const
+    {
+        return m_syncInput;
+    }
+    void setSyncInput(bool value)
+    {
+        if (m_syncInput != value) {
+            m_syncInput = value;
+            Q_EMIT syncInputChanged();
         }
     }
     QString keyMode() const
@@ -404,6 +417,7 @@ Q_SIGNALS:
     void historyRequested(double position);
     void searchRegexChanged();
     void keyModeChanged();
+    void syncInputChanged();
     void unicodeInputChanged();
     void clipboardPromptChanged();
     void clipboardAnswered(int answer);
@@ -440,6 +454,7 @@ private:
     QVariantMap m_history;
     bool m_searchRegex = false;
     QString m_keyMode;
+    bool m_syncInput = false;
     QStringList m_tabTitles;
     QVariantList m_tabStatus;
     QVariantList m_tabContexts;

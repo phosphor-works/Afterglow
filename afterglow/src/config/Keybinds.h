@@ -74,6 +74,7 @@ enum class Action {
     GotoTab9,
     ToggleFullscreen,
     TogglePaneZoom,
+    ToggleSyncInput,
     ResizeLeft,
     ResizeRight,
     ResizeUp,

@@ -500,6 +500,7 @@ TerminalWindow::TerminalWindow(Services& services, const WindowOptions& options)
             });
             target->sendInput(
                 AfterglowVt::encodePaste(std::string_view(text.constData(), std::size_t(text.size())), modes));
+            mirrorPaste(target, text);
         }
     });
     connect(this, &TerminalWindow::tabsChanged, this, &TerminalWindow::updateChrome);
@@ -2209,7 +2210,7 @@ QList<TerminalWindow::TabInfo> TerminalWindow::tabs() const
     for (std::size_t i = 0; i < m_tabs.size(); ++i) {
         const Tab& tab = *m_tabs[i];
         const Pane* pane = int(i) == m_currentTab ? m_focused.data() : tab.focused.data();
-        out.append({tab.id, int(i), pane ? pane->id() : 0, tabTitle(tab, pane)});
+        out.append({tab.id, int(i), pane ? pane->id() : 0, tabTitle(tab, pane), tab.syncInput});
     }
     return out;
 }
@@ -3781,7 +3782,9 @@ bool TerminalWindow::event(QEvent* e)
             if (!ime->commitString().isEmpty()) {
                 target->clearSelection();
                 noteTyping();
-                target->sendInput(ime->commitString().toUtf8().toStdString());
+                const std::string committed = ime->commitString().toUtf8().toStdString();
+                target->sendInput(committed);
+                mirrorInput(target, committed);
             }
             int caret = int(ime->preeditString().size());
             for (const QInputMethodEvent::Attribute& a : ime->attributes()) {
@@ -4232,6 +4235,7 @@ bool TerminalWindow::handleShortcut(QKeyEvent* e)
         target->clearSelection();
         restartBlink();
         target->sendInput(std::string_view(text.constData(), std::size_t(text.size())));
+        mirrorInput(target, std::string_view(text.constData(), std::size_t(text.size())));
     };
     if (result.consumed) {
         if (result.target.startsWith(Keybinds::TextPrefix) && m_focused) {
@@ -4370,6 +4374,13 @@ bool TerminalWindow::performAction(Action action)
         return true;
     }
 
+    case Action::ToggleSyncInput:
+        if (!m_splits || m_currentTab >= int(m_tabs.size()))
+            return false;
+        m_tabs[std::size_t(m_currentTab)]->syncInput = !m_tabs[std::size_t(m_currentTab)]->syncInput;
+        updateChrome();
+        scheduleRender();
+        return true;
     case Action::TogglePaneZoom:
         // The overview restores the zooms that it saw at its open: one made
         // under it would stay, and hide cards of the open deck.
@@ -4715,7 +4726,7 @@ bool TerminalWindow::chromeVisible() const
         || m_controller->pasteConfirmOpen() || m_controller->clipboardPromptOpen()
         || !m_controller->paneTitles().isEmpty() || m_urlMode.active || m_unicodeInput.has_value()
         || m_scriptDialog.has_value() || !m_controller->scriptStatus().isEmpty() || !m_controller->keyMode().isEmpty()
-        || m_controller->history().value(QStringLiteral("size"), 1.0).toDouble() < 1.0;
+        || m_controller->syncInput() || m_controller->history().value(QStringLiteral("size"), 1.0).toDouble() < 1.0;
 }
 
 void TerminalWindow::updateChrome()
@@ -4744,6 +4755,7 @@ void TerminalWindow::updateChrome()
         tabStatus.append(best);
     }
     m_controller->setTabs(titles, m_currentTab, tabBarHeight() > 0 ? m_settings.settings().window.tabBarHeight : 0);
+    m_controller->setSyncInput(m_currentTab < int(m_tabs.size()) && m_tabs[std::size_t(m_currentTab)]->syncInput);
     m_controller->setTabStatus(tabStatus);
     m_controller->setTabContexts(tabContexts);
 
@@ -5471,12 +5483,16 @@ void TerminalWindow::openContextMenu(const QPointF& pos, const LinkHover& link)
                       action(Action::ClosePane, QStringLiteral("Close Split"), "view-close", pane),
                       action(Action::CloseOtherPanes, QStringLiteral("Close Other Splits"), "view-close",
                              pane && m_splits && m_splits->paneCount() > 1)});
+    QVariantMap syncInput =
+        action(Action::ToggleSyncInput, QStringLiteral("Input to All Panes"), "edit-copy-path").toMap();
+    syncInput.insert(QStringLiteral("checked"), syncsInput(m_focused));
     items << submenu(
         QStringLiteral("Tab"), "tab-new",
         {action(Action::RenameTab, QStringLiteral("Change Tab Title\u2026"), "document-edit"),
          action(Action::NewTab, QStringLiteral("New Tab"), "tab-new"),
          action(Action::CloseTab, QStringLiteral("Close Tab"), "tab-close"),
-         action(Action::CloseOtherTabs, QStringLiteral("Close Other Tabs"), "tab-close-other", m_tabs.size() > 1)});
+         action(Action::CloseOtherTabs, QStringLiteral("Close Other Tabs"), "tab-close-other", m_tabs.size() > 1),
+         separator, QVariant(syncInput)});
     if (m_session) {
         items << submenu(tr("Session %1").arg(sessionName()), "view-list-tree",
                          {action(Action::RenameSession, QStringLiteral("Rename Session\u2026"), "document-edit"),
@@ -6057,7 +6073,9 @@ void TerminalWindow::unicodeInputKey(QKeyEvent* e)
                 return;
             }
             const char32_t c = char32_t(cp);
-            target->sendInput(QString::fromUcs4(&c, 1).toStdString());
+            const std::string typed = QString::fromUcs4(&c, 1).toStdString();
+            target->sendInput(typed);
+            mirrorInput(target, typed);
         }
         return;
     }
@@ -6649,6 +6667,52 @@ void TerminalWindow::sendKey(QKeyEvent* e, Pane* pane, std::optional<AfterglowVt
                           {target, e->key(), e->text(), e->nativeScanCode(), ev.key, ++m_sentKeyOrder});
     }
     target->sendInput(bytes);
+    // Each program gets the key in the modes of its own terminal.
+    for (Pane* other : syncedPanes(target)) {
+        const std::string mirrored = other->readTerminal([&ev](const Terminal& t) {
+            return AfterglowVt::encodeKey(ev, t.modes());
+        });
+        if (!mirrored.empty())
+            other->sendInput(mirrored);
+    }
+}
+
+bool TerminalWindow::syncsInput(const Pane* pane) const
+{
+    const int tab = pane ? tabOf(pane) : -1;
+    return tab >= 0 && m_tabs[std::size_t(tab)]->syncInput;
+}
+
+QList<Pane*> TerminalWindow::syncedPanes(Pane* target) const
+{
+    Pane* host = hostOf(target);
+    const int tab = host ? tabOf(host) : -1;
+    if (tab < 0 || !m_tabs[std::size_t(tab)]->syncInput)
+        return {};
+    QList<Pane*> others;
+    m_tabs[std::size_t(tab)]->splits->forEachPane([&](Pane* p, const QRect&) {
+        // A pane whose program ended (--hold) waits for a key that closes
+        // it: only the pane typed into closes.
+        if (Pane* program = inputPane(p); p != host && takesInput(program) && !program->isHeld())
+            others << program;
+    });
+    return others;
+}
+
+void TerminalWindow::mirrorInput(Pane* target, std::string_view bytes)
+{
+    for (Pane* other : syncedPanes(target))
+        other->sendInput(bytes);
+}
+
+void TerminalWindow::mirrorPaste(Pane* target, const QByteArray& text)
+{
+    for (Pane* other : syncedPanes(target)) {
+        const AfterglowVt::Modes modes = other->readTerminal([](const Terminal& t) {
+            return t.modes();
+        });
+        other->sendInput(AfterglowVt::encodePaste(std::string_view(text.constData(), std::size_t(text.size())), modes));
+    }
 }
 
 void TerminalWindow::noteTyping()
@@ -6989,6 +7053,7 @@ void TerminalWindow::pasteText(Pane* target, const QByteArray& text)
         return t.modes();
     });
     target->sendInput(AfterglowVt::encodePaste(std::string_view(text.constData(), std::size_t(text.size())), modes));
+    mirrorPaste(target, text);
 }
 
 float TerminalWindow::drawnScrollShift(const Pane* pane) const
