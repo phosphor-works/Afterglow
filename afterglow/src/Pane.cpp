@@ -459,6 +459,27 @@ bool Pane::refreshSnapshot(int extraRows)
     } else {
         m_promptTimer.invalidate();
     }
+    // History rows of the view that the window does not keep: their pages
+    // were asked for when the view moved (fetchViewPages()), and come in
+    // about a millisecond from a daemon of this computer. A frame drawn in
+    // that time would show them blank: the pane shows its last frame
+    // instead, until they come or Mux.historyWait passed since the first
+    // frame that found them missing. The wait starts again only after a
+    // frame that had all of its rows, so a long scroll waits once.
+    if (m_session && !m_sessionGone && !m_terminal.modes().altScreen && m_snapshotGeneration != ~0ull) {
+        const AfterglowVt::Screen& screen = m_terminal.screen();
+        const std::size_t top = screen.viewportTop();
+        if (top < screen.absentRows() && !screen.rowsPresent(top, top + std::size_t(std::max(1, screen.rows())) - 1)) {
+            if (!m_historyWait.isValid())
+                m_historyWait.start();
+            if (m_historyWait.elapsed() < m_historyWaitMs) {
+                m_holdDeadline.setRemainingTime(m_historyWaitMs - m_historyWait.elapsed());
+                return false;
+            }
+        } else {
+            m_historyWait.invalidate();
+        }
+    }
     m_holdDeadline = {};
     if (m_session && !m_terminal.modes().altScreen) {
         const AfterglowVt::Screen& screen = m_terminal.screen();

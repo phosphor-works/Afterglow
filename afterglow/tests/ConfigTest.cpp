@@ -969,6 +969,27 @@ TEST_F(ConfigTest, ReadsTheWindowHistoryOfASession)
     }
 }
 
+// How long a session pane waits for the pages of the rows that its view
+// shows: the default in one place, and the bounds of the schema.
+TEST_F(ConfigTest, ReadsTheHistoryWaitOfASession)
+{
+    EXPECT_EQ(MuxSettings{}.historyWait, 50);
+    const QJsonObject key = SettingsStore::reference()
+                                .value(QStringLiteral("groups"))
+                                .toObject()
+                                .value(QStringLiteral("Mux"))
+                                .toObject()
+                                .value(QStringLiteral("historyWait"))
+                                .toObject();
+    EXPECT_EQ(key.value(QStringLiteral("default")).toInt(), MuxSettings{}.historyWait);
+    EXPECT_EQ(key.value(QStringLiteral("maximum")).toInt(), 1000);
+    for (const auto& [given, expected] : std::vector<std::pair<int, int>>{{0, 0}, {200, 200}, {5000, 1000}, {-3, 0}}) {
+        SettingsStore store(
+            write(QStringLiteral("wait.json"), QStringLiteral(R"({"Mux": {"historyWait": %1}})").arg(given).toUtf8()));
+        EXPECT_EQ(store.settings().mux.historyWait, expected) << given;
+    }
+}
+
 // The notifications that a pane of a session keeps while no window shows
 // it: the daemon's default and bounds, which it checks in the settings of a
 // window, and the clamp of the store.

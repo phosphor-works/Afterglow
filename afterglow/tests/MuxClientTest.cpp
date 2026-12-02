@@ -1003,6 +1003,79 @@ TEST(MuxClient, AWindowReadsTheHistoryRowsThatItDoesNotKeep)
     }));
 }
 
+// A view that moves to rows that the window does not keep shows the last
+// frame while their pages come (Mux.historyWait), not blank rows. A page
+// that does not come in that time shows blank, and the wait starts again
+// only after a frame that had all of its rows.
+TEST(MuxClient, AViewWaitsForThePagesOfTheRowsThatItShows)
+{
+    using AfterglowVt::Terminal;
+    MuxTest::TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    AfterglowMux::SessionOptions options =
+        daemon.options({"/bin/sh", "-c", "seq 1 2000; printf 'newest\\n\\033]2;done\\007'; exec cat"}, "held");
+    ASSERT_TRUE(daemon.newSession(options)) << daemon.lastError();
+    KeptPane shown = showKept(daemon, "held", 50);
+    ASSERT_TRUE(shown.pane);
+    Pane& pane = *shown.pane;
+    ASSERT_TRUE(waitFor([&pane] {
+        return pane.withTerminal([](Terminal& t) {
+            return t.primaryScreen().absentRows() > 1500;
+        });
+    }));
+    const auto viewPresent = [&pane] {
+        return pane.withTerminal([](Terminal& t) {
+            const AfterglowVt::Screen& s = t.screen();
+            return s.rowsPresent(s.viewportTop(), s.viewportTop() + std::size_t(s.rows()) - 1);
+        });
+    };
+    const auto top = [&pane] {
+        return pane.withTerminal([](Terminal& t) {
+            return t.screen().viewportTop();
+        });
+    };
+    pane.setHistoryWait(10000);
+    ASSERT_TRUE(pane.refreshSnapshot()); // the frame that the pane shows while it waits
+    const std::uint64_t blank = pane.framesWithAbsentRows();
+
+    // The oldest rows: the pane holds its frame until their pages came.
+    pane.scrollHistory(0.0);
+    ASSERT_EQ(top(), 0u);
+    ASSERT_FALSE(viewPresent());
+    EXPECT_FALSE(pane.refreshSnapshot());
+    EXPECT_GT(pane.holdRemaining(), 0);
+    ASSERT_TRUE(waitFor(viewPresent)) << daemon.errors();
+    EXPECT_TRUE(pane.refreshSnapshot());
+    EXPECT_EQ(pane.framesWithAbsentRows(), blank);
+    EXPECT_TRUE(pane.text(Terminal::TextScope::Screen).startsWith(QStringLiteral("1\n2\n")));
+
+    // Pages that do not come in the wait: the frame shows the rows blank,
+    // and the next frames do not wait again.
+    pane.setHistoryWait(20);
+    pane.scrollHistory(0.4);
+    ASSERT_FALSE(viewPresent());
+    EXPECT_FALSE(pane.refreshSnapshot());
+    // No event loop: the pages wait in the socket.
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    EXPECT_TRUE(pane.refreshSnapshot());
+    EXPECT_EQ(pane.framesWithAbsentRows(), blank + 1);
+    pane.scrollViewport(1);
+    if (!viewPresent()) {
+        EXPECT_TRUE(pane.refreshSnapshot());
+        EXPECT_EQ(pane.framesWithAbsentRows(), blank + 2);
+    }
+    ASSERT_TRUE(waitFor(viewPresent)) << daemon.errors();
+    EXPECT_TRUE(pane.refreshSnapshot());
+
+    // With no wait, the frame shows them blank at once.
+    pane.setHistoryWait(0);
+    const std::uint64_t before = pane.framesWithAbsentRows();
+    pane.scrollHistory(0.2);
+    ASSERT_FALSE(viewPresent());
+    EXPECT_TRUE(pane.refreshSnapshot());
+    EXPECT_EQ(pane.framesWithAbsentRows(), before + 1);
+}
+
 // A search streams more pages through the replica than it keeps at once,
 // and a session that ends while a search waits for a page ends the wait: the
 // rows that the window did not keep leave its history.

@@ -397,7 +397,7 @@ The window gets the older rows from the daemon when it needs them:
 
 | Use | What the window does |
 | --- | --- |
-| You scroll into the older rows | The window gets them in pages of 256 rows, with the rows of three screens above and below the view. A row shows blank until its page comes. |
+| You scroll into the older rows | The window gets them in pages of 256 rows, with the rows of three screens above and below the view. The pane shows its last frame until the pages of the view come, for at most `Mux.historyWait` (50 ms by default). After that time, a row shows blank until its page comes. |
 | A search | The search gets the pages of the older rows one after the other. |
 | A copy, a read of the selection, the scrollback, the last output or an output region (`afterglow ctl`, scripts) | The daemon reads the text. |
 | A read of the screen while the view shows older rows | The window waits for their pages, as long as for a refresh (see [limits](#limits)). |
@@ -657,6 +657,7 @@ A session pane takes some settings from the session, which follows the window th
 | `Terminal.bell`, `Terminal.clipboardRead` and the other settings of requests | The window (see [what a window answers](#what-a-window-answers)) | At once |
 | `Mux.keptNotifications` | The session, as for the terminal values | At once, for each pane of the session |
 | `Mux.windowHistory` | The window (see [history in the window](#history-in-the-window)) | At once, for each pane of the session |
+| `Mux.historyWait` | The window (see [history in the window](#history-in-the-window)) | At once |
 
 ### Control of a session
 

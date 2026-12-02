@@ -591,6 +591,13 @@ public:
     {
         return m_held.load();
     }
+    /// The most milliseconds that a frame waits for the pages of the rows
+    /// that the view shows and the window does not keep (Mux.historyWait).
+    /// GUI thread.
+    void setHistoryWait(int ms)
+    {
+        m_historyWaitMs = std::max(0, ms);
+    }
     /// Whether output and input jump a scrolled-back pane to the bottom.
     void setScrollPolicy(bool onOutput, bool onInput)
     {
@@ -1255,6 +1262,11 @@ private:
     /// Frames that showed rows that the replica did not have yet
     /// (framesWithAbsentRows()). GUI thread.
     std::uint64_t m_framesWithAbsentRows = 0;
+    /// Mux.historyWait, which the window sets (0 until then), and the time
+    /// since the first frame that waited for the rows of its view
+    /// (refreshSnapshot()): invalid while they are present. GUI thread.
+    int m_historyWaitMs = 0;
+    QElapsedTimer m_historyWait;
     QTimer m_animationTimer;
     bool m_seen = true; ///< setSeen()
     /// The state that setVisible() gave the terminal last, which only it
