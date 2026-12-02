@@ -205,6 +205,15 @@ class Home:
         there, and a check that one ended would pass. One that does not run has none: the daemon exits after
         the end of its last session, as soon as it has no connection."""
         reply = self.daemon('listSessions', absent={'result': []})
+        # A daemon that exits after its last session can take a connection
+        # into its listener's backlog in its last moment, and close it with
+        # no answer when it exits. Its socket is gone a moment later: ask
+        # again until it answers or is gone. A daemon that keeps closing
+        # connections with no answer still fails the check.
+        deadline = time.monotonic() + 5
+        while reply is None and time.monotonic() < deadline:
+            time.sleep(.1)
+            reply = self.daemon('listSessions', absent={'result': []})
         check(reply is not None and 'result' in reply, f'the daemon did not list its sessions: {reply}')
         return {s['name']: s for s in reply['result']}
 
