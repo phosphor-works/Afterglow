@@ -323,8 +323,9 @@ set(AFTERGLOW_PRIVATE_LIBS ${AFTERGLOW_MUX_PRIVATE_LIBS} AfterglowRender)
 set_target_properties(${AFTERGLOW_PRIVATE_LIBS} PROPERTIES INSTALL_RPATH "$ORIGIN")
 install(TARGETS ${AFTERGLOW_PRIVATE_LIBS} LIBRARY DESTINATION ${AFTERGLOW_PRIVATE_LIBDIR} NAMELINK_SKIP)
 # License texts of what is installed: the code (GPL and LGPL), the themes
-# (MIT), the icon (CC-BY-SA-4.0) and the desktop files (CC0-1.0).
-set(AFTERGLOW_LICENSE_TEXTS GPL-3.0-or-later LGPL-2.1-or-later MIT CC-BY-SA-4.0 CC0-1.0)
+# (MIT) and the desktop files (CC0-1.0). The text of the icon's license
+# comes with the icon, below.
+set(AFTERGLOW_LICENSE_TEXTS GPL-3.0-or-later LGPL-2.1-or-later MIT CC0-1.0)
 list(TRANSFORM AFTERGLOW_LICENSE_TEXTS PREPEND "${PROJECT_SOURCE_DIR}/LICENSES/")
 list(TRANSFORM AFTERGLOW_LICENSE_TEXTS APPEND ".txt")
 install(FILES ${AFTERGLOW_LICENSE_TEXTS} DESTINATION ${AFTERGLOW_LICENSEDIR})
@@ -371,6 +372,9 @@ install(FILES "${AFTERGLOW_METAINFO}" DESTINATION ${CMAKE_INSTALL_DATADIR}/metai
 afterglow_fetch_dependency(branding)
 include(${branding_SOURCE_DIR}/cmake/PhosphorBranding.cmake)
 phosphor_install_brand_icons(${AFTERGLOW_APP_ID} afterglow)
+# The license of the icon (CC-BY-SA-4.0), from the same release. No file of
+# this repository uses it, so LICENSES/ does not hold it (REUSE).
+install(FILES ${branding_SOURCE_DIR}/LICENSE DESTINATION ${AFTERGLOW_LICENSEDIR} RENAME CC-BY-SA-4.0.txt)
 
 # The afterglow terminfo entry, compiled into the build tree for development
 # runs and installed under share/terminfo.
