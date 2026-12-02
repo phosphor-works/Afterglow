@@ -375,44 +375,17 @@ QString TerminalWindow::scriptOverviewMove(Pane*, Pane* target, int step, const 
         if (at == panes.end())
             return QStringLiteral("That pane is not in the overview");
         moveOverview(int(at - panes.begin()));
-    } else if (!direction.isEmpty() && !panes.empty()) {
-        const auto at = std::find(panes.begin(), panes.end(), m_overview.highlighted.data());
-        const int current = at == panes.end() ? 0 : int(at - panes.begin());
-        const auto neighbor = [&]() -> std::optional<SplitTree::Neighbor> {
-            if (direction == QLatin1String("left"))
-                return SplitTree::Neighbor::Left;
-            if (direction == QLatin1String("right"))
-                return SplitTree::Neighbor::Right;
-            if (direction == QLatin1String("up"))
-                return SplitTree::Neighbor::Up;
-            if (direction == QLatin1String("down"))
-                return SplitTree::Neighbor::Down;
-            return std::nullopt;
-        }();
-        if (neighbor && m_overviewByDirection) {
-            if (const int index = overviewNeighbor(overviewLayout(), current, *neighbor, paneArea().size()); index >= 0)
-                moveOverview(index);
-        } else if (direction == QLatin1String("left")) {
-            moveOverview(current - 1, -1);
-        } else if (direction == QLatin1String("right")) {
-            moveOverview(current + 1, 1);
-        } else if (direction == QLatin1String("up") || direction == QLatin1String("down")) {
-            const bool down = direction == QLatin1String("down");
-            const int count = int(panes.size());
-            const int here = tabOf(panes[std::size_t(current)]);
-            int index = current;
-            for (int s = 1; s <= count; ++s) {
-                const int candidate = ((current + (down ? s : -s)) % count + count) % count;
-                if (tabOf(panes[std::size_t(candidate)]) != here) {
-                    index = candidate;
-                    break;
-                }
-            }
-            const int tab = tabOf(panes[std::size_t(index)]);
-            while (index > 0 && tabOf(panes[std::size_t(index - 1)]) == tab)
-                --index;
-            moveOverview(index, down ? 1 : -1);
-        }
+    } else if (!direction.isEmpty()) {
+        if (direction == QLatin1String("left"))
+            moveOverviewToward(SplitTree::Neighbor::Left);
+        else if (direction == QLatin1String("right"))
+            moveOverviewToward(SplitTree::Neighbor::Right);
+        else if (direction == QLatin1String("up"))
+            moveOverviewToward(SplitTree::Neighbor::Up);
+        else if (direction == QLatin1String("down"))
+            moveOverviewToward(SplitTree::Neighbor::Down);
+        else
+            return QStringLiteral("direction must be left, right, up or down");
     } else if (step != 0) {
         const auto at = std::find(panes.begin(), panes.end(), m_overview.highlighted.data());
         const int current = at == panes.end() ? 0 : int(at - panes.begin());

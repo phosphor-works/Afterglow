@@ -25,7 +25,12 @@ class ChromeController : public QObject
     Q_PROPERTY(QString keyMode READ keyMode NOTIFY keyModeChanged)
     /// The tab on screen sends what the user types to all of its panes.
     Q_PROPERTY(bool syncInput READ syncInput NOTIFY syncInputChanged)
-    Q_PROPERTY(bool overviewOpen READ overviewOpen NOTIFY overviewOpenChanged)
+    /// The pane overview covers the panes: open, or still easing open or
+    /// shut (TerminalWindow::overviewShowing()).
+    Q_PROPERTY(bool overviewShowing READ overviewShowing NOTIFY overviewShowingChanged)
+    /// Where the overview's cards show, in logical pixels: the window less
+    /// the tab bar and the window docks that stay over the overview.
+    Q_PROPERTY(QRectF overviewArea READ overviewArea NOTIFY overviewAreaChanged)
     Q_PROPERTY(QStringList tabTitles READ tabTitles NOTIFY tabsChanged)
     Q_PROPERTY(QVariantList tabStatus READ tabStatus NOTIFY tabStatusChanged)
     Q_PROPERTY(QVariantList tabContexts READ tabContexts NOTIFY tabContextsChanged)
@@ -132,15 +137,26 @@ public:
             Q_EMIT keyModeChanged();
         }
     }
-    bool overviewOpen() const
+    bool overviewShowing() const
     {
-        return m_overviewOpen;
+        return m_overviewShowing;
     }
-    void setOverviewOpen(bool open)
+    void setOverviewShowing(bool showing)
     {
-        if (m_overviewOpen != open) {
-            m_overviewOpen = open;
-            Q_EMIT overviewOpenChanged();
+        if (m_overviewShowing != showing) {
+            m_overviewShowing = showing;
+            Q_EMIT overviewShowingChanged();
+        }
+    }
+    QRectF overviewArea() const
+    {
+        return m_overviewArea;
+    }
+    void setOverviewArea(const QRectF& area)
+    {
+        if (m_overviewArea != area) {
+            m_overviewArea = area;
+            Q_EMIT overviewAreaChanged();
         }
     }
 
@@ -430,7 +446,8 @@ Q_SIGNALS:
     void searchRegexChanged();
     void keyModeChanged();
     void syncInputChanged();
-    void overviewOpenChanged();
+    void overviewShowingChanged();
+    void overviewAreaChanged();
     void unicodeInputChanged();
     void clipboardPromptChanged();
     void clipboardAnswered(int answer);
@@ -468,7 +485,8 @@ private:
     bool m_searchRegex = false;
     QString m_keyMode;
     bool m_syncInput = false;
-    bool m_overviewOpen = false;
+    bool m_overviewShowing = false;
+    QRectF m_overviewArea;
     QStringList m_tabTitles;
     QVariantList m_tabStatus;
     QVariantList m_tabContexts;

@@ -137,6 +137,9 @@ public:
     QStringList actionShortcuts(Action action) const;
     /// Switches to @p pane's tab, focuses it and raises the window.
     void revealPane(Pane* pane);
+    /// Shows the window if it is hidden or minimized, raises it and asks for
+    /// the keyboard. A quick terminal slides in.
+    void bringToFront();
     /// The pane beside @p pane on @p direction in its tab, as the focus
     /// actions find it: null at the edge. It lays the tab out first: a pane
     /// that a split just made has its place only from the next layout.
@@ -313,15 +316,16 @@ public:
     QString startScriptKeyMode(const QString& owner, Pane* pane, const QString& label);
     /// Ends @p owner's key mode. With a @p reason, the mode ends for another
     /// cause than the script's own end_key_mode, which scriptKeyModeEnded
-    /// tells it: "error" or "replaced".
+    /// tells it: "end_key", "error" or "replaced".
     void endScriptKeyMode(const QString& owner, const QString& reason = {});
     /// Scripts drive the pane overview: "open", "close" (back to where it
-    /// was) or "choose" (the highlighted pane); and move its highlight to
-    /// @p target, or by @p step cards when no target is given. "open" is
-    /// refused while a script other than @p owner holds a key mode, with
-    /// @p code "busy".
+    /// was) or "choose" (the highlighted pane). "open" is refused while a
+    /// script other than @p owner holds a key mode, with @p code "busy".
     QString scriptOverview(const QString& owner, Pane* pane, const QString& operation, QVariantMap& result,
                            QString* code = nullptr);
+    /// Moves the overview's highlight to @p target. With no target, it moves
+    /// as the arrow key of @p direction does ("left", "right", "up" or
+    /// "down"), or with no direction, by @p step cards in order.
     QString scriptOverviewMove(Pane* pane, Pane* target, int step, const QString& direction, QVariantMap& result);
     /// The overview for scripts: open, highlighted and its cards, by pane ID.
     QVariantMap overviewState() const;
@@ -548,9 +552,15 @@ public:
     {
         return m_overview.open ? m_overview.highlighted.data() : nullptr;
     }
-    /// Drawn rectangle of @p pane's card in logical window coordinates while a
-    /// directional (flat-grid) overview is open; empty otherwise.
-    QRectF overviewCardRect(const Pane* pane) const;
+    /// The overview is open or still easing open or shut: its cards cover
+    /// the panes, and the window docks with hide_in_overview are hidden.
+    bool overviewShowing() const;
+    /// How far the overview has eased open: 0 shut, 1 open. A spring can
+    /// overshoot.
+    double overviewAmount() const
+    {
+        return m_overview.amount.value();
+    }
     /// A tab switch is animating (Shaders.tabTransition).
     bool tabSwitching() const
     {
@@ -1054,6 +1064,13 @@ private:
     void reportDockLayout(DockArea& dock);
     /// Whether @p dock is one of this window's and shows.
     bool showsDock(const DockArea* dock) const;
+    /// A window dock with hide_in_overview while the overview shows, until
+    /// its close has eased out: not drawn, and no pointer or assistive
+    /// technology reaches it. It keeps its place, so the panes keep their size.
+    bool hiddenByOverview(const DockArea& dock) const;
+    /// Tells the chrome where the overview's cards show: the window below
+    /// the tab bar, less the window docks that stay over the overview.
+    void updateOverviewArea();
     /// Framebuffer pixels to global logical ones.
     QRect globalRect(const QRect& pixels) const;
     /// Removes @p owner's docks.
@@ -1797,7 +1814,6 @@ private:
     /// The overview pack draws each tab as a picture of its layout
     /// (ShaderProgram::overviewByDirection()): the arrow keys go by direction.
     bool m_overviewByDirection = false;
-    OverviewLayoutParams m_overviewLayoutParams;
     double m_overviewWheel = 0; ///< wheel travel (120 for a step) not yet a whole step
     /// The overview's cards: while it shows, every tab's panes in tab order,
     /// then layout order; otherwise the current tab's.
@@ -1851,8 +1867,6 @@ private:
     /// The panes of the overview on the previous frame, to detect additions or
     /// removals that move the cards under a resting pointer.
     std::vector<Pane*> m_overviewLastPanes;
-    /// True while the overview is open or still easing open or shut.
-    bool overviewShowing() const;
     /// Applies the pane's script overrides (backgroundOpacity, cursorBlink)
     /// over the window's @p backgroundAlpha, and returns all of them.
     QVariantMap applyScriptOverrides(Pane* pane, AfterglowRender::FrameBuilder::PaneParams& params,
@@ -1866,6 +1880,17 @@ private:
     /// Highlights card @p index, the short way round, or in @p direction (1
     /// forward, -1 back) when it is given.
     void moveOverview(int index, int direction = 0);
+    /// Moves the highlight as the arrow key of @p direction does: to the
+    /// card in that direction when the pack draws the tabs' layouts
+    /// (m_overviewByDirection), otherwise to the next or the previous card,
+    /// or to the first card of the next or the previous tab.
+    void moveOverviewToward(SplitTree::Neighbor direction);
+    /// The overview stopped showing (its close eased out): the window docks
+    /// that it hid show again.
+    void overviewHidden();
+    /// Tells assistive technology of the window docks that hide in the
+    /// overview, which went or came.
+    void overviewDocksChanged();
     /// The cards were @p before and changed order (a tab moved): the deck
     /// counts its position in the new order, so the card in front stays.
     void rebaseOverview(const std::vector<Pane*>& before);

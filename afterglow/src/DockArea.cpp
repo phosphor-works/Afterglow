@@ -66,8 +66,9 @@ DockArea::Change DockArea::setContent(const QVariantMap& effect, quint64 order)
     const QVariant fill = effect.value(QStringLiteral("fill"));
     const QVariantList lines = effect.value(QStringLiteral("lines")).toList();
     const bool placed = m_order == 0 || edge != m_edge || size != m_size || tabBar != m_tabBar;
+    const bool redraw = placed || fill != m_fill || lines != m_lines;
     // Scripts send the same area again on every event they redraw on.
-    if (!placed && hideInOverview == m_hideInOverview && fill == m_fill && lines == m_lines)
+    if (!redraw && hideInOverview == m_hideInOverview)
         return Change::None;
     m_edge = edge;
     m_size = size;
@@ -76,6 +77,9 @@ DockArea::Change DockArea::setContent(const QVariantMap& effect, quint64 order)
     // Only a move changes the stacking order: new content stays in place.
     if (placed)
         m_order = order;
+    // Only hide_in_overview changed: the text stays as it is drawn.
+    if (!redraw)
+        return Change::Content;
     m_lines = lines;
     if (fill != m_fill) {
         m_fill = fill;

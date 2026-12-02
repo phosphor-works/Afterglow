@@ -640,6 +640,12 @@ TerminalWindow::~TerminalWindow()
     if (m_hintCancel)
         *m_hintCancel = true;
     finishScriptDialog(false, {});
+    // Scripts that track the overview hear that it went with the window.
+    if (m_overview.open)
+        Q_EMIT overviewChanged(m_id,
+                               {{QStringLiteral("open"), false},
+                                {QStringLiteral("highlighted"), 0},
+                                {QStringLiteral("cards"), QVariantList()}});
     if (m_scriptKeyMode)
         Q_EMIT scriptKeyModeEnded(m_scriptKeyMode->owner, id(), QStringLiteral("window_closed"));
     s_windows.removeAll(this);
@@ -3430,9 +3436,8 @@ void TerminalWindow::renderNow()
         chrome = m_chrome->texture();
     }
     std::vector<AfterglowRender::WindowRenderer::Pane> docks;
-    const bool hidingOverviewDocks = overviewShowing();
     for (const auto& dock : m_docks) {
-        if (dock->rect().isEmpty() || (hidingOverviewDocks && dock->hidesInOverview()))
+        if (dock->rect().isEmpty() || hiddenByOverview(*dock))
             continue;
         AfterglowRender::WindowRenderer::Pane wp;
         wp.snapshot = &dock->snapshot();
@@ -5137,14 +5142,21 @@ void TerminalWindow::revealPane(Pane* pane)
         switchTab(tab);
     }
     setFocusedPane(pane);
+    bringToFront();
+    scheduleRender();
+}
+
+void TerminalWindow::bringToFront()
+{
     if (m_quick) {
         // A quick terminal slides in from its edge; a plain show() would map
         // it at the offset it slid out to, off screen but with the keyboard.
         if (!m_quickShown)
             toggleQuick();
     } else {
-        // Avoid QWindow::show() on an already-visible window: Qt maps show()
-        // to AutomaticVisibility, which clears WindowMaximized and WindowFullScreen.
+        // Not show(): it calls showNormal() (or the platform's default
+        // state), which drops a maximized or full-screen state. Only a
+        // minimized state goes.
         if (windowStates() & Qt::WindowMinimized)
             setWindowStates(windowStates() & ~Qt::WindowMinimized);
         if (!isVisible())
@@ -5152,7 +5164,6 @@ void TerminalWindow::revealPane(Pane* pane)
     }
     raise();
     requestActivate();
-    scheduleRender();
 }
 
 namespace {
@@ -6217,29 +6228,6 @@ void TerminalWindow::applyShaders()
     });
     m_overviewAvailable = !chains.overview.empty();
     m_overviewByDirection = m_overviewAvailable && chains.overview.front()->overviewByDirection();
-    m_overviewLayoutParams = {};
-    if (m_overviewByDirection) {
-        const auto& program = *chains.overview.front();
-        const auto& packed = program.params();
-        for (const QVariant& item : m_shaders.parameters(program.id())) {
-            const QVariantMap p = item.toMap();
-            if (!p.value(QStringLiteral("supported")).toBool()
-                || p.value(QStringLiteral("type")) != QLatin1String("float"))
-                continue;
-            const int slot = p.value(QStringLiteral("slot")).toInt();
-            if (slot < 0 || slot >= int(packed.size()))
-                continue;
-            const QString id = p.value(QStringLiteral("id")).toString();
-            if (id == QLatin1String("margin"))
-                m_overviewLayoutParams.margin = double(packed[std::size_t(slot)]);
-            else if (id == QLatin1String("tabGap"))
-                m_overviewLayoutParams.tabGap = double(packed[std::size_t(slot)]);
-            else if (id == QLatin1String("gap"))
-                m_overviewLayoutParams.gap = double(packed[std::size_t(slot)]);
-            else if (id == QLatin1String("lift"))
-                m_overviewLayoutParams.lift = double(packed[std::size_t(slot)]);
-        }
-    }
     m_tabTransitionAvailable = !chains.tabTransition.empty();
     m_paneEffectsAvailable = !chains.paneEffects.empty();
     m_overlayTransitionAvailable = !chains.overlayTransition.empty();
