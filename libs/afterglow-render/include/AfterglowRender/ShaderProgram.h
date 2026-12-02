@@ -276,6 +276,18 @@ public:
     /// Where `#include <terminal_*.glsl>` resolves: the contract built into
     /// this library, searched before any other include directory.
     static QString contractDirectory();
+    /// Keeps each stage that compile() bakes in @p directory, named by a hash
+    /// of its expanded source and the Qt version, and takes a stage from there
+    /// instead of baking it again. The baker (glslang) keeps about 20 MB of
+    /// tables in the process after its first bake, so a window whose packs
+    /// are all in the cache never pays for them. Empty, the default: every
+    /// stage bakes. The cache keeps the MaxBakeCacheEntries stages that were
+    /// used last.
+    static void setBakeCache(const QString& directory);
+    static QString bakeCache();
+    static constexpr int MaxBakeCacheEntries = 256;
+    /// The stages that were baked, not taken from the cache, in this process.
+    static std::uint64_t bakeCount();
     /// Read triangulated OBJ faces (v/vt/vn, negative indices supported).
     static bool loadObj(const QByteArray& data, ShaderGeometry& geometry, QString* error);
     /// The world and normal matrices of @p objects at @p time seconds, with

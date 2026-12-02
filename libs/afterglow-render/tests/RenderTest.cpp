@@ -13,6 +13,8 @@
 #include <AfterglowVt/Terminal.h>
 
 #include <QDate>
+#include <QDateTime>
+#include <QDir>
 #include <QFile>
 #include <QGuiApplication>
 #include <QImage>
@@ -3454,6 +3456,130 @@ TEST_F(Render, ImportedMeshUsesVertexAttributesAndOcclusion)
     chains.window = {program};
     renderer->setShaderChains(chains);
     EXPECT_PIXEL(render(""), cellCenter(10, 2), qRgb(51, 51, 51));
+}
+
+namespace {
+/// A pack whose source is its own, so that no other test baked it.
+ShaderProgramSource cachedSource(const char* color)
+{
+    ShaderProgramSource source;
+    source.id = QStringLiteral("cached");
+    source.code = QByteArray("vec4 pTerminal(vec2 uv) { return vec4(") + color + "); }\n";
+    return source;
+}
+/// The bake cache in @p dir while it lives, then none again.
+auto useBakeCache(const QTemporaryDir& dir)
+{
+    ShaderProgram::setBakeCache(dir.path());
+    return qScopeGuard([] {
+        ShaderProgram::setBakeCache({});
+    });
+}
+QStringList cachedStages(const QTemporaryDir& dir)
+{
+    return QDir(dir.path()).entryList({QStringLiteral("*.qsb")}, QDir::Files);
+}
+} // namespace
+
+TEST(ShaderBakeCache, AStageInTheCacheIsNotBakedAgain)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const auto restore = useBakeCache(dir);
+    QString error;
+    const auto before = ShaderProgram::bakeCount();
+    const auto first = ShaderProgram::compile(cachedSource("0.1, 0.2, 0.3, 1.0"), &error);
+    ASSERT_TRUE(first) << error.toStdString();
+    const auto baked = ShaderProgram::bakeCount() - before;
+    ASSERT_GT(baked, 0u);
+    EXPECT_EQ(std::uint64_t(cachedStages(dir).size()), baked);
+    const auto second = ShaderProgram::compile(cachedSource("0.1, 0.2, 0.3, 1.0"), &error);
+    ASSERT_TRUE(second) << error.toStdString();
+    EXPECT_EQ(ShaderProgram::bakeCount() - before, baked);
+    EXPECT_EQ(second->shader(), first->shader());
+    // Another source is another stage.
+    ASSERT_TRUE(ShaderProgram::compile(cachedSource("0.4, 0.2, 0.3, 1.0"), &error)) << error.toStdString();
+    EXPECT_GT(ShaderProgram::bakeCount() - before, baked);
+}
+
+TEST(ShaderBakeCache, ABrokenStageInTheCacheIsBakedAgain)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const auto restore = useBakeCache(dir);
+    QString error;
+    const auto first = ShaderProgram::compile(cachedSource("0.5, 0.2, 0.3, 1.0"), &error);
+    ASSERT_TRUE(first) << error.toStdString();
+    for (const QString& name : cachedStages(dir)) {
+        QFile file(dir.filePath(name));
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        file.write("not a shader");
+    }
+    const auto before = ShaderProgram::bakeCount();
+    const auto again = ShaderProgram::compile(cachedSource("0.5, 0.2, 0.3, 1.0"), &error);
+    ASSERT_TRUE(again) << error.toStdString();
+    EXPECT_GT(ShaderProgram::bakeCount(), before);
+    EXPECT_EQ(again->shader(), first->shader());
+    // The stage that was baked again took the broken one's place.
+    for (const QString& name : cachedStages(dir)) {
+        QFile file(dir.filePath(name));
+        ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+        EXPECT_TRUE(QShader::fromSerialized(file.readAll()).isValid()) << name.toStdString();
+    }
+}
+
+TEST(ShaderBakeCache, AStageThatFailsIsNotKept)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const auto restore = useBakeCache(dir);
+    QString error;
+    EXPECT_FALSE(ShaderProgram::compile(cachedSource("not_a_value"), &error));
+    EXPECT_FALSE(error.isEmpty());
+    EXPECT_TRUE(cachedStages(dir).isEmpty());
+}
+
+TEST(ShaderBakeCache, WithoutACacheEveryStageBakes)
+{
+    ASSERT_TRUE(ShaderProgram::bakeCache().isEmpty());
+    QString error;
+    const auto before = ShaderProgram::bakeCount();
+    ASSERT_TRUE(ShaderProgram::compile(cachedSource("0.6, 0.2, 0.3, 1.0"), &error)) << error.toStdString();
+    const auto baked = ShaderProgram::bakeCount() - before;
+    ASSERT_TRUE(ShaderProgram::compile(cachedSource("0.6, 0.2, 0.3, 1.0"), &error)) << error.toStdString();
+    EXPECT_EQ(ShaderProgram::bakeCount() - before, 2 * baked);
+}
+
+TEST(ShaderBakeCache, TheCacheKeepsTheStagesUsedLast)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const auto restore = useBakeCache(dir);
+    QString error;
+    // A stage that is used again stays, though its file is the oldest.
+    ASSERT_TRUE(ShaderProgram::compile(cachedSource("0.7, 0.2, 0.3, 1.0"), &error)) << error.toStdString();
+    const QStringList used = cachedStages(dir);
+    const QDateTime old = QDateTime::currentDateTimeUtc().addDays(-30);
+    for (const QString& name : used) {
+        QFile file(dir.filePath(name));
+        ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+        ASSERT_TRUE(file.setFileTime(old, QFileDevice::FileModificationTime));
+    }
+    // A full cache of stages that were used after it.
+    for (int i = 0; i < ShaderProgram::MaxBakeCacheEntries; ++i) {
+        QFile file(dir.filePath(QStringLiteral("filler-%1.qsb").arg(i)));
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+        ASSERT_TRUE(file.setFileTime(old.addSecs(i + 1), QFileDevice::FileModificationTime));
+    }
+    ASSERT_TRUE(ShaderProgram::compile(cachedSource("0.7, 0.2, 0.3, 1.0"), &error)) << error.toStdString();
+    ASSERT_TRUE(ShaderProgram::compile(cachedSource("0.8, 0.2, 0.3, 1.0"), &error)) << error.toStdString();
+    const QStringList kept = cachedStages(dir);
+    EXPECT_EQ(kept.size(), ShaderProgram::MaxBakeCacheEntries);
+    for (const QString& name : used)
+        EXPECT_TRUE(kept.contains(name)) << name.toStdString();
+    // The fillers that were used longest ago went.
+    EXPECT_FALSE(kept.contains(QStringLiteral("filler-0.qsb")));
+    EXPECT_TRUE(kept.contains(QStringLiteral("filler-%1.qsb").arg(ShaderProgram::MaxBakeCacheEntries - 1)));
 }
 
 TEST(ShaderGeometry, RejectsMalformedMeshesWithoutChangingPreviousGeometry)

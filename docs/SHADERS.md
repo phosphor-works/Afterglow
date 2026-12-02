@@ -68,6 +68,10 @@ Without layer shaders, Afterglow does not allocate separate layers.
 ```
 
 Afterglow compiles a pack one time. A change of `Shaders.params` does not compile it again.
+Afterglow keeps each compiled stage in `~/.cache/phosphor-works/afterglow/shaders`, named by a hash of its source and the Qt version.
+At the next start, a pack whose source did not change loads from there and does not compile.
+The compiler keeps about 20 MB of tables in the process after it ran, so a start that compiles no pack uses less memory.
+The folder keeps the 256 stages that were used last. You can remove it at any time.
 The change rebuilds the chains, so it resets buffer history and expires instance IDs.
 
 The pane overview (`pane_overview`, Ctrl+Shift+D) shows the panes of every tab.
