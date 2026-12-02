@@ -244,6 +244,11 @@ int main(int argc, char** argv)
     const QCommandLineOption accountingOption(QStringLiteral("accounting"),
                                               QStringLiteral("Wait for the runner's samples at each phase"));
     parser.addOption(accountingOption);
+    // The panes case: each pane's program says first that its shell is on
+    // another host, so that Shaders.paneEffects marks every pane in each frame.
+    const QCommandLineOption paneAwayOption(QStringLiteral("pane-away"),
+                                            QStringLiteral("The panes are on another host (panes case)"));
+    parser.addOption(paneAwayOption);
     parser.process(qt);
     auto str = [&](const char* name) {
         return parser.value(QString::fromLatin1(name));
@@ -386,9 +391,11 @@ int main(int argc, char** argv)
         QStringList program{QStringLiteral("/bin/cat")};
         if (mode.startsWith(QLatin1String("input")))
             program = {QStringLiteral("python3"), str("child"), mode, out};
-        else if (mode == QLatin1String("panes") || mode == QLatin1String("overview"))
+        else if (mode == QLatin1String("panes") || mode == QLatin1String("overview")) {
             program = {QStringLiteral("python3"), str("child"), QStringLiteral("stream"), QString::number(rate)};
-        else if (mode == QLatin1String("image"))
+            if (mode == QLatin1String("panes") && parser.isSet(paneAwayOption))
+                program.append(QStringLiteral("away"));
+        } else if (mode == QLatin1String("image"))
             program = {QStringLiteral("python3"),   str("child"),
                        QStringLiteral("image"),     out,
                        QString::number(ImageWidth), QString::number(ImageHeight)};
@@ -623,6 +630,8 @@ int main(int argc, char** argv)
         const std::uint64_t absentBefore = pane->framesWithAbsentRows();
         // The frames that the overview was open for (overview case).
         std::vector<double> overviewFrames;
+        // The GPU times of frames that the overview was open for.
+        std::vector<double> overviewGpu;
         int overviewRefused = 0;
         if (mode == QLatin1String("scroll") || mode == QLatin1String("shader")) {
             // The shader case scrolls as the scroll case does, so that each
@@ -709,9 +718,18 @@ int main(int argc, char** argv)
         } else if (mode == QLatin1String("overview")) {
             // Every 200 ms in turn: open the overview, move the highlight to
             // the next card 6 times, close it.
+            // The GPU time that a frame reads is that of a frame that the GPU
+            // finished before it, up to two frames back: an overview frame's
+            // once the overview was open for three frames.
+            int openFrames = 0;
+            std::size_t gpuSeen = qt.gpu.size();
             qt.afterFrame = [&] {
-                if (window->overviewOpen())
+                openFrames = window->overviewOpen() ? openFrames + 1 : 0;
+                if (openFrames > 0)
                     overviewFrames.push_back(qt.frames.back());
+                if (openFrames >= 3 && qt.gpu.size() > gpuSeen)
+                    overviewGpu.push_back(qt.gpu.back());
+                gpuSeen = qt.gpu.size();
             };
             QObject::connect(&driver, &QTimer::timeout, [&] {
                 const double start = nowMs();
@@ -944,8 +962,10 @@ int main(int argc, char** argv)
         result.insert(QStringLiteral("cpu_ms"), cpu);
         result.insert(QStringLiteral("cpu_percent_one_core"), 100 * cpu / wall);
         result.insert(QStringLiteral("frame_service"), distribution(qt.frames));
-        if (mode == QLatin1String("overview"))
+        if (mode == QLatin1String("overview")) {
             result.insert(QStringLiteral("overview_frame_service"), distribution(overviewFrames));
+            result.insert(QStringLiteral("overview_gpu_elapsed"), distribution(overviewGpu));
+        }
         if (rendering)
             result.insert(QStringLiteral("panes"), paneCount);
         result.insert(QStringLiteral("frames_with_absent_rows"), double(pane->framesWithAbsentRows() - absentBefore));
