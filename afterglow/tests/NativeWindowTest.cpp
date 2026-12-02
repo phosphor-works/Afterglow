@@ -2496,6 +2496,7 @@ TEST_F(NativeWindow, AccessiblePaneRunsThePaneActionsOfThePalette)
                                     Action::Search,
                                     Action::ClearScreen,
                                     Action::ClearScrollback,
+                                    Action::SaveScrollback,
                                     Action::ResetTerminal,
                                     Action::RenamePane,
                                     Action::NotifyOnFinish,
@@ -2541,7 +2542,7 @@ TEST_F(NativeWindow, AccessiblePaneRunsThePaneActionsOfThePalette)
         if (paneActions.contains(action))
             expected.append(Keybinds::title(action));
     expected.append(QAccessibleActionInterface::setFocusAction());
-    EXPECT_EQ(expected.size(), 48);
+    EXPECT_EQ(expected.size(), 49);
     EXPECT_EQ(actions->actionNames(), expected);
     EXPECT_EQ(actions->keyBindingsForAction(QStringLiteral("Copy")), QStringList{QStringLiteral("Ctrl+Shift+C")});
     // Titles only: the token of a pane action, and the title of an action
@@ -16560,6 +16561,115 @@ TEST_F(NativeWindow, ClearScrollbackKeepsTheScreen)
         return pane && !all(pane).contains(QStringLiteral("row1\n"));
     })) << all(pane).toStdString();
     EXPECT_TRUE(screenOf(pane).contains(QStringLiteral("row120\nend"))) << screenOf(pane).toStdString();
+}
+
+// Save Scrollback writes the history and the screen of a pane to the file
+// that the user chooses: a pane of this window, and a session pane, whose
+// rows that the window does not keep come from the daemon. A cancel writes
+// nothing.
+TEST_F(NativeWindow, SaveScrollbackWritesTheTextOfThePaneToTheChosenFile)
+{
+    // A window that keeps 10 history rows of a session pane.
+    restartApplication(QStringLiteral("save-scrollback.conf"),
+                       testSettings({{QStringLiteral("Mux"), QJsonObject{{QStringLiteral("windowHistory"), 10}}}}),
+                       catWithoutEcho());
+    if (HasFatalFailure())
+        return;
+    QTemporaryDir files;
+    ASSERT_TRUE(files.isValid());
+    // Chooses @p name in the picker of @p pane's Save Scrollback, or cancels
+    // it with an empty name.
+    const auto saveAs = [&](Pane* pane, const QString& name) {
+        if (!window->runAction(pane, Action::SaveScrollback))
+            return false;
+        QPointer<QFileDialog> picker = waitForDialog<QFileDialog>(QStringLiteral("Save the scrollback of"));
+        const auto closePicker = qScopeGuard([&picker] {
+            if (picker && picker->testAttribute(Qt::WA_DeleteOnClose))
+                picker->reject();
+            drainDeferredDeletes();
+        });
+        if (!picker)
+            return false;
+        // A name with the date, in a directory that exists.
+        EXPECT_TRUE(QFileInfo(picker->selectedFiles().value(0)).fileName().startsWith(QStringLiteral("scrollback-")))
+            << picker->selectedFiles().value(0).toStdString();
+        if (name.isEmpty()) {
+            picker->reject();
+        } else if (shownDialog(picker) == picker.data()) {
+            picker->setDirectory(files.path());
+            picker->selectFile(name);
+            // QFileDialog::accept is protected: the QDialog slot reaches it.
+            static_cast<QDialog*>(picker.data())->accept();
+        } else {
+            Q_EMIT picker->fileSelected(files.filePath(name));
+            picker->reject();
+        }
+        return true;
+    };
+    const auto read = [&](const QString& name) {
+        QFile file(files.filePath(name));
+        return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()) : QString();
+    };
+    const QString rows = QStringLiteral("i=0; while [ $i -lt 120 ]; do i=$((i+1)); echo row$i; done; echo end\n");
+    PaneLaunchOptions shell;
+    shell.command = {QStringLiteral("/bin/sh")};
+    QString error;
+    Pane* local = window->splitPane(window->focusedPane(), SplitTree::Direction::Right, shell, &error);
+    ASSERT_NE(local, nullptr) << error.toStdString();
+    ASSERT_TRUE(local->sendInput(rows.toStdString()));
+    ASSERT_TRUE(waitFor(
+        [&] {
+            return screenOf(local).contains(QStringLiteral("\nend"));
+        },
+        5000));
+    ASSERT_TRUE(saveAs(local, QString()));
+    EXPECT_TRUE(QDir(files.path()).isEmpty());
+    ASSERT_TRUE(saveAs(local, QStringLiteral("local.txt")));
+    const QString saved = read(QStringLiteral("local.txt"));
+    // The first row, which only the history holds, to the screen's last.
+    EXPECT_TRUE(saved.contains(QStringLiteral("\nrow1\nrow2\n"))) << saved.toStdString();
+    EXPECT_TRUE(saved.contains(QStringLiteral("row120\nend\n"))) << saved.toStdString();
+    EXPECT_TRUE(saved.endsWith(QLatin1Char('\n')));
+
+    // A session pane whose window keeps few rows: the daemon has the rest.
+    MuxTest::TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    ASSERT_TRUE(shellSession(daemon, "saved")) << daemon.lastError();
+    auto [shown, pane] = showSessionAtPrompt(*application, daemon, QStringLiteral("saved"), &error);
+    ASSERT_NE(pane, nullptr) << error.toStdString();
+    QPointer<TerminalWindow> session = shown;
+    const auto closeSession = qScopeGuard([&session] {
+        destroyWindow(session);
+    });
+    ASSERT_TRUE(pane->sendInput(rows.toStdString()));
+    ASSERT_TRUE(waitFor(
+        [&] {
+            return pane && screenOf(pane).contains(QStringLiteral("\nend"));
+        },
+        5000));
+    const auto saveInSession = [&](const QString& name) {
+        if (!session->runAction(pane, Action::SaveScrollback))
+            return false;
+        QPointer<QFileDialog> picker = waitForDialog<QFileDialog>(QStringLiteral("Save the scrollback of"));
+        const auto closePicker = qScopeGuard([&picker] {
+            if (picker && picker->testAttribute(Qt::WA_DeleteOnClose))
+                picker->reject();
+            drainDeferredDeletes();
+        });
+        if (!picker)
+            return false;
+        Q_EMIT picker->fileSelected(files.filePath(name));
+        picker->reject();
+        return true;
+    };
+    ASSERT_TRUE(saveInSession(QStringLiteral("session.txt")));
+    const QString fromSession = read(QStringLiteral("session.txt"));
+    EXPECT_TRUE(fromSession.contains(QStringLiteral("\nrow1\nrow2\n"))) << fromSession.toStdString();
+    EXPECT_TRUE(fromSession.contains(QStringLiteral("row120\nend\n"))) << fromSession.toStdString();
+
+    // A file that cannot be written: a notice, and no file.
+    ASSERT_TRUE(saveInSession(QStringLiteral("no/such/directory.txt")));
+    EXPECT_FALSE(QFileInfo::exists(files.filePath(QStringLiteral("no/such/directory.txt"))));
 }
 
 // Change Window Title fixes the title of the window, which the title of the

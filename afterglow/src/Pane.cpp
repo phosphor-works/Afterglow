@@ -1538,12 +1538,12 @@ void Pane::announceTitle()
 }
 
 QString Pane::text(AfterglowVt::Terminal::TextScope scope, const AfterglowVt::TextFormat& format, bool* arriving,
-                   bool* truncated)
+                   bool* truncated, std::size_t limit)
 {
     refreshSession();
     if (scope == AfterglowVt::Terminal::TextScope::Screen)
         waitForViewPages();
-    if (auto read = absentScopeText(scope, format, MaxText)) {
+    if (auto read = absentScopeText(scope, format, std::min(limit, MaxText))) {
         if (arriving)
             *arriving = false;
         if (truncated)
@@ -1553,7 +1553,7 @@ QString Pane::text(AfterglowVt::Terminal::TextScope scope, const AfterglowVt::Te
     std::string text;
     {
         std::lock_guard lock(m_mutex);
-        text = m_terminal.text(scope, MaxText, truncated, format);
+        text = m_terminal.text(scope, limit, truncated, format);
         if (arriving) {
             using Scope = AfterglowVt::Terminal::TextScope;
             *arriving = scope == Scope::LastOutput ? lastOutputArrivingLocked()

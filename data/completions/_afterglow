@@ -104,6 +104,7 @@ _afterglow_actions() {
         'select_all:select all'
         'clear_screen:clear screen and scrollback'
         'clear_scrollback:clear scrollback and keep the screen'
+        'save_scrollback:save the scrollback to a file'
         'reset:reset terminal'
         'notify_on_finish:notify when the next command finishes'
         'focus_left:focus pane left'

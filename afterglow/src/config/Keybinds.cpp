@@ -116,6 +116,8 @@ const ActionInfo Actions[] = {
     {Action::SelectAll, "select_all", "Select All", OfPane | ReadsText | ThisComputer, {"Ctrl+Shift+A"}},
     {Action::ClearScreen, "clear_screen", "Clear Screen and Scrollback", OfPane, {"Ctrl+Shift+K"}},
     {Action::ClearScrollback, "clear_scrollback", "Clear Scrollback", OfPane, {}},
+    // The user chooses the file: no text moves without a step of theirs.
+    {Action::SaveScrollback, "save_scrollback", "Save Scrollback", OfPane | ThisComputer, {}},
     {Action::ResetTerminal, "reset", "Reset Terminal", OfPane, {}},
     {Action::NotifyOnFinish, "notify_on_finish", "Notify When the Next Command Finishes", OfPane, {}},
     {Action::FocusLeft, "focus_left", "Focus Pane Left", OfPane, {"Ctrl+Shift+Left"}},

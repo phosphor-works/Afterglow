@@ -94,6 +94,7 @@ A held key also runs these actions once:
 - `show_last_output`
 - `show_first_output_on_screen`
 - `show_last_visited_output`
+- `save_scrollback`
 - `open_config`
 - `reload_config`
 - `toggle_fullscreen`
@@ -284,6 +285,16 @@ There, the pager gets the file already open, as `/dev/fd/4`, and Afterglow remov
 The pager command uses arguments without shell expansion.
 When shell markers are missing, a notification tells you.
 If the pager is not installed, or Afterglow cannot show the output, a notification gives the reason.
+
+### Save the scrollback
+
+Save Scrollback (`save_scrollback`) writes the text of a pane to a file that you choose, as Konsole's Save Output As does.
+It is in the context menu and the command palette, and it has no default key.
+The file gets the history and the screen of the pane as plain text, with no colors.
+The file picker starts in the directory of the shell, else in your home directory.
+For a pane of a mux session, the daemon sends the rows that the window does not keep, at most 1 MiB of them.
+The file then holds the last 1 MiB, and a notice tells you.
+`afterglow ctl get-text --scrollback > FILE` saves the text without a file picker.
 
 ## Text hints
 
