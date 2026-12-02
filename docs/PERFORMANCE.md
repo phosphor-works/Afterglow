@@ -304,6 +304,7 @@ These are the workloads of the native benchmark.
 | Idle with blink | `idle-blink` | 75-character viewport rows, no output, blinking cursor |
 | Scroll | `scroll` | Repeated scrollbar traversal through 100,000 and 1,000,000 history rows, with a request every 16 ms |
 | Wheel | `wheel` | Scrolls from the middle of 100,000 and 1,000,000 history rows, with a request every 16 ms. Each second in turn, a request scrolls up 3 rows, up 30 rows, down 3 rows and down 30 rows |
+| Attach | `attach` | A session with 0, 100,000 or 1,000,000 history rows that a new window takes over again and again, with 100 ms between two attaches. Session paths only. The panes of the case draw nothing |
 | Resize | `resize` | Width changes in 16-pixel steps across a 160-pixel range, and height changes in 8-pixel steps across 80 pixels, with a request every 50 ms |
 | History | `history` | Retain exactly 0, 100,000 or 1,000,000 rows, then measure idle memory |
 | Input | `input` | Send ASCII key events through Qt and the PTY and wait for a visible acknowledgment |
@@ -357,6 +358,10 @@ It does not measure effect application, real pane creation or a complete plugin 
 | Peak RSS | Largest resident allocation since process startup |
 | Input response | Synthetic Qt dispatch of the Return key until a submitted terminal snapshot contains the child acknowledgment |
 | Callback duration | ScriptHost's measured callback invocation time |
+| Attach | The time of the attach call of a window to the daemon |
+| Attach to screen | The time from the start of the attach until the window's terminal has the screen and the history rows that it keeps (`Mux.windowHistory`) |
+| Daemon start | The time from the start of `aglow-mux` until its socket exists, in steps of 20 ms |
+| Session start | The time of `afterglow mux new --detach` with the program of the case |
 | Frames with absent rows | Frames of a session pane whose view showed history rows that the window did not have yet, blank until their page came (`Mux.windowHistory`) |
 
 Frame service includes scheduling waits inside the event handler.
