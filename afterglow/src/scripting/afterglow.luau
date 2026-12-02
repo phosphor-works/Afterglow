@@ -519,6 +519,12 @@ afterglow = {
     shader_parameters = function(pane, instance, values, scope, transition)
         return { kind = "shader_parameters", pane = paneId(pane), instance = instance, values = values, scope = scope or "pane", transition = transition }
     end,
+    push_shader = function(pane, pack, values, chain)
+        return { kind = "push_shader", pane = paneId(pane), pack = pack, values = values or {}, chain = chain or "text" }
+    end,
+    release_shader = function(pane, instance)
+        return { kind = "release_shader", pane = paneId(pane), instance = instance }
+    end,
     signal = function(pane, channel, value)
         return { kind = "signal", pane = paneId(pane), channel = channel, value = value or 1 }
     end,

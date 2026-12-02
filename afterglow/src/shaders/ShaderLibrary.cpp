@@ -979,6 +979,33 @@ AfterglowRender::ShaderChains ShaderLibrary::build(const Refs& refs, const QVari
     return chains;
 }
 
+AfterglowRender::ShaderProgramPtr ShaderLibrary::loadForPane(const QString& ref, const QVariantMap& params,
+                                                             const QVariantMap& values, QString& error)
+{
+    if (!m_index->find(ref).isValid()) {
+        error = QStringLiteral("No shader pack %1").arg(ref);
+        return nullptr;
+    }
+    AfterglowRender::ShaderParameterValues packed;
+    if (!values.isEmpty()) {
+        error = validateParameters(ref, values, packed);
+        if (!error.isEmpty())
+            return nullptr;
+    }
+    // Cached as a configured pack is: the next build() drops it unless a
+    // chain names it. The program that the pane holds lives on.
+    auto program = load(ref, params);
+    if (!program) {
+        const QString failed = m_failed.value(cacheKey(ref, params));
+        error = QStringLiteral("Shader pack %1 did not load: %2")
+                    .arg(ref,
+                         failed.isEmpty() ? QStringLiteral("see the afterglow.shaders log")
+                                          : failed.section(QLatin1Char('\n'), 0, 0).trimmed());
+        return nullptr;
+    }
+    return values.isEmpty() ? program : program->withValues(packed);
+}
+
 AfterglowRender::ShaderProgramPtr ShaderLibrary::load(const QString& ref, const QVariantMap& overrides)
 {
     const QString key = cacheKey(ref, overrides);

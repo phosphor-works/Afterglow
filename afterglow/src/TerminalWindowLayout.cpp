@@ -56,7 +56,9 @@ void TerminalWindow::reparentPane(Pane* pane, TerminalWindow* destination)
 {
     if (destination == this)
         return;
-    m_shaderControls.removePane(pane->id()); // instance IDs belong to the source window
+    // Instance IDs belong to the source window, and so do the packs that scripts pushed on the pane.
+    if (m_shaderControls.removePane(pane->id()))
+        applyPaneShaders({pane->id()});
     QObject::disconnect(pane, nullptr, this, nullptr);
     // The destroyed handler that cleans these is disconnected: clean them now.
     m_paneOpening.remove(pane);

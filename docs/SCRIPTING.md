@@ -769,6 +769,7 @@ end
 - When the handler fails, the run ends with exit status 1. The error goes to stderr.
 - A failure counts as a handler failure (see [execution limits](#execution-limits)).
 - A run can end inside a returned list, at its output limit or when its client left. The effects after that point do not apply. `dropped_effects` in the diagnostics counts them.
+- When the run ends for any reason, Afterglow releases the shader packs that it pushed with [`push_shader`](SHADERS.md#pushed-packs).
 
 A run with no client (from the palette, a key, the menu or `afterglow ctl action`) drops its stdout.
 When it writes to stderr or ends with a status other than 0, a notification shows on its pane.
@@ -1364,6 +1365,8 @@ The [typed declarations](../afterglow/src/scripting/afterglow.d.luau) give the s
 | `afterglow.shader_preset` | `(pane: PaneRef, instance: string, preset: string, scope: ("pane" \| "tab" \| "window")?, transition: ShaderTransition?) -> Effect` |
 | `afterglow.save_shader_preset` | `(pane: PaneRef, instance: string, name: string) -> Effect` |
 | `afterglow.shader_parameters` | `(pane: PaneRef, instance: string, values: {[string]: number \| boolean \| string}, scope: ("pane" \| "tab" \| "window")?, transition: ShaderTransition?) -> Effect` |
+| `afterglow.push_shader` | `(pane: PaneRef, pack: string, values: {[string]: number \| boolean \| string}?, chain: ("background" \| "text" \| "cursor" \| "pane")?) -> Effect` |
+| `afterglow.release_shader` | `(pane: PaneRef, instance: string) -> Effect` |
 | `afterglow.signal` | `(pane: PaneRef, channel: number, value: number?) -> Effect` |
 | `afterglow.signals` | `(pane: PaneRef, values: { SignalValue }, scope: ("pane" \| "tab" \| "window")?) -> Effect` |
 | `afterglow.log` | `(message: string) -> Effect` |
@@ -1372,4 +1375,4 @@ The [typed declarations](../afterglow/src/scripting/afterglow.d.luau) give the s
 
 - [Packages and saved state](PACKAGES.md)
 - [Project operations](PROJECTS.md)
-- [Shader signals, parameters and presets](SHADERS.md#script-controls)
+- [Shader signals, parameters, pushed packs and presets](SHADERS.md#script-controls)

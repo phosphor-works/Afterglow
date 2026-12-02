@@ -182,6 +182,7 @@ Native desktop tests use KDE Plasma and KWin. Other compositors and screen reade
 - Script packages with manifests, configuration, assets and saved state with migrations.
 - Script packages that ship their own shader packs, suggest shader settings and name pulse effects.
 - Script effects for panes, tabs, windows, shader parameters and presets, with results and tasks.
+- `afterglow.push_shader` runs a shader pack on one pane until the script releases it, its command ends, the pane closes or the script unloads. The configuration file does not change, and the other panes keep their shader state.
 - `afterglow.await`, `await_all` and `sleep`, so a handler waits for results in place instead of in callbacks.
 - Docked areas: a script puts lines of styled text at an edge of a window, and the panes shrink to fit. An area can take the place of the tab bar. An area can also go at an edge of one pane. It then moves with the pane, also to another tab or window, shows on its overview card and closes with it. It also closes when a pane of a mux session moves to a new session. Its script gets clicks, drags, the item under the pointer, the mouse wheel and the cells that the area has.
 - Scripts can open the menu of a tab and move a tab to a position in its window. A pane's actions that close, rename, move or detach its tab do not show that tab first.

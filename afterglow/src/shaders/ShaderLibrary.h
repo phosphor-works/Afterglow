@@ -80,6 +80,12 @@ public:
     /// inside the pack: only the config file can name an image elsewhere.
     QString validateParameters(const QString& ref, const QVariantMap& values,
                                AfterglowRender::ShaderParameterValues& packed) const;
+    /// The pack @p ref for one pane alone (afterglow.push_shader): the
+    /// config's values @p params over its defaults, then @p values, checked
+    /// as validateParameters() checks a script's. Null, with @p error, when
+    /// the pack does not load or a value is refused.
+    AfterglowRender::ShaderProgramPtr loadForPane(const QString& ref, const QVariantMap& params,
+                                                  const QVariantMap& values, QString& error);
     /// Curves for parameter transitions.
     const PhosphorAnimation::CurveRegistry& curves() const
     {

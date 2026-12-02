@@ -336,6 +336,42 @@ Install it in `~/.config/phosphor-works/afterglow/scripts/` and enable Bloom in 
 It targets the current tab, or the window for a window effect.
 It reports when Bloom is absent.
 
+### Pushed packs
+
+`afterglow.push_shader(pane, pack, values?, chain?)` runs a pack on one pane for a time.
+The pack runs after the configured packs of `chain`, on that pane only.
+The chain is `background`, `text`, `cursor` or `pane`. The default is `text`.
+`values` sets parameters over the pack's `Shaders.params` and its defaults, with the rules of `shader_parameters`.
+Await the effect to get the instance ID in `data.instance`.
+
+```lua
+local pushed = afterglow.await(afterglow.push_shader(pane, "bloom", { strength = 1.2 }))
+if pushed then
+    -- ... later:
+    afterglow.await(afterglow.release_shader(pane, pushed.instance))
+end
+```
+
+A push does not change the configuration file.
+Only the pane's own chain is built again, so the other panes keep their buffers, text history and parameters.
+The instance shows in `afterglow.shaders(pane)` of that pane, with its `layer` set to the chain.
+`shader_parameters` and presets work on it. In every scope, they change only its pane.
+A scope that does not include the pane fails with an error.
+
+Afterglow releases a pushed pack at the first of these events:
+
+| Event | Note |
+| --- | --- |
+| `release_shader(pane, instance)` | Only the script that pushed the pack can release it. `data.released` is false when the pack has gone already. That is not an error. |
+| The command run that pushed it ends | The handler returned or failed, the client left, or the user canceled the run. A push from an event handler has no run. |
+| The pane closes, or moves to another window | |
+| The script unloads or reloads | |
+
+A pane runs at most 8 pushed packs. A ninth push fails with an error.
+The pack compiles when it is pushed, if no chain has it compiled already. That can take some time for a large pack.
+A configuration rebuild keeps the pushed packs and their instance IDs, but clears their overrides.
+A pushed pack keeps the program that it had at the push until Afterglow releases it.
+
 ### Presets
 
 [scene-controls](../examples/packages/scene-controls/README.md) provides effect selection, presets, quality, intensity, save and reset controls.

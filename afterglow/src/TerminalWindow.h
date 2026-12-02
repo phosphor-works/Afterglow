@@ -285,10 +285,15 @@ public:
     /// The cells that fit in the window: a top or bottom dock is as wide.
     QSize gridSize() const;
     void clearScriptOwner(const QString& owner);
+    /// Releases the shader packs that command run @p run of @p owner pushed.
+    void endScriptRun(const QString& owner, quint64 run);
     /// Cancels the owner's dialog, and the owner's overlays that a run waits
     /// for, when their request IDs start with @p prefix.
     void closeRunWaits(const QString& owner, const QString& prefix);
     QString scriptShader(const QString& owner, Pane*, const QVariantMap&, QVariantMap&);
+    /// Gives the renderer what @p panes run after the configured chains, as
+    /// m_shaderControls holds it, and updates what those packs read.
+    void applyPaneShaders(const QList<quint32>& panes);
     /// A script's key mode: the window's keys go to the script's on_key until
     /// it ends the mode, fails or unloads. One script at a time.
     QString startScriptKeyMode(const QString& owner, Pane* pane, const QString& label);
@@ -1378,11 +1383,13 @@ private:
         bool tabTransition = false;
         bool paneEffects = false;
         bool overlayTransition = false;
+        bool pushed = false; ///< a pack that a script pushed on a pane
     } m_audioUse;
     bool m_audioCapturing = false; ///< a chain that shows now reads audio
     /// Starts or stops audio capture for the chains that show now.
     void updateAudioCapture();
     bool m_readsMouse = false; ///< a chain reads the pointer: it moving is a frame
+    bool m_configReadsMouse = false; ///< a configured chain reads the pointer
     QStringList m_paletteCommands; ///< the token of the command that palette id ScriptCommandBase + i runs
     ChromeController* m_controller = nullptr;
     std::unique_ptr<ChromeLayer> m_chrome;

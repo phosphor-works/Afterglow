@@ -317,6 +317,97 @@ TEST_F(ShaderControlsTest, InvalidTransitionsAreAtomicAndSpringHasBoundedLifetim
     EXPECT_FALSE(controls.advance());
     EXPECT_NEAR(strength(), 1.4, 0.001);
 }
+TEST_F(ShaderControlsTest, APushRunsOnItsPaneOnlyAndOutlivesARebuild)
+{
+    QString error;
+    const auto program = library.loadForPane(QStringLiteral("bloom"), {{QStringLiteral("strength"), 0.3}},
+                                             {{QStringLiteral("strength"), 0.9}}, error);
+    ASSERT_TRUE(program) << error.toStdString();
+    QString instance;
+    ASSERT_TRUE(controls.push(QStringLiteral("one"), 0, 7, QStringLiteral("text"), program, instance).isEmpty());
+    EXPECT_TRUE(instance.startsWith(QLatin1String("push:")));
+    // Pane 7 lists it after the configured instances, with the pushed values. Pane 8 does not.
+    const auto listed = controls.describe(7);
+    ASSERT_EQ(listed.size(), 4);
+    const auto pushed = listed.last().toMap();
+    EXPECT_EQ(pushed.value(QStringLiteral("instance")), instance);
+    EXPECT_EQ(pushed.value(QStringLiteral("layer")), QStringLiteral("text"));
+    EXPECT_NEAR(pushed.value(QStringLiteral("values")).toMap().value(QStringLiteral("strength")).toDouble(), 0.9,
+                0.001);
+    EXPECT_EQ(controls.describe(8).size(), 3);
+    EXPECT_EQ(controls.paneChains(7).text.size(), 1u);
+    EXPECT_EQ(controls.paneChains(7).text.front()->instanceId(), instance);
+    EXPECT_TRUE(controls.paneChains(8).empty());
+    // A tab scope reaches only the push's own pane. Another pane alone is refused.
+    ASSERT_TRUE(
+        controls
+            .update(QStringLiteral("one"), {7, 8}, instance, QStringLiteral("tab"), {{QStringLiteral("strength"), 1.2}})
+            .isEmpty());
+    EXPECT_NEAR(strength(7, 3), 1.2, 0.001);
+    EXPECT_FALSE(controls.values(8).contains(instance));
+    EXPECT_FALSE(
+        controls
+            .update(QStringLiteral("one"), {8}, instance, QStringLiteral("pane"), {{QStringLiteral("strength"), 1.2}})
+            .isEmpty());
+    // A rebuild retires the overrides and the configured IDs, not the push.
+    controls.rebuild(chains);
+    ASSERT_EQ(controls.describe(7).size(), 4);
+    EXPECT_EQ(controls.describe(7).last().toMap().value(QStringLiteral("instance")), instance);
+    EXPECT_NEAR(strength(7, 3), 0.9, 0.001);
+    EXPECT_EQ(controls.paneChains(7).text.size(), 1u);
+}
+TEST_F(ShaderControlsTest, PushesGoWithTheirOwnerRunAndPane)
+{
+    QString error;
+    const auto program = library.loadForPane(QStringLiteral("bloom"), {}, {}, error);
+    ASSERT_TRUE(program) << error.toStdString();
+    QString a, b, c, d;
+    ASSERT_TRUE(controls.push(QStringLiteral("one"), 5, 7, QStringLiteral("text"), program, a).isEmpty());
+    ASSERT_TRUE(controls.push(QStringLiteral("one"), 6, 7, QStringLiteral("pane"), program, b).isEmpty());
+    ASSERT_TRUE(controls.push(QStringLiteral("two"), 5, 8, QStringLiteral("background"), program, c).isEmpty());
+    ASSERT_TRUE(controls.push(QStringLiteral("two"), 0, 9, QStringLiteral("cursor"), program, d).isEmpty());
+    EXPECT_EQ(controls.paneChains(7).pane.size(), 1u);
+    EXPECT_EQ(controls.paneChains(8).background.size(), 1u);
+    EXPECT_EQ(controls.paneChains(9).cursor.size(), 1u);
+    // Only the owner releases its push, once.
+    EXPECT_EQ(controls.release(QStringLiteral("two"), a), 0u);
+    EXPECT_EQ(controls.release(QStringLiteral("one"), a), 7u);
+    EXPECT_EQ(controls.release(QStringLiteral("one"), a), 0u);
+    EXPECT_TRUE(controls.paneChains(7).text.empty());
+    // The end of a run releases the pushes of that run of that owner.
+    EXPECT_TRUE(controls.releaseRun(QStringLiteral("one"), 0).isEmpty());
+    EXPECT_EQ(controls.releaseRun(QStringLiteral("one"), 5), QList<quint32>{});
+    EXPECT_EQ(controls.releaseRun(QStringLiteral("one"), 6), QList<quint32>{7});
+    EXPECT_TRUE(controls.paneChains(7).empty());
+    // An unload releases the owner's pushes. A closed pane releases its own.
+    EXPECT_TRUE(controls.removePane(9));
+    EXPECT_FALSE(controls.removePane(9));
+    EXPECT_EQ(controls.clearOwner(QStringLiteral("two")), QList<quint32>{8});
+    EXPECT_TRUE(controls.paneChains(8).empty());
+    EXPECT_EQ(controls.describe(8).size(), 3);
+}
+TEST_F(ShaderControlsTest, APushIsRefusedPastItsLimitsAndForAPackThatDoesNotLoad)
+{
+    QString error;
+    EXPECT_FALSE(library.loadForPane(QStringLiteral("no-such-pack"), {}, {}, error));
+    EXPECT_TRUE(error.contains(QStringLiteral("no-such-pack"))) << error.toStdString();
+    error.clear();
+    EXPECT_FALSE(library.loadForPane(QStringLiteral("bloom"), {}, {{QStringLiteral("strength"), 1e9}}, error));
+    EXPECT_FALSE(error.isEmpty());
+    error.clear();
+    EXPECT_FALSE(library.loadForPane(QStringLiteral("bloom"), {}, {{QStringLiteral("typo"), 1}}, error));
+    EXPECT_FALSE(error.isEmpty());
+    error.clear();
+    const auto program = library.loadForPane(QStringLiteral("bloom"), {}, {}, error);
+    ASSERT_TRUE(program) << error.toStdString();
+    QString instance;
+    EXPECT_FALSE(controls.push(QStringLiteral("one"), 0, 7, QStringLiteral("window"), program, instance).isEmpty());
+    for (int i = 0; i < ShaderControls::MaxPushesPerPane; ++i)
+        ASSERT_TRUE(controls.push(QStringLiteral("one"), 0, 7, QStringLiteral("text"), program, instance).isEmpty());
+    EXPECT_FALSE(controls.push(QStringLiteral("one"), 0, 7, QStringLiteral("text"), program, instance).isEmpty());
+    EXPECT_TRUE(controls.push(QStringLiteral("one"), 0, 8, QStringLiteral("text"), program, instance).isEmpty());
+    EXPECT_EQ(controls.paneChains(7).text.size(), std::size_t(ShaderControls::MaxPushesPerPane));
+}
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
