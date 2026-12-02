@@ -71,7 +71,7 @@ def summarize(environment, results):
             cases.append(case)
             continue
         for name in ('cpu_percent_one_core', 'wall_ms', 'history_fill_ms', 'daemon_start_ms', 'session_new_ms',
-                     'window_new_ms'):
+                     'window_new_ms', 'start_to_window_ms', 'start_to_first_frame_ms', 'script_load_ms'):
             case[name] = spread([run.get(name) for run in runs])
         for metric in ('frame_service', 'frame_intervals', 'terminal_gpu_elapsed',
                        'input_to_submitted_snapshot', 'input_key_to_program', 'input_program',
@@ -96,6 +96,13 @@ def summarize(environment, results):
         case['output_mib_per_second'] = spread([
             run['pty_output']['bytes_since_first_ack'] / run['pty_output']['seconds_since_first_ack'] / 1048576
             for run in runs if run.get('pty_output', {}).get('seconds_since_first_ack', 0) > 0])
+        # What the pane programs of the image and transfer cases timed.
+        case['image_round_trip_ms'] = spread([
+            statistics.median(run['pty_output']['round_trip_ms']) for run in runs
+            if run.get('pty_output', {}).get('round_trip_ms')])
+        case['transfer_mib_per_second'] = spread([
+            run['pty_output']['mib'] * 1000 / statistics.median(run['pty_output']['transfer_ms']) for run in runs
+            if run.get('pty_output', {}).get('transfer_ms')])
         case['gpu_framebuffer_mib'] = spread([
             sample['framebuffer_mib'] for run in runs for sample in run['gpu_process_samples']])
         samples = [sample for run in runs for sample in run['gpu_process_samples']]

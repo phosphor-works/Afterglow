@@ -41,6 +41,11 @@
 
 using namespace Afterglow;
 namespace {
+/// The image of the image case: a photo of the size of a 1080p screen.
+constexpr int ImageWidth = 1920, ImageHeight = 1080;
+/// The file and the password of the transfer case.
+constexpr int TransferMib = 64;
+constexpr const char* TransferPassword = "afterglow-benchmark";
 double nowMs()
 {
     timespec ts{};
@@ -135,12 +140,20 @@ public:
     std::vector<double> frames, intervals, gpu;
     std::function<void()> afterFrame;
     double previous = 0;
+    /// When the window submitted its first frame (nowMs()), or 0.
+    double firstFrame = 0;
     QJsonArray frameSizes;
     bool notify(QObject* receiver, QEvent* event) override
     {
-        if (!measuring || receiver != target
-            || (event->type() != QEvent::UpdateRequest && event->type() != QEvent::Expose))
+        if (receiver != target || (event->type() != QEvent::UpdateRequest && event->type() != QEvent::Expose))
             return QApplication::notify(receiver, event);
+        if (!measuring) {
+            const auto before = target->submittedFrames();
+            const bool result = QApplication::notify(receiver, event);
+            if (firstFrame == 0 && target->submittedFrames() != before)
+                firstFrame = nowMs();
+            return result;
+        }
         const auto before = target->submittedFrames();
         const double start = nowMs();
         const bool result = QApplication::notify(receiver, event);
@@ -220,8 +233,9 @@ int main(int argc, char** argv)
     // Not "session": QGuiApplication takes -session and --session out of the
     // arguments (X11 session management) before the parser sees them.
     for (const auto& name :
-         {"case", "output", "config", "child", "repo", "width", "height", "duration", "history", "samples", "panes",
-          "path", "mux-session", "mux-runtime", "mux-state", "proxy", "window-history", "shaders", "rate"})
+         {"case",      "output",  "config",         "child",   "repo", "width",       "height",
+          "duration",  "history", "samples",        "panes",   "path", "mux-session", "mux-runtime",
+          "mux-state", "proxy",   "window-history", "shaders", "rate", "aglow",       "transfer-data"})
         parser.addOption(
             QCommandLineOption(QString::fromLatin1(name), QString::fromLatin1(name), QStringLiteral("value")));
     const QCommandLineOption accountingOption(QStringLiteral("accounting"),
@@ -242,11 +256,11 @@ int main(int argc, char** argv)
     };
     try {
         const QString mode = str("case"), out = str("output");
-        const QStringList modes{QStringLiteral("idle"),    QStringLiteral("idle-blink"), QStringLiteral("scroll"),
-                                QStringLiteral("wheel"),   QStringLiteral("resize"),     QStringLiteral("history"),
-                                QStringLiteral("input"),   QStringLiteral("input-load"), QStringLiteral("scripts"),
-                                QStringLiteral("attach"),  QStringLiteral("shader"),     QStringLiteral("panes"),
-                                QStringLiteral("overview")};
+        const QStringList modes{QStringLiteral("idle"),     QStringLiteral("idle-blink"), QStringLiteral("scroll"),
+                                QStringLiteral("wheel"),    QStringLiteral("resize"),     QStringLiteral("history"),
+                                QStringLiteral("input"),    QStringLiteral("input-load"), QStringLiteral("scripts"),
+                                QStringLiteral("attach"),   QStringLiteral("shader"),     QStringLiteral("panes"),
+                                QStringLiteral("overview"), QStringLiteral("image"),      QStringLiteral("transfer")};
         if (!modes.contains(mode) || out.isEmpty() || str("config").isEmpty())
             throw std::runtime_error("Missing or invalid case/output/config");
         // The way to the pane's terminal: its own PTY (local), a session of
@@ -267,6 +281,10 @@ int main(int argc, char** argv)
             throw std::runtime_error("The rendering cases have only the local path");
         if (mode != QLatin1String("scripts") && str("child").isEmpty())
             throw std::runtime_error("Missing child");
+        if (mode == QLatin1String("transfer")
+            && (str("aglow").isEmpty()
+                || (str("transfer-data") != QLatin1String("random") && str("transfer-data") != QLatin1String("text"))))
+            throw std::runtime_error("The transfer case needs --aglow and --transfer-data random or text");
         const bool accounting = parser.isSet(accountingOption);
         // 720 pixels fit the 75-column rows of fill() at the benchmark font.
         const int width = integer("width", 1920, 720, 7680), height = integer("height", 1080, 480, 4320);
@@ -313,7 +331,10 @@ int main(int argc, char** argv)
             {QStringLiteral("Terminal"),
              QJsonObject{{QStringLiteral("cursorBlink"), mode == QLatin1String("idle-blink")},
                          {QStringLiteral("scrollback"), 1000000},
-                         {QStringLiteral("shellIntegration"), QStringLiteral("disabled")}}},
+                         {QStringLiteral("shellIntegration"), QStringLiteral("disabled")},
+                         // The transfer case's program gives it: no permission dialog.
+                         {QStringLiteral("fileTransferPassword"),
+                          mode == QLatin1String("transfer") ? QString::fromLatin1(TransferPassword) : QString()}}},
             {QStringLiteral("Window"),
              QJsonObject{{QStringLiteral("decorations"), false}, {QStringLiteral("tabBar"), QStringLiteral("never")}}},
             {QStringLiteral("Font"),
@@ -361,6 +382,19 @@ int main(int argc, char** argv)
             program = {QStringLiteral("python3"), str("child"), mode, out};
         else if (mode == QLatin1String("panes") || mode == QLatin1String("overview"))
             program = {QStringLiteral("python3"), str("child"), QStringLiteral("stream"), QString::number(rate)};
+        else if (mode == QLatin1String("image"))
+            program = {QStringLiteral("python3"),   str("child"),
+                       QStringLiteral("image"),     out,
+                       QString::number(ImageWidth), QString::number(ImageHeight)};
+        else if (mode == QLatin1String("transfer"))
+            program = {QStringLiteral("python3"),
+                       str("child"),
+                       QStringLiteral("transfer"),
+                       out,
+                       str("aglow"),
+                       QString::number(TransferMib),
+                       QString::fromLatin1(TransferPassword),
+                       str("transfer-data")};
         else if (mode != QLatin1String("scripts"))
             program = {QStringLiteral("python3"), str("child"), QStringLiteral("fill"), out,
                        QString::number(mode.startsWith(QLatin1String("idle")) ? 0 : retained)};
@@ -485,6 +519,7 @@ int main(int argc, char** argv)
         const double windowStart = nowMs();
         auto* window = app.newWindow(options);
         result.insert(QStringLiteral("window_new_ms"), nowMs() - windowStart);
+        result.insert(QStringLiteral("window_new_monotonic_ms"), windowStart);
         qt.target = window;
         window->setGpuTimingEnabled(true);
         window->resize(width, height);
@@ -502,6 +537,8 @@ int main(int argc, char** argv)
         auto* pane = window->focusedPane();
         if (!pane || pane->isHeld())
             throw std::runtime_error("Child did not start");
+        // On CLOCK_MONOTONIC, as the runner's start of the process.
+        result.insert(QStringLiteral("first_frame_monotonic_ms"), qt.firstFrame);
         result.insert(QStringLiteral("width"), window->width());
         result.insert(QStringLiteral("height"), window->height());
         result.insert(QStringLiteral("dpr"), window->devicePixelRatio());
@@ -612,6 +649,14 @@ int main(int argc, char** argv)
             waitMs(duration * 1000);
         } else if (mode == QLatin1String("panes")) {
             // The panes write their rows: the window draws what they change.
+            waitMs(duration * 1000);
+        } else if (mode == QLatin1String("image") || mode == QLatin1String("transfer")) {
+            // The pane program starts its images or transfers now, and
+            // times them itself (<output>.child.json).
+            QFile go(out + QStringLiteral(".go"));
+            if (!go.open(QIODevice::WriteOnly))
+                throw std::runtime_error("Cannot start the pane program");
+            go.close();
             waitMs(duration * 1000);
         } else if (mode == QLatin1String("overview")) {
             // Every 200 ms in turn: open the overview, move the highlight to
@@ -822,7 +867,10 @@ int main(int argc, char** argv)
             };
             ScriptHost host(callbacks);
             host.setSearchPaths({scriptDir});
+            // The load: the VM, the prelude and the script's own top level.
+            const double loadStart = nowMs();
             host.setEnabled(true);
+            result.insert(QStringLiteral("script_load_ms"), nowMs() - loadStart);
             if (host.scriptIds() != QStringList{QStringLiteral("phosphor")})
                 throw std::runtime_error("Phosphor script did not load");
             // Execute the real callback, but discard returned effects to isolate VM time.
