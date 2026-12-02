@@ -445,10 +445,10 @@ TerminalWindow::TerminalWindow(Services& services, const WindowOptions& options)
         } else if (paneAlive) {
             actOnPane(pane, Action(id));
         } else {
-            constexpr std::array windowItems{Action::CommandPalette, Action::RenameTab,    Action::NewTab,
-                                             Action::CloseTab,       Action::NewWindow,    Action::CloseWindow,
-                                             Action::OpenConfig,     Action::ReloadConfig, Action::RenameSession,
-                                             Action::DetachSession,  Action::SwitchSession};
+            constexpr std::array windowItems{Action::CommandPalette, Action::RenameTab,     Action::NewTab,
+                                             Action::CloseTab,       Action::NewWindow,     Action::CloseWindow,
+                                             Action::OpenConfig,     Action::ReloadConfig,  Action::RenameSession,
+                                             Action::DetachSession,  Action::SwitchSession, Action::CloseOtherTabs};
             if (std::find(windowItems.begin(), windowItems.end(), Action(id)) != windowItems.end())
                 performAction(Action(id));
         }
@@ -2462,6 +2462,8 @@ bool TerminalWindow::actOnPane(Pane* pane, Action action)
         case Action::CloseTab:
             requestCloseTabs({tab});
             return true;
+        case Action::CloseOtherTabs:
+            return closeOtherTabs(tab);
         case Action::RenameTab:
             renameTab(tab);
             return true;
@@ -2861,16 +2863,9 @@ void TerminalWindow::runTabMenuItem(int id)
     case TabMenuClose:
         requestCloseTabs({index});
         break;
-    case TabMenuCloseOthers: {
-        QList<int> others;
-        for (int i = 0; i < int(m_tabs.size()); ++i) {
-            if (i != index) {
-                others << i;
-            }
-        }
-        requestCloseTabs(others);
+    case TabMenuCloseOthers:
+        closeOtherTabs(index);
         break;
-    }
     case TabMenuCloseRight: {
         QList<int> right;
         for (int i = index + 1; i < int(m_tabs.size()); ++i) {
@@ -2882,6 +2877,46 @@ void TerminalWindow::runTabMenuItem(int id)
     default:
         break;
     }
+}
+
+bool TerminalWindow::closeOtherTabs(int index)
+{
+    if (index < 0 || index >= int(m_tabs.size()) || m_tabs.size() < 2)
+        return false;
+    QList<int> others;
+    for (int i = 0; i < int(m_tabs.size()); ++i) {
+        if (i != index)
+            others << i;
+    }
+    requestCloseTabs(others);
+    return true;
+}
+
+bool TerminalWindow::closeOtherPanes(Pane* pane)
+{
+    const int tab = pane ? tabOf(pane) : -1;
+    if (tab < 0)
+        return false;
+    QList<Pane*> others;
+    m_tabs[std::size_t(tab)]->splits->forEachPane([&](Pane* p, const QRect&) {
+        if (p != pane)
+            others << p;
+    });
+    if (others.isEmpty())
+        return false;
+    // By pointer guard: a pane may close by itself while the prompt is open.
+    QList<QPointer<Pane>> closing;
+    for (Pane* p : others)
+        closing << p;
+    const QString what =
+        others.size() == 1 ? QStringLiteral("the other split") : QStringLiteral("%1 splits").arg(others.size());
+    confirmClose(others, what, [this, closing] {
+        for (const QPointer<Pane>& p : closing) {
+            if (p)
+                closePane(p);
+        }
+    });
+    return true;
 }
 
 void TerminalWindow::openTabMenu(int index, const QPointF& pos)
@@ -4144,7 +4179,9 @@ bool TerminalWindow::handleShortcut(QKeyEvent* e)
                                               Action::SplitLeft,
                                               Action::SplitUp,
                                               Action::ClosePane,
+                                              Action::CloseOtherPanes,
                                               Action::CloseTab,
+                                              Action::CloseOtherTabs,
                                               Action::MovePaneToTab,
                                               Action::MovePaneToWindow,
                                               Action::DetachTab,
@@ -4450,6 +4487,10 @@ bool TerminalWindow::performAction(Action action)
     case Action::CloseTab:
         requestCloseTabs({m_currentTab});
         return true;
+    case Action::CloseOtherTabs:
+        return closeOtherTabs(m_currentTab);
+    case Action::CloseOtherPanes:
+        return closeOtherPanes(m_focused);
     case Action::ToggleFullscreen:
         if (m_quick) {
             return false;
@@ -5387,11 +5428,15 @@ void TerminalWindow::openContextMenu(const QPointF& pos, const LinkHover& link)
                       action(Action::SplitUp, QStringLiteral("Split Up"), "view-split-top-bottom"), separator,
                       action(Action::EqualizeSplits, QStringLiteral("Equalize Splits"), "distribute-horizontal-equal",
                              m_splits && m_splits->paneCount() > 1),
-                      action(Action::ClosePane, QStringLiteral("Close Split"), "view-close", pane)});
-    items << submenu(QStringLiteral("Tab"), "tab-new",
-                     {action(Action::RenameTab, QStringLiteral("Change Tab Title\u2026"), "document-edit"),
-                      action(Action::NewTab, QStringLiteral("New Tab"), "tab-new"),
-                      action(Action::CloseTab, QStringLiteral("Close Tab"), "tab-close")});
+                      action(Action::ClosePane, QStringLiteral("Close Split"), "view-close", pane),
+                      action(Action::CloseOtherPanes, QStringLiteral("Close Other Splits"), "view-close",
+                             pane && m_splits && m_splits->paneCount() > 1)});
+    items << submenu(
+        QStringLiteral("Tab"), "tab-new",
+        {action(Action::RenameTab, QStringLiteral("Change Tab Title\u2026"), "document-edit"),
+         action(Action::NewTab, QStringLiteral("New Tab"), "tab-new"),
+         action(Action::CloseTab, QStringLiteral("Close Tab"), "tab-close"),
+         action(Action::CloseOtherTabs, QStringLiteral("Close Other Tabs"), "tab-close-other", m_tabs.size() > 1)});
     if (m_session) {
         items << submenu(tr("Session %1").arg(sessionName()), "view-list-tree",
                          {action(Action::RenameSession, QStringLiteral("Rename Session\u2026"), "document-edit"),

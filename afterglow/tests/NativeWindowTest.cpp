@@ -2517,6 +2517,7 @@ TEST_F(NativeWindow, AccessiblePaneRunsThePaneActionsOfThePalette)
                                     Action::SplitLeft,
                                     Action::SplitUp,
                                     Action::ClosePane,
+                                    Action::CloseOtherPanes,
                                     Action::TogglePaneZoom,
                                     Action::ResizeLeft,
                                     Action::ResizeRight,
@@ -2539,7 +2540,7 @@ TEST_F(NativeWindow, AccessiblePaneRunsThePaneActionsOfThePalette)
         if (paneActions.contains(action))
             expected.append(Keybinds::title(action));
     expected.append(QAccessibleActionInterface::setFocusAction());
-    EXPECT_EQ(expected.size(), 46);
+    EXPECT_EQ(expected.size(), 47);
     EXPECT_EQ(actions->actionNames(), expected);
     EXPECT_EQ(actions->keyBindingsForAction(QStringLiteral("Copy")), QStringList{QStringLiteral("Ctrl+Shift+C")});
     // Titles only: the token of a pane action, and the title of an action
@@ -7772,6 +7773,73 @@ TEST_F(NativeWindow, ContextMenuActsOnThePaneItOpenedOn)
     chrome->answerTitle(QStringLiteral("menu-pane"));
     EXPECT_EQ(first->userTitle(), QStringLiteral("menu-pane"));
     EXPECT_NE(second->userTitle(), QStringLiteral("menu-pane"));
+}
+
+// Close Other Panes and Close Other Tabs keep the pane or tab that they come
+// from and ask first about the programs of the others. A key or the palette,
+// afterglow ctl action and afterglow.action reach them. With nothing else to
+// close, they are unavailable.
+TEST_F(NativeWindow, CloseOtherPanesAndTabsKeepTheirOwn)
+{
+    Pane* first = window->focusedPane();
+    ASSERT_NE(first, nullptr);
+    EXPECT_FALSE(window->runAction(first, Action::CloseOtherPanes));
+    EXPECT_FALSE(window->runAction(first, Action::CloseOtherTabs));
+    auto* chrome = window->findChild<ChromeController*>();
+    ASSERT_NE(chrome, nullptr);
+    Control& control = application->control();
+    PaneLaunchOptions cat;
+    cat.command = {QStringLiteral("cat")};
+    QString error;
+
+    // Two more panes in the tab: a cancel keeps them, a yes closes them.
+    QPointer<Pane> right = window->splitPane(first, SplitTree::Direction::Right, cat, &error);
+    ASSERT_NE(right, nullptr) << error.toStdString();
+    QPointer<Pane> down = window->splitPane(right, SplitTree::Direction::Down, cat, &error);
+    ASSERT_NE(down, nullptr) << error.toStdString();
+    ASSERT_TRUE(window->runAction(first, Action::CloseOtherPanes));
+    ASSERT_TRUE(chrome->confirmPromptOpen());
+    EXPECT_EQ(chrome->confirmPrompt().value(QStringLiteral("heading")).toString(), QStringLiteral("Close 2 splits?"));
+    chrome->answerConfirm(false);
+    ASSERT_TRUE(settleQueued());
+    EXPECT_TRUE(right && down);
+    ASSERT_TRUE(window->runAction(first, Action::CloseOtherPanes));
+    chrome->answerConfirm(true);
+    EXPECT_TRUE(waitDeleting([&] {
+        return !right && !down;
+    }));
+    EXPECT_EQ(window->focusedPane(), first);
+    EXPECT_EQ(window->tabs().size(), 1u);
+
+    // afterglow ctl action, with one other pane.
+    right = window->splitPane(first, SplitTree::Direction::Right, cat, &error);
+    ASSERT_NE(right, nullptr) << error.toStdString();
+    EXPECT_EQ(control.runClientAction(first->id(), QStringLiteral("close_other_panes")), QString());
+    ASSERT_TRUE(chrome->confirmPromptOpen());
+    EXPECT_EQ(chrome->confirmPrompt().value(QStringLiteral("heading")).toString(),
+              QStringLiteral("Close the other split?"));
+    chrome->answerConfirm(true);
+    EXPECT_TRUE(waitDeleting([&] {
+        return !right;
+    }));
+
+    // Two more tabs. afterglow.action from a tab that is not on screen keeps
+    // that tab.
+    QPointer<Pane> second = window->openTab(cat, &error);
+    ASSERT_NE(second, nullptr) << error.toStdString();
+    QPointer<Pane> third = window->openTab(cat, &error);
+    ASSERT_NE(third, nullptr) << error.toStdString();
+    const quint32 secondTab = window->tabIdOf(second);
+    window->revealPane(first);
+    EXPECT_EQ(control.runScriptAction(second->id(), QStringLiteral("close_other_tabs")), QString());
+    ASSERT_TRUE(chrome->confirmPromptOpen());
+    EXPECT_EQ(chrome->confirmPrompt().value(QStringLiteral("heading")).toString(), QStringLiteral("Close 2 tabs?"));
+    chrome->answerConfirm(true);
+    ASSERT_TRUE(waitFor([&] {
+        return window->tabs().size() == 1u;
+    }));
+    EXPECT_EQ(window->tabs()[0].id, secondTab);
+    EXPECT_FALSE(window->runAction(second, Action::CloseOtherTabs));
 }
 
 TEST_F(NativeWindow, ATabThatClosesTakesItsTabMenuWithIt)

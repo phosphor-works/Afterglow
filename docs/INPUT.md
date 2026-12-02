@@ -84,7 +84,9 @@ A held key also runs these actions once:
 - `split_left`
 - `split_up`
 - `close_pane`
+- `close_other_panes`
 - `close_tab`
+- `close_other_tabs`
 - `move_pane_to_tab`
 - `move_pane_to_window`
 - `detach_tab`
