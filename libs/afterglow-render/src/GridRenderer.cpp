@@ -1067,7 +1067,8 @@ void WindowRenderer::setShaderChains(ShaderChains chains)
     // Maps of the old chains, and pipelines made for their programs.
     if (m_pointerMaps)
         m_pointerMaps->clear();
-    if (chains.empty()) {
+    // The panes' own chains stay: their scripts release them.
+    if (chains.empty() && !(m_post && m_post->hasPaneChains())) {
         m_post.reset();
         m_postWasActive = false;
         return;
@@ -1076,6 +1077,22 @@ void WindowRenderer::setShaderChains(ShaderChains chains)
         m_post = std::make_unique<PostChain>(m_device);
     }
     m_post->setChains(std::move(chains));
+}
+
+void WindowRenderer::setPaneChains(std::uint32_t pane, PaneShaderChains chains)
+{
+    if (!m_post) {
+        if (chains.empty())
+            return;
+        m_post = std::make_unique<PostChain>(m_device);
+    }
+    // A pack that asks for another offscreen format (HDR) makes new render
+    // passes in prepare(): the grid's pipelines follow their generation.
+    m_post->setPaneChains(pane, std::move(chains));
+    if (m_post->chains().empty() && !m_post->hasPaneChains()) {
+        m_post.reset();
+        m_postWasActive = false;
+    }
 }
 
 bool WindowRenderer::animating() const
@@ -2356,6 +2373,7 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
                 st.signals[i] = {sig.value, now - age};
             }
             st.shaderParameters = pane.params.shaderParameters;
+            st.pane = pane.params.id;
             return st;
         };
         // The pointer maps of what this frame draws: each pane at its

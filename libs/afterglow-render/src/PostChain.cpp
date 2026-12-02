@@ -215,7 +215,9 @@ bool PostChain::animated() const noexcept
             }
         }
     }
-    return false;
+    return anyPaneChain([&](const ShaderProgram& p) {
+        return p.animated() || settling(p);
+    });
 }
 
 bool PostChain::showing(const std::vector<ShaderProgramPtr>& chain) const noexcept
@@ -236,9 +238,10 @@ const std::vector<ShaderProgramPtr>* PostChain::eventChain() const noexcept
 
 bool PostChain::audioReactive() const
 {
-    if (m_chains.anyAlwaysOn([](const ShaderProgram& p) {
-            return p.requiresAudio();
-        }))
+    const auto audio = [](const ShaderProgram& p) {
+        return p.requiresAudio();
+    };
+    if (m_chains.anyAlwaysOn(audio) || anyPaneChain(audio))
         return true;
     // Pane effects run under the overview and a tab switch too (record()).
     for (const auto* chain : {&m_chains.overview, &m_chains.tabTransition, &m_chains.paneEffects}) {
@@ -275,7 +278,10 @@ bool PostChain::textHistory() const
 
 bool PostChain::layered() const
 {
-    return !m_chains.background.empty() || !m_chains.text.empty() || !m_chains.cursor.empty() || textHistory();
+    return !m_chains.background.empty() || !m_chains.text.empty() || !m_chains.cursor.empty() || textHistory()
+        || std::any_of(m_paneChains.begin(), m_paneChains.end(), [](const auto& item) {
+               return !item.second.background.empty() || !item.second.text.empty() || !item.second.cursor.empty();
+           });
 }
 
 void PostChain::setChains(ShaderChains chains)
@@ -302,6 +308,76 @@ void PostChain::setChains(ShaderChains chains)
         m_pick->broken = false;
         m_pick->wanted.reset();
         m_pick->ready.reset();
+    }
+}
+
+void PostChain::setPaneChains(std::uint32_t pane, PaneShaderChains chains)
+{
+    std::vector<ShaderProgramPtr> leaving;
+    if (const auto it = m_paneChains.find(pane); it != m_paneChains.end()) {
+        for (const auto PaneShaderChains::* chain : {&PaneShaderChains::background, &PaneShaderChains::text,
+                                                     &PaneShaderChains::cursor, &PaneShaderChains::pane})
+            for (const ShaderProgramPtr& program : it->second.*chain)
+                if (!chains.any([&](const ShaderProgram& p) {
+                        return &p == program.get();
+                    }))
+                    leaving.push_back(program);
+    }
+    if (chains.empty())
+        m_paneChains.erase(pane);
+    else
+        m_paneChains[pane] = std::move(chains);
+    // Held here until their state is gone, so that no new program takes an
+    // address that the maps still name.
+    for (const ShaderProgramPtr& program : leaving)
+        forgetProgram(*program);
+}
+
+void PostChain::forgetProgram(const ShaderProgram& program)
+{
+    // A program that a chain still holds keeps its state.
+    const auto held = [&](const ShaderProgram* p) {
+        const auto same = [p](const ShaderProgram& other) {
+            return &other == p;
+        };
+        return m_chains.any(same) || anyPaneChain(same);
+    };
+    if (held(&program))
+        return;
+    // Bindings of this frame can name the buffers' textures: none is recorded between frames.
+    m_bindings.clear();
+    for (auto it = m_buffers.begin(); it != m_buffers.end();) {
+        if (std::get<0>(it->first) == &program) {
+            for (const auto& pass : it->second)
+                if (pass)
+                    m_bufferBytes -= pass->bytes;
+            it = m_buffers.erase(it);
+        } else
+            ++it;
+    }
+    std::erase_if(m_bufferInstances, [&](const auto& instance) {
+        return std::get<0>(instance) == &program;
+    });
+    std::erase_if(m_pipelines, [&](const auto& item) {
+        return item.first.first == &program;
+    });
+    // A buffer pass is shared with the other copies of its pack: it goes only
+    // when no program that a chain holds has it.
+    for (const auto& pass : program.buffers()) {
+        const bool shared = [&] {
+            const auto uses = [&](const ShaderProgram& other) {
+                return std::any_of(other.buffers().begin(), other.buffers().end(), [&](const auto& b) {
+                    return b == pass;
+                });
+            };
+            return m_chains.any(uses) || anyPaneChain(uses);
+        }();
+        if (shared)
+            continue;
+        std::erase_if(m_pipelines, [&](const auto& item) {
+            return item.first.first == pass.get();
+        });
+        m_meshVertices.erase(pass.get());
     }
 }
 
@@ -1405,9 +1481,9 @@ std::vector<PostChain::BufferInputs> PostChain::runBuffers(RenderFrame& frame, c
     return result;
 }
 
-int PostChain::runLayerChain(RenderFrame& frame, const std::vector<ShaderProgramPtr>& chain, int input,
-                             const std::vector<ShaderRegionState>& panes, const ShaderFrameTime& time, int& ubo,
-                             int scope)
+int PostChain::runLayerChain(RenderFrame& frame, const std::vector<ShaderProgramPtr>& chain, PaneChain paneChain,
+                             int input, const std::vector<ShaderRegionState>& panes, const ShaderFrameTime& time,
+                             int& ubo, int scope)
 {
     auto* cb = frame.commands();
     QRhi* rhi = m_device.rhi();
@@ -1460,7 +1536,103 @@ int PostChain::runLayerChain(RenderFrame& frame, const std::vector<ShaderProgram
         }
         current = out;
     }
-    return current;
+    return runPaneSteps(frame, paneChain, current, panes, time, ubo, scope, chain.size(), true);
+}
+
+const ShaderProgram* PostChain::paneStep(const ShaderRegionState& region, PaneChain chain, std::size_t step) const
+{
+    if (!chain || region.pane == 0 || region.rect.isEmpty())
+        return nullptr;
+    const auto it = m_paneChains.find(region.pane);
+    if (it == m_paneChains.end())
+        return nullptr;
+    const auto& programs = it->second.*chain;
+    return step < programs.size() ? programs[step].get() : nullptr;
+}
+
+int PostChain::runPaneSteps(RenderFrame& frame, PaneChain chain, int current,
+                            const std::vector<ShaderRegionState>& regions, const ShaderFrameTime& time, int& ubo,
+                            int scope, std::size_t firstStep, bool layer)
+{
+    if (!chain || m_paneChains.empty())
+        return current;
+    auto* cb = frame.commands();
+    QRhi* rhi = m_device.rhi();
+    const ShaderProgram& through = *ShaderProgram::passthrough();
+    for (std::size_t step = 0;; ++step) {
+        std::vector<const ShaderProgram*> programs(regions.size());
+        for (std::size_t i = 0; i < regions.size(); ++i)
+            programs[i] = paneStep(regions[i], chain, step);
+        if (std::all_of(programs.begin(), programs.end(), [](const ShaderProgram* p) {
+                return p == nullptr;
+            }))
+            return current;
+        // The buffers of each program, over the regions that run it. The
+        // step counts on from the window's chain, so that a pane's buffers
+        // never meet the window's.
+        std::vector<BufferInputs> buffers(regions.size());
+        for (std::size_t i = 0; i < regions.size(); ++i) {
+            if (!programs[i]
+                || std::find(programs.begin(), programs.begin() + std::ptrdiff_t(i), programs[i])
+                    != programs.begin() + std::ptrdiff_t(i))
+                continue;
+            std::vector<ShaderRegionState> group;
+            std::vector<std::size_t> members;
+            for (std::size_t j = i; j < regions.size(); ++j)
+                if (programs[j] == programs[i]) {
+                    group.push_back(regions[j]);
+                    members.push_back(j);
+                }
+            auto inputs = runBuffers(frame, *programs[i], scope, int(firstStep + step), current, group, time, ubo);
+            for (std::size_t k = 0; k < members.size(); ++k)
+                buffers[members[k]] = inputs[k];
+        }
+        int out = 0;
+        if (layer) {
+            out = FirstLayerTexture;
+            while (std::find(std::begin(m_layerTexture), std::end(m_layerTexture), out) != std::end(m_layerTexture))
+                ++out;
+        } else {
+            out = 1 - current;
+        }
+        QRhiResourceUpdateBatch* updates = frame.stage(rhi->nextResourceUpdateBatch());
+        if (!layer)
+            updates->copyTexture(m_textures[out].get(), m_textures[current].get());
+        // A layer's target clears: the regions with no program here draw
+        // their pixels through. A pane target keeps the copy of its input.
+        std::vector<const ShaderProgram*> drawn(regions.size());
+        std::vector<QRhiShaderResourceBindings*> resources(regions.size());
+        for (std::size_t i = 0; i < regions.size(); ++i) {
+            drawn[i] = programs[i] ? programs[i] : layer && !regions[i].rect.isEmpty() ? &through : nullptr;
+            if (!drawn[i])
+                continue;
+            TerminalUniforms u;
+            fill(u, regions[i], time, *drawn[i], programs[i] ? &buffers[i] : nullptr);
+            updates->updateDynamicBuffer(uniformBuffer(ubo), 0, sizeof u, &u);
+            resources[i] =
+                bindings(ubo++, current, &regions[i], drawn[i], programs[i] ? &buffers[i] : nullptr, updates);
+        }
+        if (layer)
+            frame.beginPass(m_layerTargets[out - FirstLayerTexture].get(), Qt::transparent, {1.0f, 0}, updates);
+        else
+            frame.beginPass(m_targets[out].get(), Qt::black, {1.0f, 0}, updates);
+        cb->setViewport({0, 0, float(m_size.width()), float(m_size.height())});
+        for (std::size_t i = 0; i < regions.size(); ++i) {
+            if (!drawn[i])
+                continue;
+            cb->setGraphicsPipeline(pipeline(*drawn[i], layer ? m_gridPass.get() : m_renderPass.get()));
+            cb->setScissor(scissorFor(regions[i].rect, m_size));
+            cb->setShaderResources(resources[i]);
+            cb->draw(drawn[i]->vertexCount());
+        }
+        frame.endPass();
+        if (layer) {
+            for (int& t : m_layerTexture)
+                if (t == current)
+                    t = out;
+        }
+        current = out;
+    }
 }
 
 void PostChain::composite(RenderFrame& frame, const std::vector<ShaderRegionState>& panes,
@@ -1512,11 +1684,15 @@ void PostChain::composite(RenderFrame& frame, const std::vector<ShaderRegionStat
         m_hostHistoryFrame = m_frame;
     }
     int ubo = m_nextUbo;
-    const int background = runLayerChain(frame, m_chains.background, m_layerTexture[0], panes, time, ubo, 0);
-    const int text = runLayerChain(frame, m_chains.text, m_layerTexture[1], panes, time, ubo, 1);
-    const int cursor = runLayerChain(frame, m_chains.cursor, m_layerTexture[2], panes, time, ubo, 2);
-    const int other = otherCursors ? runLayerChain(frame, m_chains.cursor, m_layerTexture[3], panes, time, ubo, 5)
-                                   : m_layerTexture[3];
+    const int background = runLayerChain(frame, m_chains.background, &PaneShaderChains::background, m_layerTexture[0],
+                                         panes, time, ubo, 0);
+    const int text =
+        runLayerChain(frame, m_chains.text, &PaneShaderChains::text, m_layerTexture[1], panes, time, ubo, 1);
+    const int cursor =
+        runLayerChain(frame, m_chains.cursor, &PaneShaderChains::cursor, m_layerTexture[2], panes, time, ubo, 2);
+    const int other = otherCursors
+        ? runLayerChain(frame, m_chains.cursor, &PaneShaderChains::cursor, m_layerTexture[3], panes, time, ubo, 5)
+        : m_layerTexture[3];
     m_nextUbo = ubo;
 
     QRhiResourceUpdateBatch* updates = frame.stage(m_device.rhi()->nextResourceUpdateBatch());
@@ -1566,7 +1742,7 @@ bool PostChain::hostsReadHistory() const
     for (const auto* chain : {&m_chains.background, &m_chains.text, &m_chains.cursor, &m_chains.pane})
         if (ShaderChains::anyIn(*chain, reads))
             return true;
-    return false;
+    return anyPaneChain(reads);
 }
 
 std::vector<PostChain::HistoryRegion> PostChain::historyRegions(const std::vector<ShaderRegionState>& panes)
@@ -1690,7 +1866,7 @@ void PostChain::fill(TerminalUniforms& u, const ShaderRegionState& s, const Shad
 
 int PostChain::runRegionChain(RenderFrame& frame, const std::vector<ShaderProgramPtr>& chain, int current,
                               const std::vector<ShaderRegionState>& regions, const ShaderFrameTime& time, int& ubo,
-                              int scope)
+                              int scope, PaneChain paneChain)
 {
     // Each step copies the input, then reshades every region.
     auto* cb = frame.commands();
@@ -1722,7 +1898,7 @@ int PostChain::runRegionChain(RenderFrame& frame, const std::vector<ShaderProgra
         frame.endPass();
         current = out;
     }
-    return current;
+    return runPaneSteps(frame, paneChain, current, regions, time, ubo, scope, chain.size(), false);
 }
 
 void PostChain::captureOverlayHosts(RenderFrame& frame, const std::vector<ShaderRegionState>& hosts,
@@ -1734,7 +1910,7 @@ void PostChain::captureOverlayHosts(RenderFrame& frame, const std::vector<Shader
     // overlay, so the transition starts on exactly what showed. Their buffers
     // are their own, by snapshot, and go on from frame to frame.
     int ubo = m_nextUbo;
-    const int current = runRegionChain(frame, m_chains.pane, 0, hosts, time, ubo, 3);
+    const int current = runRegionChain(frame, m_chains.pane, 0, hosts, time, ubo, 3, &PaneShaderChains::pane);
     m_nextUbo = ubo;
     // Their text layer, as composite(hosts) left it, is their history for
     // the next frame of the fade: kept after their pane chain, which read
@@ -1777,7 +1953,7 @@ void PostChain::record(RenderFrame& frame, const std::vector<ShaderRegionState>&
     int current = 0; // texture holding the latest image
     int ubo = m_nextUbo;
 
-    current = runRegionChain(frame, m_chains.pane, current, panes, time, ubo, 3);
+    current = runRegionChain(frame, m_chains.pane, current, panes, time, ubo, 3, &PaneShaderChains::pane);
     // An overlay fading in or out: over its pane, between the pane shaders
     // that both images have and the window shaders over the result.
     if (overlayTransitionShowing() && !m_overlayTransitions.empty())

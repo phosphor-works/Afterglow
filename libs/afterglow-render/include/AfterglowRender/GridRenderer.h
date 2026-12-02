@@ -320,6 +320,10 @@ public:
 
     /// Post-processing shaders: over each layer, each pane and the whole window.
     void setShaderChains(ShaderChains chains);
+    /// The packs that pane @p pane (PaneParams::id) runs after the window's
+    /// layer and pane chains (PostChain::setPaneChains). Empty chains remove
+    /// them. The other panes keep their buffers and text history.
+    void setPaneChains(std::uint32_t pane, PaneShaderChains chains);
     /// The host keeps scheduling frames while this is true: an always-on
     /// shader animates, the scrollback count eases, the overview or a tab
     /// transition shows, or a pane effect moves. An overlay's fade is the

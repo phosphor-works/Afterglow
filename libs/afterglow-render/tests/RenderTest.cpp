@@ -2282,6 +2282,123 @@ TEST_F(Render, PersistentBufferIsolatesPanesAndResetsIdentityAndTheme)
     EXPECT_PIXEL(image, inRight, qRgb(91, 0, 0));
 }
 
+namespace {
+/// A pack that paints its whole region in @p color: what a pane's own chain draws.
+ShaderProgramPtr solidProgram(const char* id, const char* color)
+{
+    ShaderProgramSource src;
+    src.id = QString::fromLatin1(id);
+    src.code = QByteArray("vec4 pTerminal(vec2 uv){return ") + color + ";}";
+    QString error;
+    auto program = ShaderProgram::compile(src, &error);
+    EXPECT_TRUE(program) << error.toStdString();
+    return program ? program->instance(QString::fromLatin1(id) + QStringLiteral("-pushed")) : nullptr;
+}
+} // namespace
+
+TEST_F(Render, PaneChainsRunOnTheirPaneAndLeaveTheOtherPanesBuffers)
+{
+    ShaderProgramSource src;
+    src.id = QStringLiteral("accumulate");
+    ShaderBufferSource buffer;
+    buffer.feedback = true;
+    buffer.scale = .375f;
+    buffer.code =
+        "#include <terminal_multipass.glsl>\n"
+        "vec4 pTerminal(vec2 uv){vec4 c=texture(iChannel0,uv)+vec4(customParams[0].x,0,0,0);c.a=1.;return c;}";
+    src.buffers = {buffer};
+    src.code = "#include <terminal_multipass.glsl>\nvec4 pTerminal(vec2 uv){return texture(iChannel0,uv);}";
+    QString error;
+    auto p = ShaderProgram::compile(src, &error);
+    ASSERT_TRUE(p) << error.toStdString();
+    auto program = p->instance(QStringLiteral("accumulate"));
+    ShaderChains chains;
+    chains.background = {program};
+    renderer->setShaderChains(chains);
+    terminal->feed("\x1b[?25l");
+    snapshot.capture(*terminal);
+    PaneSnapshot other = snapshot;
+    const QSize size(Cols * cw + 3, Rows * ch + 1), frame(size.width() * 2, size.height());
+    WindowRenderer::Pane left{&snapshot, {}}, right{&other, {}};
+    left.params.id = 1;
+    right.params.id = 2;
+    left.params.rect = QRect(QPoint(0, 0), size);
+    right.params.rect = QRect(QPoint(size.width(), 0), size);
+    right.params.contentOrigin = right.params.rect.topLeft();
+    ShaderParameterValues values;
+    values.paramMask = 1;
+    values.params[0] = .05f;
+    left.params.shaderParameters.insert(program->instanceId(), values);
+    right.params.shaderParameters.insert(program->instanceId(), values);
+    const QPoint inLeft = cellCenter(2, 2), inRight = cellCenter(2, 2) + QPoint(size.width(), 0);
+    // Each frame adds 13 in each pane's 8-bit buffer.
+    renderer->renderToImage(frame, {left, right}, {}, 0xFF000000u);
+    auto image = renderer->renderToImage(frame, {left, right}, {}, 0xFF000000u);
+    EXPECT_PIXEL(image, inLeft, qRgb(26, 0, 0));
+    EXPECT_PIXEL(image, inRight, qRgb(26, 0, 0));
+    // The left pane's text layer gets a pack of its own: the right pane keeps
+    // its buffer, and so does the left pane's background chain.
+    auto green = solidProgram("green", "vec4(0,1,0,1)");
+    ASSERT_TRUE(green);
+    PaneShaderChains own;
+    own.text = {green};
+    renderer->setPaneChains(1, own);
+    image = renderer->renderToImage(frame, {left, right}, {}, 0xFF000000u);
+    EXPECT_PIXEL(image, inLeft, qRgb(0, 255, 0));
+    EXPECT_PIXEL(image, inRight, qRgb(39, 0, 0));
+    // A pane chain step of the right pane runs after its configured pane
+    // chain (none here), over the whole pane.
+    auto blue = solidProgram("blue", "vec4(0,0,1,1)");
+    ASSERT_TRUE(blue);
+    PaneShaderChains whole;
+    whole.pane = {blue};
+    renderer->setPaneChains(2, whole);
+    image = renderer->renderToImage(frame, {left, right}, {}, 0xFF000000u);
+    EXPECT_PIXEL(image, inLeft, qRgb(0, 255, 0));
+    EXPECT_PIXEL(image, inRight, qRgb(0, 0, 255));
+    // Released: both panes show their buffers, which went on under the packs.
+    renderer->setPaneChains(1, {});
+    renderer->setPaneChains(2, {});
+    image = renderer->renderToImage(frame, {left, right}, {}, 0xFF000000u);
+    EXPECT_PIXEL(image, inLeft, qRgb(65, 0, 0));
+    EXPECT_PIXEL(image, inRight, qRgb(65, 0, 0));
+}
+
+TEST_F(Render, APaneChainAloneTurnsShadersOnAndOffForItsPane)
+{
+    terminal->feed("\x1b[?25l");
+    snapshot.capture(*terminal);
+    PaneSnapshot other = snapshot;
+    const QSize size(Cols * cw, Rows * ch), frame(size.width() * 2, size.height());
+    WindowRenderer::Pane left{&snapshot, {}}, right{&other, {}};
+    left.params.id = 1;
+    right.params.id = 2;
+    left.params.rect = QRect(QPoint(0, 0), size);
+    right.params.rect = QRect(QPoint(size.width(), 0), size);
+    right.params.contentOrigin = right.params.rect.topLeft();
+    const QPoint inLeft = cellCenter(2, 2), inRight = cellCenter(2, 2) + QPoint(size.width(), 0);
+    renderer->setShaderChains({});
+    auto image = renderer->renderToImage(frame, {left, right}, {}, 0xFF000000u);
+    const QRgb plain = image.pixel(inRight);
+    // No configured chain: the pane's own text pack still runs, in layers.
+    auto green = solidProgram("green", "vec4(0,1,0,1)");
+    ASSERT_TRUE(green);
+    PaneShaderChains own;
+    own.text = {green};
+    renderer->setPaneChains(1, own);
+    image = renderer->renderToImage(frame, {left, right}, {}, 0xFF000000u);
+    EXPECT_PIXEL(image, inLeft, qRgb(0, 255, 0));
+    EXPECT_PIXEL(image, inRight, plain);
+    // A configured chain that goes keeps the pane's pack.
+    renderer->setShaderChains({});
+    image = renderer->renderToImage(frame, {left, right}, {}, 0xFF000000u);
+    EXPECT_PIXEL(image, inLeft, qRgb(0, 255, 0));
+    renderer->setPaneChains(1, {});
+    image = renderer->renderToImage(frame, {left, right}, {}, 0xFF000000u);
+    EXPECT_PIXEL(image, inLeft, plain);
+    EXPECT_PIXEL(image, inRight, plain);
+}
+
 TEST_F(Render, BufferFormatRetainsHdrAndNonfeedbackClears)
 {
     for (bool half : {false, true}) {
