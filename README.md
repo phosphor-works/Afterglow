@@ -75,10 +75,9 @@ The [release notes](CHANGELOG.md) list the supported features.
 
 ## Contributing
 
-Report a bug or propose a change in the
-[Afterglow issues](https://github.com/phosphor-works/Afterglow/issues). Commit messages use Conventional Commits.
-Every change follows the
-[phosphor-works conventions](https://github.com/phosphor-works/workspace/blob/main/claude/conventions.md).
+Report a bug in the [Afterglow issues](https://github.com/phosphor-works/Afterglow/issues).
+[CONTRIBUTING.md](CONTRIBUTING.md) tells how to propose a change, which licenses apply, and how to sign off your
+commits.
 
 ## License
 
