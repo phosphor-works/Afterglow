@@ -630,9 +630,9 @@ def mux_cases(commands, options):
     yield 'afterglow mux detach -', options['detach']
     yield 'afterglow mux rename -', options['rename']
     # ls takes no word: zsh offers its option there too.
-    yield 'afterglow mux ls ', lambda got: got <= {'--ssh'}
+    yield 'afterglow mux ls ', lambda got: got <= {'--ssh', '--json'}
     yield 'afterglow mux ls -', options['ls']
-    yield 'afterglow mux ls --ssh far -', set()
+    yield 'afterglow mux ls --ssh far -', options['ls'] - {'--ssh'}
     yield 'afterglow mux kill --ssh far -', options['kill'] - {'--ssh'}
     yield 'afterglow mux new --ssh far -', options['new'] - {'--ssh'}
     # A directory of the host is the host's: none of this computer's.

@@ -6,6 +6,7 @@
 #include <AfterglowPty/Scope.h>
 
 #include <algorithm>
+#include <chrono>
 #include <exception>
 #include <map>
 #include <set>
@@ -45,6 +46,8 @@ Session::Session(std::string name, SessionOptions options, long fileLimit, Image
     , m_options(std::move(options))
     , m_fileLimit(fileLimit)
     , m_images(images)
+    , m_created(
+          std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count())
 {
     // An agent session reads its text from the start (applySettings).
     if (m_options.agent)
@@ -318,6 +321,8 @@ SessionInfo Session::info(pid_t caller) const
     info.name = m_name;
     info.panes = int(m_panes.size());
     info.agent = m_options.agent;
+    info.tabs = int(m_layout.tabs.size());
+    info.created = m_created;
     for (const auto& pane : m_panes) {
         if (std::string job = pane->foregroundJob(caller);
             !job.empty() && std::find(info.jobs.begin(), info.jobs.end(), job) == info.jobs.end()) {

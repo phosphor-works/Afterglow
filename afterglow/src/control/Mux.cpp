@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -76,7 +77,9 @@ Commands:
                               free, with the rule of --name. Windows and
                               afterglow ctl --session follow it. In a session
                               pane, OLD defaults to the session of that pane.
-  ls                          List the sessions.
+  ls [--json]                 List the sessions: their state, tabs, panes,
+                              age and agent. --json prints a JSON list of
+                              them, with the programs that run in them.
   kill NAME [--force]         End a session and its programs. With
                               Terminal.confirmClose on, it asks first when a
                               program runs. --force does not ask.
@@ -417,17 +420,39 @@ int newSession(int argc, char** argv, const std::string& command = "new")
     return status;
 }
 
+/// How long ago @p created was, in its largest unit: 45s, 12m, 3h or 2d.
+std::string age(std::int64_t created)
+{
+    const std::int64_t now =
+        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    // A clock of another host can be ahead of this one.
+    const std::int64_t seconds = std::max<std::int64_t>(0, now - created);
+    if (seconds < 60)
+        return std::to_string(seconds) + "s";
+    if (seconds < 3600)
+        return std::to_string(seconds / 60) + "m";
+    if (seconds < 86400)
+        return std::to_string(seconds / 3600) + "h";
+    return std::to_string(seconds / 86400) + "d";
+}
+
 int listSessions(int argc, char** argv)
 {
     std::optional<std::string> host;
+    bool json = false;
     std::string problem;
     for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--json") {
+            json = true;
+            continue;
+        }
         if (takeSsh(argc, argv, i, host, &problem)) {
             if (!problem.empty())
                 return usage(problem);
             continue;
         }
-        return usage("ls takes no arguments but --ssh DESTINATION");
+        return usage("ls takes no arguments but --json and --ssh DESTINATION");
     }
     std::string error;
     Reached reached = reachDaemon(host, &error);
@@ -440,6 +465,14 @@ int listSessions(int argc, char** argv)
             return fail("ls", error);
         list = std::move(*found);
     }
+    if (json) {
+        // No sessions is an empty list, for a program that reads it.
+        Json::Array sessions;
+        for (const auto& s : list)
+            sessions.push_back(AfterglowMux::toJson(s));
+        std::printf("%s\n", Json::write(Json::Value(std::move(sessions))).c_str());
+        return 0;
+    }
     if (list.empty()) {
         std::fprintf(stderr, "afterglow mux ls: no sessions\n");
         return 0;
@@ -448,15 +481,15 @@ int listSessions(int argc, char** argv)
     // As the names print: printable() can make a name of another host longer.
     for (const auto& s : list)
         width = std::max(width, printable(s.name).size());
-    std::printf("%-*s  %-8s  %5s  %s\n", int(width), "NAME", "STATE", "PANES", "AGENT");
+    std::printf("%-*s  %-8s  %4s  %5s  %7s  %s\n", int(width), "NAME", "STATE", "TABS", "PANES", "CREATED", "AGENT");
     for (const auto& s : list) {
         // An agent session, and the connections of agents that it ends with.
         // A word for each row: a blank column would end the line in spaces.
         const std::string agent = !s.agent ? std::string("no")
             : s.bound > 0                  ? "yes, bound to " + std::to_string(s.bound)
                                            : std::string("yes");
-        std::printf("%-*s  %-8s  %5d  %s\n", int(width), printable(s.name).c_str(),
-                    s.attached ? "attached" : "detached", s.panes, agent.c_str());
+        std::printf("%-*s  %-8s  %4d  %5d  %7s  %s\n", int(width), printable(s.name).c_str(),
+                    s.attached ? "attached" : "detached", s.tabs, s.panes, age(s.created).c_str(), agent.c_str());
     }
     return 0;
 }

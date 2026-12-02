@@ -104,7 +104,7 @@ A signal that the daemon gets as ignored stays ignored. As a result, `nohup afte
 | `afterglow mux attach [NAME]` | Shows a session in a window. Options: `--no-takeover`, `--ssh DESTINATION`. |
 | `afterglow mux detach [NAME]` | Closes the window of the session. The session keeps running. Option: `--ssh DESTINATION`. |
 | `afterglow mux rename [OLD] NEW` | Gives session `OLD` the name `NEW`. In a session pane, `OLD` defaults to the session that holds that pane. Option: `--ssh DESTINATION`, which needs `OLD`. See [rename a session](#rename-a-session). |
-| `afterglow mux ls` | Lists the sessions, with the columns `NAME`, `STATE`, `PANES` and `AGENT`. `AGENT` is `yes` for an [agent session](#agent-sessions), or `yes, bound to N` when N connections bound it. For another session, it is `no`. Option: `--ssh DESTINATION`. |
+| `afterglow mux ls` | Lists the sessions, with the columns `NAME`, `STATE`, `TABS`, `PANES`, `CREATED` and `AGENT`. `AGENT` is `yes` for an [agent session](#agent-sessions), or `yes, bound to N` when N connections bound it. For another session, it is `no`. Options: `--json`, `--ssh DESTINATION`. |
 | `afterglow mux kill NAME` | Ends a session and its programs. Options: `--force`, `--ssh DESTINATION`. |
 | `afterglow mux server` | Runs `aglow-mux` in the foreground |
 | `afterglow mux --help` | Prints the usage |
@@ -119,7 +119,22 @@ The daemon does not give the same number two times while it runs. It skips a num
 The daemon refuses a name that a session has already.
 
 `afterglow mux ls` shows `attached` in the `STATE` column when a window shows the session, else `detached`.
-The `PANES` column shows the number of panes in the session.
+The `TABS` and `PANES` columns show the number of tabs and panes in the session.
+The `CREATED` column shows how long ago the daemon created the session, in its largest unit: seconds (`45s`), minutes (`12m`), hours (`3h`) or days (`2d`).
+A rename keeps the time.
+
+`afterglow mux ls --json` prints one JSON list with an object for each session, for a program to read.
+Without sessions, it prints `[]` and no message.
+
+| Key | Value |
+| --- | --- |
+| `name` | The name of the session |
+| `attached` | `true` when a window shows the session |
+| `tabs`, `panes` | The number of tabs and panes |
+| `created` | When the daemon created the session, in seconds since 1970-01-01 00:00 UTC |
+| `jobs` | The names of the programs in the foreground of its panes: a program that a shell runs, or the command that a pane started with. A shell at its prompt is not in the list. |
+| `agent` | `true` for an [agent session](#agent-sessions) |
+| `bound` | The number of connections that the session ends with |
 Without a daemon, `afterglow mux ls`, `afterglow mux detach` and `afterglow mux kill` report that there are no sessions.
 
 When `Terminal.confirmClose` is on and a program runs in the session, `afterglow mux kill` asks first.

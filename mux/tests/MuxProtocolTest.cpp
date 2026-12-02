@@ -72,7 +72,9 @@ TEST(MuxProtocol, SessionNames)
 // protocol: this list and ProtocolVersion change together.
 TEST(MuxProtocol, TheKeysBelongToTheProtocolVersion)
 {
-    ASSERT_EQ(ProtocolVersion, 39) << "a new protocol version: update the key lists and the calls of this test";
+    ASSERT_EQ(ProtocolVersion, 40) << "a new protocol version: update the key lists and the calls of this test";
+    // Version 40 added the keys tabs and created of a session in the list
+    // of sessions (the key list below).
     // Version 39 added the ClearHistory input: Clear Scrollback of a session
     // pane (AttachTest).
     EXPECT_EQ(int(Attach::InputType::ClearHistory), 18);
@@ -578,7 +580,7 @@ TEST(MuxProtocol, TheKeysBelongToTheProtocolVersion)
                             ambiguousWide, bidi, cursorShape, cursorBlink, allowScreenReadback, graphicsQuota,
                             graphicsFileTransfer] = fields.terminal;
     SessionInfo info;
-    [[maybe_unused]] auto& [infoName, attached, panes, jobs, agent, bound] = info;
+    [[maybe_unused]] auto& [infoName, attached, panes, jobs, agent, bound, infoTabs, created] = info;
 
     const Json::Value options = toJson(SessionOptions{});
     EXPECT_EQ(keys(options),
@@ -598,7 +600,7 @@ TEST(MuxProtocol, TheKeysBelongToTheProtocolVersion)
                                   "wordBoundaries", "ambiguousWide", "bidi", "cursorShape", "cursorBlink",
                                   "allowScreenReadback", "graphicsQuota", "graphicsFileTransfer"}));
     EXPECT_EQ(keys(toJson(SessionInfo{})),
-              (std::vector<std::string>{"name", "attached", "panes", "jobs", "agent", "bound"}));
+              (std::vector<std::string>{"name", "attached", "panes", "jobs", "agent", "bound", "tabs", "created"}));
 }
 
 namespace {
@@ -1162,9 +1164,14 @@ TEST(MuxProtocol, TheFirstErrorIsTheOneReported)
 
 TEST(MuxProtocol, SessionInfoRoundTrip)
 {
-    SessionInfo info{"2", true, 3, {"vim", "make"}, true, 2};
+    SessionInfo info{"2", true, 3, {"vim", "make"}, true, 2, 2, 1796180787};
     const auto back = sessionInfo(toJson(info));
     ASSERT_TRUE(back);
+    EXPECT_EQ(back->tabs, 2);
+    EXPECT_EQ(back->created, 1796180787);
+    EXPECT_FALSE(sessionInfo(with(toJson(info), "tabs", -1)));
+    EXPECT_FALSE(sessionInfo(with(toJson(info), "created", -1)));
+    EXPECT_FALSE(sessionInfo(without(toJson(info), "created")));
     EXPECT_EQ(back->name, "2");
     EXPECT_TRUE(back->attached);
     EXPECT_EQ(back->panes, 3);

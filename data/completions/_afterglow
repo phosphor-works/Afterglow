@@ -405,7 +405,7 @@ _afterglow_mux() {
         ;;
     ls)
         shift words; (( CURRENT-- ))
-        _arguments "$ssh"
+        _arguments '--json[print a JSON list]' "$ssh"
         ;;
     esac
 }
