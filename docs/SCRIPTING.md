@@ -331,7 +331,7 @@ When a program clears its last status, or the terminal resets, `ev.state` is `id
 | Record | Fields |
 | --- | --- |
 | Window | `id`, `focused`, `active_tab`, `active_pane`, `project`, `project_directory`, `overview`, `session`, `session_host`, `agent`, `cols`, `rows` |
-| Tab | `id`, `window`, `index`, `title`, `active`, `active_pane` |
+| Tab | `id`, `window`, `index`, `title`, `active`, `active_pane`, `sync_input` |
 | Pane | `id`, `window`, `tab_id`, `tab`, `title`, `cwd`, `command`, `cols`, `rows`, `focused`, `context` |
 
 `session` is the mux session that the window shows, else empty. `session_host` is the ssh destination of its daemon, empty for this computer.

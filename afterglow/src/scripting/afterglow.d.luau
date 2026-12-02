@@ -62,7 +62,10 @@ export type Overview = { open: boolean, highlighted: number, cards: { number } }
 export type Window = { id: number, project: string, project_directory: string, focused: boolean, active_tab: number,
     active_pane: number, overview: Overview, session: string, session_host: string, agent: boolean, cols: number,
     rows: number }
-export type Tab = { id: number, window: number, index: number, title: string, active: boolean, active_pane: number }
+export type Tab = {
+    id: number, window: number, index: number, title: string, active: boolean, active_pane: number,
+    sync_input: boolean, -- what the user types goes to all of its panes (toggle_sync_input)
+}
 -- Detached metadata, captured before dispatch. Editing it cannot mutate the host.
 -- Zero active IDs mean that no terminal window currently has keyboard focus.
 export type State = {

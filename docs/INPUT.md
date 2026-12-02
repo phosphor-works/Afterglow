@@ -98,6 +98,7 @@ A held key also runs these actions once:
 - `reload_config`
 - `toggle_fullscreen`
 - `toggle_pane_zoom`
+- `toggle_sync_input`
 - `notify_on_finish`
 
 `toggle_fullscreen` does nothing in a quick terminal. There, its key goes to the program, with the repeats of a held key.
@@ -169,6 +170,7 @@ In the Kitty keyboard protocol, a Meta key (`Meta_L` or `Meta_R`) reports the Me
 | Action | Default shortcut | Function |
 | --- | --- | --- |
 | `toggle_pane_zoom` | Ctrl+Shift+Return | Shows the focused pane across the tab |
+| `toggle_sync_input` | None | Sends what you type into a pane of the tab to all panes of the tab, or stops it |
 | `equalize_splits` | Ctrl+Shift+Alt+= | Gives the splits of the tab equal sizes |
 | `resize_left`, `resize_right` | Ctrl+Shift+Alt+Left/Right | Moves a vertical divider by `Window.resizeStepCells` cells (default 2) |
 | `resize_up`, `resize_down` | Ctrl+Shift+Alt+Up/Down | Moves a horizontal divider by `Window.resizeStepCells` cells (default 2) |
@@ -197,6 +199,22 @@ See [panes and projects](PROJECTS.md) to move panes between windows.
 | `last_tab` | None | Shows the tab that showed before the current one. Use it again to come back. When that tab closed, it does nothing. |
 
 The command palette, `afterglow ctl action` and Luau can also run these actions.
+### Input to all panes
+
+`toggle_sync_input` (Toggle Input to All Panes of the Tab) works as tmux `synchronize-panes`.
+While it is on, the keys, text bindings, Unicode input, input method text, pastes and dropped text that go to a pane of the tab also go to every other pane of the tab.
+Each program gets a key in the keyboard modes of its own terminal.
+A badge, "Input to all panes", shows at the top right of the tab.
+A split that opens in the tab gets the input too.
+The state belongs to the tab. Other tabs keep their own state.
+The Tab submenu of the context menu has the item Input to All Panes.
+Scripts see the state as `sync_input` of the tab.
+
+Some input does not go to the other panes:
+
+- `afterglow ctl send-text`, `paste` and `send-key`, and the effects of scripts, which name a pane
+- A pane whose program ended and waits for a key to close
+- Mouse input: clicks, the wheel, and a click that moves the cursor
 
 ## Keyboard selection
 

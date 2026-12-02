@@ -392,5 +392,6 @@ A color in `Colors` and in `Mux.agentColor` has one of the forms of [color value
 | `switch_session` | `[]` |
 | `toggle_fullscreen` | `"F11"` |
 | `toggle_pane_zoom` | `"Ctrl+Shift+Return"` |
+| `toggle_sync_input` | `[]` |
 | `unicode_input` | `"Ctrl+Shift+U"` |
 | `use_package_shaders` | `[]` |
