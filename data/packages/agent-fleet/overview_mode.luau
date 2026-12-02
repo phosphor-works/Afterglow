@@ -1,18 +1,18 @@
 -- SPDX-FileCopyrightText: 2026 Phosphor Works Team
 -- SPDX-License-Identifier: GPL-3.0-or-later
 
--- Scripted Fleet Overview Key Mode:
---   hjkl / Arrows       : 2D spatial navigation across splits and tabs
---   Tab / Shift+Tab     : cycle cards
---   1-9                 : jump straight to numbered card
---   n / !               : highlight next blocked/errored card
---   v / d               : close overview and open git diff overlay for highlighted card
---   a                   : close overview and enter attention triage mode
---   g / s               : close overview and open spawn agent / worktree dialog
---   x                   : close highlighted pane
---   Enter / Space       : focus highlighted pane and close overview
---   Leader, <key>       : honors your configured Leader chords (e.g. Leader, D closes)
---   Esc / q             : close overview and keep previous focus
+-- The key mode of the fleet over the pane overview:
+--   h j k l, arrows     move the highlight to the card in that direction, also across tabs
+--   Tab, Shift+Tab      move to the next or the previous card
+--   1 to 9              choose the card of that number
+--   n, !                highlight the next card that needs attention
+--   v, d                close the overview and show the Git diff of the highlighted pane
+--   a                   close the overview and start triage
+--   g, s                close the overview and spawn an agent
+--   x                   close the highlighted pane
+--   Enter, Space        choose the highlighted pane
+--   Leader, key         the Leader chords of the fleet's commands
+--   Escape, q           close the overview and keep the focus where it was
 local st = require("state")
 local triageMod = require("triage")
 
@@ -32,6 +32,28 @@ function M.new(): OverviewState
         pane_id = nil,
         leader_pending = false,
     }
+end
+
+function M.reset(ov: OverviewState)
+    ov.active = false
+    ov.window_id = nil
+    ov.pane_id = nil
+    ov.leader_pending = false
+end
+
+-- The pane that the key mode's effects name: the one that opened it, or
+-- another pane of its window when that one closed.
+function M.anchor(ov: OverviewState, terminal: any): number?
+    local fallback: number? = nil
+    for _, pane in ipairs(terminal.panes or {}) do
+        if pane.id == ov.pane_id then
+            return pane.id
+        end
+        if pane.window == ov.window_id and not fallback then
+            fallback = pane.id
+        end
+    end
+    return fallback
 end
 
 local function windowOf(terminal: any, windowId: number?)
@@ -59,8 +81,8 @@ local function normalizeKeyName(raw: string): string
     return KEY_ALIASES[lower] or lower
 end
 
--- Matches an on_key event against a Qt NativeText single-key chord such as
--- "Ctrl+Space", "Ctrl+Shift+D", "Alt+O", or "F".
+-- Whether an on_key event is a key in Qt's portable text form, such as
+-- "Ctrl+Space", "Ctrl+Shift+D", "Alt+O" or "F".
 function M.matchesKeySpec(ev: any, spec: string?): boolean
     if not ev or type(ev.key) ~= "string" or type(spec) ~= "string" or spec == "" then
         return false
@@ -110,8 +132,8 @@ function M.matchesKeySpec(ev: any, spec: string?): boolean
     if (ev.meta == true) ~= wantMeta then
         return false
     end
-    -- Letters and named keys check Shift explicitly; shifted punctuation like "!"
-    -- already carries Shift in ev.key.
+    -- Letters and named keys compare Shift. A shifted punctuation key, such as "!",
+    -- has Shift in ev.key already.
     local isWordOrDigit = string.match(wantKey, "^[a-z0-9]+$") ~= nil
     if isWordOrDigit or wantShift then
         if (ev.shift == true) ~= wantShift then
@@ -197,19 +219,13 @@ function M.sync(ov: OverviewState, terminal: any): boolean
     for _, w in ipairs(terminal.windows or {}) do
         if w.id == ov.window_id then
             if not (w.overview and w.overview.open) then
-                ov.active = false
-                ov.window_id = nil
-                ov.pane_id = nil
-                ov.leader_pending = false
+                M.reset(ov)
                 return true
             end
             return false
         end
     end
-    ov.active = false
-    ov.window_id = nil
-    ov.pane_id = nil
-    ov.leader_pending = false
+    M.reset(ov)
     return true
 end
 
@@ -217,24 +233,19 @@ function M.open(ov: OverviewState, pane: any, terminal: any?, keybinds: any?, co
     if not pane then
         return {}, nil
     end
-    -- Toggle closed if this window's overview is already open.
+    -- An open overview closes, back to where it was, as Escape and the
+    -- overview's own chord close it.
     if terminal and terminal.windows then
         for _, w in ipairs(terminal.windows) do
             if w.id == pane.window and w.overview and w.overview.open then
-                ov.active = false
-                ov.window_id = nil
-                ov.pane_id = nil
-                ov.leader_pending = false
-                return { afterglow.overview(pane, "choose"), afterglow.end_key_mode() }, terminal
+                M.reset(ov)
+                return { afterglow.overview(pane, "close"), afterglow.end_key_mode() }, terminal
             end
         end
     end
     local data, err, res = afterglow.await(afterglow.overview(pane, "open"))
     if err or not (data and data.open) then
-        ov.active = false
-        ov.window_id = nil
-        ov.pane_id = nil
-        ov.leader_pending = false
+        M.reset(ov)
         return {}, res and res.terminal or nil
     end
     ov.active = true
@@ -264,8 +275,8 @@ local function nextAttentionCard(terminal: any, windowId: number?, highlighted: 
     return pick
 end
 
--- Returns (effects, handled, followUpAction?) where followUpAction is an optional
--- fleet command ("menu", "triage", "spawn", "toggle-sidebar", etc.) handled by init.luau.
+-- Returns the effects of a key, whether the mode took it, and a command of
+-- the fleet that init.luau runs after them ("menu", "triage", "spawn" or a toggle).
 function M.handleKey(
     ov: OverviewState,
     ev: any,
@@ -276,10 +287,7 @@ function M.handleKey(
     local key = ev.key
     local pane = ev.pane or (ev.terminal.active_pane ~= 0 and { id = ev.terminal.active_pane } or nil)
     if not pane then
-        ov.active = false
-        ov.window_id = nil
-        ov.pane_id = nil
-        ov.leader_pending = false
+        M.reset(ov)
         return { afterglow.end_key_mode() }, true, nil
     end
 
@@ -287,10 +295,7 @@ function M.handleKey(
     local win = windowOf(ev.terminal, winId)
     local ovInfo = win and win.overview or nil
     if not (ovInfo and ovInfo.open) then
-        ov.active = false
-        ov.window_id = nil
-        ov.pane_id = nil
-        ov.leader_pending = false
+        M.reset(ov)
         return { afterglow.end_key_mode() }, true, nil
     end
 
@@ -299,99 +304,96 @@ function M.handleKey(
     local leader = (keybinds and type(keybinds.leader) == "string") and keybinds.leader or ""
     local cmds = (keybinds and type(keybinds.commands) == "table") and keybinds.commands or {}
 
-    local function closeCancel(): ({ any }, boolean, string?)
-        ov.active = false
-        ov.window_id = nil
-        ov.pane_id = nil
-        ov.leader_pending = false
-        return { afterglow.overview(pane, "close"), afterglow.end_key_mode() }, true, nil
+    local function closeWith(operation: string, followUp: string?): ({ any }, boolean, string?)
+        M.reset(ov)
+        return { afterglow.overview(pane, operation), afterglow.end_key_mode() }, true, followUp
     end
 
-    -- 1. If a Leader prefix is pending inside Overview, match configured "Leader, <key>" chords.
+    -- The overview closes onto the highlighted pane, and its diff shows there.
+    local function diff(): ({ any }, boolean, string?)
+        local target = highlighted and afterglow.panes(ev.terminal, "pane", highlighted)[1] or nil
+        if not target then
+            return {}, true, nil
+        end
+        local overlay, problem = triageMod.diffOverlay(target)
+        M.reset(ov)
+        return {
+            afterglow.overview(pane, "choose"),
+            afterglow.end_key_mode(),
+            overlay or afterglow.notify("Agent Fleet", problem or "No diff", target),
+        },
+            true,
+            nil
+    end
+
+    local function badge(pending: boolean): { any }
+        return { afterglow.key_mode(pane, M.badgeLabel(win, keybinds, config, pending)) }
+    end
+
+    -- 1. After the Leader: the key of a "Leader, key" chord of a fleet command.
     if ov.leader_pending then
         ov.leader_pending = false
         if key == "Escape" then
-            return { afterglow.key_mode(pane, M.badgeLabel(win, keybinds, config, false)) }, true, nil
+            return badge(false), true, nil
         end
         for cmdName, list in pairs(cmds) do
             if type(list) == "table" then
                 for _, binding in ipairs(list) do
-                    if type(binding) == "string" then
-                        local suffix = leaderSuffix(binding, leader)
-                        if suffix and M.matchesKeySpec(ev, suffix) then
-                            if cmdName == "overview" then
-                                return closeCancel()
-                            elseif cmdName == "menu" or cmdName == "triage" or cmdName == "spawn" then
-                                ov.active = false
-                                ov.window_id = nil
-                                ov.pane_id = nil
-                                return { afterglow.overview(pane, "close"), afterglow.end_key_mode() }, true, cmdName
-                            elseif cmdName == "diff" then
-                                local target = highlighted and afterglow.panes(ev.terminal, "pane", highlighted)[1] or nil
-                                if target then
-                                    ov.active = false
-                                    ov.window_id = nil
-                                    ov.pane_id = nil
-                                    return {
-                                        afterglow.overview(pane, "choose"),
-                                        afterglow.end_key_mode(),
-                                        triageMod.diffOverlay(target),
-                                    }, true, nil
-                                end
-                            elseif cmdName == "next-attention" then
-                                local pick = nextAttentionCard(ev.terminal, winId, highlighted, panesMeta)
-                                local effects = { afterglow.key_mode(pane, M.badgeLabel(win, keybinds, config, false)) }
-                                if pick then
-                                    table.insert(effects, afterglow.overview_move(pane, 0, pick))
-                                end
-                                return effects, true, nil
-                            elseif cmdName == "toggle-sidebar"
-                                or cmdName == "toggle-footer"
-                                or cmdName == "toggle-topbar"
-                                or cmdName == "toggle-headers"
-                            then
-                                return { afterglow.key_mode(pane, M.badgeLabel(win, keybinds, config, false)) }, true, cmdName
+                    local suffix = type(binding) == "string" and leaderSuffix(binding, leader) or nil
+                    if suffix and M.matchesKeySpec(ev, suffix) then
+                        if cmdName == "overview" then
+                            return closeWith("close", nil)
+                        elseif cmdName == "menu" or cmdName == "triage" or cmdName == "spawn" then
+                            return closeWith("close", cmdName)
+                        elseif cmdName == "diff" then
+                            return diff()
+                        elseif cmdName == "next-attention" then
+                            local pick = nextAttentionCard(ev.terminal, winId, highlighted, panesMeta)
+                            local effects = badge(false)
+                            if pick then
+                                table.insert(effects, afterglow.overview_move(pane, 0, pick))
                             end
+                            return effects, true, nil
+                        elseif cmdName == "toggle-sidebar"
+                            or cmdName == "toggle-footer"
+                            or cmdName == "toggle-topbar"
+                            or cmdName == "toggle-headers"
+                        then
+                            return badge(false), true, cmdName
                         end
                     end
                 end
             end
         end
-        return { afterglow.key_mode(pane, M.badgeLabel(win, keybinds, config, false)) }, true, nil
+        return badge(false), true, nil
     end
 
-    -- 2. Match configured single-key toggle binding for script:agent-fleet.overview.
+    -- 2. A single-key binding of the overview command closes it.
     if type(cmds["overview"]) == "table" then
         for _, binding in ipairs(cmds["overview"]) do
             if type(binding) == "string" and not string.find(binding, ", ", 1, true) and M.matchesKeySpec(ev, binding) then
-                return closeCancel()
+                return closeWith("close", nil)
             end
         end
     end
 
-    -- 3. Start a Leader prefix when the user presses Keybinds.leader (e.g. Ctrl+Space).
+    -- 3. Keybinds.leader starts a Leader chord.
     if leader ~= "" and M.matchesKeySpec(ev, leader) then
         ov.leader_pending = true
-        return { afterglow.key_mode(pane, M.badgeLabel(win, keybinds, config, true)) }, true, nil
+        return badge(true), true, nil
     end
 
     local noMods = not ev.ctrl and not ev.alt and not ev.meta
 
-    -- Cancel / close
     if key == "Escape" or (noMods and (key == "q" or key == "Q")) then
-        return closeCancel()
+        return closeWith("close", nil)
     end
 
-    -- Choose highlighted pane (unmodified Enter or Space only so Ctrl+Space never misfires)
+    -- Enter or Space alone: Ctrl+Space can be the Leader.
     if noMods and (key == "Enter" or key == "Space") then
-        ov.active = false
-        ov.window_id = nil
-        ov.pane_id = nil
-        ov.leader_pending = false
-        return { afterglow.overview(pane, "choose"), afterglow.end_key_mode() }, true, nil
+        return closeWith("choose", nil)
     end
 
-    -- Cycle cards
     if noMods and key == "Tab" and ev.shift then
         return { afterglow.overview_move(pane, -1) }, true, nil
     end
@@ -399,7 +401,7 @@ function M.handleKey(
         return { afterglow.overview_move(pane, 1) }, true, nil
     end
 
-    -- 2D spatial navigation (across splits inside a tab AND across tabs)
+    -- The directions move across the splits of a tab and across tabs.
     if noMods and (key == "Right" or key == "l") then
         return { afterglow.overview_move(pane, "right") }, true, nil
     end
@@ -419,23 +421,20 @@ function M.handleKey(
         return { afterglow.overview_move(pane, 0, cards[#cards]) }, true, nil
     end
 
-    -- 1-9 direct card jump
     if noMods then
         local num = tonumber(key)
         if num and num >= 1 and num <= 9 and cards[num] then
-            ov.active = false
-            ov.window_id = nil
-            ov.pane_id = nil
-            ov.leader_pending = false
+            M.reset(ov)
             return {
                 afterglow.overview_move(pane, 0, cards[num]),
                 afterglow.overview(pane, "choose"),
                 afterglow.end_key_mode(),
-            }, true, nil
+            },
+                true,
+                nil
         end
     end
 
-    -- n / ! jumps highlight to next blocked or errored card in this window
     if noMods and (key == "!" or key == "n" or key == "N") then
         local pick = nextAttentionCard(ev.terminal, winId, highlighted, panesMeta)
         if pick then
@@ -444,42 +443,18 @@ function M.handleKey(
         return {}, true, nil
     end
 
-    -- v / d opens git diff overlay for the highlighted pane
     if noMods and (key == "v" or key == "V" or key == "d" or key == "D") then
-        local target = highlighted and afterglow.panes(ev.terminal, "pane", highlighted)[1] or nil
-        if target then
-            ov.active = false
-            ov.window_id = nil
-            ov.pane_id = nil
-            ov.leader_pending = false
-            return {
-                afterglow.overview(pane, "choose"),
-                afterglow.end_key_mode(),
-                triageMod.diffOverlay(target),
-            }, true, nil
-        end
-        return {}, true, nil
+        return diff()
     end
 
-    -- a switches cleanly to Attention Triage mode
     if noMods and (key == "a" or key == "A") then
-        ov.active = false
-        ov.window_id = nil
-        ov.pane_id = nil
-        ov.leader_pending = false
-        return { afterglow.overview(pane, "close"), afterglow.end_key_mode() }, true, "triage"
+        return closeWith("close", "triage")
     end
 
-    -- g / s closes overview and opens Spawn Agent / Worktree dialog
     if noMods and (key == "g" or key == "G" or key == "s" or key == "S") then
-        ov.active = false
-        ov.window_id = nil
-        ov.pane_id = nil
-        ov.leader_pending = false
-        return { afterglow.overview(pane, "close"), afterglow.end_key_mode() }, true, "spawn"
+        return closeWith("close", "spawn")
     end
 
-    -- x closes the highlighted pane
     if noMods and (key == "x" or key == "X") then
         if highlighted and highlighted ~= 0 then
             return { afterglow.close(highlighted) }, true, nil

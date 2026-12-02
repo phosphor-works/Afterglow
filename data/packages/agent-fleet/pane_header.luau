@@ -1,7 +1,8 @@
 -- SPDX-FileCopyrightText: 2026 Phosphor Works Team
 -- SPDX-License-Identifier: GPL-3.0-or-later
 
--- Per-pane Top Dock: 1-row semantic status strip (also rendered inside Pane Overview cards).
+-- The header of each pane: a pane dock of one row with the agent's state.
+-- It also shows on the pane's overview card.
 local st = require("state")
 local T = st.THEME
 
@@ -33,10 +34,11 @@ function M.build(terminal: any, pane: any, meta: st.PaneMeta?, gitBranch: string
     local activeSubs = st.activeSubagentCount(meta)
     local subBadge = activeSubs > 0 and (" ↳" .. tostring(activeSubs) .. " ") or ""
     local effDetail = st.effectiveDetail(meta)
-    local msgPart = effDetail ~= "" and ("  — " .. effDetail) or ""
-    local age = (meta and meta.since and stateName ~= "idle") and (st.formatAge(tick - meta.since) .. " ") or ""
+    local msgPart = effDetail ~= "" and ("  · " .. effDetail) or ""
+    -- Whole minutes: a header that changed each second would be sent again each second.
+    local age = (meta and meta.since and stateName ~= "idle") and (st.formatAgeCoarse(tick - meta.since) .. " ") or ""
 
-    local rightCols = st.displayWidth(age) + 11 -- " diff " (6) + " " (1) + " × " (3) + pad (1)
+    local rightCols = st.displayWidth(age) + 11 -- " diff ", " ", " × " and a pad column
     local subBadgeW = subBadge ~= "" and (st.displayWidth(subBadge) + 1) or 0
     local availMid = math.max(6, (pane.cols or 80) - st.displayWidth(badge) - subBadgeW - rightCols - 2)
 

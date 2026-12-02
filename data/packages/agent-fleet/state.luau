@@ -1,14 +1,15 @@
 -- SPDX-FileCopyrightText: 2026 Phosphor Works Team
 -- SPDX-License-Identifier: GPL-3.0-or-later
 
--- Semantic state model, cohesive truecolor palette, UTF-8 display-width helpers,
--- and smart label formatting for panes and detached aglow-mux sessions.
+-- The state model of the agents, the palette, the display width of UTF-8 text,
+-- and the labels of panes and of detached aglow-mux sessions.
 local M = {}
 
 export type AgentState = "blocked" | "error" | "working" | "done" | "idle"
 
 export type SubagentMeta = {
     id: string,
+    handle: number, -- short and stable: dock items name a subagent by it
     name: string,
     state: AgentState,
     text: string,
@@ -20,7 +21,6 @@ export type SubagentMeta = {
 }
 
 export type ScreenSubagent = {
-    agent_type: string,
     name: string,
     text: string,
     age: string,
@@ -29,33 +29,42 @@ export type ScreenSubagent = {
 
 export type PaneMeta = {
     state: AgentState,
+    -- "agent" for a state that an agent reported, "shell" for one that a shell
+    -- event (an exit status, a bell) gave. The user clears a shell state by
+    -- focusing the pane.
+    source: string,
     text: string,
     agent: string,
-    role: string,
     pr: string,
     port: string,
     detected_port: string,
     progress: string,
     since: number,
     unread: boolean,
-    last_exit: number?,
-    duration_ms: number?,
     subagents: { [string]: SubagentMeta },
     subagent_order: { string },
+    next_handle: number,
 }
 
 export type MuxSession = {
     name: string,
+    handle: number, -- short and stable: dock items name a session by it
     attached: boolean,
     panes: number,
     agent: boolean,
-    bound: number,
     blocked: number,
     working: number,
     done: number,
     error: number,
     attention_text: string,
 }
+
+-- The longest subagent ID, name and text that the fleet keeps, in bytes.
+M.MaxSubagentId = 128
+M.MaxText = 256
+-- Subagents that the fleet keeps for one pane. A new one past it replaces
+-- the oldest finished one, or is not kept.
+M.MaxSubagents = 32
 
 M.PRIORITY = {
     blocked = 4,
@@ -65,7 +74,8 @@ M.PRIORITY = {
     idle = 0,
 }
 
--- Encoded into shader uSignal[0] for agent-fleet.rim.
+-- The value of each state on the signal channel that agent-fleet.rim reads
+-- (the signal_channel option of the package, and the channel parameter of the pack).
 M.SIGNAL = {
     idle = 0,
     working = 1,
@@ -90,7 +100,7 @@ M.LABEL = {
     idle = "IDLE",
 }
 
--- Cohesive dark obsidian/navy chrome palette harmonized with afterglow-dark + phosphor-depths.
+-- The colors of the docks, after the afterglow-dark theme.
 M.THEME = {
     bar_bg = "#11141D",
     sidebar_bg = "#10131C",
@@ -114,7 +124,7 @@ M.THEME = {
     danger_fg = "#FFFFFF",
 }
 
--- Semantic state styles: refined tinted badges for normal chrome, high-contrast solids for alerts.
+-- The colors of each state: tinted badges, and solid ones for the states that need attention.
 M.COLORS = {
     blocked = { fg = "#FBBF24", bg = "#342610", solid_fg = "#11141D", solid_bg = "#F59E0B", text = "#FBBF24" },
     error = { fg = "#FB7185", bg = "#361622", solid_fg = "#FFFFFF", solid_bg = "#E11D48", text = "#FB7185" },
@@ -123,8 +133,8 @@ M.COLORS = {
     idle = { fg = "#94A3B8", bg = "#1B2131", solid_fg = "#E2E8F0", solid_bg = "#334155", text = "#6B768F" },
 }
 
--- Interactive TUIs and shells that report status via OSC 7501/hooks or stay idle at a prompt;
--- launching them should not pin the pane permanently into "working".
+-- Programs that stay open and report their state themselves (OSC 7501, the
+-- hooks), or wait for the user: their start does not make the pane "working".
 local INTERACTIVE_PROCS: { [string]: boolean } = {
     claude = true,
     agy = true,
@@ -140,6 +150,8 @@ local INTERACTIVE_PROCS: { [string]: boolean } = {
     nvim = true,
     hx = true,
     helix = true,
+    emacs = true,
+    nano = true,
     less = true,
     man = true,
     htop = true,
@@ -147,21 +159,56 @@ local INTERACTIVE_PROCS: { [string]: boolean } = {
     top = true,
     tmux = true,
     lazygit = true,
+    ssh = true,
+    mosh = true,
+    python = true,
+    python3 = true,
+    ipython = true,
+    node = true,
+    irb = true,
+    psql = true,
+    mysql = true,
+    sqlite3 = true,
+    gdb = true,
+    lldb = true,
+    ghci = true,
+    lua = true,
+    luau = true,
+    julia = true,
+}
+
+-- Words that run the command after them: the program is the next word.
+local WRAPPERS: { [string]: boolean } = {
+    env = true,
+    sudo = true,
+    doas = true,
+    nice = true,
+    nohup = true,
+    exec = true,
+    command = true,
+    time = true,
 }
 
 function M.isInteractiveCommand(cmd: string?): boolean
     if not cmd or cmd == "" then
         return false
     end
-    local first = string.match(cmd, "^%s*(%S+)") or ""
-    -- Strip leading env assignments or path components.
-    local base = string.match(first, "([^/]+)$") or first
-    return INTERACTIVE_PROCS[string.lower(base)] == true
+    for word in string.gmatch(cmd, "%S+") do
+        -- Variable assignments (FOO=1) and the options of a wrapper come before the program.
+        if not string.find(word, "=", 1, true) and string.sub(word, 1, 1) ~= "-" then
+            local base = string.lower(string.match(word, "([^/]+)$") or word)
+            if not WRAPPERS[base] then
+                return INTERACTIVE_PROCS[base] == true
+            end
+        end
+    end
+    return false
 end
 
-local function normalizeState(raw: string?): AgentState
-    if not raw or raw == "" then
-        return "idle"
+-- A state name, or nil for a word that names no state.
+local function validState(raw: string?): AgentState?
+    if type(raw) ~= "string" or raw == "" then
+        return nil
     end
     local s = string.lower(raw)
     if s == "blocked" or s == "waiting" or s == "input" or s == "attention" or s == "approval" or s == "needs_input" then
@@ -176,16 +223,38 @@ local function normalizeState(raw: string?): AgentState
     if s == "done" or s == "finished" or s == "complete" or s == "completed" or s == "ready" then
         return "done"
     end
-    return "idle"
+    if s == "idle" then
+        return "idle"
+    end
+    return nil
 end
 
-M.normalize = normalizeState
+M.validState = validState
+
+-- Text of an agent or a subagent, as the docks show it: no control
+-- characters, at most @p maxBytes bytes, cut at a whole UTF-8 character.
+function M.cleanText(text: string?, maxBytes: number?): string
+    local clean = string.gsub(text or "", "%c+", " ")
+    local limit = maxBytes or M.MaxText
+    if #clean <= limit then
+        return clean
+    end
+    local cut = limit
+    while cut > 0 do
+        local b = string.byte(clean, cut + 1)
+        if not b or b < 0x80 or b >= 0xC0 then
+            break
+        end
+        cut -= 1
+    end
+    return string.sub(clean, 1, cut)
+end
 
 function M.initialPaneState(pane: any): (AgentState, string?)
     local raw = pane.status
     if raw and raw ~= "" and raw ~= "idle" then
         local txt = (pane.status_text and pane.status_text ~= "") and pane.status_text or nil
-        return normalizeState(raw), txt
+        return validState(raw) or "idle", txt
     end
     if pane.command and pane.command ~= "" and not M.isInteractiveCommand(pane.command) then
         return "working", nil
@@ -198,28 +267,20 @@ function M.ensure(panesMeta: { [number]: PaneMeta }, paneId: number, tick: numbe
     if not entry then
         entry = {
             state = "idle",
+            source = "agent",
             text = "",
             agent = "",
-            role = "",
             pr = "",
             port = "",
             detected_port = "",
             progress = "",
             since = tick,
             unread = false,
-            last_exit = nil,
-            duration_ms = nil,
             subagents = {},
             subagent_order = {},
+            next_handle = 1,
         }
         panesMeta[paneId] = entry
-    else
-        if not entry.subagents then
-            entry.subagents = {}
-        end
-        if not entry.subagent_order then
-            entry.subagent_order = {}
-        end
     end
     return entry
 end
@@ -234,6 +295,64 @@ local function removeSubagentKey(entry: PaneMeta, subId: string)
             table.remove(entry.subagent_order, i)
         end
     end
+end
+
+-- Makes room for one more subagent: removes the oldest finished one when
+-- the pane has M.MaxSubagents. Returns false when all of them still run.
+local function roomForSubagent(entry: PaneMeta): boolean
+    if #entry.subagent_order < M.MaxSubagents then
+        return true
+    end
+    for _, sid in ipairs(entry.subagent_order) do
+        local sub = entry.subagents[sid]
+        if not sub or sub.finished_at ~= nil then
+            removeSubagentKey(entry, sid)
+            return true
+        end
+    end
+    return false
+end
+
+local function newSubagent(entry: PaneMeta, id: string, fields: { [string]: any }): SubagentMeta
+    local sub: SubagentMeta = {
+        id = id,
+        handle = entry.next_handle,
+        name = fields.name,
+        state = fields.state,
+        text = fields.text or "",
+        since = fields.since,
+        finished_at = fields.finished_at,
+        source = fields.source,
+        age_label = fields.age_label,
+        screen_key = fields.screen_key,
+    }
+    entry.next_handle += 1
+    entry.subagents[id] = sub
+    table.insert(entry.subagent_order, id)
+    return sub
+end
+
+-- The subagent of a dock item's handle.
+function M.subagentByHandle(meta: PaneMeta?, handle: number?): SubagentMeta?
+    if not meta or not handle then
+        return nil
+    end
+    for _, sid in ipairs(meta.subagent_order) do
+        local sub = meta.subagents[sid]
+        if sub and sub.handle == handle then
+            return sub
+        end
+    end
+    return nil
+end
+
+-- A subagent ID as the fleet keeps it, or nil when nothing is left of it.
+function M.cleanSubagentId(raw: string?): string?
+    local clean = string.gsub(raw or "", "%c+", "")
+    if clean == "" or #clean > M.MaxSubagentId then
+        return nil
+    end
+    return clean
 end
 
 local function isGenericAgentName(name: string?): boolean
@@ -257,40 +376,38 @@ local function stringsOverlap(a: string?, b: string?): boolean
     return string.find(la, lb, 1, true) ~= nil or string.find(lb, la, 1, true) ~= nil
 end
 
+-- Starts or updates the subagent @p subId of a pane. @p subId comes through
+-- cleanSubagentId, and @p nextState through validState.
 function M.upsertSubagent(
     panesMeta: { [number]: PaneMeta },
     paneId: number,
     subId: string,
     name: string?,
-    rawState: string?,
+    nextState: AgentState,
     text: string?,
     tick: number,
     focused: boolean
 ): (boolean, AgentState)
     local entry = M.ensure(panesMeta, paneId, tick)
     local prevEff = M.effectiveState(entry)
-    local cleanId = string.gsub(subId or "", "[\r\n\t]+", "")
-    if cleanId == "" then
-        return false, prevEff
-    end
-
-    local nextState = normalizeState(rawState or "working")
-    local existing = entry.subagents[cleanId]
+    local existing = entry.subagents[subId]
     if nextState == "idle" then
         if existing then
-            removeSubagentKey(entry, cleanId)
+            removeSubagentKey(entry, subId)
         end
         local nextEff = M.effectiveState(entry)
         return nextEff ~= prevEff, nextEff
     end
+    local cleanName = (name and name ~= "") and M.cleanText(name) or nil
+    local cleanText = text and M.cleanText(text) or nil
 
-    -- Promote a matching screen-discovered entry in place when a real hook agent_id arrives.
+    -- A hook's agent ID for a subagent that the screen found first takes its entry.
     if not existing then
         local promoteId: string? = nil
         for _, sid in ipairs(entry.subagent_order) do
             local cand = entry.subagents[sid]
             if cand and cand.source == "screen" and cand.finished_at == nil then
-                if stringsOverlap(cand.name, name) or stringsOverlap(cand.text, text) or stringsOverlap(cand.name, text) then
+                if stringsOverlap(cand.name, cleanName) or stringsOverlap(cand.text, cleanText) or stringsOverlap(cand.name, cleanText) then
                     promoteId = sid
                     break
                 end
@@ -299,12 +416,12 @@ function M.upsertSubagent(
         if promoteId then
             local promoted = entry.subagents[promoteId]
             entry.subagents[promoteId] = nil
-            promoted.id = cleanId
+            promoted.id = subId
             promoted.source = "hook"
-            entry.subagents[cleanId] = promoted
+            entry.subagents[subId] = promoted
             for i, sid in ipairs(entry.subagent_order) do
                 if sid == promoteId then
-                    entry.subagent_order[i] = cleanId
+                    entry.subagent_order[i] = subId
                     break
                 end
             end
@@ -313,34 +430,29 @@ function M.upsertSubagent(
     end
 
     if not existing then
-        local cleanName = (name and name ~= "") and string.gsub(name, "[\r\n\t]+", " ") or cleanId
-        existing = {
-            id = cleanId,
-            name = cleanName,
+        if not roomForSubagent(entry) then
+            return false, prevEff
+        end
+        existing = newSubagent(entry, subId, {
+            name = cleanName or subId,
             state = nextState,
-            text = text and string.gsub(text, "[\r\n\t]+", " ") or "",
+            text = cleanText,
             since = tick,
             finished_at = (nextState == "done" or nextState == "error") and tick or nil,
             source = "hook",
-            age_label = nil,
-            screen_key = nil,
-        }
-        entry.subagents[cleanId] = existing
-        table.insert(entry.subagent_order, cleanId)
+        })
     else
         existing.source = "hook"
-        if name and name ~= "" then
-            -- Never overwrite a descriptive name with a generic fallback like "general-purpose".
-            if not isGenericAgentName(name) or isGenericAgentName(existing.name) then
-                existing.name = string.gsub(name, "[\r\n\t]+", " ")
-            end
+        -- A generic name such as "general-purpose" never replaces a descriptive one.
+        if cleanName and (not isGenericAgentName(cleanName) or isGenericAgentName(existing.name)) then
+            existing.name = cleanName
         end
         if existing.state ~= nextState then
             existing.state = nextState
             existing.since = tick
         end
-        if text ~= nil then
-            existing.text = string.gsub(text, "[\r\n\t]+", " ")
+        if cleanText ~= nil then
+            existing.text = cleanText
         end
         if nextState == "done" or nextState == "error" then
             existing.finished_at = tick
@@ -375,11 +487,11 @@ local function compactElapsed(raw: string?): string
     return ""
 end
 
--- Parses Claude Code's bottom live subagent switcher:
+-- Reads the list of running subagents at the bottom of Claude Code's screen:
 --   ● main
 --   ◯ general-purpose  waiting on 1 shell · Afterglow usability gaps 3 · since 10:40 AM
 --   ◯ general-purpose  Waiting for Lambent gate to finish     2h 33m 49s · ↓ 300.9k tokens
--- Returns (hasFooter, rows). hasFooter is true only when Claude's prompt/footer is visible.
+-- Returns (hasFooter, rows). hasFooter is true only when Claude Code's prompt or footer shows.
 function M.parseClaudeSubagents(screenText: string?): (boolean, { ScreenSubagent })
     if not screenText or screenText == "" then
         return false, {}
@@ -389,7 +501,7 @@ function M.parseClaudeSubagents(screenText: string?): (boolean, { ScreenSubagent
         table.insert(lines, (string.gsub(line, "\r$", "")))
     end
 
-    -- Scan from the bottom for Claude Code's `● main` / `◯ main` switcher anchor.
+    -- The list starts at the line `● main` or `◯ main`, near the bottom.
     local mainIdx: number? = nil
     local hasClaudeFooter = false
     local startScan = math.max(1, #lines - 28)
@@ -433,11 +545,11 @@ function M.parseClaudeSubagents(screenText: string?): (boolean, { ScreenSubagent
         if agentType and agentType ~= "" then
             local clean = trimStr(body)
             local age = ""
-            -- Strip trailing `· ↓ 300.9k tokens` / `↓ 300.9k tokens`
+            -- Remove the token count at the end (`· ↓ 300.9k tokens`).
             clean = trimStr((string.gsub(clean, "%s*·?%s*↓[^·]*tokens.*$", "")))
-            -- Strip trailing `· since 10:40 AM`
+            -- Remove the start time at the end (`· since 10:40 AM`).
             clean = trimStr((string.gsub(clean, "%s*·%s*since%s+.*$", "")))
-            -- Extract and strip trailing elapsed duration (`2h 33m 49s`, `11m 55s`, `45s`)
+            -- Take the run time at the end (`2h 33m 49s`, `11m 55s`, `45s`) out of the text.
             local dur = string.match(clean, "%s+(%d+h%s+%d+m%s+%d+s)%s*$")
                 or string.match(clean, "%s+(%d+h%s+%d+m)%s*$")
                 or string.match(clean, "%s+(%d+m%s+%d+s)%s*$")
@@ -452,7 +564,7 @@ function M.parseClaudeSubagents(screenText: string?): (boolean, { ScreenSubagent
 
             local name = agentType
             local detail = clean
-            -- Pattern: `waiting on 1 shell · Afterglow usability gaps 3` -> title is after ` · `
+            -- In `waiting on 1 shell · Afterglow usability gaps 3`, the title comes after ` · `.
             local waitPart, titlePart = string.match(clean, "^(waiting on .- )·%s*(.+)$")
             if not waitPart then
                 waitPart, titlePart = string.match(clean, "^(waiting on .-)%s+·%s+(.+)$")
@@ -466,9 +578,8 @@ function M.parseClaudeSubagents(screenText: string?): (boolean, { ScreenSubagent
             end
 
             table.insert(rows, {
-                agent_type = agentType,
-                name = name,
-                text = detail,
+                name = M.cleanText(name),
+                text = M.cleanText(detail),
                 age = age,
                 raw = clean,
             })
@@ -478,7 +589,7 @@ function M.parseClaudeSubagents(screenText: string?): (boolean, { ScreenSubagent
     return hasClaudeFooter, rows
 end
 
--- Reconciles Claude Code's live screen subagent list with hook-tracked subagents without duplicates.
+-- Matches the subagents on Claude Code's screen with those that the hooks report, so that none shows twice.
 function M.reconcileScreenSubagents(
     panesMeta: { [number]: PaneMeta },
     paneId: number,
@@ -523,7 +634,7 @@ function M.reconcileScreenSubagents(
         sub.screen_key = row.name
     end
 
-    -- Pass 1: exact or substring match on name / text / raw against active hook subagents.
+    -- Pass 1: a row whose name or text holds the name or the text of a running subagent of the hooks.
     for _, sid in ipairs(activeHookIds) do
         local sub = entry.subagents[sid]
         for idx, row in ipairs(rows) do
@@ -542,7 +653,7 @@ function M.reconcileScreenSubagents(
         end
     end
 
-    -- Pass 2: match existing screen-tracked subagents by name or slot stability.
+    -- Pass 2: a row with the name of a subagent that the screen gave before.
     for _, sid in ipairs(activeScreenIds) do
         local sub = entry.subagents[sid]
         for idx, row in ipairs(rows) do
@@ -562,8 +673,8 @@ function M.reconcileScreenSubagents(
         end
     end
 
-    -- Pass 3: pair any remaining unmatched active hook subagents 1-to-1 with unmatched screen rows
-    -- (prevents duplicates when hook uses .meta.json description while screen shows live tool description).
+    -- Pass 3: the other subagents of the hooks take the other rows, one each. The hook can
+    -- name a subagent after its .meta.json description while the screen shows its task.
     for _, sid in ipairs(activeHookIds) do
         if not matchedSub[sid] then
             local sub = entry.subagents[sid]
@@ -578,7 +689,8 @@ function M.reconcileScreenSubagents(
         end
     end
 
-    -- Pass 4: reuse unmatched active screen slots before allocating new ones (keeps order smooth as task text changes).
+    -- Pass 4: the other subagents of the screen take the rows that are left, so that the
+    -- order stays when a task's text changes.
     for _, sid in ipairs(activeScreenIds) do
         if not matchedSub[sid] then
             local sub = entry.subagents[sid]
@@ -598,30 +710,27 @@ function M.reconcileScreenSubagents(
         end
     end
 
-    -- Pass 5: create screen-tracked entries for newly discovered live rows.
+    -- Pass 5: new entries for the rows that nothing matched.
     for idx, row in ipairs(rows) do
-        if not matchedRow[idx] then
+        if not matchedRow[idx] and roomForSubagent(entry) then
             local newId = "screen:" .. tostring(tick) .. ":" .. tostring(idx)
             while entry.subagents[newId] do
                 newId = newId .. "_"
             end
-            entry.subagents[newId] = {
-                id = newId,
-                name = row.name,
+            newSubagent(entry, newId, {
+                name = M.cleanText(row.name),
                 state = "working",
-                text = row.text,
+                text = M.cleanText(row.text),
                 since = tick,
-                finished_at = nil,
                 source = "screen",
                 age_label = row.age ~= "" and row.age or nil,
                 screen_key = row.name,
-            }
-            table.insert(entry.subagent_order, newId)
+            })
             matchedSub[newId] = true
         end
     end
 
-    -- Pass 6: any previously screen-tracked subagent no longer listed in the live footer has finished.
+    -- Pass 6: a subagent of the screen that the list no longer shows is done.
     for _, sid in ipairs(activeScreenIds) do
         if not matchedSub[sid] then
             local sub = entry.subagents[sid]
@@ -640,25 +749,40 @@ function M.reconcileScreenSubagents(
     return nextEff ~= prevEff, nextEff
 end
 
-function M.serializeSubagents(panesMeta: { [number]: PaneMeta }): { [string]: any }
+-- What names a pane across a restart of Afterglow: the pane of a mux session
+-- that this computer's daemon keeps. A pane of a window has no such name,
+-- as its ID starts again from 1 and its programs end with Afterglow.
+local function persistentKey(pane: any): string?
+    if type(pane.session) == "string" and pane.session ~= "" and type(pane.session_pane) == "number" then
+        return (pane.session_host or "") .. "|" .. pane.session .. "|" .. tostring(pane.session_pane)
+    end
+    return nil
+end
+
+-- The running subagents of the panes of mux sessions, for the saved state.
+function M.serializeSubagents(panesMeta: { [number]: PaneMeta }, terminal: any): { [string]: any }
     local out: { [string]: any } = {}
-    for paneId, entry in pairs(panesMeta) do
-        local list = {}
-        for _, sid in ipairs(entry.subagent_order or {}) do
-            local sub = entry.subagents[sid]
-            if sub and sub.finished_at == nil then
-                table.insert(list, {
-                    id = sub.id,
-                    name = sub.name,
-                    state = sub.state,
-                    text = sub.text,
-                    source = sub.source or "hook",
-                    age_label = sub.age_label or "",
-                })
+    for _, pane in ipairs(terminal.panes or {}) do
+        local entry = panesMeta[pane.id]
+        local key = persistentKey(pane)
+        if entry and key then
+            local list = {}
+            for _, sid in ipairs(entry.subagent_order) do
+                local sub = entry.subagents[sid]
+                if sub and sub.finished_at == nil then
+                    table.insert(list, {
+                        id = sub.id,
+                        name = sub.name,
+                        state = sub.state,
+                        text = sub.text,
+                        source = sub.source or "hook",
+                        age_label = sub.age_label or "",
+                    })
+                end
             end
-        end
-        if #list > 0 then
-            out[tostring(paneId)] = list
+            if #list > 0 then
+                out[key] = list
+            end
         end
     end
     return out
@@ -668,28 +792,24 @@ function M.restoreSubagents(panesMeta: { [number]: PaneMeta }, saved: any, termi
     if type(saved) ~= "table" then
         return
     end
-    local live: { [number]: boolean } = {}
-    for _, p in ipairs(terminal.panes or {}) do
-        live[p.id] = true
-    end
-    for pidStr, list in pairs(saved) do
-        local pid = tonumber(pidStr)
-        if pid and live[pid] and type(list) == "table" then
-            local entry = M.ensure(panesMeta, pid, tick)
+    for _, pane in ipairs(terminal.panes or {}) do
+        local key = persistentKey(pane)
+        local list = key and saved[key]
+        if type(list) == "table" then
+            local entry = M.ensure(panesMeta, pane.id, tick)
             for _, item in ipairs(list) do
-                if type(item) == "table" and type(item.id) == "string" and item.id ~= "" and not entry.subagents[item.id] then
-                    entry.subagents[item.id] = {
-                        id = item.id,
-                        name = type(item.name) == "string" and item.name or item.id,
-                        state = normalizeState(type(item.state) == "string" and item.state or "working"),
-                        text = type(item.text) == "string" and item.text or "",
+                local id = type(item) == "table" and M.cleanSubagentId(item.id) or nil
+                if id and not entry.subagents[id] and roomForSubagent(entry) then
+                    newSubagent(entry, id, {
+                        name = type(item.name) == "string" and M.cleanText(item.name) or id,
+                        state = (type(item.state) == "string" and validState(item.state)) or "working",
+                        text = type(item.text) == "string" and M.cleanText(item.text) or "",
                         since = tick,
-                        finished_at = nil,
-                        source = type(item.source) == "string" and item.source or "hook",
-                        age_label = (type(item.age_label) == "string" and item.age_label ~= "") and item.age_label or nil,
-                        screen_key = nil,
-                    }
-                    table.insert(entry.subagent_order, item.id)
+                        source = item.source == "screen" and "screen" or "hook",
+                        age_label = (type(item.age_label) == "string" and item.age_label ~= "")
+                                and M.cleanText(item.age_label, 16)
+                            or nil,
+                    })
                 end
             end
         end
@@ -721,13 +841,13 @@ function M.clearSubagents(panesMeta: { [number]: PaneMeta }, paneId: number, onl
     return nextEff ~= prevEff, nextEff
 end
 
-function M.finishActiveSubagents(panesMeta: { [number]: PaneMeta }, paneId: number, rawState: string?, text: string?, tick: number): (boolean, AgentState)
+-- Ends the running subagents of a pane with @p targetState. idle removes them.
+function M.finishActiveSubagents(panesMeta: { [number]: PaneMeta }, paneId: number, targetState: AgentState, text: string?, tick: number): (boolean, AgentState)
     local entry = panesMeta[paneId]
     if not entry then
         return false, "idle"
     end
     local prevEff = M.effectiveState(entry)
-    local targetState = normalizeState(rawState or "done")
     for _, sid in ipairs(entry.subagent_order or {}) do
         local sub = entry.subagents[sid]
         if sub and sub.finished_at == nil then
@@ -737,7 +857,7 @@ function M.finishActiveSubagents(panesMeta: { [number]: PaneMeta }, paneId: numb
                 sub.state = targetState
                 sub.finished_at = tick
                 if text and text ~= "" then
-                    sub.text = string.gsub(text, "[\r\n\t]+", " ")
+                    sub.text = M.cleanText(text)
                 end
             end
         end
@@ -823,8 +943,8 @@ function M.effectiveState(meta: PaneMeta?): AgentState
     for _, sid in ipairs(meta.subagent_order or {}) do
         local sub = meta.subagents[sid]
         if sub then
-            -- Active subagents (blocked/working) and recent errors escalate the parent pane;
-            -- a finished "done" subagent does not override an idle/working parent.
+            -- A running subagent (blocked or working) and an error raise the state of the
+            -- pane. A subagent that is done does not change an idle or working pane.
             if sub.state == "blocked" or sub.state == "error" or sub.state == "working" then
                 local prio = M.PRIORITY[sub.state] or 0
                 if prio > bestPrio then
@@ -841,7 +961,7 @@ function M.effectiveDetail(meta: PaneMeta?, skipWorkingSubagent: boolean?): stri
     if not meta then
         return ""
     end
-    -- If a subagent is blocked or errored (and parent isn't already explicitly blocked), surface which subagent needs help.
+    -- A blocked or failed subagent names itself, unless the pane itself reports that state.
     if meta.state ~= "blocked" then
         for _, sid in ipairs(meta.subagent_order or {}) do
             local sub = meta.subagents[sid]
@@ -875,17 +995,28 @@ function M.effectiveDetail(meta: PaneMeta?, skipWorkingSubagent: boolean?): stri
     return ""
 end
 
-function M.setState(panesMeta: { [number]: PaneMeta }, paneId: number, rawState: string, text: string?, tick: number, focused: boolean): (boolean, AgentState)
+-- Sets the state that the pane itself reports. @p source: "agent" for a
+-- report of an agent, "shell" for a state from a shell event. Returns whether
+-- the pane's effective state changed, and that state.
+function M.setState(
+    panesMeta: { [number]: PaneMeta },
+    paneId: number,
+    nextState: AgentState,
+    text: string?,
+    tick: number,
+    focused: boolean,
+    source: string?
+): (boolean, AgentState)
     local entry = M.ensure(panesMeta, paneId, tick)
     local prevEff = M.effectiveState(entry)
-    local nextState = normalizeState(rawState)
     local changed = entry.state ~= nextState
     if changed then
         entry.state = nextState
         entry.since = tick
     end
+    entry.source = source or "agent"
     if text ~= nil then
-        entry.text = string.gsub(text, "[\r\n\t]+", " ")
+        entry.text = M.cleanText(text)
     elseif changed then
         entry.text = ""
     end
@@ -1024,6 +1155,14 @@ function M.truncate(text: string?, maxCols: number): string
     return string.sub(clean, 1, lastEnd) .. "…"
 end
 
+-- An age in whole minutes, so that a dock that shows it changes at most once a minute.
+function M.formatAgeCoarse(seconds: number): string
+    if seconds < 60 then
+        return "<1m"
+    end
+    return M.formatAge(seconds)
+end
+
 function M.formatAge(seconds: number): string
     if seconds < 0 then
         seconds = 0
@@ -1059,7 +1198,7 @@ function M.cleanTitle(raw: string?): string
         return M.basename(pathPrefix)
     end
     -- "~/path/to/dir - fish" -> basename of dir
-    local dirOnly = string.match(t, "^(~?/.*)%s+%-%s+[%w_%.-]+$")
+    local dirOnly = string.match(t, "^(~?/.*)%s+%-%s+[%w_.%-]+$")
     if dirOnly then
         return M.basename(dirOnly)
     end
@@ -1083,11 +1222,11 @@ function M.paneLabel(pane: any, meta: PaneMeta?, terminal: any?): string
     if meta and meta.agent ~= "" then
         return meta.agent
     end
-    -- Explicit short non-path pane title (e.g., Claude's /rename "nocti", "phee").
+    -- A pane title that is not a path, such as the name that Claude Code's /rename gives.
     if pane.title and pane.title ~= "" and not looksLikePathTitle(pane.title) then
         return pane.title
     end
-    -- Prefer a clean custom tab title when the pane is in a single-pane tab (e.g., "fleet").
+    -- The title of the tab, when the pane is alone in it and the title is not a path.
     if terminal and terminal.tabs and pane.tab_id then
         local panesInTab = 0
         for _, p in ipairs(terminal.panes or {}) do
@@ -1186,29 +1325,59 @@ function M.counts(terminal: any, panesMeta: { [number]: PaneMeta })
     return c
 end
 
--- Normalizes and sorts native `afterglow.mux_sessions()` results.
-function M.normalizeMuxSessions(raw: { any }?): { MuxSession }
+-- The handle of each session name, while the name is in the list. A dock
+-- item names a session by its handle: a name can be longer than an item.
+local muxHandles: { [string]: number } = {}
+local nextMuxHandle = 1
+
+local function count(v: any): number
+    local n = tonumber(v)
+    if not n or n ~= n or n < 0 then
+        return 0
+    end
+    return math.floor(math.min(n, 1e6))
+end
+
+-- The sessions of afterglow.mux_sessions() and on_mux_changed, checked and
+-- sorted: attention first, then detached, then by name.
+function M.normalizeMuxSessions(raw: any): { MuxSession }
     local sessions: { MuxSession } = {}
-    if not raw then
-        return sessions
+    local seen: { [string]: boolean } = {}
+    if type(raw) ~= "table" then
+        raw = {}
     end
     for _, s in ipairs(raw) do
-        table.insert(sessions, {
-            name = tostring(s.name or ""),
-            attached = s.attached == true,
-            panes = tonumber(s.panes) or 0,
-            agent = s.agent == true,
-            bound = tonumber(s.bound) or 0,
-            blocked = tonumber(s.blocked) or 0,
-            working = tonumber(s.working) or 0,
-            done = tonumber(s.done) or 0,
-            error = tonumber(s.error) or 0,
-            attention_text = tostring(s.attention_text or ""),
-        })
+        local name = type(s) == "table" and s.name or nil
+        if type(name) == "string" and name ~= "" and not seen[name] then
+            seen[name] = true
+            local handle = muxHandles[name]
+            if not handle then
+                handle = nextMuxHandle
+                nextMuxHandle += 1
+                muxHandles[name] = handle
+            end
+            table.insert(sessions, {
+                name = name,
+                handle = handle,
+                attached = s.attached == true,
+                panes = count(s.panes),
+                agent = s.agent == true,
+                blocked = count(s.blocked),
+                working = count(s.working),
+                done = count(s.done),
+                error = count(s.error),
+                attention_text = type(s.attention_text) == "string" and M.cleanText(s.attention_text) or "",
+            })
+        end
+    end
+    for name in pairs(muxHandles) do
+        if not seen[name] then
+            muxHandles[name] = nil
+        end
     end
     table.sort(sessions, function(a, b)
-        local attA = (a.blocked or 0) + (a.error or 0)
-        local attB = (b.blocked or 0) + (b.error or 0)
+        local attA = a.blocked + a.error
+        local attB = b.blocked + b.error
         if attA ~= attB then
             return attA > attB
         end
@@ -1218,6 +1387,16 @@ function M.normalizeMuxSessions(raw: { any }?): { MuxSession }
         return a.name < b.name
     end)
     return sessions
+end
+
+-- The session of a dock item's handle.
+function M.muxByHandle(sessions: { MuxSession }, handle: number?): MuxSession?
+    for _, sess in ipairs(sessions) do
+        if sess.handle == handle then
+            return sess
+        end
+    end
+    return nil
 end
 
 return M

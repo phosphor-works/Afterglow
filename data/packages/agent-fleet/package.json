@@ -26,14 +26,15 @@
     "git_refresh_seconds": 15,
     "ports": true,
     "port_poll_seconds": 10,
-    "mux_poll_seconds": 15,
     "subagent_scan": true,
     "subagent_scan_seconds": 3,
     "pulses": true,
     "leader_label": "",
     "overview_hints": true,
     "approve_text": "1\n",
-    "deny_text": "3\n"
+    "deny_text": "3\n",
+    "signal_channel": 6,
+    "agent_sessions": false
   },
   "shaders": {
     "path": "shaders",
@@ -44,75 +45,75 @@
   },
   "commands": {
     "menu": {
-      "summary": "Open one-chord Fleet command menu (leader key mode)",
-      "palette": "Open fleet command menu"
+      "summary": "Open the fleet menu, a key mode that runs each fleet action with one key",
+      "palette": "Open the fleet menu"
     },
     "toggle-sidebar": {
-      "summary": "Show or hide the agent fleet sidebar",
-      "palette": "Toggle fleet sidebar"
+      "summary": "Show or hide the fleet sidebar of the window",
+      "palette": "Toggle the fleet sidebar"
     },
     "toggle-topbar": {
-      "summary": "Show or hide the agent fleet top attention bar",
-      "palette": "Toggle fleet attention bar"
+      "summary": "Show or hide the fleet top bar of the window",
+      "palette": "Toggle the fleet top bar"
     },
     "toggle-headers": {
-      "summary": "Show or hide per-pane agent status headers",
-      "palette": "Toggle agent pane headers"
+      "summary": "Show or hide the agent headers of the panes of the window",
+      "palette": "Toggle the agent pane headers"
     },
     "toggle-footer": {
-      "summary": "Show or hide the bottom fleet hint and hover-preview footer bar",
-      "palette": "Toggle fleet footer bar"
+      "summary": "Show or hide the fleet footer of the window",
+      "palette": "Toggle the fleet footer"
     },
     "overview": {
-      "summary": "Open the fleet pane overview with scripted triage keys",
-      "palette": "Open fleet overview"
+      "summary": "Open or close the pane overview with the fleet's keys",
+      "palette": "Open the fleet overview"
     },
     "next-attention": {
-      "summary": "Focus the highest-priority pane needing attention",
-      "palette": "Jump to next agent needing attention"
+      "summary": "Focus the pane that needs attention first",
+      "palette": "Go to the next agent that needs attention"
     },
     "triage": {
-      "summary": "Enter keyboard attention triage mode",
-      "palette": "Open attention triage mode"
+      "summary": "Start triage, a key mode that goes through the agents that need attention",
+      "palette": "Start agent triage"
     },
     "diff": {
-      "summary": "Open a git diff popup overlay for the pane",
-      "palette": "Show git diff overlay"
+      "summary": "Show the Git diff of the pane's directory in a popup",
+      "palette": "Show the Git diff of the pane"
     },
     "spawn": {
-      "summary": "Spawn an agent in a split, tab, worktree, or background mux session",
-      "palette": "Spawn agent / worktree…"
+      "summary": "Start an agent in a split, a tab or a detached mux session, also in a new Git worktree",
+      "palette": "Spawn an agent…"
     },
     "report": {
-      "summary": "Report semantic agent state for the pane",
+      "summary": "Set the agent state of the pane: working, blocked, done, error or idle",
       "usage": "STATE [MESSAGE]",
       "remote": true
     },
     "subagent": {
-      "summary": "Track child subagents running inside a pane (start, update, stop, finish-all, clear, clear-finished)",
+      "summary": "Track the subagents of the agent in the pane",
       "usage": "<start|update|stop|finish-all|clear|clear-finished> [ARGS...]",
       "remote": true
     },
     "attach": {
-      "summary": "Attach a detached aglow-mux session in a window",
+      "summary": "Show a detached mux session in a window",
       "usage": "SESSION"
     },
     "spawn-worker": {
-      "summary": "Spawn a labeled worker agent pane or detached mux session (for MCP/CLI orchestrators)",
+      "summary": "Start a named worker in a split of the pane, or in a detached mux session",
       "usage": "NAME [--detach] [--cwd DIR] [--] [COMMAND...]"
     },
     "render-preview": {
-      "summary": "Display a local PNG/image or headless URL screenshot inline via aglow icat",
+      "summary": "Show an image, or a screenshot of a web page, in a popup over the pane",
       "usage": "PATH_OR_URL"
     },
     "notify-done": {
-      "summary": "Mark pane done with a portal pulse and desktop notification",
+      "summary": "Mark the pane's agent as done, with a pulse and a desktop notification",
       "usage": "[MESSAGE]",
       "remote": true
     },
     "use-shaders": {
-      "summary": "Open Use Package Shaders to enable the agent rim shader",
-      "palette": "Use agent fleet rim shader"
+      "summary": "Open Use Package Shaders to turn on the rim shader of the fleet",
+      "palette": "Use the fleet rim shader"
     }
   }
 }

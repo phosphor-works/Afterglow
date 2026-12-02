@@ -53,6 +53,8 @@ void pump(int turns = 6)
         QCoreApplication::processEvents();
 }
 
+bool await(const std::function<bool()>& done, int timeout);
+
 struct Recorder
 {
     QList<QVariantMap> applied;
@@ -252,6 +254,68 @@ protected:
                           {QStringLiteral("meta"), false},
                           {QStringLiteral("repeat"), false}});
         pump();
+    }
+
+    /// One window (1) with one tab (10) whose active pane is 7, for the Agent Fleet tests.
+    void fleetWindow()
+    {
+        windows = {QVariantMap{{QStringLiteral("id"), 1},
+                               {QStringLiteral("project"), QStringLiteral("")},
+                               {QStringLiteral("session"), QStringLiteral("")},
+                               {QStringLiteral("agent"), false},
+                               {QStringLiteral("active_pane"), 7},
+                               {QStringLiteral("active_tab"), 10},
+                               {QStringLiteral("cols"), 120},
+                               {QStringLiteral("rows"), 40}}};
+        tabs = {QVariantMap{{QStringLiteral("id"), 10},
+                            {QStringLiteral("window"), 1},
+                            {QStringLiteral("index"), 0},
+                            {QStringLiteral("title"), QStringLiteral("main")},
+                            {QStringLiteral("active"), true},
+                            {QStringLiteral("active_pane"), 7}}};
+    }
+
+    /// The text and items of the newest dock @p id that the script applied.
+    QString dockText(const QString& id) const
+    {
+        for (qsizetype i = rec.applied.size() - 1; i >= 0; --i) {
+            const QVariantMap& eff = rec.applied[i];
+            if (eff.value(QStringLiteral("kind")) != QLatin1String("dock") || eff.value(QStringLiteral("id")) != id)
+                continue;
+            QString text;
+            for (const QVariant& line : eff.value(QStringLiteral("lines")).toList()) {
+                for (const QVariant& run : line.toList())
+                    text += run.toMap().value(QStringLiteral("text")).toString() + QLatin1Char('|')
+                        + run.toMap().value(QStringLiteral("item")).toString() + QLatin1Char('|');
+                text += QLatin1Char('\n');
+            }
+            return text;
+        }
+        return {};
+    }
+
+    /// The applied effects of @p kind.
+    QList<QVariantMap> appliedOf(const QString& kind) const
+    {
+        QList<QVariantMap> out;
+        for (const QVariantMap& eff : rec.applied) {
+            if (eff.value(QStringLiteral("kind")) == kind)
+                out.append(eff);
+        }
+        return out;
+    }
+
+    /// Runs @p command of Agent Fleet for a client, from a shell in @p pane (0: none).
+    Client& fleetRun(const QString& command, const QStringList& args, quint32 pane = 7)
+    {
+        Client& c = newClient();
+        start(QStringLiteral("agent-fleet"), command, c, args, pane);
+        EXPECT_TRUE(await(
+            [&] {
+                return c.status.has_value();
+            },
+            3000));
+        return c;
     }
 
     /// The diagnostics of the first script. With none, the test fails: an
@@ -9114,8 +9178,9 @@ TEST_F(ScriptHostTest, AgentFleetTracksSubagentsRollsUpAttentionAndClearsFinishe
                       QStringLiteral("Checking diff")}),
               QStringLiteral("working\n"));
 
-    EXPECT_TRUE(dockContains(QStringLiteral("fleet_sidebar"), QStringLiteral("subagent:7:sub-1")));
-    EXPECT_TRUE(dockContains(QStringLiteral("fleet_sidebar"), QStringLiteral("subagent:7:sub-2")));
+    // A dock item names a subagent by a short handle: the hook's ID can be longer than an item.
+    EXPECT_TRUE(dockContains(QStringLiteral("fleet_sidebar"), QStringLiteral("sub:7:1")));
+    EXPECT_TRUE(dockContains(QStringLiteral("fleet_sidebar"), QStringLiteral("sub:7:2")));
     EXPECT_TRUE(dockContains(QStringLiteral("fleet_sidebar"), QStringLiteral("↳2")));
     EXPECT_TRUE(dockContains(QStringLiteral("fleet_pane"), QStringLiteral("↳2")));
     EXPECT_TRUE(dockContains(QStringLiteral("fleet_topbar"), QStringLiteral("↳2")));
@@ -9147,7 +9212,7 @@ TEST_F(ScriptHostTest, AgentFleetTracksSubagentsRollsUpAttentionAndClearsFinishe
                    {{QStringLiteral("dock"), QStringLiteral("fleet_sidebar")},
                     {QStringLiteral("scope"), QStringLiteral("window")},
                     {QStringLiteral("window"), 1},
-                    {QStringLiteral("item"), QStringLiteral("subagent:7:sub-1")}});
+                    {QStringLiteral("item"), QStringLiteral("sub:7:1")}});
     pump();
     EXPECT_TRUE(dockContains(QStringLiteral("fleet_footer"), QStringLiteral("Researcher")));
     EXPECT_TRUE(dockContains(QStringLiteral("fleet_footer"), QStringLiteral("Scanning code")));
@@ -9156,7 +9221,7 @@ TEST_F(ScriptHostTest, AgentFleetTracksSubagentsRollsUpAttentionAndClearsFinishe
     EXPECT_EQ(runSub({QStringLiteral("finish-all"), QStringLiteral("done"), QStringLiteral("Done")}),
               QStringLiteral("idle\n"));
     EXPECT_EQ(runSub({QStringLiteral("clear-finished")}), QStringLiteral("idle\n"));
-    EXPECT_FALSE(dockContains(QStringLiteral("fleet_sidebar"), QStringLiteral("subagent:7:")));
+    EXPECT_FALSE(dockContains(QStringLiteral("fleet_sidebar"), QStringLiteral("sub:7:")));
 
     const auto d = firstDiagnostic();
     EXPECT_EQ(d[QStringLiteral("handler_errors")].toULongLong(), 0u);
@@ -9998,6 +10063,328 @@ TEST_F(ScriptHostTest, AgentFleetOverviewSupportsLeaderChordsSpatialDirectionAnd
     const auto d = firstDiagnostic();
     EXPECT_EQ(d[QStringLiteral("handler_errors")].toULongLong(), 0u);
     EXPECT_EQ(d[QStringLiteral("effect_errors")].toULongLong(), 0u);
+}
+
+// The fleet's handlers return at most 64 effects, and keep to the budgets of
+// effects and docks: a longer list would apply nothing, the tick timer
+// included. Signals that do not fit go with later ticks.
+TEST_F(ScriptHostTest, AgentFleetKeepsEachListWithinTheHostBudgets)
+{
+    installPackage(QStringLiteral("agent-fleet"), QStringLiteral(AFTERGLOW_DATA_PACKAGES));
+    if (HasFatalFailure())
+        return;
+    WRITE(user, QStringLiteral("agent-fleet/config.json"), R"({"git":false,"ports":false,"subagent_scan":false})");
+    for (quint32 pane = 100; pane < 130; ++pane) {
+        paneState.insert(pane,
+                         {{QStringLiteral("id"), pane},
+                          {QStringLiteral("window"), 1},
+                          {QStringLiteral("tab_id"), 10},
+                          {QStringLiteral("tab"), 0},
+                          {QStringLiteral("focused"), false},
+                          {QStringLiteral("command"), QStringLiteral("make")},
+                          {QStringLiteral("title"), QStringLiteral("build")}});
+    }
+    fleetWindow();
+    host->setEnabled(true);
+    pump();
+
+    // The tick timer starts with the first list, without an error.
+    bool tick = false;
+    for (const auto& [effect, error] : std::as_const(rec.results)) {
+        if (effect.value(QStringLiteral("kind")) == QLatin1String("timer")
+            && effect.value(QStringLiteral("name")) == QLatin1String("tick"))
+            tick = error.isEmpty();
+    }
+    EXPECT_TRUE(tick);
+    // Every pane gets the signal of its state on the fleet's channel, over the next ticks.
+    auto signalled = [&] {
+        QSet<quint32> panes;
+        for (const QVariantMap& eff : appliedOf(QStringLiteral("signal"))) {
+            EXPECT_EQ(eff.value(QStringLiteral("channel")).toInt(), 6);
+            panes.insert(eff.value(QStringLiteral("pane")).toUInt());
+        }
+        return panes.size() == paneState.size();
+    };
+    EXPECT_TRUE(await(signalled, 10000));
+    const auto d = firstDiagnostic();
+    EXPECT_EQ(d[QStringLiteral("handler_errors")].toULongLong(), 0u)
+        << d[QStringLiteral("last_error")].toString().toStdString();
+    EXPECT_EQ(d[QStringLiteral("effect_errors")].toULongLong(), 0u)
+        << d[QStringLiteral("last_error")].toString().toStdString();
+    EXPECT_EQ(d[QStringLiteral("dropped_effects")].toULongLong(), 0u);
+}
+
+// A state that does not change sends no signal and no pulse again: each
+// signal restarts the rim's burst. The channel is the signal_channel option.
+TEST_F(ScriptHostTest, AgentFleetSignalsOnlyAChangeOnItsChannel)
+{
+    installPackage(QStringLiteral("agent-fleet"), QStringLiteral(AFTERGLOW_DATA_PACKAGES));
+    if (HasFatalFailure())
+        return;
+    WRITE(user, QStringLiteral("agent-fleet/config.json"), R"({"git":false,"ports":false,"signal_channel":3})");
+    fleetWindow();
+    host->setEnabled(true);
+    pump();
+
+    rec.applied.clear();
+    EXPECT_EQ(fleetRun(QStringLiteral("report"), {QStringLiteral("blocked"), QStringLiteral("Allow Bash")}).out,
+              QStringLiteral("blocked\n"));
+    const auto first = appliedOf(QStringLiteral("signal"));
+    ASSERT_EQ(first.size(), 1);
+    EXPECT_EQ(first[0].value(QStringLiteral("channel")).toInt(), 3);
+    EXPECT_EQ(first[0].value(QStringLiteral("value")).toInt(), 2);
+    EXPECT_EQ(appliedOf(QStringLiteral("pulse")).size(), 1);
+
+    rec.applied.clear();
+    EXPECT_EQ(fleetRun(QStringLiteral("report"), {QStringLiteral("blocked"), QStringLiteral("Allow Bash")}).out,
+              QStringLiteral("blocked\n"));
+    EXPECT_TRUE(appliedOf(QStringLiteral("signal")).isEmpty());
+    EXPECT_TRUE(appliedOf(QStringLiteral("pulse")).isEmpty());
+}
+
+// When the host ends the fleet's key mode (the end key, an error, another
+// mode), the fleet learns it: its bars leave the mode.
+TEST_F(ScriptHostTest, AgentFleetLeavesItsModeWhenTheHostEndsTheKeyMode)
+{
+    installPackage(QStringLiteral("agent-fleet"), QStringLiteral(AFTERGLOW_DATA_PACKAGES));
+    if (HasFatalFailure())
+        return;
+    WRITE(user, QStringLiteral("agent-fleet/config.json"), R"({"git":false,"ports":false,"subagent_scan":false})");
+    fleetWindow();
+    host->setEnabled(true);
+    pump();
+
+    EXPECT_EQ(fleetRun(QStringLiteral("menu"), {}).status.value_or(-1), 0);
+    EXPECT_TRUE(dockText(QStringLiteral("fleet_footer")).contains(QStringLiteral("FLEET")));
+    const QString owner = keyModeOwner;
+    ASSERT_FALSE(owner.isEmpty());
+
+    rec.applied.clear();
+    host->dispatchTo(owner, QStringLiteral("on_key_mode_ended"), 0,
+                     {{QStringLiteral("window"), 1}, {QStringLiteral("reason"), QStringLiteral("end_key")}});
+    ASSERT_TRUE(await([&] {
+        return !dockText(QStringLiteral("fleet_footer")).isEmpty();
+    }));
+    EXPECT_FALSE(dockText(QStringLiteral("fleet_footer")).contains(QStringLiteral("FLEET")));
+    EXPECT_FALSE(dockText(QStringLiteral("fleet_topbar")).contains(QStringLiteral("FLEET")));
+}
+
+// Triage types its answer only into the blocked pane that it shows, never
+// into another pane that has the key's focus.
+TEST_F(ScriptHostTest, AgentFleetTriageAnswersOnlyTheBlockedPaneItShows)
+{
+    installPackage(QStringLiteral("agent-fleet"), QStringLiteral(AFTERGLOW_DATA_PACKAGES));
+    if (HasFatalFailure())
+        return;
+    WRITE(user, QStringLiteral("agent-fleet/config.json"), R"({"git":false,"ports":false,"subagent_scan":false})");
+    fleetWindow();
+    host->setEnabled(true);
+    pump();
+
+    fleetRun(QStringLiteral("report"), {QStringLiteral("blocked"), QStringLiteral("Allow Bash")}, 7);
+    fleetRun(QStringLiteral("report"), {QStringLiteral("blocked"), QStringLiteral("Allow Edit")}, 8);
+    rec.applied.clear();
+    // Pane 7 has the focus: triage shows pane 8.
+    EXPECT_EQ(fleetRun(QStringLiteral("triage"), {}).status.value_or(-1), 0);
+    ASSERT_FALSE(appliedOf(QStringLiteral("focus")).isEmpty());
+    EXPECT_EQ(appliedOf(QStringLiteral("focus")).last().value(QStringLiteral("pane")).toUInt(), 8u);
+
+    // The key comes from pane 7: no answer goes anywhere.
+    rec.applied.clear();
+    ASSERT_NO_FATAL_FAILURE(key(QStringLiteral("y"), QStringLiteral("y")));
+    pump();
+    EXPECT_TRUE(appliedOf(QStringLiteral("send_text")).isEmpty());
+}
+
+// Options of the wrong type or out of range take their defaults: they do
+// not stop the package.
+TEST_F(ScriptHostTest, AgentFleetNormalizesItsOptions)
+{
+    installPackage(QStringLiteral("agent-fleet"), QStringLiteral(AFTERGLOW_DATA_PACKAGES));
+    if (HasFatalFailure())
+        return;
+    WRITE(
+        user, QStringLiteral("agent-fleet/config.json"),
+        R"({"git":false,"ports":false,"sidebar_width":"wide","subagent_scan_seconds":"often","signal_channel":99,"approve_text":5})");
+    fleetWindow();
+    host->setEnabled(true);
+    pump();
+    QVariantMap sidebar;
+    for (const QVariantMap& dock : appliedOf(QStringLiteral("dock"))) {
+        if (dock.value(QStringLiteral("id")) == QLatin1String("fleet_sidebar"))
+            sidebar = dock;
+    }
+    EXPECT_EQ(sidebar.value(QStringLiteral("size")).toInt(), 30);
+    EXPECT_EQ(fleetRun(QStringLiteral("report"), {QStringLiteral("working")}).status.value_or(-1), 0);
+    for (const QVariantMap& eff : appliedOf(QStringLiteral("signal")))
+        EXPECT_EQ(eff.value(QStringLiteral("channel")).toInt(), 7);
+    const auto d = firstDiagnostic();
+    EXPECT_EQ(d[QStringLiteral("status")].toString(), QStringLiteral("active"));
+    EXPECT_EQ(d[QStringLiteral("handler_errors")].toULongLong(), 0u)
+        << d[QStringLiteral("last_error")].toString().toStdString();
+}
+
+// A command that changes a pane's state needs the pane of its run. A run
+// from a shell with no pane does not change the focused pane, and an unknown
+// state is refused.
+TEST_F(ScriptHostTest, AgentFleetStateCommandsNeedTheirPaneAndAKnownState)
+{
+    installPackage(QStringLiteral("agent-fleet"), QStringLiteral(AFTERGLOW_DATA_PACKAGES));
+    if (HasFatalFailure())
+        return;
+    WRITE(user, QStringLiteral("agent-fleet/config.json"), R"({"git":false,"ports":false,"subagent_scan":false})");
+    fleetWindow();
+    host->setEnabled(true);
+    pump();
+
+    rec.applied.clear();
+    Client& noPane = fleetRun(QStringLiteral("report"), {QStringLiteral("blocked"), QStringLiteral("x")}, 0);
+    EXPECT_EQ(noPane.status.value_or(-1), 1);
+    EXPECT_TRUE(appliedOf(QStringLiteral("signal")).isEmpty());
+    Client& unknown = fleetRun(QStringLiteral("report"), {QStringLiteral("snoozing")});
+    EXPECT_EQ(unknown.status.value_or(-1), 2);
+    EXPECT_TRUE(unknown.err.contains(QStringLiteral("usage"))) << unknown.err.toStdString();
+
+    // A subagent ID longer than a dock item still shows: the item names it by a handle.
+    const QString longId(100, QLatin1Char('a'));
+    EXPECT_EQ(fleetRun(QStringLiteral("subagent"), {QStringLiteral("start"), longId, QStringLiteral("Researcher")}).out,
+              QStringLiteral("working\n"));
+    ASSERT_TRUE(await([&] {
+        return dockText(QStringLiteral("fleet_sidebar")).contains(QStringLiteral("sub:7:1"));
+    }));
+    const auto d = firstDiagnostic();
+    EXPECT_EQ(d[QStringLiteral("effect_errors")].toULongLong(), 0u)
+        << d[QStringLiteral("last_error")].toString().toStdString();
+}
+
+// After a new load, only the subagents of mux session panes come back: the
+// IDs of the panes of a window start again from 1 in a new process.
+TEST_F(ScriptHostTest, AgentFleetRestoresSubagentsOnlyOfSessionPanes)
+{
+    installPackage(QStringLiteral("agent-fleet"), QStringLiteral(AFTERGLOW_DATA_PACKAGES));
+    if (HasFatalFailure())
+        return;
+    WRITE(user, QStringLiteral("agent-fleet/config.json"), R"({"git":false,"ports":false,"subagent_scan":false})");
+    paneState[8][QStringLiteral("session")] = QStringLiteral("work");
+    paneState[8][QStringLiteral("session_host")] = QString();
+    paneState[8][QStringLiteral("session_pane")] = 3;
+    fleetWindow();
+    host->setEnabled(true);
+    pump();
+    fleetRun(QStringLiteral("subagent"), {QStringLiteral("start"), QStringLiteral("local-1"), QStringLiteral("Local")},
+             7);
+    fleetRun(QStringLiteral("subagent"), {QStringLiteral("start"), QStringLiteral("mux-1"), QStringLiteral("Session")},
+             8);
+
+    host->setEnabled(false);
+    pump();
+    rec.applied.clear();
+    host->setEnabled(true);
+    ASSERT_TRUE(await([&] {
+        return !dockText(QStringLiteral("fleet_sidebar")).isEmpty();
+    }));
+    const QString sidebar = dockText(QStringLiteral("fleet_sidebar"));
+    EXPECT_TRUE(sidebar.contains(QStringLiteral("Session"))) << sidebar.toStdString();
+    EXPECT_FALSE(sidebar.contains(QStringLiteral("Local"))) << sidebar.toStdString();
+}
+
+// spawn-worker starts a plain session unless agent_sessions asks for an agent
+// session, which Scripts.allowAgentSessions must allow.
+TEST_F(ScriptHostTest, AgentFleetStartsAgentSessionsOnlyWhenAskedTo)
+{
+    installPackage(QStringLiteral("agent-fleet"), QStringLiteral(AFTERGLOW_DATA_PACKAGES));
+    if (HasFatalFailure())
+        return;
+    WRITE(user, QStringLiteral("agent-fleet/config.json"), R"({"git":false,"ports":false,"subagent_scan":false})");
+    fleetWindow();
+    applyHook = [](const QVariantMap& e) -> ScriptHost::EffectResult {
+        if (e.value(QStringLiteral("kind")) == QLatin1String("mux_new"))
+            return {{},
+                    {{QStringLiteral("name"), e.value(QStringLiteral("name"))}, {QStringLiteral("session_pane"), 1}},
+                    {}};
+        return {};
+    };
+    host->setEnabled(true);
+    pump();
+
+    rec.applied.clear();
+    Client& plain =
+        fleetRun(QStringLiteral("spawn-worker"),
+                 {QStringLiteral("w1"), QStringLiteral("--detach"), QStringLiteral("--"), QStringLiteral("true")});
+    EXPECT_EQ(plain.status.value_or(-1), 0) << plain.err.toStdString();
+    EXPECT_EQ(plain.out, QStringLiteral("session=w1 session_pane=1\n"));
+    ASSERT_EQ(appliedOf(QStringLiteral("mux_new")).size(), 1);
+    EXPECT_FALSE(appliedOf(QStringLiteral("mux_new"))[0].value(QStringLiteral("agent")).toBool());
+
+    host->setScriptConfigs({{QStringLiteral("agent-fleet"), QVariantMap{{QStringLiteral("agent_sessions"), true}}}});
+    host->dispatch(QStringLiteral("on_config_changed"), 0);
+    pump();
+    Client& agent = fleetRun(QStringLiteral("spawn-worker"), {QStringLiteral("w2"), QStringLiteral("--detach")});
+    EXPECT_EQ(agent.status.value_or(-1), 1);
+    EXPECT_TRUE(agent.err.contains(QStringLiteral("Scripts.allowAgentSessions"))) << agent.err.toStdString();
+}
+
+// A change of the mux sessions waits for the draw timer, with the changes
+// of other events, instead of a flush of every dock at once.
+TEST_F(ScriptHostTest, AgentFleetGathersMuxChangesIntoTheNextDraw)
+{
+    installPackage(QStringLiteral("agent-fleet"), QStringLiteral(AFTERGLOW_DATA_PACKAGES));
+    if (HasFatalFailure())
+        return;
+    WRITE(user, QStringLiteral("agent-fleet/config.json"), R"({"git":false,"ports":false,"subagent_scan":false})");
+    fleetWindow();
+    host->setEnabled(true);
+    pump();
+
+    rec.applied.clear();
+    const QVariantList sessions{QVariantMap{{QStringLiteral("name"), QStringLiteral("night-build")},
+                                            {QStringLiteral("attached"), false},
+                                            {QStringLiteral("panes"), 2},
+                                            {QStringLiteral("blocked"), 0},
+                                            {QStringLiteral("working"), 1}}};
+    host->dispatch(QStringLiteral("on_mux_changed"), 0, {{QStringLiteral("sessions"), sessions}});
+    pump();
+    EXPECT_TRUE(appliedOf(QStringLiteral("dock")).isEmpty());
+    ASSERT_TRUE(await([&] {
+        return dockText(QStringLiteral("fleet_sidebar")).contains(QStringLiteral("night-build"));
+    }));
+    EXPECT_TRUE(dockText(QStringLiteral("fleet_sidebar")).contains(QStringLiteral("mux:1")))
+        << dockText(QStringLiteral("fleet_sidebar")).toStdString();
+}
+
+// A middle click in the sidebar closes a pane only after the user agrees.
+TEST_F(ScriptHostTest, AgentFleetAsksBeforeAMiddleClickClosesAPane)
+{
+    installPackage(QStringLiteral("agent-fleet"), QStringLiteral(AFTERGLOW_DATA_PACKAGES));
+    if (HasFatalFailure())
+        return;
+    WRITE(user, QStringLiteral("agent-fleet/config.json"), R"({"git":false,"ports":false,"subagent_scan":false})");
+    fleetWindow();
+    QString answer = QStringLiteral("no");
+    applyHook = [&](const QVariantMap& e) -> ScriptHost::EffectResult {
+        if (e.value(QStringLiteral("kind")) == QLatin1String("select"))
+            return {{}, {{QStringLiteral("id"), answer}}, {}};
+        return {};
+    };
+    host->setEnabled(true);
+    pump();
+    auto middleClick = [&] {
+        rec.applied.clear();
+        host->dispatch(QStringLiteral("on_dock_click"), 7,
+                       {{QStringLiteral("dock"), QStringLiteral("fleet_sidebar")},
+                        {QStringLiteral("scope"), QStringLiteral("window")},
+                        {QStringLiteral("window"), 1},
+                        {QStringLiteral("item"), QStringLiteral("pane:8")},
+                        {QStringLiteral("button"), QStringLiteral("middle")}});
+        pump(20);
+    };
+    middleClick();
+    EXPECT_EQ(appliedOf(QStringLiteral("select")).size(), 1);
+    EXPECT_TRUE(appliedOf(QStringLiteral("close")).isEmpty());
+    answer = QStringLiteral("yes");
+    middleClick();
+    ASSERT_EQ(appliedOf(QStringLiteral("close")).size(), 1);
+    EXPECT_EQ(appliedOf(QStringLiteral("close"))[0].value(QStringLiteral("pane")).toUInt(), 8u);
 }
 
 int main(int argc, char** argv)
