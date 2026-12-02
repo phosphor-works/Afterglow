@@ -263,11 +263,13 @@ The stored data remains available for a later installation.
 
 ## Bundled packages
 
-Afterglow installs the bundled packages from `data/packages/` into `<datadir>/phosphor-works/afterglow/scripts/`:
+Afterglow installs the bundled packages from `data/packages/` into `<datadir>/phosphor-works/afterglow/packages/`.
+That directory is not a scripts directory, so a bundled package does not load until you turn it on.
+To turn one on, link or copy its directory into `~/.config/phosphor-works/afterglow/scripts/`.
 
 | Package | Function |
 | --- | --- |
-| [Agent Fleet](../data/packages/agent-fleet/README.md) | Shows the agents that run in panes and mux sessions: a sidebar, an attention bar, a footer and a header on each pane. It has key modes to triage the agents, starts agents in worktrees, and ships a rim shader and an overview shader. |
+| [Agent Fleet](AGENT-FLEET.md) | Shows the agents that run in panes and mux sessions: a sidebar, a top bar, a footer and a header on each pane. It has key modes to triage the agents, starts agents in Git worktrees, and has a rim shader and an overview shader. [Turn on Agent Fleet](AGENT-FLEET.md#turn-on-agent-fleet) tells the steps. |
 
 ## Example packages
 
