@@ -1068,8 +1068,13 @@ private:
     /// its close has eased out: not drawn, and no pointer or assistive
     /// technology reaches it. It keeps its place, so the panes keep their size.
     bool hiddenByOverview(const DockArea& dock) const;
-    /// Tells the chrome where the overview's cards show: the window below
-    /// the tab bar, less the window docks that stay over the overview.
+    /// Where the overview's cards show, in px: the window below the tab bar,
+    /// less the window docks that stay over the overview.
+    QRect overviewArea() const;
+    /// overviewArea() less the strip of the chrome's bottom badges: where an
+    /// overview pack draws its cards (terminal_panes.glsl's overviewArea()).
+    QRect overviewCardArea() const;
+    /// Tells the chrome where the overview's cards show (overviewArea()).
     void updateOverviewArea();
     /// Framebuffer pixels to global logical ones.
     QRect globalRect(const QRect& pixels) const;

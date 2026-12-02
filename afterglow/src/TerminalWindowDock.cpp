@@ -420,7 +420,7 @@ QRect TerminalWindow::placeDocks()
     return area;
 }
 
-void TerminalWindow::updateOverviewArea()
+QRect TerminalWindow::overviewArea() const
 {
     // The overview draws under the window docks that stay over it: what they
     // leave of the window below the tab bar.
@@ -444,6 +444,21 @@ void TerminalWindow::updateOverviewArea()
             break;
         }
     }
+    return area;
+}
+
+QRect TerminalWindow::overviewCardArea() const
+{
+    // The badges keep inside overviewArea() at its foot (Chrome.qml).
+    QRect area = overviewArea();
+    const int strip = int(std::lround(m_controller->badgeStrip() * devicePixelRatio()));
+    area.setBottom(std::max(area.top(), area.bottom() - strip));
+    return area;
+}
+
+void TerminalWindow::updateOverviewArea()
+{
+    const QRect area = overviewArea();
     const qreal dpr = devicePixelRatio();
     m_controller->setOverviewArea(QRectF(QPointF(area.topLeft()) / dpr, QSizeF(area.size()) / dpr));
 }

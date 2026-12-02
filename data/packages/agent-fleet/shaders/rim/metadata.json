@@ -2,7 +2,7 @@
     "id": "agent-fleet.rim",
     "name": "Agent Fleet Rim",
     "category": "Status",
-    "description": "Draws a reactive edge rim and soft inner glow around each pane based on its agent state signal (working, blocked, done, error). Bright on state change, then settles smoothly with zero idle GPU burn.",
+    "description": "Draws a line at the edge of each agent pane in the color of the agent's state: working, blocked, done or error. The line is bright when the state changes and then settles. An idle pane has no line.",
     "author": "afterglow",
     "version": "1.0",
     "fragmentShader": "effect.frag",
@@ -38,6 +38,15 @@
             "max": 2.0
         },
         {
+            "id": "channel",
+            "name": "Signal channel of the agent state",
+            "group": "Signal",
+            "type": "int",
+            "default": 0,
+            "min": 0,
+            "max": 7
+        },
+        {
             "id": "followTheme",
             "name": "Follow terminal palette",
             "group": "Colors",
@@ -53,14 +62,14 @@
         },
         {
             "id": "blockedColor",
-            "name": "Blocked / needs input color",
+            "name": "Blocked color",
             "group": "Colors",
             "type": "color",
             "default": "#F59E0B"
         },
         {
             "id": "doneColor",
-            "name": "Done / ready color",
+            "name": "Done color",
             "group": "Colors",
             "type": "color",
             "default": "#34D399"

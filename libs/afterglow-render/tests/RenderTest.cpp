@@ -1617,6 +1617,55 @@ TEST_F(Render, AnOverviewPackInheritsItsCardTestFromAnInclude)
     EXPECT_EQ(right->card, 1);
 }
 
+TEST_F(Render, AnOverviewPackSeesThePaneAreaAndTheAreaOfItsCards)
+{
+    // A pack that answers card 1 inside paneArea(), card 0 elsewhere inside
+    // overviewArea(), and no card outside it: the pick shows what the two
+    // rectangles are in the shader.
+    ShaderProgramSource source;
+    source.id = QStringLiteral("area-cards");
+    source.code =
+        "#include <terminal_panes.glsl>\n"
+        "bool inRect(vec2 p, vec4 r) { return all(greaterThanEqual(p, r.xy)) && all(lessThan(p, r.xy + r.zw)); }\n"
+        "vec4 pTerminal(vec2 uv) { return vec4(1.0); }\n"
+        "float pOverviewCard(vec2 p) {\n"
+        "    if (!inRect(p, overviewArea())) return 0.0;\n"
+        "    return inRect(p, paneArea()) ? 2.0 : 1.0;\n"
+        "}\n";
+    QString error;
+    auto program = ShaderProgram::compile(source, &error);
+    ASSERT_TRUE(program) << error.toStdString();
+
+    const QSize window(400, 200);
+    WindowRenderer::Pane pane{&snapshot, {}};
+    pane.params.rect = QRect(100, 0, 300, 200);
+    pane.params.focused = true;
+    ShaderChains chains;
+    chains.overview = {program};
+    renderer->setShaderChains(chains);
+    const auto cardAt = [&](WindowRenderer::Overview overview, QPointF point) {
+        renderer->setOverview(std::move(overview));
+        const std::uint64_t serial = renderer->requestOverviewCard(point);
+        std::optional<WindowRenderer::OverviewCardPick> pick;
+        for (int frame = 0; frame < 3 && !(pick && pick->serial == serial); ++frame) {
+            if (renderer->renderToImage(window, {pane}, {}, packRgba(0, 0, 0)).isNull())
+                return -2;
+            pick = renderer->takeOverviewCard();
+        }
+        return pick && pick->serial == serial ? pick->card : -2;
+    };
+    // A dock that hides in the overview is left of the panes, and the badges
+    // keep the bottom 40 px.
+    WindowRenderer::Overview overview = overviewAt(true, 1.0f, 0.0f, Clock::now());
+    overview.paneArea = QRect(100, 0, 300, 200);
+    overview.cardArea = QRect(0, 0, 400, 160);
+    EXPECT_EQ(cardAt(overview, {50, 50}), 0);
+    EXPECT_EQ(cardAt(overview, {250, 50}), 1);
+    EXPECT_EQ(cardAt(overview, {250, 180}), -1);
+    // Empty rectangles are the whole window.
+    EXPECT_EQ(cardAt(overviewAt(true, 1.0f, 0.0f, Clock::now()), {50, 190}), 1);
+}
+
 TEST_F(Render, OverviewCardPickComposesMultipleProgramsInChainOrder)
 {
     // Two overview programs in one chain: back claims card 0 everywhere, front

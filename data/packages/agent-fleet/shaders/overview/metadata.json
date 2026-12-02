@@ -2,17 +2,17 @@
     "id": "agent-fleet.overview",
     "name": "Agent Fleet Overview",
     "category": "Overview",
-    "description": "Fleet mission-control overview: renders live pane cards (including each pane's agent status header and reactive rim) in a high-contrast grid with an amber-cyan highlight halo.",
+    "description": "In the pane overview, each tab becomes a small picture of its panes, each pane in its real place. The panes stay live and show the status header of each agent. The highlighted pane lifts a little, and its rim and halo carry the gradient.",
     "author": "afterglow",
     "version": "1.0",
     "fragmentShader": "effect.frag",
     "overviewNavigation": "direction",
     "parameters": [
-        {"id": "margin", "name": "Margin (share of the window)", "group": "Layout", "type": "float", "default": 0.05, "min": 0.0, "max": 0.3},
+        {"id": "margin", "name": "Margin (share of the area of the cards)", "group": "Layout", "type": "float", "default": 0.05, "min": 0.0, "max": 0.3},
         {"id": "tabGap", "name": "Gap between tabs (share of a tab)", "group": "Layout", "type": "float", "default": 0.06, "min": 0.0, "max": 0.4},
         {"id": "gap", "name": "Gap between panes", "group": "Layout", "type": "float", "default": 14.0, "min": 0.0, "max": 32.0, "unit": "px"},
         {"id": "corner", "name": "Corner radius", "group": "Layout", "type": "float", "default": 8.0, "min": 0.0, "max": 32.0, "unit": "px"},
-        {"id": "lift", "name": "Lift of the highlighted pane", "group": "Layout", "type": "float", "default": 0.025, "min": 0.0, "max": 0.2},
+        {"id": "lift", "name": "Lift of the highlighted pane, up to the gap", "group": "Layout", "type": "float", "default": 0.025, "min": 0.0, "max": 0.2},
 
         {"id": "otherBrightness", "name": "Brightness of other panes", "group": "Panes", "type": "float", "default": 0.74, "min": 0.2, "max": 1.0},
         {"id": "outline", "name": "Outline of other panes", "group": "Panes", "type": "float", "default": 0.22, "min": 0.0, "max": 1.0},
@@ -25,13 +25,13 @@
         {"id": "reach", "name": "Rim glow reach", "group": "Rim", "type": "float", "default": 22.0, "min": 4.0, "max": 200.0, "unit": "px"},
 
         {"id": "followTheme", "name": "Follow terminal palette", "group": "Colors", "type": "bool", "default": false},
-        {"id": "stop0", "name": "Gradient start (Sky)", "group": "Colors", "type": "color", "default": "#38BDF8"},
-        {"id": "stop1", "name": "Gradient second (Indigo)", "group": "Colors", "type": "color", "default": "#6366F1"},
-        {"id": "stop2", "name": "Gradient third (Periwinkle)", "group": "Colors", "type": "color", "default": "#818CF8"},
-        {"id": "stop3", "name": "Gradient end (Cyan)", "group": "Colors", "type": "color", "default": "#22D3EE"}
+        {"id": "stop0", "name": "Gradient start", "group": "Colors", "type": "color", "default": "#38BDF8"},
+        {"id": "stop1", "name": "Gradient second", "group": "Colors", "type": "color", "default": "#6366F1"},
+        {"id": "stop2", "name": "Gradient third", "group": "Colors", "type": "color", "default": "#818CF8"},
+        {"id": "stop3", "name": "Gradient end", "group": "Colors", "type": "color", "default": "#22D3EE"}
     ],
     "presets": {
         "Subtle": {"glow": 0.15, "lift": 0.01, "otherBrightness": 0.85},
-        "Mission Control": {"glow": 0.75, "otherBrightness": 0.65, "backdropDim": 0.82}
+        "Bright": {"glow": 0.75, "otherBrightness": 0.65}
     }
 }

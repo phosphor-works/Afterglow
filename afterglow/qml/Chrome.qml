@@ -349,6 +349,16 @@ Item {
         }
     }
 
+    // The overview keeps its cards above the bottom badges: the key-mode
+    // badge, the taller of the two, with its margin below and above it. Its
+    // height does not change when it hides, so the cards do not move when
+    // the badge goes as the overview closes.
+    Binding {
+        target: root.controller
+        property: "badgeStrip"
+        value: keyModeBadge.height + 24
+    }
+
     // Tab::syncInput: what the user types goes to every pane of the tab.
     Rectangle {
         id: syncInputBadge
