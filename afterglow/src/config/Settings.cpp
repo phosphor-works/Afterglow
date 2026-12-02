@@ -1847,6 +1847,11 @@ bool SettingsStore::addOverride(QJsonObject& overrides, const QString& assignmen
     return true;
 }
 
+QStringList SettingsStore::themeNames() const
+{
+    return Themes::available(Themes::searchDirs(configDirectory()));
+}
+
 QString SettingsStore::configDirectory() const
 {
     return QFileInfo(m_path).absolutePath();

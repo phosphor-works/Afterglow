@@ -640,6 +640,9 @@ public:
     /// value that is no boolean and for a group that is no object, as read()
     /// keeps them off. An invalid QVariant for an undeclared key.
     QVariant persisted(const QString& group, const QString& key) const;
+    /// The names of the themes that Colors.theme can name, from the themes
+    /// directory beside the config file on (Themes::available).
+    QStringList themeNames() const;
 
     /// "Group.key=value" as an override; the value is JSON when it parses
     /// (14, true, ["calt"]), else a string. It replaces the file's value as a

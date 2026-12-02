@@ -96,6 +96,7 @@ A held key also runs these actions once:
 - `show_last_visited_output`
 - `save_scrollback`
 - `open_config`
+- `choose_theme`
 - `reload_config`
 - `toggle_fullscreen`
 - `toggle_pane_zoom`

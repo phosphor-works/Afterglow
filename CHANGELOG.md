@@ -117,6 +117,7 @@ Native desktop tests use KDE Plasma and KWin. Other compositors and screen reade
 - Last Used Tab (`last_tab`) shows the tab that showed before the current one, as tmux `last-window` does.
 - Clear Scrollback (`clear_scrollback`) removes the history of a pane and keeps its screen, also in a mux session. It is in the context menu, the command palette, `afterglow ctl action` and `afterglow.action`.
 - Save Scrollback (`save_scrollback`) writes the history and the screen of a pane to a file that you choose. It is in the context menu, the command palette, `afterglow ctl action` and `afterglow.action`.
+- Choose Theme (`choose_theme`) lists the themes of Afterglow, Ghostty, Kitty and Konsole, and writes the chosen one to `Colors.theme` in the configuration file. It is in the context menu, the command palette, `afterglow ctl action` and `afterglow.action`.
 - Change Window Title (`rename_window`) gives a window a title that the titles of its panes do not replace. An empty title gives the title back to the focused pane. `afterglow ctl set-window-title` and `afterglow.set_window_title` set it too.
 - Input to all panes of a tab (`toggle_sync_input`), as tmux `synchronize-panes`: keys, text bindings and pastes go to every pane of the tab, with a badge while it is on. It is in the Tab submenu of the context menu, the command palette, `afterglow ctl action` and `afterglow.action`, and scripts see `sync_input` of the tab.
 - `afterglow ctl move-tab INDEX` moves the tab of a pane to an index in its window, also in a mux session.

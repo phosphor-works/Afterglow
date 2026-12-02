@@ -155,6 +155,12 @@ Last, it searches the themes that other terminals installed:
 
 An installed theme works by its name alone, for example `"Catppuccin Mocha"` from Ghostty or `Breeze` from Konsole.
 An Afterglow theme with the same name comes first.
+
+Choose Theme (`choose_theme`) lists the themes of these directories by name, with the current one marked, and you can type to filter the list.
+It is in the Config submenu of the context menu and in the command palette, and it has no default key.
+The theme that you choose replaces `Colors.theme` in the configuration file, also a `light:NAME,dark:NAME` value, and every window takes it.
+A `-o Colors.theme=NAME` option on the command line keeps winning over the file.
+The list has the files that end in `.json`, `.conf` or `.colorscheme`, and the files with no ending, as Ghostty names its themes.
 An `afterglow` binary in a build directory searches the themes of its source tree before the XDG data directories.
 
 | Family | Themes |

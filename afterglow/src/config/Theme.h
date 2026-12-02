@@ -89,6 +89,12 @@ QStringList candidates(const QString& name, const QStringList& dirs, const QStri
 /// The first of candidates() that is a file. Empty if none is.
 QString locate(const QString& name, const QStringList& dirs, const QString& base = {});
 
+/// The names of the themes in @p dirs, each once, sorted without regard to
+/// case: the files whose names end in .json, .conf or .colorscheme, without
+/// that ending, and the files with no ending, as Ghostty names its themes.
+/// locate() finds each name in @p dirs. Hidden files are left out.
+QStringList available(const QStringList& dirs);
+
 /// A colour as a setting or a theme writes it, with white space around it
 /// or not (AfterglowProto::parseSettingColor): "#rgb", "#rrggbb",
 /// "#rrrgggbbb" or "#rrrrggggbbbb" as Qt reads them ("#fff" is white), and

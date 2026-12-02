@@ -47,6 +47,7 @@ enum class Action {
     CommandPalette,
     ReloadConfig,
     OpenConfig,
+    ChooseTheme,
     UrlsOpen,
     UrlsCopy,
     UnicodeInput,
