@@ -34,6 +34,7 @@
 #include <QLoggingCategory>
 #include <QQuickStyle>
 
+#include <AfterglowRender/ShaderProgram.h>
 #include <AfterglowVt/StateSync.h>
 #include <PhosphorPaths/SuiteDirectories.h>
 
@@ -180,6 +181,9 @@ Application::Application(InstanceSocket& socket, const QString& configPath, cons
     , m_mailbox(std::make_shared<LaunchMailbox>())
 {
     m_mailbox->application = this;
+    // A pack compiles once for each version of its source, not at each
+    // start: the baker keeps its tables in the process after it ran.
+    AfterglowRender::ShaderProgram::setBakeCache(PhosphorPaths::appCacheDir() + QStringLiteral("/shaders"));
     // Panes that leave a session's window go to a new session, in a window
     // of its own, and a project's session whose window closed gets a new
     // one: no other window shows the session, which stays with another

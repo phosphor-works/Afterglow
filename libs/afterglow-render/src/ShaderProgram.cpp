@@ -9,11 +9,18 @@
 
 #include <rhi/qshaderbaker.h>
 
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
 #include <QMatrix4x4>
+#include <QMutex>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QVector3D>
 #include <QVector2D>
 #include <algorithm>
+#include <atomic>
 #include <limits>
 #include <span>
 #include <cmath>
@@ -122,6 +129,83 @@ const QList<PhosphorShaders::EntryCandidate>& meshEntry()
     return candidates;
 }
 
+struct BakeCache
+{
+    QMutex mutex;
+    QString directory;
+    std::atomic<std::uint64_t> bakes = 0;
+};
+
+BakeCache& bakeState()
+{
+    static BakeCache cache;
+    return cache;
+}
+
+/// The file of a stage in the cache @p directory: what the baker gets, and
+/// what it makes (the Qt version, the target and the variant).
+QString bakeCacheFile(const QString& directory, const QByteArray& source, QShader::Stage stage)
+{
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    hash.addData("afterglow-bake 1 spirv 100 standard ");
+    hash.addData(qVersion());
+    hash.addData(QByteArray::number(int(stage)));
+    hash.addData("\n");
+    hash.addData(source);
+    return directory + QLatin1Char('/') + QString::fromLatin1(hash.result().toHex()) + QStringLiteral(".qsb");
+}
+
+/// Removes the stages of @p directory that were used longest ago, past
+/// ShaderProgram::MaxBakeCacheEntries.
+void pruneBakeCache(const QString& directory)
+{
+    const QFileInfoList entries = QDir(directory).entryInfoList({QStringLiteral("*.qsb")}, QDir::Files, QDir::Time);
+    for (qsizetype i = ShaderProgram::MaxBakeCacheEntries; i < entries.size(); ++i)
+        QFile::remove(entries.at(i).filePath());
+}
+
+/// @p source baked for the stage, from the cache when it has it.
+QShader bakeOrLoad(const QByteArray& source, QShader::Stage stage, const QString& name, QString* error)
+{
+    QString directory;
+    {
+        QMutexLocker lock(&bakeState().mutex);
+        directory = bakeState().directory;
+    }
+    const QString path = directory.isEmpty() ? QString() : bakeCacheFile(directory, source, stage);
+    if (!path.isEmpty()) {
+        QFile file(path);
+        if (file.open(QIODevice::ReadOnly)) {
+            QShader cached = QShader::fromSerialized(file.readAll());
+            if (cached.isValid() && cached.stage() == stage) {
+                // Used now: the last that pruning removes.
+                file.setFileTime(QDateTime::currentDateTimeUtc(), QFileDevice::FileModificationTime);
+                return cached;
+            }
+        }
+    }
+    QShaderBaker baker;
+    // Vulkan only: SPIR-V, nothing else to translate (and fail) to.
+    baker.setGeneratedShaders({{QShader::SpirvShader, QShaderVersion(100)}});
+    baker.setGeneratedShaderVariants({QShader::StandardShader});
+    baker.setSourceString(source, stage, name);
+    QShader shader = baker.bake();
+    ++bakeState().bakes;
+    if (!shader.isValid()) {
+        if (error)
+            *error = baker.errorMessage();
+        return shader;
+    }
+    if (!path.isEmpty() && QDir().mkpath(directory)) {
+        // Another process may write the same stage: each writes a whole file.
+        QSaveFile file(path);
+        const QByteArray bytes = shader.serialized();
+        if (file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.commit())
+            pruneBakeCache(directory);
+    }
+    return shader;
+}
+
 /// Completes, expands and bakes one stage. @p expanded receives the GLSL that
 /// was baked, for the caller's checks.
 QShader bakeStage(const QByteArray& code, const QString& prologue, const QList<PhosphorShaders::EntryCandidate>& entry,
@@ -139,15 +223,7 @@ QShader bakeStage(const QByteArray& code, const QString& prologue, const QList<P
     }
     if (!preamble.isEmpty())
         expanded = PhosphorShaders::spliceAfterVersion(expanded, QString::fromUtf8(preamble));
-    QShaderBaker baker;
-    // Vulkan only: SPIR-V, nothing else to translate (and fail) to.
-    baker.setGeneratedShaders({{QShader::SpirvShader, QShaderVersion(100)}});
-    baker.setGeneratedShaderVariants({QShader::StandardShader});
-    baker.setSourceString(expanded.toUtf8(), stage, name);
-    QShader shader = baker.bake();
-    if (!shader.isValid() && error)
-        *error = baker.errorMessage();
-    return shader;
+    return bakeOrLoad(expanded.toUtf8(), stage, name, error);
 }
 
 /// @p expanded without the terminal contract's own text, so that what the
@@ -194,6 +270,23 @@ bool definesOverviewCard(const QByteArray& code, const QString& expandedFragment
 QString ShaderProgram::contractDirectory()
 {
     return QStringLiteral(":/afterglow/shaders");
+}
+
+void ShaderProgram::setBakeCache(const QString& directory)
+{
+    QMutexLocker lock(&bakeState().mutex);
+    bakeState().directory = directory;
+}
+
+QString ShaderProgram::bakeCache()
+{
+    QMutexLocker lock(&bakeState().mutex);
+    return bakeState().directory;
+}
+
+std::uint64_t ShaderProgram::bakeCount()
+{
+    return bakeState().bakes.load();
 }
 
 bool ShaderProgram::loadObj(const QByteArray& data, ShaderGeometry& geometry, QString* error)
