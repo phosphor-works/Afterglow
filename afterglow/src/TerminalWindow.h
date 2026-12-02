@@ -1885,6 +1885,7 @@ private:
     QPointer<Pane> m_titlePane;
     quint32 m_titleTab = 0;
     bool m_titleSession = false; ///< the title prompt asks for the session's name
+    quint32 m_lastTab = 0; ///< Tab::id of the tab shown before the current one, for Action::LastTab
     /// Panes that notify when their next command finishes.
     QSet<const Pane*> m_notifyOnFinish;
     QByteArray m_pendingPaste;

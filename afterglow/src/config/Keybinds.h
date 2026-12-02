@@ -26,6 +26,7 @@ enum class Action {
     CloseOtherTabs,
     NextTab,
     PreviousTab,
+    LastTab,
     Copy,
     Paste,
     FocusLeft,

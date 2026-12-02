@@ -187,6 +187,17 @@ A spring settles by itself. Other curves take `Animation.splitDuration` millisec
 At an outside edge, resize moves the nearest divider on the selected axis.
 See [panes and projects](PROJECTS.md) to move panes between windows.
 
+## Tab controls
+
+| Action | Default shortcut | Function |
+| --- | --- | --- |
+| `next_tab`, `previous_tab` | Ctrl+Tab or Ctrl+PgDown, Ctrl+Shift+Tab or Ctrl+PgUp | Shows the tab to the right or to the left, and wraps at the ends |
+| `goto_tab_1` to `goto_tab_8` | Alt+1 to Alt+8 | Shows the tab at that place |
+| `goto_tab_9` | Alt+9 | Shows the last tab |
+| `last_tab` | None | Shows the tab that showed before the current one. Use it again to come back. When that tab closed, it does nothing. |
+
+The command palette, `afterglow ctl action` and Luau can also run these actions.
+
 ## Keyboard selection
 
 1. Press Ctrl+Shift+Space to enter `copy_mode`.

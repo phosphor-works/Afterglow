@@ -341,6 +341,7 @@ A color in `Colors` and in `Mux.agentColor` has one of the forms of [color value
 | `goto_tab_9` | `"Alt+9"` |
 | `jump_prompt_down` | `"Ctrl+Shift+X"` |
 | `jump_prompt_up` | `"Ctrl+Shift+Z"` |
+| `last_tab` | `[]` |
 | `move_pane_to_tab` | `[]` |
 | `move_pane_to_window` | `[]` |
 | `move_tab_left` | `"Ctrl+Shift+Alt+PgUp"` |
