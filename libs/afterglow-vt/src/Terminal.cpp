@@ -5680,6 +5680,7 @@ void Terminal::semanticPrompt(std::string_view args)
         m_continuation = false;
         if (!m_modes.altScreen) {
             m_active->row(cursor().y).promptStart = true;
+            ++m_rowMarks;
         }
         break;
     }
@@ -5700,6 +5701,7 @@ void Terminal::semanticPrompt(std::string_view args)
         // move the cursor and a resize that keeps the prompt find it.
         if (!m_modes.altScreen) {
             m_active->row(cursor().y).promptStart = true;
+            ++m_rowMarks;
         }
         break;
     case 'B': // prompt end, user input begins
@@ -5973,6 +5975,7 @@ void Terminal::iterm2(std::string_view args, bool bel)
     } else if (key == "SetMark") {
         if (!m_modes.altScreen) {
             m_active->row(cursor().y).promptStart = true;
+            ++m_rowMarks;
         }
     } else if (key == "RemoteHost") {
         if (m_contexts.setRemoteHost(value)) {

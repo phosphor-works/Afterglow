@@ -595,6 +595,56 @@ TEST(StateSync, PromptClickModesReachTheReplica)
     EXPECT_EQ(h.replica.promptClickInput(3, secondary), "\x1b[<0;4;0M\x1b[<0;4;0m");
 }
 
+// The daemon's pane makes a frame after each read of the PTY, and a large
+// image comes in many reads. A part of its payload changes no row: the
+// writer hashes no row for it. A change of the text after the image still
+// reaches the replica.
+TEST(StateSync, ThePartsOfAnImageHashNoRows)
+{
+    Pair p(40, 10, 100);
+    p.source.feed("before\r\n");
+    std::string error;
+    ASSERT_TRUE(p.sync(&error)) << error;
+    const std::uint64_t passes = p.writer.rowPasses();
+    // In parts of 4096 bytes, as kitty's icat sends it, with no cursor move.
+    const std::string data = AfterglowProto::base64Encode(rgba(64, 64, 10, 20, 30));
+    std::vector<std::string> parts;
+    for (std::size_t at = 0; at < data.size(); at += 4096)
+        parts.push_back(data.substr(at, 4096));
+    ASSERT_GT(parts.size(), 2u);
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        const std::string keys = i == 0 ? "a=T,f=32,s=64,v=64,i=3,C=1,q=2," : "";
+        const bool last = i + 1 == parts.size();
+        p.source.feed("\x1b_G" + keys + (last ? "m=0;" : "m=1;") + parts[i] + "\x1b\\");
+        ASSERT_TRUE(p.sync(&error)) << error;
+        EXPECT_EQ(p.writer.rowPasses(), passes) << "part " << i;
+    }
+    EXPECT_EQ(differs(p.source, p.replica), "");
+    EXPECT_EQ(p.replica.graphics().images().size(), 1u);
+    p.source.feed("after");
+    ASSERT_TRUE(p.sync(&error)) << error;
+    EXPECT_GT(p.writer.rowPasses(), passes);
+    EXPECT_EQ(differs(p.source, p.replica), "");
+}
+
+// A shell mark alone changes no text and moves no cursor: it reaches the
+// replica too, which jumps to prompts with it.
+TEST(StateSync, AShellMarkAloneReachesTheReplica)
+{
+    for (const std::string mark : {"\x1b]133;A\x1b\\", "\x1b]133;P;k=i\x1b\\", "\x1b]1337;SetMark\x07"}) {
+        Pair p(30, 6, 100);
+        p.source.feed("$ ls\r\nout\r\n\x1b]133;D;0\x1b\\");
+        std::string error;
+        ASSERT_TRUE(p.sync(&error)) << error;
+        const int row = p.source.screen().cursor.y;
+        ASSERT_FALSE(p.source.screen().row(row).promptStart);
+        p.source.feed(mark);
+        ASSERT_TRUE(p.source.screen().row(row).promptStart) << mark;
+        ASSERT_TRUE(p.sync(&error)) << error;
+        EXPECT_EQ(differs(p.source, p.replica), "") << mark;
+    }
+}
+
 TEST(StateSync, ShellIntegrationMarksAndRegions)
 {
     Pair p(30, 8, 100);
@@ -1885,6 +1935,9 @@ TEST(StateSync, RandomOutputStaysEqual)
         "\x1b]133;C\x1b\\",
         "\x1b]133;D;%d\x1b\\",
         "\x1b]133;D;-%d\x1b\\",
+        // Marks with no text, which change only the flags of a row.
+        "\x1b]133;A\x1b\\",
+        "\x1b]1337;SetMark\x07",
         "\x1b]7501;id=j%d:state=working:progress=%d\x1b\\",
         "\x1b]7501;state=done\x1b\\",
         "\x1b]7501;id=j%d:state=blocked:kind=question\x1b\\",

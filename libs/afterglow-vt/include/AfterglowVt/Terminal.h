@@ -1277,6 +1277,10 @@ private:
     std::uint64_t m_rowRenewals = 0;
     /// The writes to cells that no Screen call makes (contentGeneration()).
     std::uint64_t m_contentWrites = 0;
+    /// The shell marks set on rows (Row::promptStart), which
+    /// contentGeneration() leaves out. With it, they are all that changes a
+    /// row: StateWriter hashes the rows only when one of the two changed.
+    std::uint64_t m_rowMarks = 0;
     /// What contentGeneration() saw last, and its value.
     struct ContentState
     {
