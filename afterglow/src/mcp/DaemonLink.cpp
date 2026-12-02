@@ -161,10 +161,15 @@ void DaemonLink::notify(const QString& target, const QString& fn, const QJsonArr
 
 void DaemonLink::subscribe(const QString& event, Answer answer)
 {
+    subscribe(QStringLiteral("control"), event, std::move(answer));
+}
+
+void DaemonLink::subscribe(const QString& target, const QString& event, Answer answer)
+{
     const qint64 id = ++m_nextId;
     const QByteArray line = QJsonDocument(QJsonObject{{QLatin1String("type"), QLatin1String("subscribe")},
                                                       {QLatin1String("id"), id},
-                                                      {QLatin1String("target"), QLatin1String("control")},
+                                                      {QLatin1String("target"), target},
                                                       {QLatin1String("signal"), event}})
                                 .toJson(QJsonDocument::Compact)
         + '\n';

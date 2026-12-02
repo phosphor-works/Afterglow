@@ -242,21 +242,12 @@ void Control::attachPane(Pane* pane)
         // The newest record's state and text stand for the pane. A record
         // also changes for progress alone, which this signal does not carry.
         // With no record left (cleared, or a reset), the pane is idle.
-        QString state = statusStateName(AfterglowVt::StatusState::Idle);
-        QString text;
-        quint64 serial = 0;
-        for (const PaneStatusRecord& r : guard->status()) {
-            if (r.serial >= serial) {
-                serial = r.serial;
-                state = statusStateName(r.state);
-                text = r.message.isEmpty() ? r.title : r.message;
-            }
-        }
-        const QPair<QString, QString> current{state, text};
+        Pane::NewestStatus newest = guard->newestStatus();
+        const QPair<QString, QString> current{statusStateName(newest.state), std::move(newest.text)};
         if (const auto last = m_status.constFind(id); last != m_status.cend() && *last == current)
             return;
         m_status.insert(id, current);
-        Q_EMIT statusChanged(id, state, text);
+        Q_EMIT statusChanged(id, current.first, current.second);
     });
     Q_EMIT paneCreated(id);
 }
@@ -303,14 +294,9 @@ PaneInfo Control::describe(TerminalWindow* w, Pane* p, bool facts, bool cmdline)
     info.focused = w->isActive() && w->focusedPane() == p;
     info.context = p->contextLabel();
     info.tabId = w->tabIdOf(p);
-    quint64 statusSerial = 0;
-    for (const PaneStatusRecord& r : p->status()) {
-        if (r.serial >= statusSerial) {
-            statusSerial = r.serial;
-            info.status = statusStateName(r.state);
-            info.statusText = r.message.isEmpty() ? r.title : r.message;
-        }
-    }
+    Pane::NewestStatus status = p->newestStatus();
+    info.status = statusStateName(status.state);
+    info.statusText = std::move(status.text);
     if (const MuxClient* session = p->isSessionPane() ? p->session() : nullptr) {
         info.session = session->session();
         info.sessionHost = session->host();

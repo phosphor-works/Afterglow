@@ -230,8 +230,17 @@ public:
     std::optional<AfterglowPty::ForegroundProcess> foreground(bool withCmdline = true) const;
     /// The state and text of the newest program status record (OSC 7501),
     /// as the control target names them (idle, working, done, blocked,
-    /// error): idle and empty without one. Nothing while an image decodes.
-    std::optional<std::pair<std::string, std::string>> status() const;
+    /// error): idle and empty without one. Kept as the terminal reports it,
+    /// so it reads also while an image decodes.
+    std::pair<std::string, std::string> status() const;
+    /// Whether the status changed since the last call. The first change
+    /// after a call wakes the daemon, also of a pane that no watch and no
+    /// window has: the list of sessions counts the states
+    /// (Daemon::sendSessions).
+    bool takeStatusChanged()
+    {
+        return m_statusChanged.exchange(false);
+    }
     /// The title of the terminal, also while an image decodes.
     std::string title() const;
 
@@ -625,10 +634,14 @@ private:
     std::atomic<bool> m_watched{false};
     /// A watcher wants the changes of the text (setWatched()).
     std::atomic<bool> m_watchText{false};
+    /// The status changed since takeStatusChanged().
+    std::atomic<bool> m_statusChanged{false};
     std::vector<WatchEvent> m_watchEvents;
     std::size_t m_watchBytes = 0; ///< of m_watchEvents
     /// The terminal's title and size, for facts() while an image decodes.
     std::string m_title;
+    /// What status() gives, from the terminal's last report.
+    std::pair<std::string, std::string> m_status{"idle", {}};
     PaneSize m_size;
     /// The local directory that the shell last reported, checked: empty for
     /// none (localDirectory()).

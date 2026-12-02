@@ -91,10 +91,29 @@ The commands write it after `afterglow mux COMMAND: `.
 ### End
 
 The daemon exits when it has no session and no open connection.
+A connection that only watches the [list of sessions](#the-list-of-sessions) does not keep it.
 In the first 10 seconds after it starts, it waits for its first session and does not exit.
 `SIGTERM`, `SIGINT` and `SIGHUP` stop the daemon. Its sessions and their programs end with it.
 The daemon then exits with the status 128 + the signal (143 for `SIGTERM`), so its parent sees why it ended. It does not end with the signal itself, so that the exit handlers of a sanitizer or a profiler still run.
 A signal that the daemon gets as ignored stays ignored. As a result, `nohup afterglow mux server` keeps running when its terminal closes.
+
+### The list of sessions
+
+A client can watch the list of sessions of the daemon.
+Afterglow does this for the `on_mux_changed` handler of scripts (see [mux sessions](SCRIPTING.md#mux-sessions)).
+The client first calls `version` of the `mux` target to check the protocol, and then sends this request:
+
+```json
+{"type": "subscribe", "id": 2, "target": "mux", "signal": "sessionsChanged"}
+```
+
+The daemon answers with a reply, and then sends an event with the list of sessions.
+After that, it sends an event when the list changes, at most once in 200 milliseconds.
+A change in those 200 milliseconds comes at their end.
+The list has the sessions as `listSessions` gives them, with the number of panes in each program status state.
+A change of `created` or `used` alone sends no event.
+A connection holds at most one such subscription. An `unsubscribe` request ends it.
+When the last session ends, the daemon exits, and the connection closes.
 
 ## Commands
 
@@ -725,7 +744,8 @@ The pane IDs are those of the daemon, in `AFTERGLOW_PANE_ID` of each session pan
 | `afterglow ctl COMMAND` in a session pane | The pane of `AFTERGLOW_PANE_ID` |
 | `afterglow ctl --session NAME COMMAND` | The pane that has the focus in the tab that shows. `--session` does not read `AFTERGLOW_PANE_ID`. |
 
-In `ls`, a pane of a session has `window` 0 and an empty `context`.
+In `ls`, a pane of a session has the fields of a [pane object](CONTROL.md#pane-object), without `session`, `session_host` and `session_pane`.
+It has `window` 0 and an empty `context`.
 Its `tab_id` is the place of its tab from 1, which changes when the tab moves.
 
 | Problem | Message | Exit status |

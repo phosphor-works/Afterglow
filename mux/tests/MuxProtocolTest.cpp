@@ -75,7 +75,8 @@ TEST(MuxProtocol, TheKeysBelongToTheProtocolVersion)
     ASSERT_EQ(ProtocolVersion, 42) << "a new protocol version: update the key lists and the calls of this test";
     // Version 42 added the OSC 7501 status counts blocked, working, done and
     // error, and attentionText, to a session in the list of sessions (the key
-    // list below).
+    // list below), and the subscription to that list, Signal::SessionsChanged
+    // of the mux target.
     // Version 41 added the key used of a session in the list of sessions
     // (the key list below).
     // Version 40 added the keys tabs and created of a session in the list
@@ -608,6 +609,7 @@ TEST(MuxProtocol, TheKeysBelongToTheProtocolVersion)
     EXPECT_EQ(keys(toJson(SessionInfo{})),
               (std::vector<std::string>{"name", "attached", "panes", "jobs", "agent", "bound", "tabs", "created",
                                         "used", "blocked", "working", "done", "error", "attentionText"}));
+    EXPECT_STREQ(Signal::SessionsChanged, "sessionsChanged");
 }
 
 namespace {
@@ -1203,9 +1205,25 @@ TEST(MuxProtocol, AttachPicksASessionByNameIndexOrLastUse)
 
 TEST(MuxProtocol, SessionInfoRoundTrip)
 {
-    SessionInfo info{"2", true, 3, {"vim", "make"}, true, 2, 2, 1796180787, 1796180900};
+    SessionInfo info{"2", true, 3, {"vim", "make"}, true, 2, 2, 1796180787, 1796180900, 4, 5, 6, 7, "wait for me"};
     const auto back = sessionInfo(toJson(info));
     ASSERT_TRUE(back);
+    EXPECT_EQ(back->blocked, 4);
+    EXPECT_EQ(back->working, 5);
+    EXPECT_EQ(back->done, 6);
+    EXPECT_EQ(back->error, 7);
+    EXPECT_EQ(back->attentionText, "wait for me");
+    for (const char* key : {"blocked", "working", "done", "error"}) {
+        SCOPED_TRACE(key);
+        EXPECT_FALSE(sessionInfo(with(toJson(info), key, -1)));
+        EXPECT_FALSE(sessionInfo(with(toJson(info), key, (1 << 20) + 1)));
+        EXPECT_FALSE(sessionInfo(with(toJson(info), key, "1")));
+        EXPECT_FALSE(sessionInfo(without(toJson(info), key)));
+    }
+    EXPECT_FALSE(sessionInfo(without(toJson(info), "attentionText")));
+    EXPECT_FALSE(sessionInfo(with(toJson(info), "attentionText", 1)));
+    EXPECT_TRUE(sessionInfo(with(toJson(info), "attentionText", std::string(MaxAttentionText, 'a'))));
+    EXPECT_FALSE(sessionInfo(with(toJson(info), "attentionText", std::string(MaxAttentionText + 1, 'a'))));
     EXPECT_EQ(back->tabs, 2);
     EXPECT_EQ(back->created, 1796180787);
     EXPECT_EQ(back->used, 1796180900);
@@ -1239,6 +1257,24 @@ TEST(MuxProtocol, SessionInfoRoundTrip)
         EXPECT_FALSE(sessionInfo(with(toJson(info), "name", name))) << testing::PrintToString(name);
     }
     EXPECT_TRUE(sessionInfo(with(toJson(info), "name", std::string(MaxSessionName, 'a'))));
+}
+
+// The text of a session's attention is cut at a whole UTF-8 sequence.
+TEST(MuxProtocol, AttentionTextIsCutBeforeASplitSequence)
+{
+    EXPECT_EQ(attentionText("short"), "short");
+    const std::string full(MaxAttentionText, 'a');
+    EXPECT_EQ(attentionText(full), full);
+    EXPECT_EQ(attentionText(full + "b"), full);
+    // A two-byte sequence over the bound goes whole.
+    const std::string before(MaxAttentionText - 1, 'a');
+    EXPECT_EQ(attentionText(before + "\xc3\xa9" + "z"), before);
+    // A four-byte sequence that ends at the bound stays.
+    const std::string fits(MaxAttentionText - 4, 'a');
+    EXPECT_EQ(attentionText(fits + "\xf0\x9f\x98\x80" + "z"), fits + "\xf0\x9f\x98\x80");
+    // One that starts three bytes before it goes.
+    const std::string split(MaxAttentionText - 3, 'a');
+    EXPECT_EQ(attentionText(split + "\xf0\x9f\x98\x80"), split);
 }
 
 TEST(MuxProtocol, AttachEventsRoundTrip)

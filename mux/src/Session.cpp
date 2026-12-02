@@ -325,39 +325,31 @@ SessionInfo Session::info(pid_t caller) const
     info.tabs = int(m_layout.tabs.size());
     info.created = m_created;
     info.used = m_used;
-    int attentionPrio = 0;
+    // The first text of a blocked pane, else of a pane in error
+    // (SessionInfo::attentionText).
+    std::string blockedText;
+    std::string errorText;
     for (const auto& pane : m_panes) {
         if (std::string job = pane->foregroundJob(caller);
             !job.empty() && std::find(info.jobs.begin(), info.jobs.end(), job) == info.jobs.end()) {
             info.jobs.push_back(std::move(job));
         }
-        if (const auto st = pane->status()) {
-            const auto& [state, text] = *st;
-            int prio = 0;
-            if (state == "blocked") {
-                ++info.blocked;
-                prio = 2;
-            } else if (state == "error") {
-                ++info.error;
-                prio = 1;
-            } else if (state == "working") {
-                ++info.working;
-            } else if (state == "done") {
-                ++info.done;
-            }
-            if (prio > attentionPrio && !text.empty()) {
-                attentionPrio = prio;
-                if (text.size() <= 128) {
-                    info.attentionText = text;
-                } else {
-                    std::size_t end = 128;
-                    while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0u) == 0x80u)
-                        --end;
-                    info.attentionText = text.substr(0, end);
-                }
-            }
+        auto [state, text] = pane->status();
+        if (state == "blocked") {
+            ++info.blocked;
+            if (blockedText.empty())
+                blockedText = std::move(text);
+        } else if (state == "error") {
+            ++info.error;
+            if (errorText.empty())
+                errorText = std::move(text);
+        } else if (state == "working") {
+            ++info.working;
+        } else if (state == "done") {
+            ++info.done;
         }
     }
+    info.attentionText = attentionText(info.blocked > 0 ? blockedText : errorText);
     return info;
 }
 

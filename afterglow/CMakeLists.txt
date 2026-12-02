@@ -84,6 +84,7 @@ qt_add_library(afterglow_app STATIC
     src/control/Capture.h
     src/control/ControlCapture.cpp
     src/control/ControlLaunch.cpp
+    src/control/ControlMux.cpp
     src/control/ControlPane.cpp
     src/control/ControlProject.cpp
     src/control/Control.cpp

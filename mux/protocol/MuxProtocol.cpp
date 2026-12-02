@@ -595,16 +595,28 @@ std::optional<SessionOptions> sessionOptions(const Json::Value& value, std::stri
     return o;
 }
 
+std::string attentionText(std::string_view text)
+{
+    if (text.size() <= MaxAttentionText)
+        return std::string(text);
+    // The byte at the bound starts the sequence that goes: back over its
+    // continuation bytes.
+    std::size_t end = MaxAttentionText;
+    while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0u) == 0x80u)
+        --end;
+    return std::string(text.substr(0, end));
+}
+
 Json::Value toJson(const SessionInfo& info)
 {
     return Json::Object{
-        {"name", info.name},   {"attached", info.attached},
-        {"panes", info.panes}, {"jobs", Json::Array(info.jobs.begin(), info.jobs.end())},
-        {"agent", info.agent}, {"bound", info.bound},
-        {"tabs", info.tabs},   {"created", info.created},
-        {"used", info.used},   {"blocked", info.blocked},
+        {"name", info.name},       {"attached", info.attached},
+        {"panes", info.panes},     {"jobs", Json::Array(info.jobs.begin(), info.jobs.end())},
+        {"agent", info.agent},     {"bound", info.bound},
+        {"tabs", info.tabs},       {"created", info.created},
+        {"used", info.used},       {"blocked", info.blocked},
         {"working", info.working}, {"done", info.done},
-        {"error", info.error}, {"attentionText", info.attentionText},
+        {"error", info.error},     {"attentionText", info.attentionText},
     };
 }
 
@@ -639,7 +651,8 @@ std::optional<SessionInfo> sessionInfo(const Json::Value& value)
         info.done = int(*n);
     if (const auto n = r.integer("error", 0, 1 << 20))
         info.error = int(*n);
-    r.string("attentionText", info.attentionText);
+    if (r.string("attentionText", info.attentionText) && info.attentionText.size() > MaxAttentionText)
+        r.fail("attentionText", "is longer than " + std::to_string(MaxAttentionText) + " bytes");
     r.noOtherKeys();
     if (r.failed())
         return std::nullopt;

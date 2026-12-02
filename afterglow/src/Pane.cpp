@@ -2913,6 +2913,22 @@ QList<PaneStatusRecord> Pane::status() const
     return out;
 }
 
+Pane::NewestStatus Pane::newestStatus() const
+{
+    std::lock_guard lock(m_mutex);
+    // The newest record stands for the pane, as in the mux daemon
+    // (MuxPane::statusOf).
+    const AfterglowVt::StatusRecord* newest = nullptr;
+    for (const AfterglowVt::StatusRecord& r : m_terminal.programStatus().records()) {
+        if (!newest || r.serial >= newest->serial)
+            newest = &r;
+    }
+    if (!newest)
+        return {};
+    const std::string& text = newest->msg.empty() ? newest->title : newest->msg;
+    return {newest->state, QString::fromUtf8(text.data(), qsizetype(text.size()))};
+}
+
 void Pane::ptyData(std::string_view bytes)
 {
     {

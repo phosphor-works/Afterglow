@@ -685,6 +685,15 @@ public:
 
     /// Program status records, copied (GUI thread).
     QList<PaneStatusRecord> status() const;
+    /// The state and the text of the newest program status record: its
+    /// message, else its title. Idle and empty without a record. One look
+    /// under the lock, with no copy of the other records (GUI thread).
+    struct NewestStatus
+    {
+        AfterglowVt::StatusState state = AfterglowVt::StatusState::Idle;
+        QString text;
+    };
+    NewestStatus newestStatus() const;
 
     /// Scrolls to the previous (@p direction < 0) or next shell prompt.
     /// Returns false when there is none that way. The output of the

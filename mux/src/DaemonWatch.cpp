@@ -5,7 +5,9 @@
 // daemon makes from what their terminals tell it, also while no window shows
 // the session. A session's subscriptions end as a window's control target
 // ends them, with an error: when the session ends, and when Control.enabled
-// goes off.
+// goes off. And the subscription to the list of sessions of the daemon
+// (Signal::SessionsChanged), which Afterglow's scripts hear as
+// on_mux_changed.
 
 #include "Daemon.h"
 
@@ -17,6 +19,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <exception>
+#include <optional>
 #include <set>
 #include <utility>
 #include <vector>
@@ -46,14 +49,14 @@ Session* Daemon::sessionBySerial(std::uint64_t serial) const
     return it == m_sessions.end() ? nullptr : it->get();
 }
 
-std::string Daemon::subscribe(const IpcRequest& request, IpcServerConnection& connection, Session& session)
+std::optional<std::string> Daemon::subscriptionRefusal(const IpcRequest& request, const IpcServerConnection& connection,
+                                                       std::uint64_t session) const
 {
     // The checks and the words of PhosphorIpc's router, in its order: the
     // cap before the others.
-    if (std::find(ControlEvents.begin(), ControlEvents.end(), request.signal) == ControlEvents.end()) {
-        return ipcError(request.id, IpcErrorCode::NoSuchSignal,
-                        "target 'control' has no signal '" + request.signal + "'");
-    }
+    const auto name = [](const Subscription& s) {
+        return std::string(s.session == 0 ? Target : ControlTarget) + "." + s.signal;
+    };
     const std::int64_t id = request.id.value_or(0);
     const auto mine =
         std::count_if(m_subscriptions.begin(), m_subscriptions.end(), [&connection](const Subscription& s) {
@@ -66,17 +69,29 @@ std::string Daemon::subscribe(const IpcRequest& request, IpcServerConnection& co
     for (const Subscription& s : m_subscriptions) {
         if (s.connection != &connection)
             continue;
-        if (s.session == session.serial() && s.signal == request.signal) {
+        if (s.session == session && s.signal == request.signal) {
             return ipcError(request.id, IpcErrorCode::MalformedRequest,
-                            "already subscribed to 'control." + request.signal + "' on this connection (subscriptionId "
+                            "already subscribed to '" + name(s) + "' on this connection (subscriptionId "
                                 + std::to_string(s.id) + ")");
         }
         if (s.id == id) {
             return ipcError(request.id, IpcErrorCode::MalformedRequest,
-                            "subscriptionId " + std::to_string(id)
-                                + " is already in use on this connection (by 'control." + s.signal + "')");
+                            "subscriptionId " + std::to_string(id) + " is already in use on this connection (by '"
+                                + name(s) + "')");
         }
     }
+    return std::nullopt;
+}
+
+std::string Daemon::subscribe(const IpcRequest& request, IpcServerConnection& connection, Session& session)
+{
+    if (std::find(ControlEvents.begin(), ControlEvents.end(), request.signal) == ControlEvents.end()) {
+        return ipcError(request.id, IpcErrorCode::NoSuchSignal,
+                        "target 'control' has no signal '" + request.signal + "'");
+    }
+    if (auto refusal = subscriptionRefusal(request, connection, session.serial()))
+        return std::move(*refusal);
+    const std::int64_t id = request.id.value_or(0);
     // What the panes are now is no event: the events start from here.
     if (!m_watches.contains(session.serial())) {
         SessionWatch& watch = m_watches[session.serial()];
@@ -98,35 +113,25 @@ std::string Daemon::subscribe(const IpcRequest& request, IpcServerConnection& co
 
 std::string Daemon::subscribeSessions(const IpcRequest& request, IpcServerConnection& connection)
 {
-    if (request.signal != "sessionsChanged") {
-        return ipcError(request.id, IpcErrorCode::NoSuchSignal, "target 'mux' has no signal '" + request.signal + "'");
+    if (request.signal != Signal::SessionsChanged) {
+        return ipcError(request.id, IpcErrorCode::NoSuchSignal,
+                        std::string("target '") + Target + "' has no signal '" + request.signal + "'");
     }
+    if (auto refusal = subscriptionRefusal(request, connection, 0))
+        return std::move(*refusal);
     const std::int64_t id = request.id.value_or(0);
-    const auto mine =
-        std::count_if(m_subscriptions.begin(), m_subscriptions.end(), [&connection](const Subscription& s) {
-            return s.connection == &connection;
-        });
-    if (std::size_t(mine) >= MaxSubscriptions) {
-        return ipcError(request.id, IpcErrorCode::MalformedRequest,
-                        "subscription cap of " + std::to_string(MaxSubscriptions) + " per socket exceeded");
-    }
-    for (const Subscription& s : m_subscriptions) {
-        if (s.connection != &connection)
-            continue;
-        if (s.session == 0 && s.signal == request.signal) {
-            return ipcError(request.id, IpcErrorCode::MalformedRequest,
-                            "already subscribed to 'mux.sessionsChanged' on this connection (subscriptionId "
-                                + std::to_string(s.id) + ")");
-        }
-        if (s.id == id) {
-            return ipcError(request.id, IpcErrorCode::MalformedRequest,
-                            "subscriptionId " + std::to_string(id) + " is already in use on this connection");
-        }
-    }
     m_subscriptions.push_back(Subscription{&connection, id, 0, request.signal});
-    m_lastSessionsSnapshot.clear();
     connection.keepAtEnd(true);
-    return ipcReply(id, nullptr);
+    // The answer first, then the list as it is now, to this subscriber: the
+    // others get it only when it changed. Both sent here, so read() sends
+    // nothing more. A list that fails (out of memory) costs the subscriber
+    // its connection, which tells it.
+    sendTo(connection, ipcReply(id, nullptr));
+    if (!contained("the list of sessions of a new subscriber", [&] {
+            sendSessions(std::chrono::steady_clock::now(), &connection);
+        }))
+        connection.close();
+    return {};
 }
 
 std::string Daemon::unsubscribe(const IpcRequest& request, IpcServerConnection& connection)
@@ -279,14 +284,22 @@ void Daemon::watchEvent(std::uint64_t serial, SessionWatch& watch, std::uint32_t
 void Daemon::flushWatch(const Session& session)
 {
     // As the step of the loop, which fails watched session by watched
-    // session (pumpWatch()): the session ends all the same.
+    // session (pumpWatch()): the session ends all the same. Not the list of
+    // sessions, which still names this one: it goes after the end
+    // (endSession() makes it dirty).
     if (m_watches.contains(session.serial()))
-        pumpWatch();
+        pumpSessionWatches(std::chrono::steady_clock::now());
 }
 
 void Daemon::pumpWatch()
 {
     const auto now = std::chrono::steady_clock::now();
+    pumpSessionWatches(now);
+    pumpSessionList(now);
+}
+
+void Daemon::pumpSessionWatches(std::chrono::steady_clock::time_point now)
+{
     for (auto it = m_watches.begin(); it != m_watches.end();) {
         const auto watched = it;
         // pumpWatchOf() erases only this one.
@@ -305,44 +318,83 @@ void Daemon::pumpWatch()
             }
         }
     }
-    pumpSessionWatch(now);
 }
 
-void Daemon::pumpSessionWatch(std::chrono::steady_clock::time_point now)
+bool Daemon::sessionsWatched() const
 {
-    const bool any = std::any_of(m_subscriptions.begin(), m_subscriptions.end(), [](const Subscription& s) {
-        return s.session == 0 && s.signal == "sessionsChanged";
+    return std::any_of(m_subscriptions.begin(), m_subscriptions.end(), [](const Subscription& s) {
+        return s.session == 0;
     });
-    if (!any) {
-        m_lastSessionsSnapshot.clear();
+}
+
+void Daemon::pumpSessionList(std::chrono::steady_clock::time_point now)
+{
+    // Without a subscriber, the list stays dirty: a new one gets it anyway.
+    if (!m_sessionsDirty || !sessionsWatched())
         return;
+    // At most one list in the interval: sessionsDueMs() wakes the poll at
+    // its end for a change that came in it.
+    if (m_sessionsSent && now - *m_sessionsSent < std::chrono::milliseconds(SessionsChangedIntervalMs))
+        return;
+    // The subscribers whose event fails (out of memory) lose their
+    // connections, which tells them that they missed one.
+    if (!contained("the list of sessions", [&] {
+            sendSessions(now, nullptr);
+        })) {
+        for (const Subscription& s : m_subscriptions) {
+            if (s.session == 0)
+                s.connection->close();
+        }
     }
-    if (!m_lastSessionsSnapshot.empty()
-        && std::chrono::duration_cast<std::chrono::milliseconds>(now - m_lastSessionsBroadcast).count() < 200) {
-        return;
+}
+
+void Daemon::sendSessions(std::chrono::steady_clock::time_point now, IpcServerConnection* added)
+{
+    m_sessionsDirty = false;
+    m_sessionsSent = now;
+    // A status that changes from now on wakes the daemon again
+    // (MuxPane::takeStatusChanged()): the list below reads it.
+    for (const auto& session : m_sessions) {
+        for (const auto& pane : session->panes())
+            (void)pane->takeStatusChanged();
     }
     Json::Array sessions;
-    for (const auto& session : m_sessions) {
-        SessionInfo info = session->info(0);
-        info.attached = shown(session->name()) != nullptr;
-        if (const auto bound = m_bound.find(session->serial()); bound != m_bound.end())
-            info.bound = int(bound->second.size());
+    Json::Array compared;
+    for (SessionInfo& info : sessionInfos(0)) {
         sessions.push_back(toJson(info));
+        // The times change without news: used each second while a window
+        // shows the session.
+        info.created = 0;
+        info.used = 0;
+        compared.push_back(toJson(info));
     }
-    std::string serialized = Json::write(Json::Value(sessions));
-    if (serialized == m_lastSessionsSnapshot)
+    std::string snapshot = Json::write(Json::Value(std::move(compared)));
+    const bool changed = snapshot != m_sessionsSnapshot;
+    if (!changed && !added)
         return;
-    m_lastSessionsSnapshot = std::move(serialized);
-    m_lastSessionsBroadcast = now;
+    m_sessionsSnapshot = std::move(snapshot);
     const Json::Array args{std::move(sessions)};
     for (const Subscription& s : m_subscriptions) {
-        if (s.session != 0 || s.signal != "sessionsChanged")
+        if (s.session != 0 || (!changed && s.connection != added))
             continue;
-        if (!contained("mux sessionsChanged", [&] {
+        if (!contained("an event of the list of sessions", [&] {
                 sendTo(*s.connection, ipcEvent(s.id, args));
             }))
             s.connection->close();
     }
+}
+
+int Daemon::sessionsDueMs() const
+{
+    if (!m_sessionsDirty || !sessionsWatched())
+        return -1;
+    if (!m_sessionsSent)
+        return 0;
+    const auto left =
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            *m_sessionsSent + std::chrono::milliseconds(SessionsChangedIntervalMs) - std::chrono::steady_clock::now())
+            .count();
+    return int(std::max<std::int64_t>(0, left)) + 1;
 }
 
 void Daemon::pumpWatchOf(std::map<std::uint64_t, SessionWatch>::iterator it, std::chrono::steady_clock::time_point now)

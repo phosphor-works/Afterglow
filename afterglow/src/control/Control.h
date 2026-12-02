@@ -9,6 +9,7 @@
 #include "../scripting/OverlaySpec.h"
 
 #include <AfterglowProto/Remote.h>
+#include <AfterglowProto/Socket.h>
 #include <AfterglowVt/Terminal.h>
 
 #include <QHash>
@@ -23,8 +24,6 @@
 #include <QStringList>
 #include <QVariantMap>
 
-class QLocalSocket;
-
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -32,6 +31,8 @@ class QLocalSocket;
 #include <functional>
 #include <optional>
 #include <vector>
+
+class QFileSystemWatcher;
 
 namespace AfterglowVt {
 enum class StatusState : std::uint8_t;
@@ -43,6 +44,7 @@ struct SessionInfo;
 
 namespace Afterglow {
 
+class DaemonLink;
 class Pane;
 class ProjectStore;
 class SettingsStore;
@@ -65,18 +67,25 @@ struct PaneInfo
     bool focused = false; ///< the focused pane of the active window
     /// Where the shell runs when not here as you ("root", "deploy@prod-1").
     QString context;
-    /// Newest OSC 7501 program status ("idle", "working", "blocked", "done", "error") and its text.
+    /// The state of the newest program status record (OSC 7501), as
+    /// Control::statusStateName() names it, and its text.
     QString status = QStringLiteral("idle");
     QString statusText;
     quint32 tabId = 0; ///< stable within this process, unlike the tab's position (tab)
-    /// The facts below are known: listPanes gathers them, with a read of
-    /// /proc for each pane, and the other users of a pane's map do not.
-    bool facts = false;
     /// What the shell does (OSC 133), whether its command line holds typed
     /// text, and the exit code of its last command.
     AfterglowVt::ShellState shell = AfterglowVt::ShellState::None;
     bool input = false;
     std::optional<int> lastExit;
+    /// For a pane of a mux session: the session, the ssh destination of its
+    /// daemon (empty for this computer), and the daemon's ID of the pane.
+    /// afterglow ctl run and wait go to that daemon (Ctl.cpp).
+    QString session;
+    QString sessionHost;
+    quint32 sessionPane = 0;
+    /// The facts below are known: listPanes gathers them, with a read of
+    /// /proc for each pane, and the other users of a pane's map do not.
+    bool facts = false;
     /// The values of OSC 1337 SetUserVar.
     QMap<QString, QString> userVars;
     /// The leader of the foreground process group, for a pane whose program
@@ -90,12 +99,6 @@ struct PaneInfo
     std::optional<Foreground> foreground;
     /// The pane beside it in its tab, 0 for none: left, right, up, down.
     std::array<quint32, 4> neighbors{};
-    /// For a pane of a mux session: the session, the ssh destination of its
-    /// daemon (empty for this computer), and the daemon's ID of the pane.
-    /// afterglow ctl run and wait go to that daemon (Ctl.cpp).
-    QString session;
-    QString sessionHost;
-    quint32 sessionPane = 0;
 };
 
 /// What afterglow lets other programs (the control socket) and scripts (Luau) do: one
@@ -476,13 +479,46 @@ public:
     static bool readsPaneText(const QString& action);
 
     using ScriptReply = std::function<void(QString, QVariantMap)>;
+    // The sessions of the mux daemon of this computer for scripts
+    // (afterglow.mux_sessions, mux_new, mux_attach, mux_detach and mux_kill),
+    // in ControlMux.cpp. Their calls to the daemon run off the GUI thread.
+    /// The end of a call: the error, or empty and its result.
     using MuxReply = std::function<void(const QString& error, const QVariantMap& data)>;
+    /// The sessions, {sessions: [muxSessionMap()]}: none when no daemon
+    /// runs, which it does not start. @p done gets it once, unless this
+    /// object goes first. A call that succeeds also turns on the watch of
+    /// the list (watchMuxSessions()), as each of the others does.
     void listMuxSessions(MuxReply done);
+    /// Starts session @p name (empty: the daemon names it) with a pane that
+    /// runs @p command (empty: the shell) in @p cwd (empty: the home
+    /// directory), an agent session with @p agent. The daemon starts when
+    /// none runs. The result: name, and session_pane, the daemon's ID of its
+    /// first pane. Unless @p detach, a window then shows it, as
+    /// attachMuxSession() does: the result has window_id, reused and
+    /// pane_id, the window's ID of that pane, too. A window that cannot show
+    /// it ends the session, and the error names it when it still runs.
     void newMuxSession(const QString& name, const QString& cwd, const QStringList& command, bool agent, bool detach,
                        MuxReply done);
+    /// Shows session @p name in a window: the window that shows it comes to
+    /// the front (reused), else a new one attaches. The result: name,
+    /// window_id and reused.
     void attachMuxSession(const QString& name, MuxReply done);
+    /// Detaches the window that shows session @p name: the session runs on.
+    /// The result: name.
     void detachMuxSession(const QString& name, MuxReply done);
+    /// Ends session @p name and its programs. The result: name. The error is
+    /// the daemon's: no such session, for one.
     void killMuxSession(const QString& name, MuxReply done);
+    /// A session of the daemon's list as scripts get it: name, attached,
+    /// panes, jobs, agent, bound, blocked, working, done, error and
+    /// attention_text.
+    static QVariantMap muxSessionMap(const AfterglowMux::SessionInfo& session);
+    /// Whether the scripts want muxSessionsChanged (on_mux_changed). While
+    /// they do, a connection to the daemon of this computer subscribes to
+    /// its list of sessions, as long as a daemon runs. A daemon that starts
+    /// later makes its socket, and the watch connects then. It starts no
+    /// daemon. A daemon that goes gives an empty list.
+    void watchMuxSessions(bool wanted);
     QString scriptDialog(const QString& owner, quint32 pane, const QVariantMap& effect, ScriptReply reply);
     QString scriptAppearance(const QString& owner, quint32 pane, const QVariantMap& effect);
     /// A dock effect, in the window of @p pane. An undock acts there too when
@@ -599,7 +635,9 @@ Q_SIGNALS:
                          bool limited);
     /// A window's current tab changed; @p pane is the new tab's focused pane.
     void tabSwitched(quint32 pane, quint32 fromTab, quint32 toTab, int direction);
-    /// The local aglow-mux daemon's session list or aggregate status changed.
+    /// The list of sessions of the mux daemon of this computer changed
+    /// (watchMuxSessions()), as muxSessionMap() gives each: empty when the
+    /// daemon went.
     void muxSessionsChanged(const QVariantList& sessions);
     /// A window's pane overview opened or closed.
     void overviewChanged(quint32 windowId, const QVariantMap& overview);
@@ -636,10 +674,38 @@ private:
                           const LaunchExtras* extras, quint32& created);
     /// The window that shows mux session @p session of this computer, or nullptr.
     TerminalWindow* sessionWindow(const QString& session) const;
-    /// Subscribes lazily to mux.sessionsChanged on the local daemon when running.
-    void ensureMuxWatch();
-    QPointer<QLocalSocket> m_muxWatch;
-    QByteArray m_muxWatchBuf;
+    /// The end of showMuxSession(): the error, or the window and whether it
+    /// showed the session already.
+    using MuxShown = std::function<void(const QString& error, TerminalWindow* window, bool reused)>;
+    /// The show of attachMuxSession(), for newMuxSession() too.
+    void showMuxSession(const QString& name, MuxShown done);
+    /// Turns the watch of the list of sessions on, through @p sockets, the
+    /// sockets of the call that wants it: a later lookup could find others.
+    void wantMuxWatch(const AfterglowProto::MuxSockets& sockets);
+    /// Follows the directories where the sockets of m_muxWatchSockets
+    /// appear: a daemon that starts connects the watch.
+    void followMuxSockets();
+    /// Connects the watch, off the GUI thread, when it is wanted and has no
+    /// connection.
+    void connectMuxWatch();
+    /// Subscribes on @p fd, a connection to the daemon that answered its
+    /// version call.
+    void subscribeMuxWatch(int fd);
+    /// The watch's connection @p link went, or failed: the list is empty.
+    void endMuxWatch(DaemonLink* link);
+    /// Emits muxSessionsChanged() when @p sessions differs from the last.
+    void setMuxSessions(QVariantList sessions);
+    bool m_muxWatchWanted = false;
+    AfterglowProto::MuxSockets m_muxWatchSockets;
+    /// A connect of the watch runs, and another came while it ran.
+    bool m_muxWatchConnecting = false;
+    bool m_muxWatchAgain = false;
+    QPointer<DaemonLink> m_muxLink;
+    QPointer<QFileSystemWatcher> m_muxSocketWatch;
+    /// What muxSessionsChanged() gave last.
+    QVariantList m_muxSessions;
+    /// The sessions whose window showMuxSession() opens.
+    QSet<QString> m_muxShowing;
     /// openProject() into a mux session named @p name: its window, or a new
     /// window of the session that runs, or a new session.
     void openProjectSession(const QString& name, const QJsonObject& document, bool newInstance, ProjectOpened done);

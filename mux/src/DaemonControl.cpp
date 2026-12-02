@@ -258,13 +258,15 @@ const char* sidePhrase(Side side)
 }
 
 /// What `afterglow ctl ls` says of @p pane, as a window's control target says
-/// it: the window is 0, and the ID of a tab is its place from 1. With
-/// @p listed, the facts that only listPanes gives, as a window gives them.
+/// it (Control::paneMap): the window is 0, and the ID of a tab is its place
+/// from 1. With @p listed, the facts that only listPanes gives, as a window
+/// gives them.
 Json::Value paneMap(const Session& session, const MuxPane& pane, bool readText, bool listed = false)
 {
     const Layout& layout = session.layout();
     const std::size_t tab = layout.tabOf(pane.id()).value_or(0);
     const MuxPane::Facts facts = pane.facts(listed);
+    auto [status, statusText] = pane.status();
     Json::Object map{
         {"id", std::int64_t(pane.id())},
         {"window", 0},
@@ -278,12 +280,15 @@ Json::Value paneMap(const Session& session, const MuxPane& pane, bool readText, 
         {"rows", facts.size.rows},
         {"focused", session.focusedPane() == pane.id()},
         {"context", ""},
+        // As titles: a program sets it with an escape sequence.
+        {"status", std::move(status)},
+        {"status_text", std::move(statusText)},
+        {"shell", std::string(AfterglowVt::shellStateName(facts.shell))},
+        {"input", facts.input},
+        {"last_exit", facts.lastExit ? Json::Value(*facts.lastExit) : Json::Value()},
     };
     if (!listed)
         return map;
-    map.emplace_back("shell", std::string(AfterglowVt::shellStateName(facts.shell)));
-    map.emplace_back("input", facts.input);
-    map.emplace_back("last_exit", facts.lastExit ? Json::Value(*facts.lastExit) : Json::Value());
     map.emplace_back("user_vars", userVarsJson(facts.userVars, readText));
     // The arguments only with read access: their read can wait on the
     // memory lock of a stuck process.

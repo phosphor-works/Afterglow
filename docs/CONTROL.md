@@ -144,7 +144,7 @@ These settings are separate from [script text permissions](SCRIPTING.md#text-and
 | The value in `userVarChanged` | Empty, also for a value that waited while the setting changed. |
 | The result of an `overlay` call | Has no `stdout`, also when the setting changed while the program ran. `exit_code` and `truncated` are sent. `afterglow ctl overlay` writes nothing to standard output. |
 | Titles in `listPanes` and `titleChanged` | Sent. A shell can put the running command in the title. |
-| The `cwd` and `context` fields of `listPanes`, the text of `statusChanged` and the context of `contextChanged` | Sent. Programs set them with escape sequences, as they set titles. |
+| The `cwd`, `context`, `status` and `status_text` fields of `listPanes`, the text of `statusChanged` and the context of `contextChanged` | Sent. Programs set them with escape sequences, as they set titles. |
 | `read_text`, `read_region` and `semantic_regions` in a script command that `aglow run` or a `SCRIPT.COMMAND` call started | Fail with an error. The output of the command would take the text to the client. They also need `Scripts.allowReadText`. |
 | `mark`, `shellRegions`, and the `shell`, `input` and `last_exit` fields of `listPanes` | Sent. They tell where the shell's prompts and outputs are and what the shell does, not the text. `input` tells whether the command line has typed text. |
 | `shellChanged` and `textChanged` | Sent. They tell when the shell changes its state and when cells change, not the text. |
@@ -689,6 +689,8 @@ Thus take screenshots on a connection without subscriptions.
 | `rows` | Rows |
 | `focused` | True for the focused pane of the active window |
 | `context` | Where the shell runs when it is not local as you, such as `root` or `deploy@prod-1`. Empty otherwise. |
+| `status` | The state of the newest program status record of the pane (OSC 7501), as `statusChanged` gives it: `idle`, `working`, `done`, `blocked` or `error`. `idle` without a record. |
+| `status_text` | The text of that record: its message, else its title. Empty without a record. |
 | `shell` | What the shell does, from its marks (shell integration). See [shell states](#shell-states). |
 | `input` | True when the command line at the prompt has text that the user typed before the cursor. False when the shell does not mark its command line (OSC 133 B). |
 | `last_exit` | The exit code of the last command of the shell, or `null` when it is not known |
@@ -699,7 +701,8 @@ Thus take screenshots on a connection without subscriptions.
 | `session_host` | Only for a pane of a mux session in a window: the ssh destination of the session's daemon. Empty for a session of this computer. |
 | `session_pane` | Only for a pane of a mux session in a window: the daemon's ID of the pane, which `afterglow ctl --session` takes |
 
-`shell`, `input`, `last_exit`, `user_vars`, `foreground`, `neighbors`, `session`, `session_host` and `session_pane` are only in the objects of `listPanes`.
+`user_vars`, `foreground` and `neighbors` are only in the objects of `listPanes`.
+The daemon of a mux session gives the same fields for its panes, without `session`, `session_host` and `session_pane` (see [MUX.md](MUX.md#control-of-a-session)).
 
 ### Shell states
 
