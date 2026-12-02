@@ -31,7 +31,7 @@ namespace AfterglowMux {
 /// frames in it (AfterglowVt::StateCodec, StateSync.h) change with it.
 /// MuxProtocolTest pins the keys of the options to this number, so that a
 /// new key changes it too.
-inline constexpr int ProtocolVersion = 39;
+inline constexpr int ProtocolVersion = 40;
 
 /// The phosphor-ipc target of the daemon's calls.
 inline constexpr const char* Target = "mux";
@@ -475,6 +475,10 @@ struct SessionInfo
     bool agent = false; ///< SessionOptions::agent, or adopted (Fn::AdoptSession)
     /// The connections that the session ends with (Fn::BindSession).
     int bound = 0;
+    int tabs = 0; ///< the tabs of its layout
+    /// When the daemon created it, in seconds since the Unix epoch. A
+    /// rename keeps it.
+    std::int64_t created = 0;
 };
 
 AfterglowProto::Json::Value toJson(const SessionInfo& info);

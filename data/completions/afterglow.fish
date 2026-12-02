@@ -440,6 +440,10 @@ function __afterglow_mux
             string match -q -- '-*' "$cur"
             and not contains -- --force $argv
             and set -a offer --force\t'End it without a question'
+        case ls
+            string match -q -- '-*' "$cur"
+            and not contains -- --json $argv
+            and set -a offer --json\t'Print a JSON list'
     end
     # A session of another host. An empty word is the name of the session,
     # or nothing for ls.

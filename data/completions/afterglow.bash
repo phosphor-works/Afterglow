@@ -405,6 +405,7 @@ _afterglow_mux()
             case ${words[2]} in
             kill) _afterglow_unused --force --ssh ;;
             attach) _afterglow_unused --no-takeover --ssh ;;
+            ls) _afterglow_unused --json --ssh ;;
             *) _afterglow_unused --ssh ;;
             esac
         fi

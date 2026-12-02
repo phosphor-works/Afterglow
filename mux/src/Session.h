@@ -234,6 +234,7 @@ private:
     ImageDecoder& m_images;
     std::vector<std::unique_ptr<MuxPane>> m_panes;
     Layout m_layout;
+    std::int64_t m_created; ///< SessionInfo::created
 };
 
 } // namespace AfterglowMux

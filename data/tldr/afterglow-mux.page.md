@@ -39,9 +39,13 @@
 
 `afterglow mux rename {{old_name}} {{new_name}}`
 
-- List sessions with their state, pane count and agent flag:
+- List sessions with their state, tabs, panes, age and agent flag:
 
 `afterglow mux ls`
+
+- List sessions as JSON:
+
+`afterglow mux ls --json`
 
 - End a session and its programs:
 

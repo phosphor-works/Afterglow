@@ -38,6 +38,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <regex>
 #include <sstream>
 #include <stop_token>
 #include <string>
@@ -756,8 +757,28 @@ TEST_F(MuxCommandTest, CreatesListsAndKillsASessionAndTheDaemonEndsWithIt)
 
     const Result listed = mux({"ls"});
     EXPECT_EQ(listed.status, 0) << listed.err;
-    EXPECT_NE(listed.out.find("NAME  STATE     PANES  AGENT\n1     detached      1  no\n"), std::string::npos)
+    // A session made a moment ago: its age is some seconds.
+    EXPECT_TRUE(
+        std::regex_search(listed.out,
+                          std::regex("^NAME  STATE     TABS  PANES  CREATED  AGENT\n1     detached     1      1  "
+                                     " +[0-9]+s  no\n$")))
         << listed.out;
+    // --json: the same, for a program, with the programs that run.
+    const Result json = mux({"ls", "--json"});
+    EXPECT_EQ(json.status, 0) << json.err;
+    const auto parsed = AfterglowProto::Json::parse(json.out);
+    ASSERT_TRUE(parsed && parsed->isArray() && parsed->toArray().size() == 1) << json.out;
+    const auto info = AfterglowMux::sessionInfo(parsed->toArray()[0]);
+    ASSERT_TRUE(info) << json.out;
+    EXPECT_EQ(info->name, "1");
+    EXPECT_FALSE(info->attached);
+    EXPECT_EQ(info->tabs, 1);
+    EXPECT_EQ(info->panes, 1);
+    EXPECT_EQ(info->jobs, std::vector<std::string>{"sh"});
+    const std::int64_t now =
+        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    EXPECT_LE(info->created, now);
+    EXPECT_GT(info->created, now - 600);
 
     // A program runs and stdin is no terminal: no question, a refusal.
     const Result refused = mux({"kill", "1"});
@@ -775,6 +796,11 @@ TEST_F(MuxCommandTest, CreatesListsAndKillsASessionAndTheDaemonEndsWithIt)
     EXPECT_EQ(empty.status, 0);
     EXPECT_EQ(empty.err, "afterglow mux ls: no sessions\n");
     EXPECT_TRUE(empty.out.empty());
+    // An empty list for a program, and no message.
+    const Result emptyJson = mux({"ls", "--json"});
+    EXPECT_EQ(emptyJson.status, 0);
+    EXPECT_EQ(emptyJson.out, "[]\n");
+    EXPECT_TRUE(emptyJson.err.empty()) << emptyJson.err;
 }
 
 // A SIGCHLD that the command got as ignored (inherited across exec) would make
@@ -850,7 +876,7 @@ TEST_F(MuxCommandTest, UsageErrorsAndCommandsThatNeedADisplay)
             {{"new", "--ssh", "host"}, 1, "afterglow mux new: no Wayland display shows a window here: "},
             {{"kill", "--ssh", "host"}, 2, "afterglow mux: kill takes the name of a session\n"},
             {{"kill", ""}, 2, "afterglow mux kill: " + nameRule},
-            {{"ls", "x"}, 2, "afterglow mux: ls takes no arguments but --ssh DESTINATION\n"},
+            {{"ls", "x"}, 2, "afterglow mux: ls takes no arguments but --json and --ssh DESTINATION\n"},
             // Bytes that are not UTF-8 come back as '?', at once.
             {{"new", "--bad\xff\xfe"}, 2, "afterglow mux: unknown option of new: --bad??\n"},
             {{"\xff"}, 2, "afterglow mux: unknown command: ?\n"},
@@ -947,7 +973,7 @@ TEST_F(MuxCommandTest, ListsDetachesAndKillsTheSessionsOfAnotherHost)
     EXPECT_EQ(local.err, "afterglow mux ls: no sessions\n");
     const Result listed = mux({"ls", "--ssh", "far"});
     EXPECT_EQ(listed.status, 0) << listed.err;
-    EXPECT_NE(listed.out.find("there  detached      1"), std::string::npos) << listed.out;
+    EXPECT_NE(listed.out.find("there  detached     1      1"), std::string::npos) << listed.out;
     const Result detached = mux({"detach", "there", "--ssh", "far"});
     EXPECT_EQ(detached.status, 1);
     EXPECT_EQ(detached.err, "afterglow mux detach: no window shows session 'there'\n");
@@ -1222,8 +1248,10 @@ TEST_F(MuxCommandTest, NewAgentMakesASessionThatLsMarks)
     ASSERT_EQ(mux(newWaiting("plain")).status, 0);
     const Result listed = mux({"ls"});
     EXPECT_EQ(listed.status, 0) << listed.err;
-    EXPECT_NE(listed.out.find("agent  detached      1  yes\n"), std::string::npos) << listed.out;
-    EXPECT_NE(listed.out.find("plain  detached      1  no\n"), std::string::npos) << listed.out;
+    EXPECT_TRUE(std::regex_search(listed.out, std::regex("\nagent  detached     1      1 +[0-9]+s  yes\n")))
+        << listed.out;
+    EXPECT_TRUE(std::regex_search(listed.out, std::regex("\nplain  detached     1      1 +[0-9]+s  no\n")))
+        << listed.out;
     EXPECT_EQ(listed.out.find(" \n"), std::string::npos) << listed.out;
 }
 

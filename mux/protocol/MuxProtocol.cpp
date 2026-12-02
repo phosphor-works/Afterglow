@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace AfterglowMux {
 
@@ -600,6 +601,7 @@ Json::Value toJson(const SessionInfo& info)
         {"name", info.name},   {"attached", info.attached},
         {"panes", info.panes}, {"jobs", Json::Array(info.jobs.begin(), info.jobs.end())},
         {"agent", info.agent}, {"bound", info.bound},
+        {"tabs", info.tabs},   {"created", info.created},
     };
 }
 
@@ -620,6 +622,10 @@ std::optional<SessionInfo> sessionInfo(const Json::Value& value)
     r.boolean("agent", info.agent);
     if (const auto n = r.integer("bound", 0, 1 << 20))
         info.bound = int(*n);
+    if (const auto n = r.integer("tabs", 0, 1 << 20))
+        info.tabs = int(*n);
+    if (const auto n = r.integer("created", 0, std::numeric_limits<std::int64_t>::max()))
+        info.created = *n;
     r.noOtherKeys();
     if (r.failed())
         return std::nullopt;
