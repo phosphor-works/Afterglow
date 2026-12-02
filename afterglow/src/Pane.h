@@ -538,6 +538,40 @@ public:
     /// For a session pane, the job of its program in the daemon, which the
     /// daemon names: the GUI thread waits for its answer.
     QString foregroundJob() const;
+    /// Monitor for Activity (monitor_activity): the window tells of new
+    /// text of the pane while the user does not look at it, once until the
+    /// user looks at the pane again (activityTold()).
+    bool monitorsActivity() const
+    {
+        return m_monitorActivity;
+    }
+    void setMonitorActivity(bool on)
+    {
+        m_monitorActivity = on;
+        m_activityTold = false;
+    }
+    bool activityTold() const
+    {
+        return m_activityTold;
+    }
+    void setActivityTold(bool told)
+    {
+        m_activityTold = told;
+    }
+    /// Monitor for Silence (monitor_silence): silenceReached() once the
+    /// pane had no new text for @p ms, and again after new text
+    /// (noteNewText()). 0 turns it off.
+    void setMonitorSilence(int ms);
+    bool monitorsSilence() const
+    {
+        return m_silenceMs > 0;
+    }
+    int silenceMs() const
+    {
+        return m_silenceMs;
+    }
+    /// The pane got new text (textChanged()): the silence starts again.
+    void noteNewText();
     /// The daemon's id of this pane while foregroundJob() would ask the
     /// daemon, else nullopt: a window asks for the jobs of all its session
     /// panes with one MuxClient::paneJobs call.
@@ -752,6 +786,8 @@ Q_SIGNALS:
     void userVarUpdated(const QString& name, const QString& value);
     void shaderSignalsChanged();
     void bellRang();
+    /// The pane had no new text for the time of setMonitorSilence().
+    void silenceReached(int ms);
     void clipboardWriteRequested(const QString& text, bool primarySelection);
     /// OSC 9 and OSC 777. @p missed: a session pane's program sent it while
     /// no window showed the session (AfterglowMux::Host::Call::missed).
@@ -1272,6 +1308,10 @@ private:
     int m_historyWaitMs = 0;
     QElapsedTimer m_historyWait;
     QTimer m_animationTimer;
+    bool m_monitorActivity = false; ///< monitorsActivity()
+    bool m_activityTold = false; ///< activityTold()
+    int m_silenceMs = 0; ///< setMonitorSilence()
+    QTimer m_silenceTimer;
     bool m_seen = true; ///< setSeen()
     /// The state that setVisible() gave the terminal last, which only it
     /// changes: the terminal starts visible. GUI thread.

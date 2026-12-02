@@ -85,6 +85,10 @@ Pane::Pane(const AfterglowVt::TerminalOptions& options, QObject* parent)
     m_animationTimer.setSingleShot(true);
     m_animationTimer.setTimerType(Qt::PreciseTimer);
     connect(&m_animationTimer, &QTimer::timeout, this, &Pane::tickAnimations);
+    m_silenceTimer.setSingleShot(true);
+    connect(&m_silenceTimer, &QTimer::timeout, this, [this] {
+        Q_EMIT silenceReached(m_silenceMs);
+    });
 }
 
 Pane::~Pane()
@@ -1465,6 +1469,22 @@ bool Pane::setUserVar(const QString& name, const QString& value)
 Pane::ShellReading Pane::readShellLocked() const
 {
     return {m_terminal.shellState(), m_terminal.lastPromptId(), m_terminal.contentGeneration()};
+}
+
+void Pane::setMonitorSilence(int ms)
+{
+    m_silenceMs = std::max(0, ms);
+    // The silence counts from now: a pane that is quiet already tells of it.
+    if (m_silenceMs > 0)
+        m_silenceTimer.start(m_silenceMs);
+    else
+        m_silenceTimer.stop();
+}
+
+void Pane::noteNewText()
+{
+    if (m_silenceMs > 0)
+        m_silenceTimer.start(m_silenceMs);
 }
 
 void Pane::tellShellState(const ShellReading& now)

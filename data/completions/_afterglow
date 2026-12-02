@@ -107,6 +107,8 @@ _afterglow_actions() {
         'save_scrollback:save the scrollback to a file'
         'reset:reset terminal'
         'notify_on_finish:notify when the next command finishes'
+        'monitor_activity:toggle the notice of new output'
+        'monitor_silence:toggle the notice of no new output'
         'focus_left:focus pane left'
         'focus_right:focus pane right'
         'focus_up:focus pane above'

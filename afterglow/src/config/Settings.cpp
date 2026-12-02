@@ -654,6 +654,9 @@ PhosphorConfig::Schema buildSchema()
                            "the first output on the screen, the last visited output or a clicked command's output. "
                            "Afterglow splits it into words and runs it without a shell. An empty value turns the "
                            "pager off.")),
+        intKey(QStringLiteral("silenceSeconds"), d.silenceSeconds, 1, 86400,
+               QStringLiteral("Seconds without new text in a pane after which Monitor for Silence (monitor_silence) "
+                              "tells of the pane. A change applies when you turn the monitor on.")),
         intKey(QStringLiteral("pagerOutputLimit"), int(d.pagerOutputLimit >> 10), 1, 65536,
                QStringLiteral(
                    "Kibibytes of command output that the pager (Terminal.pager) gets. For longer output, the pager "
@@ -2252,6 +2255,7 @@ Settings SettingsStore::read()
     t.bidi = readEnum(st, Terminal, QStringLiteral("bidi"), BidiChoices, t.bidi);
     s.pager = st.read<QString>(Terminal, QStringLiteral("pager"));
     s.pagerOutputLimit = std::size_t(st.read<int>(Terminal, QStringLiteral("pagerOutputLimit"))) << 10;
+    s.silenceSeconds = st.read<int>(Terminal, QStringLiteral("silenceSeconds"));
     {
         // Kitty's words, in any case and apart by any white space, as kitty
         // reads them; an unknown one goes alone, as a typo in a list should.

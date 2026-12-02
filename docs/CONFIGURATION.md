@@ -271,6 +271,7 @@ A color in `Colors` and in `Mux.agentColor` has one of the forms of [color value
 | `scrollback` | `10000` | 0–1000000 | Lines of history that each pane keeps. A value of 0 keeps no history. |
 | `shell` | `""` |  | Program that new panes and new mux sessions run, as a name or a path. It gets no arguments. An empty value starts your login shell. A session of another host runs your login shell there. |
 | `shellIntegration` | `"enabled"` |  | Integrate Bash, Zsh and Fish in new panes and new mux sessions automatically, as in Kitty. The value is enabled, disabled, or a list of switches with spaces between them. Each switch turns off one part. The no-prompt-mark switch turns off the prompt and command marks. The no-cwd switch turns off the working directory. The no-cursor switch turns off the bar cursor at the prompt. The no-title switch turns off the title at the prompt and while a command runs. The no-sudo switch turns off TERM for sudo and run0. The no-rc switch sets the environment of the integration but does not load its script, as in Kitty. Your startup files then load it. The no-complete switch is accepted, as in Kitty, and changes nothing, because the scripts load no completions. An empty value is enabled. A session of another host does not use it. |
+| `silenceSeconds` | `10` | 1–86400 | Seconds without new text in a pane after which Monitor for Silence (monitor_silence) tells of the pane. A change applies when you turn the monitor on. |
 | `sshControlPersist` | `10` | 1–3600 | Seconds that the ssh connection of Afterglow for the mux sessions of another host stays open with no command on it. The afterglow mux commands with --ssh and the windows of those sessions use this connection. A command in that time does not sign in again. afterglow ssh makes a connection of its own, which this setting does not change. A change applies to the connections that start after it. |
 | `sshIntegration` | `true` |  | Run ssh through afterglow ssh in integrated shells. The pane label then shows the host, and afterglow ssh offers COLORTERM and TERM_PROGRAM to the server. New panes and new mux sessions use this value. A session of another host does not use it. |
 | `sshRemoteCommands` | `false` |  | Allow the script commands that are marked remote to run from aglow run on another host. This applies to the hosts that afterglow ssh connects to, and to the panes of a mux session of another host. Every process of the remote user, and the remote root user, can then run those commands. It needs Control.enabled and Scripts.enabled. A change to on applies to the ssh sessions that start after it. A change to off closes the sockets of the running ssh sessions. A mux session follows this setting of the window that showed it last. |
@@ -347,6 +348,8 @@ A color in `Colors` and in `Mux.agentColor` has one of the forms of [color value
 | `jump_prompt_down` | `"Ctrl+Shift+X"` |
 | `jump_prompt_up` | `"Ctrl+Shift+Z"` |
 | `last_tab` | `[]` |
+| `monitor_activity` | `[]` |
+| `monitor_silence` | `[]` |
 | `move_pane_to_tab` | `[]` |
 | `move_pane_to_window` | `[]` |
 | `move_tab_left` | `"Ctrl+Shift+Alt+PgUp"` |
