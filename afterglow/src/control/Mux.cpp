@@ -83,6 +83,8 @@ Commands:
   kill NAME [--force]         End a session and its programs. With
                               Terminal.confirmClose on, it asks first when a
                               program runs. --force does not ask.
+  kill --all [--force]        End every session of the daemon, agent
+                              sessions too, with one question for all.
 
 Each command but server takes --ssh DESTINATION: the daemon of that host,
 through aglow-mux proxy, which ssh runs there over the connection that
@@ -678,12 +680,15 @@ int killSession(int argc, char** argv)
 {
     std::optional<std::string> taken;
     bool force = false;
+    bool all = false;
     std::optional<std::string> host;
     std::string problem;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--force")
             force = true;
+        else if (arg == "--all")
+            all = true;
         else if (takeSsh(argc, argv, i, host, &problem)) {
             if (!problem.empty())
                 return usage(problem);
@@ -691,11 +696,12 @@ int killSession(int argc, char** argv)
             return usage("unknown argument of kill: " + printable(arg));
         }
     }
-    if (!taken)
+    if (all && taken)
+        return usage("kill takes the name of a session or --all, not both");
+    if (!taken && !all)
         return usage("kill takes the name of a session");
     if (const auto problem = nameProblem("kill", taken))
         return *problem;
-    const std::string& name = *taken;
     std::string error;
     // One connection for the list, the question and the kill: it keeps the
     // daemon running while the user answers.
@@ -705,32 +711,66 @@ int killSession(int argc, char** argv)
     const auto list = daemonSessions(*reached.connection, &error);
     if (!list)
         return fail("kill", error);
-    const auto found = std::find_if(list->begin(), list->end(), [&](const auto& s) {
-        return s.name == name;
-    });
-    if (found == list->end())
-        return fail("kill", "no session named '" + printable(name) + "'");
-    if (!force && !found->jobs.empty()) {
+    std::vector<AfterglowMux::SessionInfo> ending;
+    if (all) {
+        if (list->empty())
+            return fail("kill", "no sessions");
+        ending = *list;
+        // In a session pane, the session of the pane ends last: its end
+        // ends this command too.
+        const char* own = std::getenv("AFTERGLOW_SESSION");
+        if (own && *own && !host) {
+            std::string ignored;
+            if (const auto mine = paneSession(*reached.connection, &ignored))
+                std::stable_partition(ending.begin(), ending.end(), [&](const auto& s) {
+                    return s.name != *mine;
+                });
+        }
+    } else {
+        const auto found = std::find_if(list->begin(), list->end(), [&](const auto& s) {
+            return s.name == *taken;
+        });
+        if (found == list->end())
+            return fail("kill", "no session named '" + printable(*taken) + "'");
+        ending.push_back(*found);
+    }
+    // One question for all the sessions that run programs.
+    std::string jobs;
+    for (const AfterglowMux::SessionInfo& session : ending)
+        for (const auto& job : session.jobs)
+            jobs += (jobs.empty() ? "" : ", ") + printable(job);
+    if (!force && !jobs.empty()) {
         SettingsStore store;
         if (store.settings().confirmClose) {
-            std::string jobs;
-            for (const auto& job : found->jobs)
-                jobs += (jobs.empty() ? "" : ", ") + printable(job);
-            if (!::isatty(STDIN_FILENO)) {
-                return fail("kill", "session '" + printable(name) + "' runs " + jobs + ": give --force to end it");
-            }
-            std::fprintf(stderr, "End session '%s', which runs %s? [y/N] ", printable(name).c_str(), jobs.c_str());
+            const std::string what = all
+                ? std::to_string(ending.size()) + (ending.size() == 1 ? " session" : " sessions")
+                : "session '" + printable(*taken) + "'";
+            if (!::isatty(STDIN_FILENO))
+                return fail("kill", what + (all ? " run " : " runs ") + jobs + ": give --force to end it");
+            std::fprintf(stderr, "End %s, which %s %s? [y/N] ", what.c_str(), all ? "run" : "runs", jobs.c_str());
             std::string answer;
             if (!std::getline(std::cin, answer) || (answer != "y" && answer != "Y" && answer != "yes"))
                 return 1;
         }
     }
-    IpcConnection::Error callError;
-    if (!reached.connection->call(AfterglowMux::Target, AfterglowMux::Fn::KillSession, Json::Array{name}, CallTimeoutMs,
-                                  &callError)) {
-        return fail("kill", printable(callError.message));
+    int status = 0;
+    for (const AfterglowMux::SessionInfo& session : ending) {
+        IpcConnection::Error callError;
+        if (reached.connection->call(AfterglowMux::Target, AfterglowMux::Fn::KillSession, Json::Array{session.name},
+                                     CallTimeoutMs, &callError))
+            continue;
+        // A session that ended by itself since the list is no failure of
+        // --all: it is gone, as asked.
+        if (all && callError.code == AfterglowMux::Error::NoSuchSession)
+            continue;
+        status = fail("kill",
+                      all ? "session '" + printable(session.name) + "': " + printable(callError.message)
+                          : printable(callError.message));
+        // The connection broke: the other calls would fail the same way.
+        if (callError.code.empty())
+            break;
     }
-    return 0;
+    return status;
 }
 
 int server(int argc, char**)

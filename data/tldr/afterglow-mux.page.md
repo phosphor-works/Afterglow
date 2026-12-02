@@ -55,6 +55,10 @@
 
 `afterglow mux kill {{name}} --force`
 
+- End every session:
+
+`afterglow mux kill --all`
+
 - Work with sessions on another host:
 
 `afterglow mux ls --ssh {{destination}}`

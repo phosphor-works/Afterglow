@@ -803,6 +803,28 @@ TEST_F(MuxCommandTest, CreatesListsAndKillsASessionAndTheDaemonEndsWithIt)
     EXPECT_TRUE(emptyJson.err.empty()) << emptyJson.err;
 }
 
+// kill --all ends every session with one question for all their programs,
+// which a command with no terminal cannot ask: it refuses without --force.
+TEST_F(MuxCommandTest, KillAllEndsEverySession)
+{
+    for (const char* name : {"one", "two"}) {
+        const Result created = mux(newWaiting(name));
+        ASSERT_EQ(created.status, 0) << created.err;
+    }
+    const Result refused = mux({"kill", "--all"});
+    EXPECT_EQ(refused.status, 1);
+    EXPECT_EQ(refused.err, "afterglow mux kill: 2 sessions run sh, sh: give --force to end it\n");
+    EXPECT_NE(mux({"ls"}).out.find("two"), std::string::npos);
+
+    const Result killed = mux({"kill", "--all", "--force"});
+    EXPECT_EQ(killed.status, 0) << killed.err;
+    EXPECT_TRUE(killed.err.empty()) << killed.err;
+    EXPECT_TRUE(waitFor([this] {
+        return daemons().empty();
+    }));
+    EXPECT_EQ(mux({"ls"}).err, "afterglow mux ls: no sessions\n");
+}
+
 // A SIGCHLD that the command got as ignored (inherited across exec) would make
 // the kernel reap its children: the start of the daemon looked failed.
 TEST_F(MuxCommandTest, ASigchldThatTheCommandGotAsIgnoredDoesNotStopTheStart)
@@ -876,6 +898,8 @@ TEST_F(MuxCommandTest, UsageErrorsAndCommandsThatNeedADisplay)
             {{"new", "--ssh", "host"}, 1, "afterglow mux new: no Wayland display shows a window here: "},
             {{"kill", "--ssh", "host"}, 2, "afterglow mux: kill takes the name of a session\n"},
             {{"kill", ""}, 2, "afterglow mux kill: " + nameRule},
+            {{"kill", "--all", "work"}, 2, "afterglow mux: kill takes the name of a session or --all, not both\n"},
+            {{"kill", "--all"}, 1, "afterglow mux kill: no sessions\n"},
             {{"ls", "x"}, 2, "afterglow mux: ls takes no arguments but --json and --ssh DESTINATION\n"},
             // Bytes that are not UTF-8 come back as '?', at once.
             {{"new", "--bad\xff\xfe"}, 2, "afterglow mux: unknown option of new: --bad??\n"},
