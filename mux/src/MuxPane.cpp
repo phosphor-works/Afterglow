@@ -1433,8 +1433,20 @@ void MuxPane::ptyData(std::string_view bytes)
         m_checkedDirectory = std::move(checked);
     }
     // One wake for each burst: the daemon takes the flag when it sends. A
-    // frame or a change that waited for a decode wakes it whatever the flag.
-    if (!m_changed.exchange(true) || deferred)
+    // frame or a change that waited for a decode wakes it whatever the flag,
+    // and at once. Else the wake waits for the end of the reader's pass: a
+    // flood gives the terminal 4 KiB in each read, and a frame for each read
+    // held m_mutex for its whole screen while the next read waited.
+    const bool waking = m_changed.exchange(true);
+    if (deferred)
+        m_wake();
+    else if (!waking)
+        m_wakeAtEnd = true;
+}
+
+void MuxPane::ptyDataEnd()
+{
+    if (std::exchange(m_wakeAtEnd, false))
         m_wake();
 }
 

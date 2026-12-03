@@ -124,6 +124,13 @@ class IPtyListener
 public:
     virtual ~IPtyListener() = default;
     virtual void ptyData(std::string_view bytes) = 0;
+    /// After the ptyData() calls of one pass of the I/O thread: the reads
+    /// that the terminal had ready, at most 16. A read often gives only 4 KiB
+    /// while the child writes fast, so a listener that wakes another thread
+    /// for what changed wakes it here, once for each pass, not for each read.
+    virtual void ptyDataEnd()
+    {
+    }
     /// What the child wrote to its standard output, with
     /// SpawnOptions::captureOutput. What the child wrote before it exited
     /// arrives before ptyClosed. A background job that keeps the pipe after

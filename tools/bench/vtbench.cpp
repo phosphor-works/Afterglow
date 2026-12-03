@@ -18,7 +18,8 @@
 //
 // With --state, times the frames of the mux codec (StateWriter) for output
 // that changes a few rows of each frame, as the daemon makes them for a
-// window: the CPU time and the bytes of one frame.
+// window: the CPU time and the bytes of one frame. The flood cases make a
+// frame after each 4 KiB of fast output, the size of one read of the PTY.
 
 #include <AfterglowVt/StateSync.h>
 #include <AfterglowVt/Terminal.h>
@@ -410,6 +411,32 @@ std::string newRows(int i)
     return out;
 }
 
+/// The @p i-th 4 KiB of a flood of @p text, as one read of the daemon's PTY
+/// gives it while the program writes fast.
+std::string floodRead(const std::string& text, int i)
+{
+    constexpr std::size_t Read = 4096;
+    return text.substr((std::size_t(i) * Read) % (text.size() - Read), Read);
+}
+
+std::string asciiFlood(int i)
+{
+    static const std::string text = asciiLines(8 << 20);
+    return floodRead(text, i);
+}
+
+std::string sgrFlood(int i)
+{
+    static const std::string text = colouredLines(8 << 20);
+    return floodRead(text, i);
+}
+
+std::string unicodeFlood(int i)
+{
+    static const std::string text = unicodeLines(8 << 20);
+    return floodRead(text, i);
+}
+
 void stateBench(const StateCase& c)
 {
     // The cells of a 1920x1080 window of the native benchmark, with a screen
@@ -444,7 +471,7 @@ void stateBench(const StateCase& c)
         }
         best = std::min(best, seconds);
     }
-    std::printf("%-26s %8.2f us per frame %8.0f bytes per frame  (%d frames, %.3f s CPU)\n", c.name,
+    std::printf("%-30s %8.2f us per frame %8.0f bytes per frame  (%d frames, %.3f s CPU)\n", c.name,
                 best * 1e6 / c.frames, double(bytes) / c.frames, c.frames, best);
 }
 
@@ -500,9 +527,9 @@ int main(int argc, char** argv)
         if (argc > 2)
             return usage();
         const StateCase cases[] = {
-            {"one row of a full screen", ackRow, 20000},
-            {"same rows scroll", sameRows, 20000},
-            {"new rows scroll", newRows, 5000},
+            {"one row of a full screen", ackRow, 20000}, {"same rows scroll", sameRows, 20000},
+            {"new rows scroll", newRows, 5000},          {"ascii flood, 4 KiB reads", asciiFlood, 2000},
+            {"sgr flood, 4 KiB reads", sgrFlood, 2000},  {"unicode flood, 4 KiB reads", unicodeFlood, 2000},
         };
         for (const auto& c : cases)
             stateBench(c);

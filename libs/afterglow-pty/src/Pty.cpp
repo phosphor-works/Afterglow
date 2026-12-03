@@ -1253,8 +1253,10 @@ void Pty::run()
         }
 
         // The listener goes on with what it holds before new output comes.
-        if (!closed && !m_paused.load() && m_resumed.exchange(false))
+        if (!closed && !m_paused.load() && m_resumed.exchange(false)) {
             m_listener.ptyData({});
+            m_listener.ptyDataEnd();
+        }
         // Paused at the poll, or by the listener since (a feed of another
         // fd, the GUI thread): a hangup then is no exit to report before the
         // output that the listener holds. One that resumed since was not
@@ -1273,10 +1275,12 @@ void Pty::run()
             // output is not waited for.
             if (fds[0].revents & POLLIN || exited) {
                 // A finite batch prevents continuous output starving stop().
+                bool data = false;
                 for (int reads = 0; reads < 16 && !m_stop.load() && !m_paused.load(); ++reads) {
                     const ssize_t n = ::read(m_master, buf.data(), buf.size());
                     if (n > 0) {
                         m_listener.ptyData(std::string_view(buf.data(), std::size_t(n)));
+                        data = true;
                         continue;
                     }
                     if (n < 0 && errno == EINTR) {
@@ -1288,6 +1292,8 @@ void Pty::run()
                     closed = true; // EIO or EOF: the child side is gone
                     break;
                 }
+                if (data)
+                    m_listener.ptyDataEnd();
             } else if (fds[0].revents & (POLLHUP | POLLERR | POLLNVAL)) {
                 closed = true;
             }
