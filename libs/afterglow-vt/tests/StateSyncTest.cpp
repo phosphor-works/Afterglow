@@ -1626,6 +1626,43 @@ TEST(StateSync, NothingChangedIsNoFrame)
     EXPECT_EQ(differs(p.source, p.replica), "");
 }
 
+// A screen with a color for each cell, as DOOM-fire draws it: each style
+// goes once, rows whose styles come in another order still mean the same,
+// and a frame that repeats them sends nothing.
+TEST(StateSync, RowsOfManyStylesGoOnceAndRepeatNothing)
+{
+    Pair p(40, 6, 0);
+    ASSERT_TRUE(p.sync());
+    std::string screen = "\x1b[H";
+    for (int y = 0; y < 6; ++y) {
+        for (int x = 0; x < 40; ++x) {
+            // Colors that repeat in a row, in another order on each row.
+            const int color = (x * (y + 3) + y * 7) % 23;
+            screen += "\x1b[48;5;" + std::to_string(color) + "m ";
+        }
+        if (y < 5)
+            screen += "\r\n";
+    }
+    p.source.feed(screen);
+    const std::string frame = p.update();
+    ASSERT_FALSE(frame.empty());
+    ASSERT_TRUE(p.reader.apply(p.replica, frame, nullptr));
+    EXPECT_EQ(differs(p.source, p.replica), "");
+    // The same cells again: no row differs, and the frame tells only that
+    // the text was written (ContentTag).
+    p.source.feed(screen);
+    const std::string again = p.update();
+    EXPECT_LT(again.size(), 40u);
+    ASSERT_TRUE(p.reader.apply(p.replica, again, nullptr));
+    // One cell with a color that the rows used before: only its row goes.
+    p.source.feed("\x1b[3;5H\x1b[48;5;1m ");
+    const std::string one = p.update();
+    EXPECT_FALSE(one.empty());
+    EXPECT_LT(one.size(), 200u);
+    ASSERT_TRUE(p.reader.apply(p.replica, one, nullptr));
+    EXPECT_EQ(differs(p.source, p.replica), "");
+}
+
 TEST(StateSync, ARowOfShortTextSendsItsTextNotItsBlanks)
 {
     // A wide screen of short lines, as a flood of output fills it: a row
@@ -3125,7 +3162,7 @@ TEST(StateSync, TheFramesKeepTheirBytes)
         EXPECT_EQ(differs(p.source, p.replica), "") << "seed " << seed;
     }
     EXPECT_EQ(bytes, 304426u);
-    EXPECT_EQ(digest, 4195395739757944081u);
+    EXPECT_EQ(digest, 13384064554613431793u);
 }
 
 TEST(StateSync, ARowThatLostItsGraphemesIsNotSentAgain)

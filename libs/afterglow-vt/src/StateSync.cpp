@@ -348,17 +348,6 @@ void addStyleRuns(const Row& row, std::vector<std::uint32_t>& styles)
     }
 }
 
-/// The style ids that the cells of @p row use, in @p styles, sorted and each
-/// once.
-void collectStyles(const Row& row, std::vector<std::uint32_t>& styles)
-{
-    addStyleRuns(row, styles);
-    if (styles.size() > 1) {
-        std::sort(styles.begin(), styles.end());
-        styles.erase(std::unique(styles.begin(), styles.end()), styles.end());
-    }
-}
-
 /// The first byte of an encoded row.
 std::uint8_t rowFlags(const Row& row)
 {
@@ -856,6 +845,29 @@ void RegionScrolls::clear()
     m_entries.clear();
     m_spans[0] = m_spans[1] = Span();
     m_lost = false;
+}
+
+void StateWriter::collectStyles(const Row& row, std::vector<std::uint32_t>& styles)
+{
+    const std::size_t start = styles.size();
+    addStyleRuns(row, styles);
+    if (styles.size() - start < 2)
+        return;
+    if (++m_styleCollection == 0) {
+        std::fill(m_styleMarks.begin(), m_styleMarks.end(), 0);
+        m_styleCollection = 1;
+    }
+    std::size_t kept = start;
+    for (std::size_t i = start; i < styles.size(); ++i) {
+        const std::uint32_t id = styles[i];
+        if (id >= m_styleMarks.size())
+            m_styleMarks.resize(std::max<std::size_t>(std::size_t(id) + 1, m_styleMarks.size() * 2), 0);
+        if (m_styleMarks[id] == m_styleCollection)
+            continue;
+        m_styleMarks[id] = m_styleCollection;
+        styles[kept++] = id;
+    }
+    styles.resize(kept);
 }
 
 void StateWriter::reset()
