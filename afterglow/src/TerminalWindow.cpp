@@ -3189,6 +3189,9 @@ void TerminalWindow::scheduleRender()
     // is wrong: Qt drops requests made before the window is exposed, and a
     // stuck flag would then swallow every later request.
     requestUpdate();
+    // The GPU's memory wakes while the frame is prepared, not when the
+    // frame first writes to it.
+    m_device.wakeMemory();
 }
 
 QRect TerminalWindow::contentRect(const QRect& paneRect) const

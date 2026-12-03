@@ -23,6 +23,7 @@
 
 #include <QMatrix4x4>
 #include <QFloat16>
+#include <QVulkanFunctions>
 #include <rhi/qrhi.h>
 #include <gtest/gtest.h>
 
@@ -2734,6 +2735,30 @@ vec4 pTerminal(vec2 uv) {
     renderer->setShaderChains(chains);
     EXPECT_PIXEL(draw(), cellCenter(15, 0), qRgb(64, 128, 191));
     s_device->setAudioSpectrum({});
+}
+
+TEST_F(Render, TheDeviceWakesTheMemoryOfADiscreteGpuOnly)
+{
+    // The write that wakes the GPU's memory needs host-visible video memory,
+    // which only a discrete GPU has. It goes to a page of its own, and a
+    // frame drawn after it is the same.
+    const auto* handles = static_cast<const QRhiVulkanNativeHandles*>(s_device->rhi()->nativeHandles());
+    ASSERT_NE(handles, nullptr);
+    QVulkanFunctions* functions = s_device->vulkanInstance()->functions();
+    VkPhysicalDeviceProperties properties{};
+    functions->vkGetPhysicalDeviceProperties(handles->physDev, &properties);
+    VkPhysicalDeviceMemoryProperties memory{};
+    functions->vkGetPhysicalDeviceMemoryProperties(handles->physDev, &memory);
+    constexpr VkMemoryPropertyFlags wanted = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+        | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    bool videoMemory = false;
+    for (std::uint32_t i = 0; i < memory.memoryTypeCount; ++i)
+        videoMemory |= (memory.memoryTypes[i].propertyFlags & wanted) == wanted;
+    EXPECT_EQ(s_device->wakesMemory(), properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU && videoMemory);
+    const QImage before = render("\x1b[31mwake");
+    s_device->wakeMemory();
+    s_device->wakeMemory();
+    EXPECT_EQ(draw(), before);
 }
 
 TEST_F(Render, IdleAudioEventChainBindsNoSpectrumBeforeItRuns)
