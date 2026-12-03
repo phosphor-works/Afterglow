@@ -10638,6 +10638,59 @@ TEST_F(ScriptHostTest, AgentFleetAsksBeforeAMiddleClickClosesAPane)
     EXPECT_EQ(appliedOf(QStringLiteral("close"))[0].value(QStringLiteral("pane")).toUInt(), 8u);
 }
 
+// Close Pane and End the Session in the sidebar's menus act only after the
+// user agrees, as a middle click does.
+TEST_F(ScriptHostTest, AgentFleetMenusAskBeforeTheyCloseAPaneOrEndASession)
+{
+    installPackage(QStringLiteral("agent-fleet"), QStringLiteral(AFTERGLOW_DATA_PACKAGES));
+    if (HasFatalFailure())
+        return;
+    WRITE(user, QStringLiteral("agent-fleet/config.json"), R"({"git":false,"ports":false,"subagent_scan":false})");
+    fleetWindow();
+    // The answers of the chooser, in order: the menu item, then the question.
+    QStringList answers;
+    applyHook = [&](const QVariantMap& e) -> ScriptHost::EffectResult {
+        if (e.value(QStringLiteral("kind")) == QLatin1String("select") && !answers.isEmpty())
+            return {{}, {{QStringLiteral("id"), answers.takeFirst()}}, {}};
+        return {};
+    };
+    host->setEnabled(true);
+    pump();
+    const QVariantList sessions{QVariantMap{{QStringLiteral("name"), QStringLiteral("night-build")},
+                                            {QStringLiteral("attached"), false},
+                                            {QStringLiteral("panes"), 2},
+                                            {QStringLiteral("blocked"), 0},
+                                            {QStringLiteral("working"), 1}}};
+    host->dispatch(QStringLiteral("on_mux_changed"), 0, {{QStringLiteral("sessions"), sessions}});
+    ASSERT_TRUE(await([&] {
+        return dockText(QStringLiteral("fleet_sidebar")).contains(QStringLiteral("mux:1"));
+    }));
+    auto rightClick = [&](const QString& item, const QStringList& chosen) {
+        answers = chosen;
+        rec.applied.clear();
+        host->dispatch(QStringLiteral("on_dock_click"), 7,
+                       {{QStringLiteral("dock"), QStringLiteral("fleet_sidebar")},
+                        {QStringLiteral("scope"), QStringLiteral("window")},
+                        {QStringLiteral("window"), 1},
+                        {QStringLiteral("item"), item},
+                        {QStringLiteral("button"), QStringLiteral("right")}});
+        pump(20);
+    };
+    rightClick(QStringLiteral("pane:8"), {QStringLiteral("close"), QStringLiteral("no")});
+    EXPECT_EQ(appliedOf(QStringLiteral("select")).size(), 2);
+    EXPECT_TRUE(appliedOf(QStringLiteral("close")).isEmpty());
+    rightClick(QStringLiteral("pane:8"), {QStringLiteral("close"), QStringLiteral("yes")});
+    ASSERT_EQ(appliedOf(QStringLiteral("close")).size(), 1);
+    EXPECT_EQ(appliedOf(QStringLiteral("close"))[0].value(QStringLiteral("pane")).toUInt(), 8u);
+    rightClick(QStringLiteral("mux:1"), {QStringLiteral("kill"), QStringLiteral("no")});
+    EXPECT_EQ(appliedOf(QStringLiteral("select")).size(), 2);
+    EXPECT_TRUE(appliedOf(QStringLiteral("mux_kill")).isEmpty());
+    rightClick(QStringLiteral("mux:1"), {QStringLiteral("kill"), QStringLiteral("yes")});
+    ASSERT_EQ(appliedOf(QStringLiteral("mux_kill")).size(), 1);
+    EXPECT_EQ(appliedOf(QStringLiteral("mux_kill"))[0].value(QStringLiteral("name")).toString(),
+              QStringLiteral("night-build"));
+}
+
 int main(int argc, char** argv)
 {
     // ScriptHost reads the standard locations as it starts: never the user's own.
