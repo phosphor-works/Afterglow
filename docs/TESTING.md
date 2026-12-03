@@ -622,7 +622,7 @@ The runner starts itself again on a private session bus.
 Each case uses a new application process and temporary configuration.
 The configuration sets Monaspace Neon Var at 11 points and keeps the cursor, scroll and split animations on.
 The wheel case also runs with the scroll animation off (`--wheel-scroll`).
-It turns off the overview, pane effect and tab switch packs.
+It turns off the overview, pane effect and tab switch packs, but in the cases that measure them.
 The windows use scale 1.
 
 | Option | Default | Limits |
@@ -632,6 +632,7 @@ The windows use scale 1.
 | `--samples` | 100 input acknowledgments | 1 to 1000 |
 | `--sizes` | `1920x1080 3840x2160` | 720×480 to 7680×4320. Give each size only once. |
 | `--cases` | All workloads | See the [workloads](PERFORMANCE.md#workloads) |
+| `--pane-effects` | `phosphor-panes plain-panes off` | The variants of the `panes` case: the pack of `Shaders.paneEffects`, or no pack |
 | `--wheel-scroll` | `eased immediate` | The variants of the `wheel` case: `Animation.scroll` on (`eased`) and off (`immediate`) |
 | `--paths` | `local mux ssh detached` | The paths of a pane. See [paths](#benchmark-paths). |
 | `--window-history` | The default of `Mux.windowHistory` | 0 to 1,000,000 rows. The history rows that the window keeps of a session pane on the `mux` and `ssh` paths. |
