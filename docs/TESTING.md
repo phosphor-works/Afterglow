@@ -747,18 +747,18 @@ The 50 ms wait removes that delay from the measurement. The `input` workload of 
 ### Throughput and memory in other terminals
 
 `tools/bench/terminal_compare.py` measures the output throughput and the memory of Afterglow and of other terminals in the same way.
-It needs the same programs as `terminal_latency.py`, and DOOM-fire-zig.
-Build DOOM-fire-zig first. The script needs `git`, network access and Zig 0.17 in `PATH`:
+It needs the same programs as `terminal_latency.py`, and doomfire.
+Build doomfire first. The script needs `git`, network access, `make` and a C compiler in `PATH`:
 
 ```sh
 tools/bench/doomfire/build.sh ~/doomfire
-python3 tools/bench/terminal_compare.py build-relwithdebinfo ~/afterglow-compare --doomfire ~/doomfire/DOOM-fire
+python3 tools/bench/terminal_compare.py build-relwithdebinfo ~/afterglow-compare --doomfire ~/doomfire/doomfire
 ```
 
-`build.sh` fetches DOOM-fire-zig at commit `eb0631b` and applies `zig-0.17.patch`.
-The patch is a port to Zig 0.17 that does the terminal I/O through the C library.
+`build.sh` fetches [doomfire](https://github.com/phosphor-works/doomfire) at commit `e2d693e` and builds it with `make`.
+doomfire is a C port of [DOOM-fire-zig](https://github.com/const-void/DOOM-fire-zig). It needs only the C library and the math library.
 With `DOOMFIRE_SECONDS`, the program draws its fire for that many seconds, writes its frame count to `DOOMFIRE_RESULT`, and ends.
-DOOM-fire-zig is GPL-3.0-or-later, by const-void. The patch keeps that license.
+doomfire is GPL-3.0-or-later, by const-void and the Phosphor Works Team.
 
 Each terminal runs as in `terminal_latency.py`, with its default settings but the font, the font size and the scrollback limit.
 These three are the same in each terminal. Each round has two sessions of each terminal:
@@ -766,7 +766,7 @@ These three are the same in each terminal. Each round has two sessions of each t
 | Session | Pane program | Measurements |
 | --- | --- | --- |
 | Output | `pty_workload.py sequence`: rows that fill the scrollback, then 64 MiB each of ASCII lines, SGR-colored words and Unicode words | The throughput of each kind of output. The memory idle after the start, with the scrollback full, and after the output |
-| DOOM-fire | DOOM-fire-zig | The frames that the program wrote in 15 seconds |
+| DOOM-fire | doomfire | The frames that the program wrote in 15 seconds |
 
 The throughput of an output is its bytes over a time.
 The time starts at the first byte.
