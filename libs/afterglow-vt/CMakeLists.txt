@@ -3,12 +3,14 @@
 
 add_library(AfterglowVt SHARED
     src/Graphics.cpp
+    src/HistoryPacker.cpp
     src/ITerm2.cpp
     src/ShellContext.cpp
     src/Input.cpp
     src/KeyNames.cpp
     src/Notifications.cpp
     src/ProgramStatus.cpp
+    src/RichText.cpp
     src/Screen.cpp
     src/TextSearch.cpp
     src/Search.cpp
@@ -39,6 +41,9 @@ pkg_check_modules(PCRE2 REQUIRED IMPORTED_TARGET libpcre2-32)
 # Remote::Answer from AfterglowProto/RemoteOsc.h, and Graphics.h keeps the
 # pending transmission's GraphicsCommand from AfterglowProto/Graphics.h.
 target_link_libraries(AfterglowVt PUBLIC Afterglow::Proto PRIVATE PkgConfig::PCRE2)
+# The packer thread of the history (HistoryPacker.cpp).
+find_package(Threads REQUIRED)
+target_link_libraries(AfterglowVt PRIVATE Threads::Threads)
 # XXH3 hashes the rows of the screens for the mux codec (StateSync.cpp).
 target_link_libraries(AfterglowVt PRIVATE afterglow_xxhash)
 # XTVERSION reports the project's version. A generated header, not a compile

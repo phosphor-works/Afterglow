@@ -177,6 +177,14 @@ public:
             releaseCounted(id);
         }
     }
+    /// Releases @p count references at once: a run of cells with one style.
+    void release(std::uint32_t id, std::uint32_t count) noexcept
+    {
+        if (id != DefaultId && count > 0) {
+            m_refs[id] -= count - 1;
+            releaseCounted(id);
+        }
+    }
 
     const Style& get(std::uint32_t id) const noexcept
     {

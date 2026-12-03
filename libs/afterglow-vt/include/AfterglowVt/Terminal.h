@@ -481,6 +481,11 @@ public:
     /// it keeps them, and parses them at the first feed() after the answer;
     /// that feed may be empty.
     void feed(std::string_view bytes);
+    /// Screen::flushPacking() of the primary screen: a host calls it after
+    /// the last feed() of a pass of output.
+    void flushHistoryPacking();
+    /// Screen::finishPacking() of the primary screen.
+    void finishHistoryPacking();
     /// The terminal waits for the host's answer to downloadBegin(): the host
     /// stops reading the program's output until it gives it.
     bool holdsInput() const noexcept

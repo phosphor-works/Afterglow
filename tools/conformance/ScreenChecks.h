@@ -38,8 +38,12 @@ inline std::optional<std::string> checkScreen(const AfterglowVt::Screen& s, cons
             return fail(where + " has " + std::to_string(row.size()) + " cells, the screen "
                         + std::to_string(s.cols()));
         }
-        // Only a plain history row keeps its cells as text, and then no cells.
-        if (row.hasText() && (onScreen || !row.cells.empty() || !row.plain || row.graphemes() || row.multicell())) {
+        // Only a history row keeps its cells as text, and then no cells and
+        // no sized blocks. Text of one byte for each cell is plain and has no
+        // graphemes. Rich text can have both.
+        if (row.hasText()
+            && (onScreen || !row.cells.empty() || (row.multicell() && !row.multicell()->empty())
+                || (!row.rich && (!row.plain || row.graphemes())))) {
             return fail(where + " keeps text that it cannot have");
         }
         for (int x = 0; x < row.size(); ++x) {

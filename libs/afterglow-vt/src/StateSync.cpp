@@ -338,6 +338,16 @@ using LinkDefinitions = std::unordered_map<std::uint32_t, std::pair<std::string,
 void addStyleRuns(const Row& row, std::vector<std::uint32_t>& styles)
 {
     std::uint32_t last = StyleTable::DefaultId;
+    if (row.rich) {
+        RichText::forEachStyleRun(row.text.get(), [&](std::uint32_t id, std::uint32_t) {
+            if (id == last)
+                return;
+            last = id;
+            if (id != StyleTable::DefaultId)
+                styles.push_back(id);
+        });
+        return;
+    }
     for (const Cell& c : row.cells) {
         const std::uint32_t id = c.styleId();
         if (id == last)
@@ -432,7 +442,7 @@ int encodedCells(const Row& row, bool screen)
 bool encodesAsText(const Row& row, int count)
 {
     if (row.hasText())
-        return true;
+        return !row.rich;
     if ((row.graphemes() && !row.graphemes()->empty()) || (row.multicell() && !row.multicell()->empty()))
         return false;
     constexpr Cell blank;
@@ -462,10 +472,16 @@ void encodeRow(std::string& out, const Row& row, bool screen)
         return;
     }
     o.byte(rowFlags(row));
-    // A text row (Row::text) encodes as the cells that it stands for.
+    // A rich text row (Row::rich) encodes as the cells that it stands for.
+    thread_local std::vector<Cell> decoded;
+    const Cell* cells = row.cells.data();
+    if (row.rich) {
+        row.copyCells(decoded);
+        cells = decoded.data();
+    }
     o.varint(std::size_t(count));
     for (int x = 0; x < count; ++x) {
-        const Cell c = row.at(x);
+        const Cell c = cells[x];
         // The raw fields: the reader checks each part and maps the style id.
         o.varint(c.rawCodepoint());
         o.varint(wirePacked(c.rawPacked()));
@@ -1259,7 +1275,7 @@ bool StateWriter::writeRows(std::string& out, const Terminal& t, int which, Scre
     // the history are its history rows when they are as the writer has them
     // there now: from the first row up, while each one is. The others take
     // their places as blank rows, which the history fills. A history row is
-    // a screen row without its trailing blank cells (Screen::retire()): with
+    // a screen row without its trailing blank cells (Screen::retireTopRow()): with
     // them again, it is the row that the replica has when the hashes match.
     if (!reset && total > st.totalSent) {
         const std::uint64_t up = total - st.totalSent;
@@ -2085,9 +2101,10 @@ bool StateReader::apply(Terminal& t, std::string_view frame, std::string* error)
                 Screen::compact(row);
                 return true;
             }
-            row.text = std::make_unique<std::uint8_t[]>(bytes.size());
+            row.text = RichText::allocate(bytes.size());
             std::memcpy(row.text.get(), bytes.data(), bytes.size());
             row.textSize = std::uint16_t(bytes.size());
+            row.rich = false;
             row.plain = true;
             return true;
         }
@@ -2460,18 +2477,27 @@ bool StateReader::apply(Terminal& t, std::string_view frame, std::string* error)
             // A view scrolled back into the history stays on its rows.
             const std::size_t viewport = s->m_viewportOffset;
             // The top rows go into the history, as the writer's terminal moved
-            // them there (Screen::retire()), or leave their places blank for
+            // them there (Screen::retireTopRow()), or leave their places blank for
             // the rows that the history brings. New rows come at the bottom.
             for (int i = 0; i < leaving; ++i) {
                 Row& top = s->m_rows[s->storedHistory()];
+                std::vector<Cell> spare;
                 if (std::uint64_t(i) < moved) {
-                    Screen::retire(top);
+                    spare = s->retireTopRow();
                 } else {
                     discard(*s, top);
                     top = Row();
                     top.plain = true;
                 }
-                s->m_rows.emplace_back(s->cols());
+                // As Screen::scrollUp(): the buffer that the row gave up
+                // serves the new bottom row.
+                Row& fresh = s->m_rows.emplace_back();
+                if (spare.capacity() == std::size_t(s->cols())) {
+                    spare.assign(std::size_t(s->cols()), Cell{});
+                    fresh.cells = std::move(spare);
+                } else {
+                    fresh.cells.assign(std::size_t(s->cols()), Cell{});
+                }
             }
             std::size_t added = std::size_t(leaving);
             // The rows past the replica's screen: blank places too.
@@ -2481,6 +2507,8 @@ bool StateReader::apply(Terminal& t, std::string_view frame, std::string* error)
                 // the oldest row, as in the terminal that parsed the output.
                 if (blanks < up - std::uint64_t(leaving))
                     s->clearHistory();
+                // An insert moves every row: none may be the packer's.
+                s->settlePacking(true);
                 for (std::uint64_t i = 0; i < blanks; ++i) {
                     Row blank;
                     blank.plain = true;
@@ -2493,6 +2521,7 @@ bool StateReader::apply(Terminal& t, std::string_view frame, std::string* error)
             s->m_rowsDropped = st.next - s->historySize();
             if (s->historySize() > s->m_maxScrollback)
                 s->dropOldest(s->historySize() - s->m_maxScrollback);
+            s->packRetiredRows();
             s->m_viewportOffset = viewport ? std::min(viewport + added, s->historySize()) : 0;
             keepView(*s, st);
             m_screenChanged = true;
@@ -2563,6 +2592,8 @@ bool StateReader::apply(Terminal& t, std::string_view frame, std::string* error)
                 // the oldest row, as in the terminal that parsed the output.
                 if (blanks < total - st.next)
                     s->clearHistory();
+                // An insert moves every row: none may be the packer's.
+                s->settlePacking(true);
                 for (std::uint64_t i = 0; i < blanks; ++i) {
                     Row blank;
                     blank.plain = true;
@@ -2597,6 +2628,7 @@ bool StateReader::apply(Terminal& t, std::string_view frame, std::string* error)
                     discard(*s, row);
                     continue;
                 }
+                s->settlePackingBelow(id + 1);
                 Row& place = s->m_rows[std::size_t(id - s->m_rowsDropped - s->m_absent)];
                 discard(*s, place);
                 place = std::move(row);

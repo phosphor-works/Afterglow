@@ -1084,6 +1084,7 @@ private:
 
     // IPtyListener (pty thread)
     void ptyData(std::string_view bytes) override;
+    void ptyDataEnd() override;
     void ptyOutput(std::string_view bytes) override;
     void ptyClosed(int status) override;
 

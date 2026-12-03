@@ -10,11 +10,17 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <optional>
 #include <string_view>
 #include <vector>
 
 namespace AfterglowVt {
+
+namespace detail {
+struct PackJob;
+class HistoryPacker;
+} // namespace detail
 
 /// Character sets for G0-G3. British replaces # with the pound sign; Latin-1
 /// Supplemental is the 96-character upper half of ISO 8859-1, in GL.
@@ -207,6 +213,28 @@ public:
     /// Changes the history limit, trimming the oldest rows if needed.
     void setMaxScrollback(std::size_t rows);
 
+    // Packing of the history ------------------------------------------------
+
+    /// A history row that is not plain text (Row::text) becomes rich text
+    /// (Row::rich) on the packer thread (detail::HistoryPacker), not on the
+    /// thread that parses. Until then it keeps its cells. The screen gives
+    /// the packer its rows in batches and takes them back packed as it
+    /// scrolls. The packer reads only those cells. The screen does not change
+    /// or free them while the packer has them: every change to the history
+    /// other than a new row or the loss of an older row waits for the
+    /// packer first (settlePacking()).
+    ///
+    /// Takes the rows that the packer finished, and gives it the rows that
+    /// wait. Does not wait. For the end of a pass of output: the last rows
+    /// of the output do not wait for more output to fill a batch.
+    void flushPacking();
+    /// Packs every history row that waits, and returns when all are packed.
+    void finishPacking();
+    /// The history rows that wait for the packer or that it holds.
+    std::size_t rowsToPack() const noexcept;
+    /// The rows that wait before the screen gives them to the packer.
+    static constexpr std::size_t PackBatchRows = 256;
+
     /// Resizes the grid. With @p reflow (the primary screen), soft-wrapped
     /// lines are rewrapped to the new width, and the cursor, the saved cursor
     /// and a scrolled-back viewport follow their characters. Without it rows
@@ -329,9 +357,15 @@ private:
     /// Drops a history row's trailing blank cells and returns the memory. A
     /// row whose cells fit in one byte each keeps them as text (Row::text).
     static void compact(Row& row);
-    /// As compact(), for the row that scrolls into history: returns its old
-    /// full-width buffer when the row shrank, for the new bottom row.
-    static std::vector<Cell> retire(Row& row);
+    /// For the top row of the screen, which scrolls into history: drops its
+    /// trailing blank cells, keeps plain text as text (Row::text), and gives
+    /// any other row to the packer once it is a history row
+    /// (packRetiredRows()). Returns the old full-width buffer when the row
+    /// shrank, for the new bottom row.
+    std::vector<Cell> retireTopRow();
+    /// After rows went into the history (retireTopRow()): takes the rows
+    /// that the packer finished, and gives it a full batch.
+    void packRetiredRows();
     /// Gives a row its full width again (leaving history).
     void expand(Row& row);
     void clearCell(Row& row, int x, std::uint32_t fillStyleId);
@@ -353,6 +387,25 @@ private:
     /// or that have rows on both sides of row @p split.
     void eraseMulticellsCrossing(int top, int bottom, int left, int right, int split);
     void trimHistory();
+    /// compact() for the history row at @p index of m_rows, which gives a
+    /// row that is not plain text to the packer.
+    void compactLater(std::size_t index);
+    /// Takes the packed rows of a finished job.
+    void adoptPacked();
+    /// Gives the packer the rows that wait, when it holds none of this
+    /// screen's.
+    void submitPacking();
+    /// Waits for the packer to give back this screen's rows, before a change
+    /// to them. With @p cancel, the packer stops early and the rows that it
+    /// did not pack wait again.
+    void settlePacking(bool cancel);
+    /// settlePacking() when the packer holds a row older than stable id
+    /// @p id, which a drop of the rows before it would free.
+    void settlePackingBelow(std::uint64_t id)
+    {
+        if (m_packBusy && m_packFirst < id)
+            settlePacking(true);
+    }
     void truncateRow(Row& row, int cols);
     void resizeNoReflow(int cols, int rows, std::vector<std::size_t>* tracked, std::vector<int>* trackedColumns);
     void resizeReflow(int cols, int rows, std::optional<std::size_t> promptStart, std::vector<std::size_t>* tracked,
@@ -376,6 +429,17 @@ private:
     std::uint64_t m_historyRewinds = 0;
     std::uint64_t m_contentSerial = 0;
     StyleTable m_styles;
+    /// The stable ids of the history rows that wait for the packer.
+    std::vector<std::uint64_t> m_packPending;
+    /// The job of this screen, which the packer holds while m_packBusy, and
+    /// the oldest stable id in it.
+    std::shared_ptr<detail::PackJob> m_packJob;
+    bool m_packBusy = false;
+    std::uint64_t m_packFirst = 0;
+    std::shared_ptr<detail::HistoryPacker> m_packer;
+    /// Full-width cell buffers of packed rows, for the next bottom rows.
+    std::vector<std::vector<Cell>> m_spareCells;
+    static constexpr std::size_t MaxSpareCells = 2 * PackBatchRows;
 };
 
 } // namespace AfterglowVt

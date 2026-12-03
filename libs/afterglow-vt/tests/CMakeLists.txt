@@ -10,6 +10,7 @@ add_executable(afterglow_vt_tests
     FeedSplitTest.cpp
     ../src/ITerm2.cpp # internal helpers under test
     GraphicsTest.cpp
+    HistoryPackingTest.cpp
     InputTest.cpp
     KeyNamesTest.cpp
     NotificationTest.cpp
@@ -25,7 +26,8 @@ add_executable(afterglow_vt_tests
     TextSizingTest.cpp
     UnicodeTest.cpp
 )
-target_link_libraries(afterglow_vt_tests PRIVATE Afterglow::Vt GTest::gtest_main)
+find_package(Threads REQUIRED)
+target_link_libraries(afterglow_vt_tests PRIVATE Afterglow::Vt GTest::gtest_main Threads::Threads)
 set_target_properties(afterglow_vt_tests PROPERTIES AUTOMOC OFF AUTOUIC OFF)
 
 include(GoogleTest)
