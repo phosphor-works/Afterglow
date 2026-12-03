@@ -56,6 +56,15 @@ void setRect(float* out, const QRectF& c, const QRect& canvas)
     out[3] = float(c.height());
 }
 
+/// uGridRect: @p grid in window pixels, as uTerminalRect.
+void setGridRect(TerminalUniformsTail& terminal, const QRect& grid)
+{
+    terminal.uGridRect[0] = float(grid.x());
+    terminal.uGridRect[1] = float(grid.y());
+    terminal.uGridRect[2] = float(grid.width());
+    terminal.uGridRect[3] = float(grid.height());
+}
+
 /// Seconds since @p when on the shader clock, in double until the result;
 /// events that never happened (stamped -1e6) read as 1e6.
 float age(double now, double when)
@@ -1419,6 +1428,7 @@ std::vector<PostChain::BufferInputs> PostChain::runBuffers(RenderFrame& frame, c
             uniforms.terminal.uTerminalRect[1] = region.rect.y();
             uniforms.terminal.uTerminalRect[2] = region.rect.width();
             uniforms.terminal.uTerminalRect[3] = region.rect.height();
+            setGridRect(uniforms.terminal, region.grid.isEmpty() ? region.rect : region.grid);
             uniforms.terminal.uTargetSize[0] = size.width();
             uniforms.terminal.uTargetSize[1] = size.height();
             const bool inWindow = QRectF(QPointF(), QSizeF(m_size)).contains(region.mouse);
@@ -1826,6 +1836,7 @@ void PostChain::fill(TerminalUniforms& u, const ShaderRegionState& s, const Shad
     terminal.uCellSize[0] = float(s.cellSize.width());
     terminal.uCellSize[1] = float(s.cellSize.height());
     std::copy(std::begin(terminal.uCanvas), std::end(terminal.uCanvas), terminal.uTerminalRect);
+    setGridRect(terminal, s.grid.isEmpty() ? r : s.grid);
     terminal.uWindowSize[0] = float(m_size.width());
     terminal.uWindowSize[1] = float(m_size.height());
     const bool inWindow = QRectF(QPointF(), QSizeF(m_size)).contains(s.mouse);

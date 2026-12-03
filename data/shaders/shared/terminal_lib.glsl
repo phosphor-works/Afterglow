@@ -32,6 +32,19 @@ vec4 terminalTexel(vec2 uv) {
     return texture(uTerminal, uv);
 }
 
+// The pane's grid, without the docks of the pane, in canvas uv: (left, top, right, bottom).
+// The docks are in the layers too. The whole canvas outside a pane.
+vec4 gridUvRect() {
+    return vec4(uGridRect.xy - uTerminalRect.xy, uGridRect.xy + uGridRect.zw - uTerminalRect.xy)
+        / uTerminalRect.zwzw;
+}
+
+// `uv` is in the pane's grid, and not in a dock of the pane.
+bool insideGrid(vec2 uv) {
+    vec4 grid = gridUvRect();
+    return all(greaterThanEqual(uv, grid.xy)) && all(lessThan(uv, grid.zw));
+}
+
 bool cursorVisible() {
     return uCursorState.z != 0;
 }

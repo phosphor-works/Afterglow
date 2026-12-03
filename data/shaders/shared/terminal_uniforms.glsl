@@ -86,7 +86,10 @@ layout(std140, binding = 0) uniform TerminalUniforms {
                                  //             (Shaders.overlayTransition), its buffer passes too:
                                  //             .x progress: 0 the pane under the overlay, 1 the overlay
                                  //             (clamped, never past either end), .w 1; 0 in every other pass
-};                               // total 5200 bytes
+    vec4 uGridRect;              // offset 5200 the pane's grid, without the docks of the pane, in window
+                                 //             px (x, y, w, h), as uTerminalRect; uTerminalRect where
+                                 //             the pass shades no pane; not scaled in buffer passes
+};                               // total 5216 bytes
 
 // The canvas being shaded: a layer, the pane or the window, in premultiplied
 // encoded sRGB. Its texture coordinates are the canvas's `uv`.
