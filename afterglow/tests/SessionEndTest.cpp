@@ -222,6 +222,28 @@ TEST_F(SessionEndTest, ARunningStateAfterAQueryEndCancels)
     }));
 }
 
+// The portal can send a state as soon as the watch says that it is ready:
+// the bus routes it to the watch, which ended the session at once.
+TEST_F(SessionEndTest, AStateRightAfterTheMonitorIsReadyArrives)
+{
+    serve();
+    for (int run = 0; run < 20; ++run) {
+        SCOPED_TRACE(run);
+        SessionEndWatch watch(QDBusConnection::sessionBus());
+        int ending = 0;
+        QObject::connect(&watch, &SessionEndWatch::sessionEnding, [&ending] {
+            ++ending;
+        });
+        QObject::connect(&watch, &SessionEndWatch::monitorReady, [this] {
+            portal->state(2);
+        });
+        watch.start();
+        ASSERT_TRUE(waitFor([&] {
+            return ending == 1;
+        })) << portal->calls.join(QLatin1String(", ")).toStdString();
+    }
+}
+
 TEST_F(SessionEndTest, NoPortalARefusalOrAnEndedRequestFail)
 {
     {

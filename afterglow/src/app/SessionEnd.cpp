@@ -101,7 +101,20 @@ void SessionEndWatch::created(uint response, const QVariantMap& results)
     m_bus.connect(Portal, PortalPath, Inhibit, QStringLiteral("StateChanged"), this,
                   SLOT(stateChanged(QDBusObjectPath, QVariantMap)));
     m_bus.connect(Portal, m_session, Session, QStringLiteral("Closed"), this, SLOT(sessionClosed()));
-    Q_EMIT monitorReady();
+    // QtDBus sends the match rules of these signals without waiting for the
+    // bus: a StateChanged that the portal sends before the bus has them is
+    // lost. The bus answers its calls in order, so its answer to the next
+    // call says that the rules are in.
+    auto* watcher =
+        new QDBusPendingCallWatcher(m_bus.asyncCall(QDBusMessage::createMethodCall(
+                                        QStringLiteral("org.freedesktop.DBus"), QStringLiteral("/org/freedesktop/DBus"),
+                                        QStringLiteral("org.freedesktop.DBus"), QStringLiteral("GetId"))),
+                                    this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher* done) {
+        done->deleteLater();
+        if (!m_failed && monitoring())
+            Q_EMIT monitorReady();
+    });
 }
 
 void SessionEndWatch::sessionClosed()
