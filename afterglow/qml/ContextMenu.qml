@@ -154,6 +154,33 @@ Item {
         }
     }
 
+    // The first (@p direction 1) or the last (-1) row that can be chosen,
+    // for Home, End, Page Up and Page Down.
+    function edge(level: int, direction: int) {
+        setCurrent(level, direction > 0 ? -1 : 0);
+        step(level, direction);
+    }
+
+    // The next row after the highlighted one whose title starts with
+    // @p letter, as in Qt and GTK menus. False when none does.
+    function jump(level: int, letter: string): bool {
+        const items = level < levels.length ? levels[level].items : [];
+        const wanted = letter.toLocaleLowerCase();
+        const from = currents[level];
+        for (let n = 1; n <= items.length; ++n) {
+            const i = (from + n + items.length) % items.length;
+            const title = (items[i].title || "").trim().toLocaleLowerCase();
+            if (selectable(level, i) && title.startsWith(wanted)) {
+                setCurrent(level, i);
+                const panel = panels.itemAt(level);
+                if (panel)
+                    panel.reveal(i);
+                return true;
+            }
+        }
+        return false;
+    }
+
     function activate(level: int, index: int) {
         if (!selectable(level, index))
             return;
@@ -245,7 +272,11 @@ Item {
             Accessible.name: level === 0 ? qsTr("Context menu") : (menu.itemAt(level - 1, menu.currents[level - 1]) || {}).title || ""
             width: Math.min(Math.max(spec.root ? 220 : 180, wanted), menu.width - 8)
             height: Math.min(column.implicitHeight + 10, menu.height - 8)
-            x: spec.right + width + 4 <= menu.width ? spec.right : Math.max(4, spec.left - width)
+            // A submenu opens on the side where the text ends, and flips at
+            // the edge of the window.
+            readonly property bool fitsRight: spec.right + width + 4 <= menu.width
+            readonly property bool fitsLeft: spec.left - width >= 4
+            x: (keys.mirrored ? !fitsLeft && fitsRight : fitsRight) ? spec.right : Math.max(4, spec.left - width)
             y: spec.root ? (spec.top + height + 4 <= menu.height ? spec.top : Math.max(4, spec.top - height)) : Math.max(4, Math.min(spec.top, menu.height - height - 4))
             padding: 5
 
@@ -358,17 +389,36 @@ Item {
     Item {
         id: keys
         readonly property int level: menu.levels.length - 1
-        Keys.onUpPressed: menu.step(level, -1)
-        Keys.onDownPressed: menu.step(level, 1)
-        Keys.onRightPressed: {
+        // In a right-to-left layout, submenus open to the left: Left opens
+        // one and Right closes it.
+        readonly property bool mirrored: Qt.application.layoutDirection === Qt.RightToLeft
+
+        function openCurrent() {
             const item = menu.itemAt(level, menu.currents[level]);
             if (item && item.items && menu.selectable(level, menu.currents[level]))
                 menu.openSubmenu(level, menu.currents[level], true);
         }
-        Keys.onLeftPressed: {
+        function closeCurrent() {
             if (level > 0)
                 menu.closeFrom(level);
         }
+
+        Keys.onPressed: event => {
+            if (event.key === Qt.Key_Home || event.key === Qt.Key_PageUp) {
+                menu.edge(level, 1);
+                event.accepted = true;
+            } else if (event.key === Qt.Key_End || event.key === Qt.Key_PageDown) {
+                menu.edge(level, -1);
+                event.accepted = true;
+            } else if (!(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) && event.text.length === 1 && event.text.trim().length === 1) {
+                // A letter jumps to the next row that starts with it.
+                event.accepted = menu.jump(level, event.text);
+            }
+        }
+        Keys.onUpPressed: menu.step(level, -1)
+        Keys.onDownPressed: menu.step(level, 1)
+        Keys.onRightPressed: mirrored ? closeCurrent() : openCurrent()
+        Keys.onLeftPressed: mirrored ? openCurrent() : closeCurrent()
         Keys.onReturnPressed: menu.activate(level, menu.currents[level])
         Keys.onEnterPressed: menu.activate(level, menu.currents[level])
         Keys.onSpacePressed: menu.activate(level, menu.currents[level])

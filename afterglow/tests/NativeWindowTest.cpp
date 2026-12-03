@@ -1734,6 +1734,104 @@ TEST_F(NativeWindow, InitialMenuUpSelectsLastItem)
     EXPECT_EQ(selected, QStringLiteral("2"));
 }
 
+// Home, End, Page Up and Page Down go to the first and the last row that
+// can be chosen, a letter to the next row that starts with it, and in a
+// right-to-left layout Left opens a submenu and Right closes it.
+TEST_F(NativeWindow, MenuKeysJumpToTheEdgesAndToALetterAndFollowTheLayoutDirection)
+{
+    auto* chrome = window->findChild<ChromeController*>();
+    ASSERT_NE(chrome, nullptr);
+    auto* layer = window->findChild<ChromeLayer*>();
+    ASSERT_NE(layer, nullptr);
+    const auto entry = [](int id, const QString& title, bool enabled = true) {
+        return QVariantMap{{QStringLiteral("id"), id},
+                           {QStringLiteral("title"), title},
+                           {QStringLiteral("enabled"), enabled}};
+    };
+    const QVariantList submenu{entry(40010, QStringLiteral("Inner one")), entry(40011, QStringLiteral("Inner two"))};
+    QVariantMap more = entry(40005, QStringLiteral("More"));
+    more.insert(QStringLiteral("items"), submenu);
+    const QVariantList entries{entry(40000, QStringLiteral("Alpha")),
+                               entry(40001, QStringLiteral("Beta")),
+                               QVariantMap{{QStringLiteral("separator"), true}},
+                               entry(40002, QStringLiteral("bravo")),
+                               entry(40003, QStringLiteral("Charlie"), false),
+                               more,
+                               entry(40004, QStringLiteral("Delta"))};
+    const auto press = [this](int key, const QString& text = {}) {
+        QKeyEvent event(QEvent::KeyPress, key, Qt::NoModifier, text);
+        QCoreApplication::sendEvent(window, &event);
+    };
+    // The titles of the highlighted rows, outermost first.
+    const auto highlighted = [layer] {
+        QStringList titles;
+        for (auto* item : visualDescendants(layer->rootItem()))
+            if (item->property("literalTitle").isValid() && item->property("highlighted").toBool())
+                titles << item->property("literalTitle").toString();
+        return titles;
+    };
+    const auto open = [&] {
+        chrome->openContextMenu({200, 50}, entries);
+        return waitFor([&] {
+            return chromeFocusReady(layer);
+        });
+    };
+    ASSERT_TRUE(open());
+    const auto expect = [&](const QStringList& titles) {
+        return waitFor([&] {
+            return highlighted() == titles;
+        });
+    };
+    press(Qt::Key_End);
+    EXPECT_TRUE(expect({QStringLiteral("Delta")})) << highlighted().join(QLatin1Char(',')).toStdString();
+    press(Qt::Key_Home);
+    EXPECT_TRUE(expect({QStringLiteral("Alpha")})) << highlighted().join(QLatin1Char(',')).toStdString();
+    // Not case sensitive, and around from the end.
+    press(Qt::Key_B, QStringLiteral("b"));
+    EXPECT_TRUE(expect({QStringLiteral("Beta")})) << highlighted().join(QLatin1Char(',')).toStdString();
+    press(Qt::Key_B, QStringLiteral("B"));
+    EXPECT_TRUE(expect({QStringLiteral("bravo")})) << highlighted().join(QLatin1Char(',')).toStdString();
+    press(Qt::Key_B, QStringLiteral("b"));
+    EXPECT_TRUE(expect({QStringLiteral("Beta")})) << highlighted().join(QLatin1Char(',')).toStdString();
+    // A row that cannot be chosen is not a place to jump to.
+    press(Qt::Key_C, QStringLiteral("c"));
+    EXPECT_TRUE(expect({QStringLiteral("Beta")})) << highlighted().join(QLatin1Char(',')).toStdString();
+    press(Qt::Key_PageDown);
+    EXPECT_TRUE(expect({QStringLiteral("Delta")})) << highlighted().join(QLatin1Char(',')).toStdString();
+    press(Qt::Key_PageUp);
+    EXPECT_TRUE(expect({QStringLiteral("Alpha")})) << highlighted().join(QLatin1Char(',')).toStdString();
+    press(Qt::Key_M, QStringLiteral("m"));
+    EXPECT_TRUE(expect({QStringLiteral("More")})) << highlighted().join(QLatin1Char(',')).toStdString();
+    // Left to right: Left does not open the submenu, Right does.
+    press(Qt::Key_Left);
+    EXPECT_TRUE(expect({QStringLiteral("More")})) << highlighted().join(QLatin1Char(',')).toStdString();
+    press(Qt::Key_Right);
+    EXPECT_TRUE(expect({QStringLiteral("More"), QStringLiteral("Inner one")}))
+        << highlighted().join(QLatin1Char(',')).toStdString();
+    press(Qt::Key_End);
+    EXPECT_TRUE(expect({QStringLiteral("More"), QStringLiteral("Inner two")}))
+        << highlighted().join(QLatin1Char(',')).toStdString();
+    press(Qt::Key_Left);
+    EXPECT_TRUE(expect({QStringLiteral("More")})) << highlighted().join(QLatin1Char(',')).toStdString();
+    chrome->closeContextMenu();
+
+    QGuiApplication::setLayoutDirection(Qt::RightToLeft);
+    const auto restore = qScopeGuard([] {
+        QGuiApplication::setLayoutDirection(Qt::LeftToRight);
+    });
+    ASSERT_TRUE(open());
+    press(Qt::Key_M, QStringLiteral("m"));
+    EXPECT_TRUE(expect({QStringLiteral("More")})) << highlighted().join(QLatin1Char(',')).toStdString();
+    press(Qt::Key_Right);
+    EXPECT_TRUE(expect({QStringLiteral("More")})) << highlighted().join(QLatin1Char(',')).toStdString();
+    press(Qt::Key_Left);
+    EXPECT_TRUE(expect({QStringLiteral("More"), QStringLiteral("Inner one")}))
+        << highlighted().join(QLatin1Char(',')).toStdString();
+    press(Qt::Key_Right);
+    EXPECT_TRUE(expect({QStringLiteral("More")})) << highlighted().join(QLatin1Char(',')).toStdString();
+    chrome->closeContextMenu();
+}
+
 TEST_F(NativeWindow, LazyChromeInitializesPanelFocusAndTitle)
 {
     // Each panel opens after the scene is made, and while it is still being
