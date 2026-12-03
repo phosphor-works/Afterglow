@@ -487,7 +487,8 @@ TerminalWindow::TerminalWindow(Services& services, const WindowOptions& options)
             constexpr std::array windowItems{Action::CommandPalette, Action::Search,        Action::NewWindow,
                                              Action::CloseWindow,    Action::OpenConfig,    Action::ReloadConfig,
                                              Action::RenameSession,  Action::DetachSession, Action::SwitchSession,
-                                             Action::RenameWindow,   Action::ChooseTheme};
+                                             Action::RenameWindow,   Action::ChooseTheme,   Action::ToggleFullscreen,
+                                             Action::FontBigger,     Action::FontSmaller,   Action::FontReset};
             if (std::find(windowItems.begin(), windowItems.end(), Action(id)) != windowItems.end())
                 performAction(Action(id));
         }
@@ -5679,6 +5680,10 @@ void TerminalWindow::openContextMenu(const QPointF& pos, const LinkHover& link)
     }
     items << menuSubmenu(QStringLiteral("Window"), "window-new",
                          {action(Action::NewWindow, "window-new"), action(Action::RenameWindow, "document-edit"),
+                          // The quick terminal has no full screen of its own.
+                          action(Action::ToggleFullscreen, "view-fullscreen", !m_quick), separator,
+                          action(Action::FontBigger, "zoom-in"), action(Action::FontSmaller, "zoom-out"),
+                          action(Action::FontReset, "zoom-original"), separator,
                           action(Action::CloseWindow, "window-close")})
           << menuSubmenu(QStringLiteral("Notify"), "preferences-desktop-notification-bell",
                          {action(Action::NotifyOnFinish, "preferences-desktop-notification-bell", pane),
@@ -5718,6 +5723,8 @@ std::optional<bool> TerminalWindow::actionChecked(Action action, const Pane* pan
         return pane && pane->readOnly();
     case Action::ToggleSyncInput:
         return syncsInput(pane);
+    case Action::ToggleFullscreen:
+        return windowStates().testFlag(Qt::WindowFullScreen);
     case Action::TogglePaneZoom: {
         const int tab = pane ? tabOf(pane) : -1;
         return tab >= 0 && m_tabs[std::size_t(tab)]->splits->zoomedPane() != nullptr;
