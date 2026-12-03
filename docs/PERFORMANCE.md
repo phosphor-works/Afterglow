@@ -36,6 +36,7 @@ The measurements come from one run of each benchmark.
 | --- | --- | --- |
 | Native benchmark | 540 case runs: three repeats of each case, on each path, at each size, with 15-second cases | [Summary and ranges](../data/benchmarks/native-2026-12-02.summary.json), [compressed raw samples](../data/benchmarks/native-2026-12-02.raw.json.gz) |
 | Input latency of terminals | Three runs of 300 samples for each terminal | [Results](../data/benchmarks/latency-2026-12-02.json) |
+| Throughput and memory of terminals | Three rounds of the output session and of DOOM-fire-zig for each terminal | [Results](../data/benchmarks/compare-2026-12-02.json) |
 | Headless VT benchmark | The output of each mode of `afterglow_vtbench` | [Output](../data/benchmarks/vtbench-2026-12-02.txt) |
 
 The first run of the scripts case timed calls that ScriptHost had dropped.
@@ -49,8 +50,24 @@ CPU rates use the actual elapsed time. 100% is one full CPU core.
 
 ## Comparison with other terminals
 
-`tools/bench/terminal_latency.py` measures the input latency of Afterglow and other terminals in the same way.
-Each terminal runs alone and full screen in a headless KWin at 1920×1080, with its default settings.
+Two tools compare Afterglow with other terminals in the same way: `tools/bench/terminal_latency.py` and `tools/bench/terminal_compare.py`.
+Each terminal runs alone and full screen in a headless KWin at 1920×1080.
+The session pane of Afterglow runs in a private `aglow-mux` daemon, as tmux runs the pane program of kitty and foot.
+The terminals are the same versions in each table.
+
+| Terminal | Version |
+| --- | --- |
+| Afterglow | The build of this data set |
+| kitty | 0.51.1 |
+| foot | 1.28.0 |
+| Ghostty | 1.4.0 |
+| Alacritty | 0.17.0 |
+| Konsole | 26.08.3 |
+| tmux | 3.8, in kitty and in foot |
+
+### Input latency
+
+`terminal_latency.py` uses the default settings of each terminal.
 The runner types the Return key through KWin's emulated input, as a keyboard does.
 The pane program writes an acknowledgment 50 ms after it reads the key.
 A sample is the time from the key to the first commit of the terminal's window after the acknowledgment, without the 50 ms.
@@ -58,21 +75,93 @@ Each terminal had three runs of 300 samples. The 1-minute load average was betwe
 
 | Terminal | p50 (ms) | p95 (ms) | p99 (ms) | Maximum (ms) | Key to program p50 (ms) | Program to commit p50 (ms) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| kitty 0.51.1 | 0.48 | 0.75 | 0.83 | 1.01 | 0.19 | 0.25 |
-| tmux 3.8 in kitty | 0.57 | 0.87 | 1.00 | 3.45 | 0.22 | 0.30 |
-| Alacritty 0.17.0 | 0.66 | 0.94 | 1.02 | 1.51 | 0.29 | 0.34 |
-| foot 1.28.0 | 0.81 | 0.96 | 1.07 | 6.30 | 0.13 | 0.67 |
-| tmux 3.8 in foot | 0.89 | 1.07 | 1.21 | 7.63 | 0.15 | 0.74 |
+| kitty | 0.48 | 0.75 | 0.83 | 1.01 | 0.19 | 0.25 |
+| tmux in kitty | 0.57 | 0.87 | 1.00 | 3.45 | 0.22 | 0.30 |
+| Alacritty | 0.66 | 0.94 | 1.02 | 1.51 | 0.29 | 0.34 |
+| foot | 0.81 | 0.96 | 1.07 | 6.30 | 0.13 | 0.67 |
+| tmux in foot | 0.89 | 1.07 | 1.21 | 7.63 | 0.15 | 0.74 |
 | Afterglow | 0.90 | 1.24 | 1.38 | 2.48 | 0.32 | 0.54 |
 | Afterglow, session pane | 1.00 | 1.37 | 1.46 | 4.65 | 0.36 | 0.63 |
-| Ghostty 1.4.0 | 1.59 | 2.17 | 2.33 | 8.99 | 0.91 | 0.69 |
-| Konsole 26.08.3 | 10.79 | 11.08 | 11.17 | 12.55 | 0.43 | 10.34 |
+| Ghostty | 1.59 | 2.17 | 2.33 | 8.99 | 0.91 | 0.69 |
+| Konsole | 10.79 | 11.08 | 11.17 | 12.55 | 0.43 | 10.34 |
 
-The table is in the order of the p50 column.
 The key to program column is the time until the pane program read the key.
 The program to commit column starts when the program wrote its acknowledgment.
-The session pane runs in a private `aglow-mux` daemon, as tmux runs the pane program of kitty and foot.
 A commit is not the time that the display shows the frame.
+
+### Throughput
+
+`terminal_compare.py` gives each terminal Monaspace Neon Var at 11 points and a scrollback limit of 100,000 lines. Its other settings are the defaults.
+It ran three rounds. In each round, the terminals ran in turn. The 1-minute load average was between 1.3 and 5.9.
+
+[DOOM-fire-zig](https://github.com/const-void/DOOM-fire-zig) draws a full-screen fire with 256-color SGR sequences and the `▀` character.
+Each frame is one write of 159 to 169 KiB to the terminal.
+The program counts the frames that it writes in 15 seconds.
+As a result, the frame rate shows how fast a terminal reads and parses output. It does not show the frames that the terminal shows on the display.
+The program is commit `eb0631b` with the port of `tools/bench/doomfire`, built with Zig 0.17.1 in `ReleaseFast` mode.
+The cells per second column compares the terminals best, because the font and the window give each terminal a different grid.
+
+| Terminal | Grid | Frames per second (three rounds) | Median | Cells per second |
+| --- | --- | --- | ---: | ---: |
+| Afterglow | 212×59 | 1,445, 1,560, 1,570 | 1,560 | 19.5 M |
+| Alacritty | 213×58 | 1,422, 1,558, 1,570 | 1,558 | 19.2 M |
+| foot | 213×60 | 1,527, 1,527, 1,529 | 1,527 | 19.5 M |
+| Ghostty | 212×56 | 1,193, 1,195, 1,247 | 1,195 | 14.2 M |
+| kitty | 213×56 | 1,049, 1,051, 1,051 | 1,051 | 12.5 M |
+| Konsole | 210×60 | 621, 621, 626 | 621 | 7.8 M |
+| Afterglow, session pane | 212×59 | 143, 145, 146 | 145 | 1.8 M |
+| tmux in kitty | 213×55 | 121, 121, 122 | 121 | 1.4 M |
+| tmux in foot | 213×59 | 112, 114, 114 | 114 | 1.4 M |
+
+The output session writes 64 MiB of each kind of output, with the same bytes in each terminal.
+The time of an output starts at its first byte.
+It ends at the first commit of the window after the terminal answered a cursor report request that follows the output.
+The table gives the median of the three rounds.
+
+| Terminal | ASCII lines (MB/s) | SGR-colored words (MB/s) | Unicode words (MB/s) |
+| --- | ---: | ---: | ---: |
+| Ghostty | 613 | 132 | 217 |
+| foot | 264 | 382 | 151 |
+| Afterglow | 216 | 220 | 106 |
+| kitty | 166 | 217 | 143 |
+| Alacritty | 140 | 198 | 126 |
+| tmux in kitty | 74 | 40 | 9 |
+| tmux in foot | 70 | 40 | 8 |
+| Afterglow, session pane | 47 | 46 | 39 |
+| Konsole | 7 | 19 | 10 |
+
+ASCII lines have 20 to 119 random printable characters.
+SGR-colored words have six letters, each in a 256-color SGR color.
+Unicode words are Japanese, Chinese and Korean words, emoji, a ZWJ family sequence and accented Latin words.
+The three rounds of each terminal are within 9% of their median.
+
+### Memory
+
+The output session also samples the memory of each terminal at three moments.
+Idle is 3 seconds after the start.
+Scrollback full is after 102,160 rows of 73 characters, which fill the scrollback of 100,000 lines and the screen.
+After the output is after the 64 MiB of each kind of output.
+The PSS is the sum of the PSS of the terminal's processes, from `smaps_rollup`.
+The processes are those that the terminal runs, the tmux server of the tmux variants, and the `aglow-mux` daemon of the session pane. The pane program is not one of them.
+The GPU memory is the resident VRAM and GTT of the DRM clients of these processes, from their `fdinfo`.
+
+| Terminal | Idle PSS (MiB) | Scrollback full PSS (MiB) | After the output PSS (MiB) | VRAM (MiB) | GTT (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| tmux in foot | 30.4 | 86.1 | 119.3 | Not reported | Not reported |
+| Afterglow | 87.9 | 107.0 | 174.4 | 100.8 | 2.0 |
+| Ghostty | 110.2 | 112.5 | 120.9 | 112.1 | 16.0 |
+| Afterglow, session pane | 91.4 | 120.7 | 207.7 | 100.8 | 2.0 |
+| Konsole | 68.8 | 187.1 | 203.0 | Not reported | Not reported |
+| tmux in kitty | 133.0 | 188.6 | 227.7 | 53.4 | 16.0 |
+| foot | 25.3 | 281.7 | 358.1 | Not reported | Not reported |
+| Alacritty | 59.5 | 551.1 | 574.6 | 43.4 | 16.3 |
+| kitty | 129.0 | 784.6 | 790.3 | 53.4 | 16.0 |
+
+The table is in the order of the scrollback full column. The VRAM and GTT columns are after the output.
+foot and Konsole draw with the CPU into shared memory. Their processes have no DRM client, so the driver reports no GPU memory for them.
+Ghostty limits its scrollback in bytes, not lines, and keeps its default limit of 10,000,000 bytes.
+Its PSS grows by less than 3 MiB with the scrollback full, so its scrollback does not hold the 100,000 lines of the other terminals.
+The window of a session pane keeps the newest 5,000 rows (`Mux.windowHistory`). The daemon keeps all 100,000.
 
 ## Local pane
 
@@ -138,7 +227,7 @@ In the input with output workload, the pane program writes 4 MiB/s on each path.
 The window then draws one frame in each display interval of 16.7 ms.
 The acknowledgment waits for the next of these frames, on average half an interval.
 
-## Memory
+## History memory
 
 The history case keeps 0, 100,000 or 1,000,000 rows of 75 characters, and then measures the idle processes.
 The table gives the PSS at 1080p in MiB.
@@ -500,5 +589,12 @@ The headless KWin shares the GPU and normal power management.
 Its additional presentation stage can affect frame pacing.
 These timings do not establish latency with a direct connection to the host compositor.
 The headless VT benchmark gives process CPU time. Its absolute values change with load.
-The comparison with other terminals measures input latency only, with the default settings of each terminal.
-It does not compare output throughput, memory or GPU cost.
+The comparison with other terminals has these limits:
+
+- The latency comparison uses the default settings of each terminal, so the fonts and the grids differ.
+- The throughput comparison writes `WAYLAND_DEBUG` logs of each terminal. The log adds a write for each Wayland request, the same for each terminal.
+- In the tmux variants and the session pane, tmux or `aglow-mux` answers the cursor report request. The window can draw the last rows in later frames than the one that the output time ends at.
+- DOOM-fire-zig counts the frames that it writes. A terminal can show fewer frames than it reads.
+- Ghostty limits its scrollback in bytes. The comparison does not set its limit to 100,000 lines, and its memory with the scrollback full holds fewer lines than the other terminals hold.
+- foot and Konsole have no GPU memory of their own. The memory of the compositor, which holds their buffers, is not measured.
+- The memory of each terminal counts the processes that it runs. The memory of the headless KWin is not counted.
