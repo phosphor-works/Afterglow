@@ -394,6 +394,7 @@ A color in `Colors` and in `Mux.agentColor` has one of the forms of [color value
 | `show_last_output` | `[]` |
 | `show_last_visited_output` | `[]` |
 | `show_menu` | `[]` |
+| `show_tab_menu` | `[]` |
 | `show_urls_copy` | `"Ctrl+Shift+Y"` |
 | `show_urls_open` | `"Ctrl+Shift+G"` |
 | `split_down` | `"Ctrl+Shift+O"` |

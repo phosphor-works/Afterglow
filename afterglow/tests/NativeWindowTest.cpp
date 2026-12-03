@@ -24603,6 +24603,83 @@ TEST_F(NativeWindow, ShowMenuOpensThePaneMenuAndHasNoKey)
     EXPECT_EQ(window->focusedPane(), second);
 }
 
+// Show Tab Menu opens the menu of the current tab below its tab, and has no
+// default key. With no tab bar, the menu opens at the focused pane.
+TEST_F(NativeWindow, ShowTabMenuOpensTheMenuOfTheCurrentTabBelowIt)
+{
+    auto* chrome = window->findChild<ChromeController*>();
+    ASSERT_NE(chrome, nullptr);
+    EXPECT_EQ(Keybinds::fromToken(QStringLiteral("show_tab_menu")), Action::ShowTabMenu);
+    EXPECT_TRUE(window->actionShortcuts(Action::ShowTabMenu).isEmpty());
+    const auto menuAt = [chrome] {
+        return QPointF(chrome->contextMenu().value(QStringLiteral("x")).toDouble(),
+                       chrome->contextMenu().value(QStringLiteral("y")).toDouble());
+    };
+    const auto firstTitle = [chrome] {
+        return chrome->contextMenu()
+            .value(QStringLiteral("items"))
+            .toList()
+            .value(0)
+            .toMap()
+            .value(QStringLiteral("title"))
+            .toString();
+    };
+    const auto close = [&] {
+        chrome->closeContextMenu();
+        return waitFor([&] {
+            return !chrome->contextMenuOpen();
+        });
+    };
+    // One tab: no tab bar.
+    ASSERT_EQ(chrome->tabBarHeight(), 0);
+    Pane* first = window->focusedPane();
+    ASSERT_TRUE(waitFor([&] {
+        return !window->accessiblePaneRect(first).isEmpty();
+    }));
+    ASSERT_TRUE(window->runAction(first, Action::ShowTabMenu));
+    ASSERT_TRUE(chrome->contextMenuOpen());
+    EXPECT_EQ(firstTitle(), Keybinds::title(Action::RenameTab));
+    EXPECT_EQ(menuAt(), QPointF(window->mapFromGlobal(window->accessiblePaneRect(first).topLeft())));
+    ASSERT_TRUE(close());
+
+    ASSERT_TRUE(window->runAction(first, Action::NewTab));
+    ASSERT_TRUE(waitFor([&] {
+        return chrome->tabBarHeight() > 0 && chrome->currentTab() == 1;
+    }));
+    // The tab bar places the menu: its scene must have drawn the tabs.
+    auto* layer = window->findChild<ChromeLayer*>();
+    ASSERT_NE(layer, nullptr);
+    ASSERT_TRUE(waitFor([&] {
+        return layer->rootItem() != nullptr;
+    }));
+    ASSERT_TRUE(nextFrame(window));
+    ASSERT_TRUE(
+        application->control().runClientAction(window->focusedPane()->id(), QStringLiteral("show_tab_menu")).isEmpty());
+    ASSERT_TRUE(waitFor([&] {
+        return chrome->contextMenuOpen();
+    }));
+    const QPointF second = menuAt();
+    // Below the bar, and for the second tab: it cannot move right.
+    EXPECT_GE(second.y(), chrome->tabBarHeight() - 1);
+    bool rightDisabled = false;
+    for (const QVariant& item : chrome->contextMenu().value(QStringLiteral("items")).toList())
+        if (item.toMap().value(QStringLiteral("title")) == Keybinds::title(Action::MoveTabRight))
+            rightDisabled = !item.toMap().value(QStringLiteral("enabled"), true).toBool();
+    EXPECT_TRUE(rightDisabled);
+    ASSERT_TRUE(close());
+    chrome->activateTab(0);
+    ASSERT_TRUE(waitFor([&] {
+        return chrome->currentTab() == 0;
+    }));
+    ASSERT_TRUE(window->runAction(window->focusedPane(), Action::ShowTabMenu));
+    ASSERT_TRUE(waitFor([&] {
+        return chrome->contextMenuOpen();
+    }));
+    EXPECT_LT(menuAt().x(), second.x());
+    EXPECT_EQ(menuAt().y(), second.y());
+    ASSERT_TRUE(close());
+}
+
 // Shift and a right click open the menu whatever Mouse.rightClick does, and
 // also over a program that reports the mouse, as in Ghostty.
 TEST_F(NativeWindow, ShiftAndARightClickOpenTheMenuOverAnyProgramAndSetting)

@@ -4838,6 +4838,19 @@ bool TerminalWindow::performAction(Action action)
             return false;
         openPaneMenu(m_focused);
         return m_controller->contextMenuOpen();
+    case Action::ShowTabMenu: {
+        if (m_currentTab < 0 || m_currentTab >= int(m_tabs.size()))
+            return false;
+        // Below the tab, which the tab bar places. Without a tab bar, at the
+        // top left of the focused pane.
+        if (m_controller->tabBarHeight() > 0) {
+            m_controller->requestTabMenu(m_currentTab);
+            return true;
+        }
+        const QRect area = m_focused ? accessiblePaneRect(m_focused) : QRect();
+        openTabMenu(m_currentTab, area.isEmpty() ? QPointF() : QPointF(mapFromGlobal(area.topLeft())));
+        return m_controller->contextMenuOpen();
+    }
     case Action::JumpPromptUp:
     case Action::JumpPromptDown:
         // As the scroll keys: a full-screen program gets the key, as the

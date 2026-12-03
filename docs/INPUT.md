@@ -562,6 +562,10 @@ These open it:
 | `show_menu` (Show Menu), from a key that you bind, the command palette, `afterglow ctl action` or a script | At the text cursor of the focused pane |
 | The accessible action Show Menu of a pane (see [DESKTOP.md](DESKTOP.md#pane-actions)) | At the text cursor of that pane |
 
+The menu of a tab opens with a right click on the tab, and with `show_tab_menu` (Show Tab Menu) for the current tab.
+Show Tab Menu has no default key: bind one, or run it from the command palette. It opens the menu below the tab, or at
+the top left of the focused pane when the window shows no tab bar.
+
 The menu has these groups, from the top:
 
 | Group | Items |

@@ -154,6 +154,7 @@ const ActionInfo Actions[] = {
     {Action::CommandPalette, "command_palette", "Command Palette…", 0, {"Ctrl+Shift+P"}},
     // No key: the Menu key and Shift+F10 stay the program's, as in kitty and Ghostty.
     {Action::ShowMenu, "show_menu", "Show Menu", 0, {}},
+    {Action::ShowTabMenu, "show_tab_menu", "Show Tab Menu", 0, {}},
     {Action::ReloadConfig, "reload_config", "Reload Config", ThisComputer, {"Ctrl+Shift+R"}},
     {Action::OpenConfig, "open_config", "Open Config File", ThisComputer, {"Ctrl+Shift+,"}},
     // It writes Colors.theme to the config file.

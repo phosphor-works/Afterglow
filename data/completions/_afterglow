@@ -138,6 +138,7 @@ _afterglow_actions() {
         'search:search'
         'command_palette:command palette'
         'show_menu:open the context menu of the focused pane'
+        'show_tab_menu:open the menu of the current tab'
         'reload_config:reload config'
         'open_config:open config file'
         'choose_theme:choose a theme for the config file'
