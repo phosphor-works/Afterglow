@@ -647,6 +647,9 @@ public:
     /// back (it would lose what it holds) or written. A write that the file
     /// refuses still applies what the file holds.
     bool write(const QString& group, const QString& key, const QVariant& value);
+    /// Writes Scripts.packages.<id>.enabled and keeps the other fields of
+    /// the entry, as write() does. False when the file cannot be written.
+    bool setPackageEnabled(const QString& id, bool enabled);
     /// What the file holds now for one key, or its default: the value without
     /// command-line overrides. A write built on a current value (a shader
     /// chain that gains a pack) starts from this, so that an override never

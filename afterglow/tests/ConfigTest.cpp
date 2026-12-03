@@ -1563,7 +1563,7 @@ TEST_F(ConfigTest, ActionTraitsGateTextReadsSessionsAndPaneActions)
         EXPECT_FALSE(Keybinds::readsPaneText(a)) << Keybinds::token(a).toStdString();
     for (Action a : {Action::NewWindow, Action::OpenConfig, Action::ReloadConfig, Action::UsePackageShaders,
                      Action::SaveProject, Action::SwitchProject, Action::SwitchSession, Action::EndScriptKeyMode,
-                     Action::CancelOverlay, Action::SaveScrollback, Action::ChooseTheme})
+                     Action::CancelOverlay, Action::SaveScrollback, Action::ChooseTheme, Action::ManagePackages})
         EXPECT_TRUE(Keybinds::reachesThisComputer(a)) << Keybinds::token(a).toStdString();
     for (Action a : {Action::SplitRight, Action::NewTab, Action::CommandPalette, Action::DetachTab,
                      Action::DetachSession, Action::None})
@@ -1572,7 +1572,7 @@ TEST_F(ConfigTest, ActionTraitsGateTextReadsSessionsAndPaneActions)
                      Action::MovePaneToWindow})
         EXPECT_TRUE(Keybinds::isPaneAction(a)) << Keybinds::token(a).toStdString();
     for (Action a : {Action::CloseTab, Action::CommandPalette, Action::EndScriptKeyMode, Action::CancelOverlay,
-                     Action::OpenConfig, Action::ChooseTheme, Action::None})
+                     Action::OpenConfig, Action::ChooseTheme, Action::ManagePackages, Action::None})
         EXPECT_FALSE(Keybinds::isPaneAction(a)) << Keybinds::token(a).toStdString();
 }
 

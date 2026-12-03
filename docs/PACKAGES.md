@@ -331,6 +331,14 @@ It reports an entry of `Scripts.packages` that names no script or package as `un
 | `afterglow pkg fork ID` | Copies a bundled or installed package into the scripts directory beside `config.json`, and prints the directory of the copy. Change the copy there. It overrides the package, and it is on or off as the package was. |
 | `afterglow pkg unfork ID` | Removes the copy that `fork` made, after a question, and the bundled or installed package is used again. `--yes` does not ask. It refuses a package that has no bundled or installed copy. |
 
+**Packages…** (`manage_packages`) in the command palette and in the Config submenu of the pane menu does the same as
+these commands in the window. It lists the packages with their state, their description and their permissions. Choose a package to turn
+it off, or to turn it on. Before it turns on a package that declares permissions, it shows them and asks.
+
+Afterglow tells once about each bundled package that an install or an upgrade brings, while the package is off.
+The notice names the package and the Packages… command. `state/bundled-packages.json` beside `config.json` records the bundled
+packages that Afterglow told about.
+
 With Home Manager, `programs.afterglow.packages.<id>.enable` sets the same entries (see
 [Home Manager](BUILD.md#home-manager)).
 

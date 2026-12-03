@@ -283,6 +283,48 @@ TEST(PackageCatalog, FollowsThePrioritiesAndTheStatesOfTheScriptHost)
     EXPECT_FALSE(find(all, QStringLiteral("mine"))->on);
 }
 
+TEST(PackageCatalog, TellsAboutEachNewBundledPackageOnce)
+{
+    QTemporaryDir root;
+    ASSERT_TRUE(root.isValid());
+    const QString bundled = root.filePath(QStringLiteral("system/packages"));
+    const QString scripts = root.filePath(QStringLiteral("config/scripts"));
+    const QString state = root.filePath(QStringLiteral("config/state/bundled-packages.json"));
+    ASSERT_NO_FATAL_FAILURE(package(bundled, QStringLiteral("fleet")));
+    ASSERT_NO_FATAL_FAILURE(package(scripts, QStringLiteral("mine")));
+    const auto fresh = [&](const QHash<QString, bool>& states = {}) {
+        QStringList ids;
+        for (const PackageEntry& entry :
+             newBundledPackages(scanPackages({scripts}, {bundled}, QString(), states), state))
+            ids << entry.id;
+        return ids;
+    };
+    // The first start, and only a bundled package.
+    EXPECT_EQ(fresh(), QStringList{QStringLiteral("fleet")});
+    EXPECT_EQ(fresh(), QStringList());
+    // An upgrade brings another. One that is on already needs no notice,
+    // and is recorded all the same.
+    ASSERT_NO_FATAL_FAILURE(package(bundled, QStringLiteral("glass")));
+    ASSERT_NO_FATAL_FAILURE(package(bundled, QStringLiteral("lines")));
+    EXPECT_EQ(fresh({{QStringLiteral("lines"), true}}), QStringList{QStringLiteral("glass")});
+    EXPECT_EQ(fresh(), QStringList());
+    // A copy in a scripts directory overrides it: it is still bundled.
+    ASSERT_NO_FATAL_FAILURE(package(bundled, QStringLiteral("mine")));
+    EXPECT_EQ(fresh({{QStringLiteral("mine"), false}}), QStringList{QStringLiteral("mine")});
+    // A package that an upgrade removed, which comes back, is not new.
+    ASSERT_TRUE(QDir(bundled + QStringLiteral("/glass")).removeRecursively());
+    EXPECT_EQ(fresh(), QStringList());
+    ASSERT_NO_FATAL_FAILURE(package(bundled, QStringLiteral("glass")));
+    EXPECT_EQ(fresh(), QStringList());
+    // A state file that cannot be written: no notice, rather than one at each start.
+    ASSERT_NO_FATAL_FAILURE(package(bundled, QStringLiteral("other")));
+    const QString blocked = root.filePath(QStringLiteral("file"));
+    PUT(blocked, "x");
+    EXPECT_TRUE(
+        newBundledPackages(scanPackages({scripts}, {bundled}, QString(), {}), blocked + QStringLiteral("/state.json"))
+            .isEmpty());
+}
+
 TEST(ScriptFiles, Utf8PrefixKeepsACharacterThatEndsAtTheLimit)
 {
     for (const QByteArray& character :

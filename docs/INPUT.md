@@ -97,6 +97,7 @@ A held key also runs these actions once:
 - `save_scrollback`
 - `open_config`
 - `choose_theme`
+- `manage_packages`
 - `reload_config`
 - `toggle_fullscreen`
 - `toggle_pane_zoom`
@@ -573,7 +574,7 @@ The menu has these groups, from the top:
 | Window submenu | New Window, Change Window Title…, Toggle Fullscreen, Increase Font Size, Decrease Font Size, Reset Font Size, Close Window |
 | Notify submenu | Notify When the Next Command Finishes, Monitor for Activity, Monitor for Silence |
 | Scripts submenu, when a script command has a palette title | The script commands |
-| Bottom | Command Palette…, and the Config submenu: Open Config File, Reload Config, Choose Theme… |
+| Bottom | Command Palette…, and the Config submenu: Open Config File, Reload Config, Choose Theme…, Packages… |
 
 Shift and a right click also open the menu when the program in the pane reports the mouse, as in Ghostty.
 `show_menu` has no default key, so the Menu key and Shift+F10 go to the program.

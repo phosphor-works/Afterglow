@@ -17458,6 +17458,73 @@ TEST_F(NativeWindow, ChooseThemeWritesTheChosenThemeToTheConfigFile)
     chrome->answerScriptDialog(false, {});
 }
 
+// Packages… lists the packages with their state, and a choice turns one off,
+// or on after a question that lists its permissions. Each writes
+// Scripts.packages in the config file.
+TEST_F(NativeWindow, PackagesTurnsAPackageOnAndOffInTheConfigFile)
+{
+    ASSERT_TRUE(QDir().mkpath(directory.filePath(QStringLiteral("scripts/tool"))));
+    ASSERT_TRUE(writeScript(directory, QStringLiteral("tool/init.luau"), "return {}"));
+    ASSERT_TRUE(writeScript(directory, QStringLiteral("tool/package.json"), R"({
+        "id": "tool", "name": "Tool", "description": "Does a test", "version": "1.0.0", "api_version": 1,
+        "entry": "main", "modules": {"main": "init.luau"},
+        "permissions": {"process": "Runs the test"}
+    })"));
+    auto* chrome = window->findChild<ChromeController*>();
+    ASSERT_NE(chrome, nullptr);
+    const auto dialogOpen = [chrome] {
+        return chrome->scriptDialog().value(QStringLiteral("open")).toBool();
+    };
+    const auto item = [chrome](const QString& id) {
+        for (const QVariant& entry : chrome->scriptDialog().value(QStringLiteral("items")).toList())
+            if (entry.toMap().value(QStringLiteral("id")) == id)
+                return entry.toMap();
+        return QVariantMap();
+    };
+    const auto state = [this] {
+        SettingsStore file(directory.filePath(QStringLiteral("afterglow.conf")));
+        return file.persisted(QStringLiteral("Scripts"), QStringLiteral("packages"))
+            .toMap()
+            .value(QStringLiteral("tool"))
+            .toMap()
+            .value(QStringLiteral("enabled"));
+    };
+    Pane* pane = window->focusedPane();
+    ASSERT_TRUE(window->runAction(pane, Action::ManagePackages));
+    ASSERT_TRUE(waitFor(dialogOpen));
+    // A package of a scripts directory is on until its entry turns it off.
+    EXPECT_EQ(item(QStringLiteral("tool")).value(QStringLiteral("title")).toString(), QStringLiteral("Tool (on)"));
+    EXPECT_EQ(item(QStringLiteral("tool")).value(QStringLiteral("detail")).toString(),
+              QStringLiteral("Does a test Permissions: process."));
+    // A cancel writes nothing.
+    chrome->answerScriptDialog(false, {});
+    EXPECT_FALSE(state().isValid());
+    ASSERT_TRUE(window->runAction(pane, Action::ManagePackages));
+    ASSERT_TRUE(waitFor(dialogOpen));
+    chrome->answerScriptDialog(true, QStringLiteral("tool"));
+    EXPECT_EQ(state(), QVariant(false));
+    EXPECT_FALSE(chrome->confirmPromptOpen());
+
+    // To turn it on again, the question lists its permissions.
+    Control& control = application->control();
+    ASSERT_EQ(control.runClientAction(pane->id(), QStringLiteral("manage_packages")), QString());
+    ASSERT_TRUE(waitFor(dialogOpen));
+    EXPECT_EQ(item(QStringLiteral("tool")).value(QStringLiteral("title")).toString(), QStringLiteral("Tool (off)"));
+    chrome->answerScriptDialog(true, QStringLiteral("tool"));
+    ASSERT_TRUE(chrome->confirmPromptOpen());
+    const QString body = chrome->confirmPrompt().value(QStringLiteral("body")).toString();
+    EXPECT_TRUE(body.contains(QLatin1String("Runs programs (process): Runs the test"))) << body.toStdString();
+    EXPECT_TRUE(body.contains(QLatin1String("This package can run any program as you."))) << body.toStdString();
+    chrome->answerConfirm(false);
+    EXPECT_EQ(state(), QVariant(false));
+    ASSERT_TRUE(window->runAction(pane, Action::ManagePackages));
+    ASSERT_TRUE(waitFor(dialogOpen));
+    chrome->answerScriptDialog(true, QStringLiteral("tool"));
+    ASSERT_TRUE(chrome->confirmPromptOpen());
+    chrome->answerConfirm(true);
+    EXPECT_EQ(state(), QVariant(true));
+}
+
 // The font size actions change one window, and their _all twins change
 // every window and the windows that open later. font_reset gives a window
 // the size of all windows again, and font_reset_all gives back Font.size.

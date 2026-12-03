@@ -92,14 +92,31 @@ Item {
                     required property int index
                     width: list.width
                     text: modelData.title
-                    contentItem: Label {
-                        text: choice.text
-                        textFormat: Text.PlainText
-                        font: choice.font
-                        color: choice.highlighted ? choice.palette.highlightedText : choice.palette.text
-                        elide: Text.ElideRight
-                        verticalAlignment: Text.AlignVCenter
+                    // A second line, when the item has a detail (Packages…).
+                    contentItem: ColumnLayout {
+                        spacing: 0
+                        Label {
+                            Layout.fillWidth: true
+                            text: choice.text
+                            textFormat: Text.PlainText
+                            font: choice.font
+                            color: choice.highlighted ? choice.palette.highlightedText : choice.palette.text
+                            elide: Text.ElideRight
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            visible: text.length > 0
+                            text: choice.modelData.detail || ""
+                            textFormat: Text.PlainText
+                            font.pointSize: choice.font.pointSize * 0.85
+                            color: choice.highlighted ? choice.palette.highlightedText : choice.palette.placeholderText
+                            wrapMode: Text.WordWrap
+                            maximumLineCount: 2
+                            elide: Text.ElideRight
+                        }
                     }
+                    Accessible.description: modelData.detail || ""
                     highlighted: ListView.isCurrentItem
                     onClicked: dialog.controller.answerScriptDialog(true, modelData.id)
                 }

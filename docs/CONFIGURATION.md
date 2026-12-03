@@ -354,6 +354,7 @@ A color in `Colors` and in `Mux.agentColor` has one of the forms of [color value
 | `jump_prompt_down` | `"Ctrl+Shift+X"` |
 | `jump_prompt_up` | `"Ctrl+Shift+Z"` |
 | `last_tab` | `[]` |
+| `manage_packages` | `[]` |
 | `monitor_activity` | `[]` |
 | `monitor_silence` | `[]` |
 | `move_pane_to_tab` | `[]` |

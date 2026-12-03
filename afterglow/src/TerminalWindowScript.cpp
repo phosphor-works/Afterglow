@@ -5,6 +5,7 @@
 #include "ProjectStore.h"
 #include "chrome/ChromeController.h"
 #include "app/NotificationCenter.h"
+#include "scripting/PackageCatalog.h"
 #include "scripting/ScriptHost.h"
 #include "shaders/ShaderRefs.h"
 #include <AfterglowRender/GpuDevice.h>
@@ -491,6 +492,94 @@ bool TerminalWindow::chooseTheme(Pane* pane)
         });
     if (!error.isEmpty())
         return fail(pane, error);
+    return true;
+}
+
+bool TerminalWindow::managePackages(Pane* pane)
+{
+    const auto scan = [this] {
+        return scanPackages(m_scripts.searchPaths(), m_scripts.libraryPaths(), installedLibraryPath(),
+                            m_settings.settings().scriptPackages);
+    };
+    const QList<PackageEntry> packages = scan();
+    if (packages.isEmpty()) {
+        NotificationCenter::instance().showNotice(pane, tr("No packages"),
+                                                  tr("Afterglow found no package in the scripts directories or in "
+                                                     "the package library."));
+        return true;
+    }
+    QVariantList items;
+    for (const PackageEntry& entry : packages) {
+        const QString name = entry.package.name.isEmpty() ? entry.id : entry.package.name;
+        const QString state = !entry.error.isEmpty() ? tr("does not load") : entry.on ? tr("on") : tr("off");
+        QStringList detail;
+        if (!entry.error.isEmpty()) {
+            detail << entry.error;
+        } else {
+            if (!entry.package.description.isEmpty())
+                detail << entry.package.description;
+            QStringList permissions;
+            for (const QString& permission : packagePermissionNames())
+                if (entry.package.permissions.contains(permission))
+                    permissions << permission;
+            if (!permissions.isEmpty())
+                detail << tr("Permissions: %1.").arg(permissions.join(QStringLiteral(", ")));
+        }
+        items << QVariantMap{{QStringLiteral("id"), entry.id},
+                             {QStringLiteral("title"), QStringLiteral("%1 (%2)").arg(name, state)},
+                             {QStringLiteral("detail"), detail.join(QLatin1Char(' '))}};
+    }
+    const QPointer<TerminalWindow> self(this);
+    const QPointer<Pane> guard(pane);
+    const QString error = showScriptDialog(
+        QStringLiteral("@packages"), pane,
+        {{QStringLiteral("kind"), QStringLiteral("select")},
+         {QStringLiteral("title"), tr("Packages: choose one to turn it on or off")},
+         {QStringLiteral("items"), items}},
+        [self, guard, scan](const QString& error, const QVariantMap& data) {
+            const QString id = data.value(QStringLiteral("id")).toString();
+            if (!self || !error.isEmpty() || id.isEmpty())
+                return;
+            const auto notice = [guard](const QString& body) {
+                NotificationCenter::instance().showNotice(guard, tr("Could not change the package"), body);
+            };
+            // Again: the files and the config can have changed while the
+            // list was open.
+            const QList<PackageEntry> now = scan();
+            const auto found = std::find_if(now.cbegin(), now.cend(), [&id](const PackageEntry& entry) {
+                return entry.id == id;
+            });
+            if (found == now.cend())
+                return notice(tr("The package %1 is gone.").arg(id));
+            if (!found->error.isEmpty())
+                return notice(tr("%1 does not load: %2").arg(id, found->error));
+            const auto turn = [self, notice, id](bool on) {
+                if (self && !self->m_settings.setPackageEnabled(id, on))
+                    notice(tr("Scripts.packages could not be written to the config file."));
+            };
+            const ScriptPackage& package = found->package;
+            if (found->on || package.permissions.isEmpty())
+                return turn(!found->on);
+            // A bundled package is trusted as Afterglow is: one question,
+            // with what it declares (workspace#121, D4). Not over another
+            // question, whose answer this would take.
+            if (self->m_controller->confirmPromptOpen())
+                return notice(tr("Answer the open question first."));
+            QStringList lines;
+            for (const QString& permission : packagePermissionNames())
+                if (package.permissions.contains(permission))
+                    lines << QStringLiteral("%1 (%2): %3")
+                                 .arg(permissionSummary(permission), permission, package.permissions.value(permission));
+            lines << permissionWarnings(package.permissions.keys());
+            self->m_pendingConfirm = [turn] {
+                turn(true);
+            };
+            self->m_pendingConfirmPanes.clear();
+            self->m_controller->askConfirm(tr("Turn on %1?").arg(package.name.isEmpty() ? id : package.name),
+                                           lines.join(QLatin1Char('\n')), tr("Turn On"));
+        });
+    if (!error.isEmpty())
+        NotificationCenter::instance().showNotice(pane, tr("Could not show the packages"), error);
     return true;
 }
 

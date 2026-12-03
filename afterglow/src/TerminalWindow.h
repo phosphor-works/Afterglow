@@ -1157,6 +1157,10 @@ private:
     /// one goes to Colors.theme in the config file, which every window
     /// reloads. A failure is a notice.
     bool chooseTheme(Pane* pane);
+    /// Packages…: the packages that ScriptHost finds, each on or off, in
+    /// a chooser. A choice turns the package off, or on after a question
+    /// that lists its permissions, in Scripts.packages of the config file.
+    bool managePackages(Pane* pane);
     /// Opens a command output of @p pane in Terminal.pager, in a new tab: the
     /// last output, or output region @p region. A failure is a notice.
     /// Always true: the key or click is handled.

@@ -158,6 +158,8 @@ const ActionInfo Actions[] = {
     {Action::OpenConfig, "open_config", "Open Config File", ThisComputer, {"Ctrl+Shift+,"}},
     // It writes Colors.theme to the config file.
     {Action::ChooseTheme, "choose_theme", "Choose Theme…", ThisComputer, {}},
+    // It writes Scripts.packages to the config file.
+    {Action::ManagePackages, "manage_packages", "Packages…", ThisComputer, {}},
     {Action::UrlsOpen, "show_urls_open", "Open a URL on Screen", OfPane, {"Ctrl+Shift+G"}},
     {Action::UrlsCopy, "show_urls_copy", "Copy a URL on Screen", OfPane, {"Ctrl+Shift+Y"}},
     {Action::UnicodeInput, "unicode_input", "Insert Unicode Character", OfPane, {"Ctrl+Shift+U"}},

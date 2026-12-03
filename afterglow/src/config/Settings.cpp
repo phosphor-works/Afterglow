@@ -1783,6 +1783,17 @@ bool SettingsStore::write(const QString& group, const QString& key, const QVaria
     return true;
 }
 
+bool SettingsStore::setPackageEnabled(const QString& id, bool enabled)
+{
+    const QString group = QStringLiteral("Scripts");
+    const QString key = QStringLiteral("packages");
+    QVariantMap all = persisted(group, key).toMap();
+    QVariantMap entry = all.value(id).toMap();
+    entry.insert(QStringLiteral("enabled"), enabled);
+    all.insert(id, entry);
+    return write(group, key, all);
+}
+
 bool SettingsStore::ensureFile()
 {
     if (QFile::exists(m_path)) {
