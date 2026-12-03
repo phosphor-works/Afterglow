@@ -15,6 +15,7 @@
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
@@ -25,6 +26,7 @@
 #include <QQuickWindow>
 #include <QSaveFile>
 #include <QScreen>
+#include <QThread>
 #include <QTimer>
 #include <QWheelEvent>
 #include <algorithm>
@@ -940,14 +942,26 @@ int main(int argc, char** argv)
             if (host.scriptIds() != QStringList{QStringLiteral("phosphor")})
                 throw std::runtime_error("Phosphor script did not load");
             // Execute the real callback, but discard returned effects to isolate VM time.
-            const int calls = 10000;
+            // The host runs at most MaxCallbacksPerSecond callbacks of a script
+            // in a second and drops the others: the calls come at 60 a second,
+            // for the duration of the case, and each one must have run.
+            constexpr int CallsPerSecond = 60;
+            static_assert(CallsPerSecond < ScriptHost::MaxCallbacksPerSecond);
+            const int calls = duration * CallsPerSecond;
+            quint64 ran = host.diagnostics().first().toMap().value(QStringLiteral("calls")).toULongLong();
+            QElapsedTimer pace;
+            pace.start();
             for (int i = 0; i < calls; ++i) {
+                if (const qint64 wait = qint64(i) * 1000 / CallsPerSecond - pace.elapsed(); wait > 0)
+                    QThread::msleep(static_cast<unsigned long>(wait));
                 host.dispatch(QStringLiteral("on_command_finished"), 1,
                               {{QStringLiteral("exit_code"), 0}, {QStringLiteral("duration_ms"), 2000}});
                 const auto diag = host.diagnostics().first().toMap();
                 if (diag.value(QStringLiteral("handler_errors")).toULongLong() != 0
                     || host.isDisabled(QStringLiteral("phosphor")))
                     throw std::runtime_error("Script callback failed");
+                if (diag.value(QStringLiteral("calls")).toULongLong() != ++ran)
+                    throw std::runtime_error("The script host dropped a callback");
                 operationTimes.push_back(diag.value(QStringLiteral("last_call_ms")).toDouble());
             }
             result.insert(QStringLiteral("script_diagnostics"), QJsonArray::fromVariantList(host.diagnostics()));
