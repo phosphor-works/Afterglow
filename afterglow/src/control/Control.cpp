@@ -542,7 +542,8 @@ QVariantMap Control::state() const
                                     {QStringLiteral("title"), tab.title},
                                     {QStringLiteral("active"), tab.id == w->activeTabId()},
                                     {QStringLiteral("active_pane"), tab.activePane},
-                                    {QStringLiteral("sync_input"), tab.syncInput}});
+                                    {QStringLiteral("sync_input"), tab.syncInput},
+                                    {QStringLiteral("color"), tab.color}});
         }
         if (w->isActive()) {
             activeWindow = w->id();

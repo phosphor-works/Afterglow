@@ -122,6 +122,7 @@ constexpr int TabMenuCloseOthers = 40005;
 constexpr int TabMenuCloseRight = 40006;
 constexpr int TabMenuDetach = 40007;
 constexpr int TabMenuSyncInput = 40008;
+constexpr int TabMenuColor = 40009;
 
 QVariant menuEntry(int id, const QString& title, const char* icon, const QString& shortcut = {}, bool enabled = true,
                    std::optional<bool> checked = std::nullopt)
@@ -2284,7 +2285,7 @@ QList<TerminalWindow::TabInfo> TerminalWindow::tabs() const
     for (std::size_t i = 0; i < m_tabs.size(); ++i) {
         const Tab& tab = *m_tabs[i];
         const Pane* pane = int(i) == m_currentTab ? m_focused.data() : tab.focused.data();
-        out.append({tab.id, int(i), pane ? pane->id() : 0, tabTitle(tab, pane), tab.syncInput});
+        out.append({tab.id, int(i), pane ? pane->id() : 0, tabTitle(tab, pane), tab.syncInput, tab.color});
     }
     return out;
 }
@@ -2549,6 +2550,8 @@ bool TerminalWindow::actOnPane(Pane* pane, Action action)
         case Action::RenameTab:
             renameTab(tab);
             return true;
+        case Action::ChooseTabColor:
+            return chooseTabColor(tab, pane);
         case Action::MoveTabLeft:
             moveTab(tab, tab - 1);
             return true;
@@ -2947,6 +2950,9 @@ void TerminalWindow::runTabMenuItem(int id)
     case TabMenuDetach:
         detachTab(index);
         break;
+    case TabMenuColor:
+        chooseTabColor(index, m_focused);
+        break;
     case TabMenuSyncInput:
         m_tabs[std::size_t(index)]->syncInput = !m_tabs[std::size_t(index)]->syncInput;
         updateChrome();
@@ -3038,6 +3044,7 @@ QVariantList TerminalWindow::tabMenuItems(int index) const
     const QVariant separator = QVariantMap{{QStringLiteral("separator"), true}};
     return {
         item(TabMenuRename, Action::RenameTab, "document-edit"),
+        item(TabMenuColor, Action::ChooseTabColor, "color-management"),
         item(TabMenuNew, Action::NewTab, "tab-new"),
         item(TabMenuDetach, Action::DetachTab, "window-new", breakOutError(firstPane, true).isEmpty()),
         separator,
@@ -4823,6 +4830,8 @@ bool TerminalWindow::performAction(Action action)
         return true;
     case Action::ChooseTheme:
         return m_focused && chooseTheme(m_focused);
+    case Action::ChooseTabColor:
+        return m_focused && m_currentTab < int(m_tabs.size()) && chooseTabColor(m_currentTab, m_focused);
     case Action::ReloadConfig: {
         const QStringList before = m_settings.problems();
         m_settings.reload();
@@ -4888,9 +4897,12 @@ void TerminalWindow::updateChrome()
     m_controller->setScriptStatus(scriptStatus.join(QStringLiteral(" · ")));
     QVariantList tabStatus;
     QVariantList tabContexts;
+    QStringList tabColors;
     for (const auto& tab : m_tabs) {
         Pane* focused = tab->splits.get() == m_splits ? m_focused : tab->focused;
         titles.append(tabTitle(*tab, focused));
+        const QColor color = tabColor(tab->color);
+        tabColors.append(color.isValid() ? color.name() : QString());
         tabContexts.append(QVariantMap{{QStringLiteral("label"), focused ? focused->contextLabel() : QString()},
                                        {QStringLiteral("kind"), focused ? focused->contextKind() : QString()}});
         // The tab shows the most pressing status among its panes.
@@ -4908,6 +4920,7 @@ void TerminalWindow::updateChrome()
     m_controller->setReadOnly(m_focused && m_focused->readOnly());
     m_controller->setTabStatus(tabStatus);
     m_controller->setTabContexts(tabContexts);
+    m_controller->setTabColors(tabColors);
 
     // Status colours from the palette's bright green, yellow and red.
     const auto& pal = m_settings.settings().terminal.basePalette;

@@ -131,6 +131,13 @@ bool ProjectStore::validName(const QString& name)
     return Afterglow::validName(name);
 }
 
+const QStringList& ProjectStore::tabColors()
+{
+    static const QStringList names{QStringLiteral("red"),  QStringLiteral("green"),   QStringLiteral("yellow"),
+                                   QStringLiteral("blue"), QStringLiteral("magenta"), QStringLiteral("cyan")};
+    return names;
+}
+
 QString ProjectStore::validate(const QJsonObject& document)
 {
     if (document.value(QStringLiteral("version")) != QJsonValue(1))
@@ -152,6 +159,9 @@ QString ProjectStore::validate(const QJsonObject& document)
             return tr("The tab ID \"%1\" is used more than once").arg(id.toString());
         if (!string(tab.value(QStringLiteral("title")), MaxTitle))
             return tr("A tab title must be text of at most %1 characters").arg(MaxTitle);
+        if (const QJsonValue color = tab.value(QStringLiteral("color"));
+            !color.isUndefined() && !tabColors().contains(color.toString()))
+            return tr("A tab color is one of %1").arg(tabColors().join(QStringLiteral(", ")));
         const int depth = levels(tab.value(QStringLiteral("tree")));
         if (depth > 16)
             return tr("A split tree is %1 levels deep, and a project holds at most 16 levels").arg(depth);
