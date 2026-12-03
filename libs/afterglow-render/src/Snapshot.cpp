@@ -229,8 +229,12 @@ void PaneSnapshot::capture(const Terminal& t, const Selection* selection, const 
                     rowHighlight[std::size_t(x)] = color;
             }
         }
+        // The stored cells read directly: Row::at() checks for text and for
+        // the end of a shorter history row at each cell.
+        const Cell* stored = row.hasText() ? nullptr : row.cells.data();
+        const int storedCount = stored ? int(row.cells.size()) : 0;
         for (int x = 0; x < cols; ++x) {
-            const Cell& c = row.at(x);
+            const Cell c = x < storedCount ? stored[x] : row.at(x);
             const bool selected = hasSelection && range.contains(rowId, x);
             SnapshotCell& out = cells[std::size_t(y) * std::size_t(cols) + std::size_t(x)];
             out.logicalColumn = x;
@@ -336,7 +340,7 @@ void PaneSnapshot::capture(const Terminal& t, const Selection* selection, const 
             }
             out.grapheme = 0;
             // Every cell goes through the decoder, so any other cell ends a run.
-            if (const auto placeholder = placeholders.next(scr, row, x)) {
+            if (const auto placeholder = placeholders.next(scr, row, x, c.codepoint())) {
                 // An image slice, not a glyph.
                 const std::int64_t sliceX = std::int64_t(x) * cw;
                 if (sliceX <= std::numeric_limits<int>::max() && sliceY <= std::numeric_limits<int>::max()) {
