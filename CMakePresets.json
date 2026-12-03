@@ -57,7 +57,7 @@
         {
             "name": "base",
             "hidden": true,
-            "jobs": 3
+            "jobs": 6
         },
         {
             "name": "dev",
