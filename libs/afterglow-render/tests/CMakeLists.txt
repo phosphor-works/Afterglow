@@ -13,9 +13,11 @@ add_executable(afterglow_render_tests RenderTest.cpp BidiTest.cpp GpuTestDevice.
 target_link_libraries(afterglow_render_tests PRIVATE Afterglow::Render Qt6::Gui GTest::gtest)
 set_target_properties(afterglow_render_tests PROPERTIES AUTOMOC OFF)
 # Strings as the renderer builds them: no QString from a bare const char*.
-# The overlay transition pack, as it ships.
+# The overlay transition pack and a pane effects pack, as they ship.
 target_compile_definitions(afterglow_render_tests PRIVATE
-    AFTERGLOW_OVERLAY_FADE_PACK="${PROJECT_SOURCE_DIR}/data/shaders/overlay-fade/effect.frag")
+    AFTERGLOW_OVERLAY_FADE_PACK="${PROJECT_SOURCE_DIR}/data/shaders/overlay-fade/effect.frag"
+    AFTERGLOW_PLAIN_PANES_PACK="${PROJECT_SOURCE_DIR}/data/shaders/plain-panes/effect.frag"
+    AFTERGLOW_SHARED_SHADERS="${PROJECT_SOURCE_DIR}/data/shaders/shared")
 
 include(GoogleTest)
 # Each test process makes its own Vulkan device, with buffers of up to the

@@ -4284,6 +4284,53 @@ vec4 pTerminal(vec2 uv) {
     EXPECT_PIXEL(image, QPoint(size.width() / 2, size.height() / 2), qRgb(128, 64, 191));
 }
 
+TEST_F(Render, AFlatPanesPackTakesTheEffectsOfThePaneUnderEachPixel)
+{
+    // Three panes side by side with the Plain Panes pack as it ships: the
+    // middle pane opens, the right one is away from here. A pixel takes the
+    // effects of its own pane and no other.
+    QFile file(QStringLiteral(AFTERGLOW_PLAIN_PANES_PACK));
+    ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+    ShaderProgramSource source;
+    source.id = QStringLiteral("plain-panes");
+    source.code = "#define p_fade 0.5\n#define p_rimWidth 4.0\n#define p_mark 1.0\n" + file.readAll();
+    source.includeDirs = {QStringLiteral(AFTERGLOW_SHARED_SHADERS)};
+    QString error;
+    auto program = ShaderProgram::compile(source, &error);
+    ASSERT_TRUE(program) << error.toStdString();
+    ShaderChains chains;
+    chains.paneEffects = {program};
+    renderer->setShaderChains(chains);
+    // Red cells, over the black background that an opening pane starts from.
+    terminal->feed("\x1b[?25l\x1b[41m\x1b[2J");
+    snapshot.capture(*terminal);
+    const QSize paneSize(Cols * cw, Rows * ch);
+    const QSize size(paneSize.width() * 3, paneSize.height());
+    std::vector<WindowRenderer::Pane> panes(3, WindowRenderer::Pane{&snapshot, {}});
+    for (int i = 0; i < 3; ++i)
+        panes[std::size_t(i)].params.rect = QRect(QPoint(i * paneSize.width(), 0), paneSize);
+    const auto plain = renderer->renderToImage(size, panes, {}, 0xff000000u);
+    panes[1].params.openProgress = 0.0f;
+    panes[1].params.openEdge = 2;
+    panes[2].params.context = 1;
+    panes[2].params.contextProgress = 1.0f;
+    renderer->setPaneEffects({true, true, std::nullopt, 1.0f});
+    const auto image = renderer->renderToImage(size, panes, {}, 0xff000000u);
+    const int y = size.height() / 2;
+    const auto at = [&](int pane, int x) {
+        return QPoint(pane * paneSize.width() + x, y);
+    };
+    for (const int x : {1, paneSize.width() / 2, paneSize.width() - 2})
+        EXPECT_PIXEL(image, at(0, x), plain.pixel(at(0, x)));
+    // The opening pane shows its background, at its edges too.
+    for (const int x : {1, paneSize.width() / 2, paneSize.width() - 2})
+        EXPECT_PIXEL(image, at(1, x), qRgb(0, 0, 0));
+    // The pane away from here has its line at its edge, and its inside as it is.
+    EXPECT_NE(image.pixel(at(2, 1)), plain.pixel(at(2, 1)));
+    EXPECT_PIXEL(image, at(2, paneSize.width() / 2), plain.pixel(at(2, paneSize.width() / 2)));
+    renderer->setPaneEffects({});
+}
+
 TEST(ShaderGeometry, SceneMatricesComposeParentsParametersAndSpin)
 {
     std::vector<ShaderSceneObject> objects(3);
