@@ -829,6 +829,16 @@ public:
     /// whole. @p truncated: the limit left out a part of the text, not only
     /// the blank rows and line feeds that the end of the text trims.
     std::string text(TextScope scope, std::size_t maxBytes, bool* truncated, const TextFormat& format) const;
+    /// The text of @p selection, on the active screen, as HTML: a <pre>
+    /// in @p fontFamily (then monospace) and the default colours, with a
+    /// span for each run of another colour or attribute. Colours resolve
+    /// through the palette and the default colours that show now; inverse
+    /// swaps them, and invisible text takes its background. Rows join and
+    /// trim as Selection::text joins them. Empty when the selection is not
+    /// valid. @p truncated: the text stopped at @p maxBytes, after a whole
+    /// span.
+    std::string selectionHtml(const Selection& selection, std::u32string_view wordBoundaries,
+                              std::string_view fontFamily, std::size_t maxBytes, bool* truncated = nullptr) const;
     bool hasCommandOutput() const noexcept
     {
         return m_outputStart.valid;

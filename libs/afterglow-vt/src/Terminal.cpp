@@ -4663,6 +4663,178 @@ std::string Terminal::text(TextScope scope, std::size_t maxBytes, bool* truncate
     return text(scope, maxBytes, truncated, TextFormat{});
 }
 
+namespace {
+void appendHtmlEscaped(std::string& out, char32_t c)
+{
+    switch (c) {
+    case U'&':
+        out += "&amp;";
+        break;
+    case U'<':
+        out += "&lt;";
+        break;
+    case U'>':
+        out += "&gt;";
+        break;
+    case U'"':
+        out += "&quot;";
+        break;
+    default:
+        detail::appendUtf8(out, c);
+    }
+}
+
+std::string cssColor(Rgb c)
+{
+    static constexpr char Hex[] = "0123456789abcdef";
+    std::string out = "#";
+    for (std::uint8_t v : {c.r, c.g, c.b}) {
+        out += Hex[v >> 4];
+        out += Hex[v & 0xF];
+    }
+    return out;
+}
+} // namespace
+
+std::string Terminal::selectionHtml(const Selection& selection, std::u32string_view boundaries,
+                                    std::string_view fontFamily, std::size_t maxBytes, bool* truncated) const
+{
+    if (truncated)
+        *truncated = false;
+    const Screen& scr = screen();
+    if (!selection.validFor(scr))
+        return {};
+    const auto resolve = [this](Color c, Rgb fallback) {
+        switch (c.kind()) {
+        case Color::Kind::Palette:
+            return m_palette[c.index()];
+        case Color::Kind::Rgb:
+            return Rgb{c.r(), c.g(), c.b()};
+        case Color::Kind::Default:
+            break;
+        }
+        return fallback;
+    };
+    // The CSS of a style, empty for the default look.
+    const auto css = [&](const Style& style) {
+        Rgb fg = resolve(style.fg, m_defaultFg);
+        Rgb bg = resolve(style.bg, m_defaultBg);
+        if (style.has(Attr::Inverse))
+            std::swap(fg, bg);
+        if (style.has(Attr::Invisible))
+            fg = bg;
+        std::string out;
+        if (fg != m_defaultFg)
+            out += "color:" + cssColor(fg) + ';';
+        if (bg != m_defaultBg)
+            out += "background-color:" + cssColor(bg) + ';';
+        if (style.has(Attr::Bold))
+            out += "font-weight:bold;";
+        if (style.has(Attr::Faint))
+            out += "opacity:0.5;";
+        if (style.has(Attr::Italic))
+            out += "font-style:italic;";
+        std::string lines;
+        if (style.underline != UnderlineStyle::None)
+            lines += " underline";
+        if (style.has(Attr::Strikethrough))
+            lines += " line-through";
+        if (style.has(Attr::Overline))
+            lines += " overline";
+        if (!lines.empty()) {
+            out += "text-decoration:" + lines.substr(1) + ';';
+            switch (style.underline) {
+            case UnderlineStyle::Double:
+                out += "text-decoration-style:double;";
+                break;
+            case UnderlineStyle::Curly:
+                out += "text-decoration-style:wavy;";
+                break;
+            case UnderlineStyle::Dotted:
+                out += "text-decoration-style:dotted;";
+                break;
+            case UnderlineStyle::Dashed:
+                out += "text-decoration-style:dashed;";
+                break;
+            default:
+                break;
+            }
+            if (style.underline != UnderlineStyle::None && !style.underlineColor.isDefault())
+                out += "text-decoration-color:" + cssColor(resolve(style.underlineColor, fg)) + ';';
+        }
+        return out;
+    };
+    // The family as a CSS string: no quote, markup or declaration can end it.
+    std::string family;
+    for (char c : fontFamily)
+        if (c != '\'' && c != '"' && c != '\\' && c != '<' && c != '>' && c != '&' && c != ';')
+            family += c;
+    const std::string open = "<pre style=\"font-family:" + (family.empty() ? std::string() : '\'' + family + "',")
+        + "monospace;color:" + cssColor(m_defaultFg) + ";background-color:" + cssColor(m_defaultBg) + "\">";
+    static constexpr std::string_view Close = "</pre>";
+    std::string out = open;
+    const Selection::Range r = selection.range(scr, boundaries);
+    const long long first = std::max(0LL, scr.absoluteIndexOf(r.start.row));
+    const long long last = scr.absoluteIndexOf(r.end.row);
+    std::string span; // the CSS of the open span, empty for none
+    for (long long a = first; a <= last && last >= 0; ++a) {
+        const Row& row = scr.absoluteRow(std::size_t(a));
+        const std::uint64_t id = scr.rowsDropped() + std::uint64_t(a);
+        int c0 = 0;
+        int c1 = scr.cols() - 1;
+        if (r.block) {
+            c0 = r.blockLeft;
+            c1 = r.blockRight;
+        } else {
+            if (id == r.start.row)
+                c0 = r.start.col;
+            if (id == r.end.row)
+                c1 = r.end.col;
+        }
+        if (c0 > 0 && row.at(c0).isTail())
+            --c0;
+        const std::string spanBefore = span;
+        const bool joinsNext = !r.block && row.wrapped && a < last;
+        // The blanks at the end of a line go, as in the text, unless they
+        // show a colour.
+        if (!joinsNext)
+            while (c1 >= c0 && (row.at(c1).isEmpty() || row.at(c1).codepoint() == U' ')
+                   && css(scr.styles().get(row.at(c1).styleId())).empty())
+                --c1;
+        std::string line;
+        for (int x = c0; x <= c1; ++x) {
+            const Cell& c = row.at(x);
+            if (c.isTail() || c.isSpacerHead() || (c.isMulticell() && (c.multicellDx() != 0 || c.multicellDy() != 0)))
+                continue;
+            const std::string style = css(scr.styles().get(c.styleId()));
+            if (style != span) {
+                if (!span.empty())
+                    line += "</span>";
+                if (!style.empty())
+                    line += "<span style=\"" + style + "\">";
+                span = style;
+            }
+            appendHtmlEscaped(line, c.isEmpty() ? U' ' : c.codepoint());
+            for (char32_t e : scr.graphemeExtra(row, x))
+                appendHtmlEscaped(line, e);
+        }
+        if (a < last && !joinsNext)
+            line += '\n';
+        // Whole lines within the limit, with room to close the span.
+        if (out.size() + line.size() + 7 + Close.size() > maxBytes) {
+            if (truncated)
+                *truncated = true;
+            span = spanBefore;
+            break;
+        }
+        out += line;
+    }
+    if (!span.empty())
+        out += "</span>";
+    out += Close;
+    return out;
+}
+
 std::string Terminal::text(TextScope scope, std::size_t maxBytes, bool* truncated, const TextFormat& format) const
 {
     // The cursor's sequences go after the text, within the limit, or not at all.
