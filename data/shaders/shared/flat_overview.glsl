@@ -203,7 +203,7 @@ vec4 shade(int i, vec4 rect, vec2 pixel, float sd, float focus, float shown) {
     float shrink = paneRect(i).z / rect.z;
     vec2 texel = 1.0 / rect.zw;
     vec4 color;
-    if (shrink > 3.0 && uPaneTab[clamp(i, 0, 31)].y != 2) {
+    if (shrink > 3.0 && uPaneCards[paneSlot(i)].tab.y != 2) {
         color = vec4(0.0);
         for (int y = 0; y < 4; ++y) {
             for (int x = 0; x < 4; ++x) color += paneTexel(i, cardUv + texel * ((vec2(float(x), float(y)) + 0.5) / 4.0 - 0.5));
@@ -267,7 +267,7 @@ float cardAlpha(int i, float shown) {
 
 vec4 flatOverview(vec2 uv) {
     float a = overviewAmount();
-    int n = min(paneCount(), 32);
+    int n = paneCount();
     if (n == 0 || a <= 0.0005) return terminalTexel(uv);
     float shown = clamp(a, 0.0, 1.0);
     vec2 pixel = terminalPixel(uv);
@@ -339,7 +339,7 @@ vec4 flatOverview(vec2 uv) {
 // over the others.
 float pOverviewCard(vec2 p) {
     float a = overviewAmount();
-    int n = min(paneCount(), 32);
+    int n = paneCount();
     if (n == 0 || a <= 0.0005) return 0.0;
     float shown = clamp(a, 0.0, 1.0);
     Layout g = tabGrid(n);

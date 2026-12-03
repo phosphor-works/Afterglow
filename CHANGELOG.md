@@ -174,7 +174,7 @@ Native desktop tests use KDE Plasma and KWin. Other compositors and screen reade
 - Example packs in the `examples/shaders` directory of the source repository: CRT Curve, Depth Trails, Feedback Glow, Mesh Reactor, Orrery, Pane Deck, Pane Effects, Tab Switch and Tilt.
 - Packs that move the content can define a pointer map (`pPointerMap`). Clicks, selections and links then reach the cell that the pack draws under the pointer.
 - Overview packs can define `pOverviewCard`, the card that the pack draws at a window pixel. The mouse in the overview then finds the cards of any layout, a carousel included, without Afterglow knowing its geometry.
-- Pane rectangles, every tab's pane pixels and overview state for window shaders, through `terminal_panes.glsl`.
+- Pane rectangles, every tab's pane pixels and overview state for window shaders, through `terminal_panes.glsl`, for any number of panes.
 - The Phosphor and Glasshouse example scenes, in the `examples` directory of the source repository.
 
 ### Scripting and control

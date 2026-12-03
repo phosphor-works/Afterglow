@@ -2532,26 +2532,18 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
             return a.tab < b.tab;
         });
         QSet<int> tabs;
-        for (std::size_t i = 0; i < cards.size() && i < std::size_t(MaxShaderPanes); ++i) {
+        m_paneCards.resize(cards.size());
+        for (std::size_t i = 0; i < cards.size(); ++i) {
             const Card& card = cards[i];
             const int index = int(i);
             const QRect& r = card.rect;
-            const std::array<float, 4> rect{float(r.x()), float(r.y()), float(r.width()), float(r.height())};
-            const std::array<float, 4> source{float(card.uv.x()), float(card.uv.y()), float(card.uv.width()),
-                                              float(card.uv.height())};
-            std::copy(rect.begin(), rect.end(), paneBlock.uPaneRect[index]);
-            std::copy(source.begin(), source.end(), paneBlock.uPaneSource[index]);
-            paneBlock.uPaneTab[index][0] = card.tab;
-            paneBlock.uPaneTab[index][1] = card.source;
-            paneBlock.uPaneTab[index][2] = card.indexInTab;
-            paneBlock.uPaneLife[index][0] = card.openProgress;
-            paneBlock.uPaneLife[index][1] = float(card.openEdge);
-            paneBlock.uPaneLife[index][2] = card.contextProgress;
-            paneBlock.uPaneLife[index][3] = float(card.context);
-            paneBlock.uPanePulse[index][0] = card.pulseProgress;
-            paneBlock.uPanePulse[index][1] = float(card.pulseEffect);
-            paneBlock.uPanePulse[index][2] = float(card.pulseColor);
-            paneBlock.uPanePulse[index][3] = float(card.previousContext);
+            TerminalPaneCard& to = m_paneCards[i];
+            to = TerminalPaneCard{
+                {float(r.x()), float(r.y()), float(r.width()), float(r.height())},
+                {float(card.uv.x()), float(card.uv.y()), float(card.uv.width()), float(card.uv.height())},
+                {card.tab, card.source, card.indexInTab, 0},
+                {card.openProgress, float(card.openEdge), card.contextProgress, float(card.context)},
+                {card.pulseProgress, float(card.pulseEffect), float(card.pulseColor), float(card.previousContext)}};
             paneBlock.uPaneState[0] = index + 1;
             if (card.focused)
                 paneBlock.uPaneState[1] = index;
@@ -2598,7 +2590,7 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
         };
         setArea(paneBlock.uPaneArea, m_overview.paneArea);
         setArea(paneBlock.uOverviewArea, m_overview.cardArea);
-        m_post->uploadPanes(updates, paneBlock);
+        m_post->uploadPanes(updates, paneBlock, m_paneCards);
     }
 
     // Leaves the content scissor set, for the rest of the range.

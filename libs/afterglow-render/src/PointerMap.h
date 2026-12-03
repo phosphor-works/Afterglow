@@ -143,6 +143,7 @@ private:
     int m_uniformStride = 0;
     std::unique_ptr<QRhiBuffer> m_uniforms;
     std::unique_ptr<QRhiBuffer> m_zeros; ///< the contract's other blocks, read as zeros
+    std::unique_ptr<QRhiBuffer> m_zeroCards; ///< the pane cards, as one card of zeros
     int m_zerosSize = 0;
     std::unique_ptr<QRhiTexture> m_dummy; ///< one transparent pixel for every sampler
     std::unique_ptr<QRhiSampler> m_sampler;

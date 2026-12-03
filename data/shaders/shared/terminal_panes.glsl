@@ -10,7 +10,7 @@
 // Panes are cards in tab order, and in layout order within a tab: the order
 // of pane rotation and of the overview's arrow keys. While the overview is
 // closed, the cards are the current tab's panes. While it shows, they are the
-// panes of every tab, up to 32. Rectangles are in window pixels, each in its
+// panes of every tab. Rectangles are in window pixels, each in its
 // own tab's layout.
 //
 // Read a card's pixels with paneTexel(): the current tab's panes come from the
@@ -36,7 +36,7 @@
 // overlayTransitionActive().
 //
 // Splitting and closing panes run the pane effects shader (Shaders.paneEffects)
-// while a pane opens or closes. uPaneLife says how far each card has opened and
+// while a pane opens or closes. paneOpening() says how far each card has opened and
 // from which edge. A closed pane's last frame stays in uTabImage, at its old
 // place, while it closes: read it with closingPaneTexel(). The progress of
 // both is linear over Animation.paneEffectDuration; shaders ease it.
@@ -50,7 +50,7 @@
 #define AFTERGLOW_TERMINAL_PANES_GLSL
 
 layout(std140, binding = 19) uniform TerminalPanes {
-    ivec4 uPaneState;      // offset 0     .x cards (0-32), .y focused card (-1 for none), .z highlighted card
+    ivec4 uPaneState;      // offset 0     .x cards, .y focused card (-1 for none), .z highlighted card
                            //              (-1 for none): while the overview closes, the card it closes onto,
                            //              .w 1 while the overview is open, 0 while closed or closing
     vec4 uOverview;        // offset 16    .x how far the overview is open: 0 the flat window, 1 open
@@ -60,31 +60,41 @@ layout(std140, binding = 19) uniform TerminalPanes {
                            //                 opened or closed, .w seconds since the highlight moved
                            //                 (both 1e6 if never)
     ivec4 uTabState;       // offset 32    .x tabs with cards, .y the current tab's index, .z the card
-                           //              that the overview's highlight last left (-1 for none)
+                           //              that the highlight last left (-1 for none)
     vec4 uTabTransition;   // offset 48    .x progress: 0 the tab being left, 1 the new tab (a spring
                            //                 can overshoot), .y direction: 1 toward a tab on the
                            //                 right, -1 toward one on the left, .z seconds since it
                            //                 started, .w 1 while it runs
-    vec4 uPaneRect[32];    // offset 64    each card's pane in window px (x, y, w, h)
-    vec4 uPaneSource[32];  // offset 576   where its pixels are: a uv rectangle (x, y, w, h) in its source
-    ivec4 uPaneTab[32];    // offset 1088  .x its tab's index, .y source: 0 the input, 1 uTabImage,
+    vec4 uClosedRect;      // offset 64    the pane closing, in window px (x, y, w, h)
+    vec4 uClosed;          // offset 80    .x how far it has closed: 0 just closed, 1 gone, .y 1 while it shows
+    vec4 uPaneArea;        // offset 96    where each tab lays out its panes, in window px (x, y, w, h)
+    vec4 uOverviewArea;    // offset 112   where the overview can draw its cards, in window px: the window
+                           //              less the tab bar, the docks that stay over the overview and the
+                           //              strip of the bottom badges
+};                         // total 128 bytes
+
+// One card. The cards are a storage buffer, so a window can have any number
+// of them. Read them through the functions below, not the buffer.
+struct TerminalPaneCard {
+    vec4 rect;             // offset 0     the card's pane in window px (x, y, w, h)
+    vec4 source;           // offset 16    where its pixels are: a uv rectangle (x, y, w, h) in its source
+    ivec4 tab;             // offset 32    .x its tab's index, .y source: 0 the input, 1 uTabImage,
                            //              2 uTabAtlas, .z its index within its tab
-    vec4 uPaneLife[32];    // offset 1600  .x how far it has opened: 0 just split, 1 open, .y the edge it
+    vec4 life;             // offset 48    .x how far it has opened: 0 just split, 1 open, .y the edge it
                            //              opened from: 0 none, 1 left, 2 top, 3 right, 4 bottom,
                            //              .z how far its last context change has run: 0 just changed,
                            //              1 settled, .w its context: 0 here, 1 remote, 2 elevated,
                            //              3 a container
-    vec4 uClosedRect;      // offset 2112  the pane closing, in window px (x, y, w, h)
-    vec4 uClosed;          // offset 2128  .x how far it has closed: 0 just closed, 1 gone, .y 1 while it shows
-    vec4 uPanePulse[32];   // offset 2144  a script's afterglow.pulse: .x how far it has run: 0 just
+    vec4 pulse;            // offset 64    a script's afterglow.pulse: .x how far it has run: 0 just
                            //              started, 1 done, .y the effect: 0 none, 1 portal, 2 flash,
                            //              3 shake, 4-255 for packs to define, .z a palette index;
-                           //              .w the pane's context before its last change (as uPaneLife.w)
-    vec4 uPaneArea;        // offset 2656  where each tab lays out its panes, in window px (x, y, w, h)
-    vec4 uOverviewArea;    // offset 2672  where the overview can draw its cards, in window px: the window
-                           //              less the tab bar, the docks that stay over the overview and the
-                           //              strip of the bottom badges
-};                         // total 2688 bytes
+                           //              .w the pane's context before its last change (as life.w)
+};                         // total 80 bytes
+
+// At least one card long, and at least paneCount() cards long.
+layout(std430, binding = 22) restrict readonly buffer TerminalPaneCards {
+    TerminalPaneCard uPaneCards[];
+};
 
 // A window-sized image, laid out like the window. In the overview, the
 // highlighted card's tab when it is not current. In a tab transition, the tab
@@ -99,8 +109,14 @@ int paneCount() {
     return uPaneState.x;
 }
 
+// The buffer index of a card: an index outside the cards reads the nearest
+// card. The buffer holds at least paneCount() cards, and at least one.
+int paneSlot(int pane) {
+    return clamp(pane, 0, max(uPaneState.x - 1, 0));
+}
+
 vec4 paneRect(int pane) {
-    return uPaneRect[clamp(pane, 0, 31)];
+    return uPaneCards[paneSlot(pane)].rect;
 }
 
 // Every tab lays its panes out in this rectangle, so a card's paneRect() is
@@ -118,7 +134,7 @@ vec4 overviewArea() {
 }
 
 int paneTab(int pane) {
-    return uPaneTab[clamp(pane, 0, 31)].x;
+    return uPaneCards[paneSlot(pane)].tab.x;
 }
 
 int currentTab() {
@@ -131,9 +147,9 @@ bool paneInCurrentTab(int pane) {
 
 // A card's pixels at uv, from (0, 0) at its top-left to (1, 1).
 vec4 paneTexel(int pane, vec2 uv) {
-    pane = clamp(pane, 0, 31);
-    vec4 source = uPaneSource[pane];
-    int kind = uPaneTab[pane].y;
+    pane = paneSlot(pane);
+    vec4 source = uPaneCards[pane].source;
+    int kind = uPaneCards[pane].tab.y;
     // Stay half a texel inside the card: the sampler filters linearly, so a
     // sample on the card's edge would take in the neighbouring pane or tile.
     ivec2 size = kind == 1 ? textureSize(uTabImage, 0) : kind == 2 ? textureSize(uTabAtlas, 0) : textureSize(uTerminal, 0);
@@ -219,41 +235,41 @@ vec4 overlayHostTexel(vec2 uv) {
 }
 
 float paneOpening(int pane) {
-    return uPaneLife[clamp(pane, 0, 31)].x;
+    return uPaneCards[paneSlot(pane)].life.x;
 }
 
 int paneOpenEdge(int pane) {
-    return int(uPaneLife[clamp(pane, 0, 31)].y + 0.5);
+    return int(uPaneCards[paneSlot(pane)].life.y + 0.5);
 }
 
 // 0 here, 1 remote, 2 elevated, 3 a container.
 int paneContext(int pane) {
-    return int(uPaneLife[clamp(pane, 0, 31)].w + 0.5);
+    return int(uPaneCards[paneSlot(pane)].life.w + 0.5);
 }
 
 // How far the pane's last context change has run: 0 just changed, 1 settled.
 float paneContextChange(int pane) {
-    return uPaneLife[clamp(pane, 0, 31)].z;
+    return uPaneCards[paneSlot(pane)].life.z;
 }
 
 // The context before the last change, to blend from while it runs: a pane
 // that comes back here still shows where it was.
 int panePreviousContext(int pane) {
-    return int(uPanePulse[clamp(pane, 0, 31)].w + 0.5);
+    return int(uPaneCards[paneSlot(pane)].pulse.w + 0.5);
 }
 
 // A script's pulse: how far it has run (1 when done or none).
 float panePulse(int pane) {
-    vec4 p = uPanePulse[clamp(pane, 0, 31)];
+    vec4 p = uPaneCards[paneSlot(pane)].pulse;
     return p.y > 0.5 ? p.x : 1.0;
 }
 
 int panePulseEffect(int pane) {
-    return int(uPanePulse[clamp(pane, 0, 31)].y + 0.5);
+    return int(uPaneCards[paneSlot(pane)].pulse.y + 0.5);
 }
 
 vec3 panePulseColor(int pane) {
-    return uPalette[clamp(int(uPanePulse[clamp(pane, 0, 31)].z + 0.5), 0, 255)].rgb;
+    return uPalette[clamp(int(uPaneCards[paneSlot(pane)].pulse.z + 0.5), 0, 255)].rgb;
 }
 
 bool closingPaneActive() {

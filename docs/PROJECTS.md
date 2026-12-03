@@ -30,9 +30,7 @@ An empty source window closes after its last pane moves.
 
 ### Pane overview
 
-The pane overview shows the panes of every tab in the window as live cards, up to 32.
-Panes after the 32nd, in tab order, do not appear in the overview.
-The overview does not open when the focused pane is one of them.
+The pane overview shows the panes of every tab in the window as live cards.
 Each tab's cards form a group, in tab order. The focused pane starts highlighted.
 The default overview shows each tab as a small picture of its panes, each pane in its place. The tabs are in a grid.
 

@@ -68,6 +68,10 @@
 
 namespace {
 
+/// The most panes that a preview draws, in all its tabs: a bound on the
+/// arguments, not on what the renderer can draw.
+constexpr int MaxPanes = 256;
+
 /// Decodes @p data as a pane's decoding process does (aglow-mux
 /// --decode-images, mux/src/ImageServer.cpp): the same decoders of
 /// libs/afterglow-image, formats and limits, here in this process, which
@@ -552,10 +556,10 @@ int run(QGuiApplication& app)
                           {"overview-amount", 0, 1, false},
                           {"overview-position", -1000, 1000, false},
                           {"overview-badges", 0, 1000, false},
-                          {"highlight", 0, AfterglowRender::MaxShaderPanes - 1, true},
-                          {"highlight-from", 0, AfterglowRender::MaxShaderPanes - 1, true},
-                          {"tabs", 1, AfterglowRender::MaxShaderPanes, true},
-                          {"current-tab", 0, AfterglowRender::MaxShaderPanes - 1, true},
+                          {"highlight", 0, MaxPanes - 1, true},
+                          {"highlight-from", 0, MaxPanes - 1, true},
+                          {"tabs", 1, MaxPanes, true},
+                          {"current-tab", 0, MaxPanes - 1, true},
                           {"transition-progress", 0, 1, false},
                           {"transition-direction", -1, 1, true},
                           {"open-progress", 0, 1, false},
@@ -916,9 +920,9 @@ int run(QGuiApplication& app)
     int gridCols = 1, gridRows = 1;
     if (parser.isSet(QStringLiteral("grid"))) {
         double c = 0, r = 0;
-        if (!parsePair(parser.value(QStringLiteral("grid")), QLatin1Char('x'), 1, AfterglowRender::MaxShaderPanes, c, r)
-            || c != std::floor(c) || r != std::floor(r) || c * r > AfterglowRender::MaxShaderPanes) {
-            std::fprintf(stderr, "--grid must be COLSxROWS with at most %d panes\n", AfterglowRender::MaxShaderPanes);
+        if (!parsePair(parser.value(QStringLiteral("grid")), QLatin1Char('x'), 1, MaxPanes, c, r) || c != std::floor(c)
+            || r != std::floor(r) || c * r > MaxPanes) {
+            std::fprintf(stderr, "--grid must be COLSxROWS with at most %d panes\n", MaxPanes);
             return 1;
         }
         gridCols = int(c);
@@ -1354,9 +1358,8 @@ int run(QGuiApplication& app)
     // Other tabs: copies of the same panes, with their own snapshots.
     const int tabCount = parser.isSet(QStringLiteral("tabs")) ? parser.value(QStringLiteral("tabs")).toInt() : 1;
     const int currentTab = parser.value(QStringLiteral("current-tab")).toInt();
-    if (tabCount * int(panes.size()) > AfterglowRender::MaxShaderPanes || currentTab >= tabCount) {
-        std::fprintf(stderr, "--tabs times the panes must be at most %d, and --current-tab below --tabs\n",
-                     AfterglowRender::MaxShaderPanes);
+    if (tabCount * int(panes.size()) > MaxPanes || currentTab >= tabCount) {
+        std::fprintf(stderr, "--tabs times the panes must be at most %d, and --current-tab below --tabs\n", MaxPanes);
         return 1;
     }
     std::vector<AfterglowRender::PaneSnapshot> tabSnapshots(panes.size() * std::size_t(tabCount), snapshot);

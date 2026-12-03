@@ -135,11 +135,10 @@ struct alignas(16) TerminalSceneUniforms
     float uObjectNormalMatrix[MaxSceneObjects][16];
 };
 static_assert(sizeof(TerminalSceneUniforms) == 8192);
-inline constexpr int MaxShaderPanes = 32;
 /// The pane block (std140, binding 19): mirrors terminal_panes.glsl.
 struct alignas(16) TerminalPaneUniforms
 {
-    /// Panes, focused, highlighted (the card the overview closes onto while
+    /// Cards, focused, highlighted (the card the overview closes onto while
     /// it closes), overview open.
     std::int32_t uPaneState[4]{0, -1, -1, 0};
     float uOverview[4]{0.0f, 0.0f, 1e6f,
@@ -148,31 +147,35 @@ struct alignas(16) TerminalPaneUniforms
     /// left (-1 for none).
     std::int32_t uTabState[4]{0, 0, -1, 0};
     float uTabTransition[4]{1.0f, 1.0f, 1e6f, 0.0f}; ///< progress, direction, age, running
-    float uPaneRect[MaxShaderPanes][4]{};
-    float uPaneSource[MaxShaderPanes][4]{}; ///< uv rectangle in the card's source
-    std::int32_t uPaneTab[MaxShaderPanes][4]{}; ///< tab, source (0 input, 1 tab, 2 atlas), index in tab
-    float uPaneLife[MaxShaderPanes][4]{}; ///< opening progress, the edge it opened from, context progress, context
     float uClosedRect[4]{};
     float uClosed[4]{1.0f, 0.0f, 0.0f, 0.0f}; ///< closing progress, showing
-    float uPanePulse[MaxShaderPanes]
-                    [4]{}; ///< pulse progress, effect, palette colour; the context before the last change
     float uPaneArea[4]{}; ///< where each tab lays out its panes, window px
     float uOverviewArea[4]{}; ///< where the overview can draw its cards, window px
 };
-static_assert(sizeof(TerminalPaneUniforms) == 2688);
+static_assert(sizeof(TerminalPaneUniforms) == 128);
 // The std140 offsets of terminal_panes.glsl: a reorder that keeps the size fails here.
 static_assert(offsetof(TerminalPaneUniforms, uOverview) == 16);
 static_assert(offsetof(TerminalPaneUniforms, uTabState) == 32);
 static_assert(offsetof(TerminalPaneUniforms, uTabTransition) == 48);
-static_assert(offsetof(TerminalPaneUniforms, uPaneRect) == 64);
-static_assert(offsetof(TerminalPaneUniforms, uPaneSource) == 576);
-static_assert(offsetof(TerminalPaneUniforms, uPaneTab) == 1088);
-static_assert(offsetof(TerminalPaneUniforms, uPaneLife) == 1600);
-static_assert(offsetof(TerminalPaneUniforms, uClosedRect) == 2112);
-static_assert(offsetof(TerminalPaneUniforms, uClosed) == 2128);
-static_assert(offsetof(TerminalPaneUniforms, uPanePulse) == 2144);
-static_assert(offsetof(TerminalPaneUniforms, uPaneArea) == 2656);
-static_assert(offsetof(TerminalPaneUniforms, uOverviewArea) == 2672);
+static_assert(offsetof(TerminalPaneUniforms, uClosedRect) == 64);
+static_assert(offsetof(TerminalPaneUniforms, uClosed) == 80);
+static_assert(offsetof(TerminalPaneUniforms, uPaneArea) == 96);
+static_assert(offsetof(TerminalPaneUniforms, uOverviewArea) == 112);
+/// One card of the pane cards buffer (std430, binding 22): mirrors
+/// TerminalPaneCard in terminal_panes.glsl. The buffer has any number of them.
+struct alignas(16) TerminalPaneCard
+{
+    float rect[4]{}; ///< the card's pane, window px
+    float source[4]{}; ///< uv rectangle in the card's source
+    std::int32_t tab[4]{}; ///< tab, source (0 input, 1 tab, 2 atlas), index in tab
+    float life[4]{}; ///< opening progress, the edge it opened from, context progress, context
+    float pulse[4]{}; ///< pulse progress, effect, palette colour; the context before the last change
+};
+static_assert(sizeof(TerminalPaneCard) == 80);
+static_assert(offsetof(TerminalPaneCard, source) == 16);
+static_assert(offsetof(TerminalPaneCard, tab) == 32);
+static_assert(offsetof(TerminalPaneCard, life) == 48);
+static_assert(offsetof(TerminalPaneCard, pulse) == 64);
 struct ShaderGeometry
 {
     QByteArray vertexCode; ///< defines `vec4 pMesh()`, the Vulkan clip position, or its own main()

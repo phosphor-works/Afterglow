@@ -375,8 +375,9 @@ A window shader sees the whole window but, without `terminal_panes.glsl`, not wh
 Include `terminal_panes.glsl` in any pass to read the panes and the pane overview.
 The block lists panes as cards, in tab order and then in layout order within each tab.
 While the overview is closed, the cards are the current tab's panes.
-While it shows, the cards are the panes of every tab, up to 32.
-Panes after the 32nd, in tab order, do not appear in the overview.
+While it shows, the cards are the panes of every tab.
+A window can have any number of cards: the cards are a storage buffer, not an array of fixed size.
+Read them through the functions below.
 
 | Function | Value |
 | --- | --- |

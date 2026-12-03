@@ -1977,6 +1977,30 @@ TEST_F(Render, OverviewCardPickDoesNotOverwriteEarlierPassUniforms)
     EXPECT_LT(qRed(px), 15);
 }
 
+TEST_F(Render, APointerMapReadsThePaneCardsAsNone)
+{
+    // A map that includes terminal_panes.glsl declares the pane cards, a
+    // storage buffer: the map reads them as no cards, and mirrors.
+    auto mirror = pointerMapProgram("mirror-panes",
+                                    "#include <terminal_panes.glsl>\n"
+                                    "vec2 pPointerMap(vec2 uv) {\n"
+                                    "    float x = paneCount() == 0 && paneRect(3).z == 0.0 ? 1.0 - uv.x : uv.x;\n"
+                                    "    return vec2(x, uv.y);\n"
+                                    "}\n");
+    ASSERT_TRUE(mirror && mirror->hasPointerMap());
+    ShaderChains chains;
+    chains.window = {mirror};
+    renderer->setShaderChains(chains);
+    const QSize window(200, 100);
+    WindowRenderer::Pane pane{&snapshot, {}};
+    pane.params.rect = QRect(QPoint(), window);
+    pane.params.focused = true;
+    ASSERT_FALSE(renderer->renderToImage(window, {pane}, {}, packRgba(0, 0, 0)).isNull());
+    const QPointF got = renderer->windowContentPoint({10, 20});
+    EXPECT_NEAR(got.x(), 190.0, 0.5);
+    EXPECT_NEAR(got.y(), 20.0, 0.5);
+}
+
 TEST_F(Render, PointerMapsStopAskingForFramesWhenTheirPackGoes)
 {
     // A map's readback asks for frames until it arrives. Its pack can go
@@ -4321,7 +4345,7 @@ TEST_F(Render, OverviewCardsSampleEveryTabInTabOrder)
 vec4 pTerminal(vec2 uv) {
     int card = min(int(uv.x * float(paneCount())), paneCount() - 1);
     vec3 color = paneTexel(card, vec2(0.5)).rgb;
-    return vec4(uv.y < 0.5 ? color : vec3(float(paneTab(card)) / 4.0, float(uPaneTab[card].y) / 4.0, float(currentTab()) / 4.0), 1.0);
+    return vec4(uv.y < 0.5 ? color : vec3(float(paneTab(card)) / 4.0, float(uPaneCards[paneSlot(card)].tab.y) / 4.0, float(currentTab()) / 4.0), 1.0);
 })";
     QString error;
     auto program = ShaderProgram::compile(source, &error);
@@ -4371,7 +4395,7 @@ TEST_F(Render, ClosingOverviewKeepsItsTargetInAnotherTabHighlighted)
     source.code = R"(#include <terminal_panes.glsl>
 vec4 pTerminal(vec2 uv) {
     int lit = highlightedPane();
-    float sharp = lit >= 0 ? float(uPaneTab[lit].y) / 4.0 : 1.0;
+    float sharp = lit >= 0 ? float(uPaneCards[paneSlot(lit)].tab.y) / 4.0 : 1.0;
     return vec4(float(lit + 1) / 4.0, float(focusedPane() + 1) / 4.0, overviewOpen() ? 1.0 : sharp, 1.0);
 })";
     QString error;
@@ -4523,6 +4547,108 @@ vec4 pTerminal(vec2 uv) {
     EXPECT_FALSE(renderer->animating());
     const auto image = renderer->renderToImage(size, {pane}, {}, 0xff000000u);
     EXPECT_PIXEL(image, QPoint(size.width() / 2, size.height() / 2), qRgb(128, 64, 191));
+}
+
+TEST_F(Render, CardsPastTheThirtySecondReachThePassesAndThePick)
+{
+    // 40 panes in a grid of 8 by 5. The cards are a storage buffer: card 37
+    // carries its own values to the shader, and a pick finds it.
+    ShaderProgramSource source;
+    source.id = QStringLiteral("many-cards");
+    source.code = R"(#include <terminal_panes.glsl>
+int cardAt(vec2 p) {
+    for (int i = 0; i < paneCount(); ++i) {
+        vec4 r = paneRect(i);
+        if (all(greaterThanEqual(p, r.xy)) && all(lessThan(p, r.xy + r.zw))) return i;
+    }
+    return -1;
+}
+vec4 pTerminal(vec2 uv) {
+    int card = cardAt(terminalPixel(uv));
+    if (card < 0) return vec4(0.0, 0.0, 0.0, 1.0);
+    return vec4(paneOpening(card), paneCount() == 40 ? 1.0 : 0.0, card == highlightedPane() ? 1.0 : 0.0, 1.0);
+}
+float pOverviewCard(vec2 p) { return float(cardAt(p) + 1); })";
+    QString error;
+    auto program = ShaderProgram::compile(source, &error);
+    ASSERT_TRUE(program) << error.toStdString();
+    ASSERT_TRUE(program->hasOverviewCard());
+    ShaderChains chains;
+    chains.overview = {program};
+    renderer->setShaderChains(chains);
+    terminal->feed("\x1b[?25l");
+    snapshot.capture(*terminal);
+    constexpr int Columns = 8, Count = 40, Side = 16, Highlighted = 37;
+    const QSize window(Columns * Side, Count / Columns * Side);
+    std::vector<PaneSnapshot> snapshots(std::size_t(Count), snapshot);
+    std::vector<WindowRenderer::Pane> panes;
+    for (int i = 0; i < Count; ++i) {
+        WindowRenderer::Pane pane{&snapshots[std::size_t(i)], {}};
+        pane.params.rect = QRect((i % Columns) * Side, (i / Columns) * Side, Side, Side);
+        pane.params.contentOrigin = pane.params.rect.topLeft();
+        pane.params.focused = i == 0;
+        pane.params.highlighted = i == Highlighted;
+        pane.params.openProgress = i == Highlighted ? 0.5f : 1.0f;
+        panes.push_back(pane);
+    }
+    const auto centre = [&](int card) {
+        return QPoint((card % Columns) * Side + Side / 2, (card / Columns) * Side + Side / 2);
+    };
+    renderer->setOverview(overviewAt(true, 1.0f, float(Highlighted), Clock::now()));
+    const std::uint64_t serial = renderer->requestOverviewCard(centre(Highlighted));
+    ASSERT_NE(serial, 0u);
+    QImage image = renderer->renderToImage(window, panes, {}, 0xff000000u);
+    EXPECT_PIXEL(image, centre(Highlighted), qRgb(128, 255, 255));
+    EXPECT_PIXEL(image, centre(Highlighted - 1), qRgb(255, 255, 0));
+    EXPECT_PIXEL(image, centre(Count - 1), qRgb(255, 255, 0));
+    // The pick of the frame completes when the next frame begins.
+    image = renderer->renderToImage(window, panes, {}, 0xff000000u);
+    const auto pick = renderer->takeOverviewCard();
+    ASSERT_TRUE(pick);
+    EXPECT_EQ(pick->serial, serial);
+    EXPECT_EQ(pick->card, Highlighted);
+    // Only the cards that change go to the GPU: the next frame shows card 37
+    // open and card 36 opening, and keeps the others.
+    panes[Highlighted].params.openProgress = 1.0f;
+    panes[Highlighted - 1].params.openProgress = 0.25f;
+    image = renderer->renderToImage(window, panes, {}, 0xff000000u);
+    EXPECT_PIXEL(image, centre(Highlighted), qRgb(255, 255, 255));
+    EXPECT_PIXEL(image, centre(Highlighted - 1), qRgb(64, 255, 0));
+    EXPECT_PIXEL(image, centre(3), qRgb(255, 255, 0));
+    // Fewer cards: the ones that went are not cards any more.
+    panes.resize(Highlighted + 1);
+    image = renderer->renderToImage(window, panes, {}, 0xff000000u);
+    EXPECT_PIXEL(image, centre(Highlighted - 1), qRgb(64, 0, 0));
+    EXPECT_PIXEL(image, centre(Count - 1), qRgb(0, 0, 0));
+}
+
+TEST_F(Render, AnOverviewCardPickNamesACardPastTheTwoHundredAndFiftyFifth)
+{
+    // The pick writes a card number of 16 bits: card 299 is not card 43.
+    ShaderProgramSource source;
+    source.id = QStringLiteral("card-300");
+    source.code =
+        "#include <terminal_panes.glsl>\n"
+        "vec4 pTerminal(vec2 uv) { return vec4(1.0); }\n"
+        "float pOverviewCard(vec2 p) { return 300.0; }\n";
+    QString error;
+    auto program = ShaderProgram::compile(source, &error);
+    ASSERT_TRUE(program) << error.toStdString();
+    ShaderChains chains;
+    chains.overview = {program};
+    renderer->setShaderChains(chains);
+    const QSize window(64, 32);
+    WindowRenderer::Pane pane{&snapshot, {}};
+    pane.params.rect = QRect(QPoint(), window);
+    pane.params.focused = true;
+    renderer->setOverview(overviewAt(true, 1.0f, 0.0f, Clock::now()));
+    const std::uint64_t serial = renderer->requestOverviewCard({10, 10});
+    ASSERT_FALSE(renderer->renderToImage(window, {pane}, {}, 0xff000000u).isNull());
+    ASSERT_FALSE(renderer->renderToImage(window, {pane}, {}, 0xff000000u).isNull());
+    const auto pick = renderer->takeOverviewCard();
+    ASSERT_TRUE(pick);
+    EXPECT_EQ(pick->serial, serial);
+    EXPECT_EQ(pick->card, 299);
 }
 
 TEST_F(Render, AFlatPanesPackTakesTheEffectsOfThePaneUnderEachPixel)

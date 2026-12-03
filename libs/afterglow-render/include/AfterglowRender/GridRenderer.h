@@ -743,6 +743,7 @@ private:
         std::uint64_t seenFrame = 0;
     };
     std::unordered_map<std::uint64_t, CursorTrack> m_cursorTracks; ///< by PaneSnapshot::identity
+    std::vector<TerminalPaneCard> m_paneCards; ///< the cards of the last frame with shaders, kept for its allocation
     std::vector<std::unique_ptr<QRhiShaderResourceBindings>> m_pageBindings;
     std::unique_ptr<QRhiBuffer> m_uniforms;
     std::unique_ptr<QRhiBuffer> m_instances;

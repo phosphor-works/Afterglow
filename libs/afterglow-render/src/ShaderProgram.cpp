@@ -84,8 +84,11 @@ const QList<PhosphorShaders::EntryCandidate>& overviewCardEntry()
                         "    depthBuffer = vec4(0.0);\n"
                         "    float card = pOverviewCard(uWindowMouse.xy);\n"
                         "    if (card < 0.5) discard;\n"
-                        "    // An 8-bit target: the number of cards fits in it.\n"
-                        "    fragColor = vec4(floor(clamp(card, 0.0, 255.0) + 0.5) / 255.0, 0.0, 0.0, 1.0);\n"
+                        "    // An 8-bit target: the card goes into red (the low 8 bits) and\n"
+                        "    // green (the high 8 bits).\n"
+                        "    float number = floor(clamp(card, 0.0, 65535.0) + 0.5);\n"
+                        "    float high = floor(number / 256.0);\n"
+                        "    fragColor = vec4((number - high * 256.0) / 255.0, high / 255.0, 0.0, 1.0);\n"
                         "}\n")}};
     return candidates;
 }

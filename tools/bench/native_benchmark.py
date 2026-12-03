@@ -651,6 +651,8 @@ def main():
                         help='The files of the transfer case: random bytes, or the rows of a log')
     parser.add_argument('--pane-effects', nargs='+', choices=list(PANE_EFFECTS), default=list(PANE_EFFECTS),
                         help='The Shaders.paneEffects of the panes case')
+    parser.add_argument('--pane-counts', nargs='+', type=int, choices=[1, 4, 16, 32, 64],
+                        help='The pane counts of the panes case (all of them when not given)')
     parser.add_argument('--overview-packs', nargs='+', choices=list(OVERVIEW_PACKS), default=list(OVERVIEW_PACKS),
                         help='The packs of the overview case')
     parser.add_argument('--wheel-scroll', nargs='+', choices=list(WHEEL_ANIMATION), default=list(WHEEL_ANIMATION),
@@ -717,10 +719,12 @@ def main():
              ('wheel',100000,1),('wheel',1000000,1),('attach',0,1),('attach',100000,1),('attach',1000000,1),('resize',100000,1),
              ('history',0,1),('history',100000,1),('history',1000000,1),
              ('input',0,1),('input-load',0,1),('scripts',0,1),('scripts',0,8),('scripts',0,32),
-             ('shader',1000,1),('panes',0,1),('panes',0,4),('panes',0,16),('panes',0,32),('overview',0,4),('overview',0,16),
+             ('shader',1000,1),('panes',0,1),('panes',0,4),('panes',0,16),('panes',0,32),('panes',0,64),('overview',0,4),('overview',0,16),
              ('image',0,1),('transfer',0,1)]
     if args.cases:
         cases = [case for case in cases if case[0] in args.cases]
+    if args.pane_counts:
+        cases = [case for case in cases if case[0] != 'panes' or case[2] in args.pane_counts]
     results = []
     def record(result):
         results.append(result)

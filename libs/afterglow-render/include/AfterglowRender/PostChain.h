@@ -336,9 +336,12 @@ public:
     /// frame's passes: @p window is the region that the window chain drew, in
     /// device pixels, and gets its pointer at the requested point.
     void recordOverviewCardPick(RenderFrame& frame, const ShaderRegionState& window, const ShaderFrameTime& time);
-    /// The pane block for this frame (terminal_panes.glsl), into @p updates
-    /// before the frame's first pass.
-    void uploadPanes(QRhiResourceUpdateBatch* updates, const TerminalPaneUniforms& panes);
+    /// The pane block and the pane cards for this frame (terminal_panes.glsl),
+    /// into @p updates before the frame's first pass. The cards buffer grows
+    /// to hold every card, and only the cards that changed since the last
+    /// upload go to the GPU.
+    void uploadPanes(QRhiResourceUpdateBatch* updates, const TerminalPaneUniforms& panes,
+                     const std::vector<TerminalPaneCard>& cards);
     /// After prepare(): a clearing, window-sized target for a tab that is not
     /// the current one (an overview card, the tab a switch leaves, or a
     /// closing pane), compatible with the grid's pipelines. All of them share
@@ -498,6 +501,8 @@ private:
     /// The scene block (terminal_scene.glsl) that goes with uniform buffer @p index.
     QRhiBuffer* sceneBuffer(int index);
     QRhiBuffer* panesBuffer();
+    /// The pane cards (std430, binding 22), with room for m_paneCardCapacity cards.
+    QRhiBuffer* paneCardsBuffer();
     void fill(TerminalUniforms& u, const ShaderRegionState& s, const ShaderFrameTime& t, const ShaderProgram& program,
               const BufferInputs* buffers = nullptr) const;
 
@@ -542,6 +547,11 @@ private:
     std::vector<ShaderRegionState> m_overlayTransitions; ///< for the next record()
     bool m_tabImageUsed = false; ///< tabImageTarget() was called since the last prepare()
     std::unique_ptr<QRhiBuffer> m_panesUbo;
+    std::unique_ptr<QRhiBuffer> m_paneCards;
+    int m_paneCardCapacity = 16;
+    /// What m_paneCards holds, all m_paneCardCapacity cards; empty while its
+    /// contents are not known (a new buffer).
+    std::vector<TerminalPaneCard> m_paneCardsShown;
     std::unique_ptr<QRhiTexture> m_tabImage;
     std::unique_ptr<QRhiTexture> m_tabAtlas;
     std::unique_ptr<QRhiTextureRenderTarget> m_tabImageTarget;
