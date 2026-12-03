@@ -273,6 +273,14 @@ public:
     {
         m_cpuBudgetMs = ms;
     }
+    /// For tests: stops the clock of the budget windows (callbacks, CPU
+    /// time, effects, results) and moves it on by @p ms. From the first
+    /// call, the windows move only with this call, so that a test does not
+    /// depend on how fast the machine runs it.
+    void advanceClockForTest(qint64 ms)
+    {
+        m_stoppedClock = clockMs() + ms;
+    }
     /// Scripts.config: an object of options for each script or package ID.
     /// Each option replaces the one of the same name in the package's
     /// config (a shallow merge) in ev.config.
@@ -380,6 +388,12 @@ private:
     /// When a call waits for CPU time: counts a second that used the whole
     /// budget, and disables a script that does so too many seconds in a row.
     void noteCpu(const ScriptPtr& script);
+    /// The clock of the budget windows, in ms: m_clock, or the clock that
+    /// advanceClockForTest() stopped.
+    qint64 clockMs() const
+    {
+        return m_stoppedClock ? *m_stoppedClock : m_clock.elapsed();
+    }
     /// Whether the pane exists, cheaply when the window can tell.
     bool paneExists(quint32 pane) const;
     /// The event's pane: its record, or only its id once it has closed.
@@ -442,6 +456,7 @@ private:
     std::vector<ScriptPtr> m_scripts;
     QMap<QString, QString> m_packageShaders;
     QElapsedTimer m_clock;
+    std::optional<qint64> m_stoppedClock; ///< advanceClockForTest()
     CommandLimits m_limits;
     int m_cpuBudgetMs = DefaultCpuBudgetMs;
     QVariantMap m_scriptConfigs;

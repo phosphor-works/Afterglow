@@ -7292,14 +7292,10 @@ TEST_F(ScriptHostTest, SceneControlsKeepsOnlyAcceptedValuesInItsLayer)
     ASSERT_NO_FATAL_FAILURE(edit(QStringLiteral("strength"), QStringLiteral("0.5")));
     EXPECT_EQ(sent.last(), QVariantMap({{QStringLiteral("radius"), 2}, {QStringLiteral("strength"), 0.5}}));
 
-    // Each edit applies six effects: wait for the second of the applied
-    // effects (ScriptHost::MaxEffectsPerSecond) to pass, so that the next
-    // twelve are not rate_limited.
-    await(
-        [] {
-            return false;
-        },
-        1100);
+    // Each edit applies six effects: the second of the applied effects
+    // (ScriptHost::MaxEffectsPerSecond) passes, so that the next twelve are
+    // not rate_limited.
+    host->advanceClockForTest(1000);
     // After a preset, an edit keeps the preset's values, not the effective ones.
     choice = QStringLiteral("@preset");
     ASSERT_TRUE(run(QStringLiteral("scene-controls.open"), 7));
@@ -9684,6 +9680,9 @@ return {
 }
 )");
     host->setEnabled(true);
+    // The budget windows move only when the test moves them: a loaded
+    // machine that runs the calls slowly changes no count.
+    host->advanceClockForTest(0);
     QString owner;
     // The owner, as the window names it: the one that applies its effects.
     host->dispatch(QStringLiteral("on_mux_changed"), 0, {{QStringLiteral("sessions"), QVariantList{}}});
@@ -9715,30 +9714,34 @@ return {
     dispatchNews();
     EXPECT_EQ(texts(), news);
     EXPECT_EQ(firstDiagnostic()[QStringLiteral("dropped_callbacks")].toULongLong(), 1u);
-    // Past the CPU budget: the bell spends it, the next bell is dropped, and
-    // the news waits. A config that changes while on_config_changed waits
-    // reaches it as it is when the handler starts.
+    // Past the CPU budget: the bells spend it, the first bell that finds it
+    // spent is dropped, and the news waits. A config that changes while
+    // on_config_changed waits reaches it as it is when the handler starts.
     rec.applied.clear();
     host->setCpuBudget(1);
-    // A new second for the callback limit: a title gets through again.
     const auto droppedNow = [&] {
         return firstDiagnostic()[QStringLiteral("dropped_callbacks")].toULongLong();
     };
-    ASSERT_TRUE(await(
-        [&] {
-            const quint64 before = droppedNow();
-            host->dispatch(QStringLiteral("on_title"), 7, {{QStringLiteral("title"), QStringLiteral("t")}});
-            return droppedNow() == before;
-        },
-        3000));
+    // A new second: the callback limit and the CPU budget have room again.
+    host->advanceClockForTest(1000);
     const quint64 droppedBefore = droppedNow();
-    host->dispatch(QStringLiteral("on_bell"), 7);
-    host->dispatch(QStringLiteral("on_bell"), 7);
+    // The CPU time of a bell depends on the machine: the bells go on until
+    // the budget is spent.
+    int bells = 0;
+    while (droppedNow() == droppedBefore && bells < ScriptHost::MaxCallbacksPerSecond) {
+        host->dispatch(QStringLiteral("on_bell"), 7);
+        ++bells;
+    }
     const quint64 dropped = droppedNow();
-    EXPECT_EQ(dropped, droppedBefore + 1);
+    ASSERT_EQ(dropped, droppedBefore + 1);
+    // The new second let the first bell run.
+    EXPECT_GE(bells, 2);
     dispatchNews();
     host->setScriptConfigs({{QStringLiteral("news"), QVariantMap{{QStringLiteral("mode"), QStringLiteral("late")}}}});
+    pump();
     EXPECT_TRUE(rec.applied.isEmpty());
+    // Once the bells' CPU time leaves the window, the news runs, in order.
+    host->advanceClockForTest(1000);
     ASSERT_TRUE(await([&] {
         return rec.applied.size() == 4;
     }));
@@ -10488,20 +10491,28 @@ TEST_F(ScriptHostTest, AgentFleetKeepsTheDrawTimerWhileTheDockBudgetIsSpent)
                           {QStringLiteral("title"), QStringLiteral("build")}});
     }
     fleetWindow();
+    // The host's budget windows stay in one second: only the fleet's own
+    // dock budget (DockBudget) holds docks back.
+    host->advanceClockForTest(0);
     host->setEnabled(true);
     pump();
 
     rec.applied.clear();
     rec.results.clear();
     // Each event changes the header of another pane and the sidebar, and the
-    // draw timer's call follows it. The docks spend the dock budget before the
-    // stream ends. No tick comes: the host's budgets count real seconds.
-    for (int i = 0; i < 40; ++i) {
+    // draw timer's call follows it. The docks of the load and of the stream
+    // spend the fleet's dock budget before the stream ends. No tick of the
+    // fleet comes, and the stream stays within the host's callback limit.
+    const int events = (ScriptHost::MaxCallbacksPerSecond - 2) / 2;
+    for (int i = 0; i < events; ++i) {
         const quint32 pane = 100 + quint32(i % 4);
         paneState[pane][QStringLiteral("title")] = QStringLiteral("t%1").arg(i);
         host->dispatch(QStringLiteral("on_title"), pane, {{QStringLiteral("title"), QStringLiteral("t%1").arg(i)}});
         host->dispatch(QStringLiteral("on_timer"), 0, {{QStringLiteral("name"), QStringLiteral("draw")}});
     }
+    const auto stats = firstDiagnostic();
+    ASSERT_EQ(stats[QStringLiteral("dropped_callbacks")].toULongLong(), 0u);
+    ASSERT_EQ(stats[QStringLiteral("dropped_effects")].toULongLong(), 0u);
     // The host applies timers itself: they show only in the results.
     int timers = 0;
     for (const auto& [effect, error] : std::as_const(rec.results)) {
@@ -10509,9 +10520,14 @@ TEST_F(ScriptHostTest, AgentFleetKeepsTheDrawTimerWhileTheDockBudgetIsSpent)
             && effect.value(QStringLiteral("name")) == QLatin1String("draw"))
             ++timers;
     }
-    // The budget held docks back: the stream tested what it must.
-    EXPECT_LT(appliedOf(QStringLiteral("dock")).size(), 80) << appliedOf(QStringLiteral("dock")).size();
     EXPECT_LE(timers, 1);
+    // The fleet held docks back: the next ticks give its budget room, and
+    // they go then.
+    const qsizetype streamed = appliedOf(QStringLiteral("dock")).size();
+    host->advanceClockForTest(1000);
+    for (int i = 0; i < 2; ++i)
+        host->dispatch(QStringLiteral("on_timer"), 0, {{QStringLiteral("name"), QStringLiteral("tick")}});
+    EXPECT_GT(appliedOf(QStringLiteral("dock")).size(), streamed) << streamed;
 }
 
 // A save of the toggles that fails for another cause than a conflict reads

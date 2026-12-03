@@ -135,8 +135,8 @@ struct ScriptHost::Script
     quint64 droppedCallbacks = 0, droppedEffects = 0, droppedResults = 0, delayedCallbacks = 0;
     /// CPU time of the calls (CallTimer), for the diagnostics.
     qint64 lastCallNs = 0, maxCallNs = 0, totalCallNs = 0;
-    /// The host's clock, for the CPU window.
-    const QElapsedTimer* clock = nullptr;
+    /// The host, whose clock (clockMs) the CPU window reads.
+    const ScriptHost* host = nullptr;
     /// CPU time in the last second, for Scripts.cpuBudget: when each
     /// part of a call ended (ms on the clock), and its ns. Every part counts:
     /// a resume after a wait, and the cleanup of a run that ended, too.
@@ -189,9 +189,9 @@ struct ScriptHost::Script
         if (outcome.status != LuauEngine::CallStatus::Ok && flowCount() > flowsBefore) {
             engine->callModule(module, QStringLiteral("__abandon"), {flowsBefore}, timeoutMs);
         }
-        if (clock) {
+        if (host) {
             const qint64 spent = elapsed.nsecsElapsed();
-            cpu.emplace_back(clock->elapsed(), spent);
+            cpu.emplace_back(host->clockMs(), spent);
             cpuNs += spent;
         }
         return outcome;
@@ -1074,7 +1074,7 @@ ScriptHost::ScriptPtr ScriptHost::load(const QString& path, const QByteArray& so
     auto script = std::make_shared<Script>();
     script->path = path;
     script->source = source;
-    script->clock = &m_clock;
+    script->host = this;
     script->engine = std::make_unique<LuauEngine>(m_watchdog, MemoryCapBytes);
     // The limits count the script's own work: on a loaded machine, the wall
     // clock runs on while the GUI thread waits for a CPU, and a handler that
@@ -1705,7 +1705,7 @@ QVariantMap ScriptHost::eventPane(quint32 pane) const
 bool ScriptHost::admitCallback(Script& script, bool task)
 {
     std::deque<qint64>& calls = task ? script.taskCallbacks : script.callbacks;
-    const qint64 now = m_clock.elapsed();
+    const qint64 now = clockMs();
     while (!calls.empty() && now - calls.front() >= 1000)
         calls.pop_front();
     // Past the CPU budget an event is dropped: the next one of its kind (a
@@ -1722,7 +1722,7 @@ bool ScriptHost::admitCallback(Script& script, bool task)
 
 qint64 ScriptHost::cpuUsed(Script& script) const
 {
-    const qint64 now = m_clock.elapsed();
+    const qint64 now = clockMs();
     while (!script.cpu.empty() && now - script.cpu.front().first >= 1000) {
         script.cpuNs -= script.cpu.front().second;
         script.cpu.pop_front();
@@ -1769,7 +1769,7 @@ void ScriptHost::drainDelayed(const ScriptPtr& script)
     if (script->delayed.empty() || script->disabled || script->retiring || script->drainDue)
         return;
     // Until enough of the last second's handler CPU time has left the window.
-    const qint64 now = m_clock.elapsed();
+    const qint64 now = clockMs();
     qint64 excess = script->cpuNs - qint64(m_cpuBudgetMs) * 1000000;
     qint64 wait = 1;
     for (const auto& [ended, ns] : script->cpu) {
@@ -1794,7 +1794,7 @@ void ScriptHost::noteCpu(const ScriptPtr& script)
 {
     if (script->disabled || script->retiring || cpuRoom(*script))
         return;
-    const qint64 now = m_clock.elapsed();
+    const qint64 now = clockMs();
     // Once for each second: the calls that it drops or delays keep the
     // script at its budget until the window moves on.
     if (script->lastOverrun >= 0 && now - script->lastOverrun < 1000)
@@ -2753,7 +2753,7 @@ void ScriptHost::queueResult(const ScriptPtr& script, const QString& request, co
     if (script->disabled || script->retiring || !script->engine->hasFunction(script->module, handler)) {
         return;
     }
-    const qint64 now = m_clock.elapsed();
+    const qint64 now = clockMs();
     while (!script->results.empty() && now - script->results.front() >= 1000) {
         script->results.pop_front();
     }
@@ -2826,7 +2826,7 @@ void ScriptHost::queueResult(const ScriptPtr& script, const QString& request, co
 
 bool ScriptHost::withinBudget(Script& script, const QString& kind, bool structural)
 {
-    const qint64 now = m_clock.elapsed();
+    const qint64 now = clockMs();
     auto admit = [now](std::deque<qint64>& times, qint64 window, int limit) {
         while (!times.empty() && now - times.front() >= window) {
             times.pop_front();
