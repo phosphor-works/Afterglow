@@ -312,6 +312,14 @@ private:
     ScreenState m_screens[2];
     /// writeRows(): the hashes of the replica's rows before a frame's copies.
     std::vector<std::uint64_t> m_replicaRows;
+    /// collectStyles(): for each style id, the last collection that took it.
+    std::vector<std::uint32_t> m_styleMarks;
+    std::uint32_t m_styleCollection = 0;
+    /// The style ids of @p row, each once, in the order of their first cells,
+    /// in @p styles: no sort, which cost the most of a frame of a screen
+    /// with a color for each cell. The order depends on the cells only, so
+    /// equal rows hash equal (stylesHash()).
+    void collectStyles(const Row& row, std::vector<std::uint32_t>& styles);
     /// markText(): the rows of each screen that the text needs, in stable
     /// ids, from floor to total: the history, then the visible rows.
     struct TextMark
