@@ -711,17 +711,25 @@ void FrameBuilder::buildPane(const PaneSnapshot& s, const PaneParams& p, FontSet
             if (c.mcScale != 0 || hidden(c)) {
                 continue;
             }
-            const float left = ox + float(cx) * cellW;
-            const std::uint32_t fg = colorAt(cx, y, c.fg);
             const bool hovered = (p.hoveredLink != 0 && c.link == p.hoveredLink)
                 || (y == p.hoverRow && c.logicalColumn >= p.hoverColStart && c.logicalColumn <= p.hoverColEnd);
-            if (hovered && c.underline == UnderlineStyle::None) {
+            const bool hoverLine = hovered && c.underline == UnderlineStyle::None;
+            const bool strikethrough = (c.attrs & Strikethrough) && alphaOf(c.fg) != 0;
+            const bool overline = (c.attrs & Overline) && alphaOf(c.fg) != 0;
+            // Most cells draw none of these, and colorAt() looks up the
+            // cursors. Only a cell that draws one asks for its color.
+            if (!hoverLine && !strikethrough && !overline) {
+                continue;
+            }
+            const float left = ox + float(cx) * cellW;
+            const std::uint32_t fg = colorAt(cx, y, c.fg);
+            if (hoverLine) {
                 solid(left, std::round(uy - th / 2), cellW, th, fg);
             }
-            if ((c.attrs & Strikethrough) && alphaOf(c.fg) != 0) {
+            if (strikethrough) {
                 solid(left, std::round(lineTop + float(m.strikethroughPosition * ys) - th / 2), cellW, th, fg);
             }
-            if ((c.attrs & Overline) && alphaOf(c.fg) != 0) {
+            if (overline) {
                 solid(left, lineTop, cellW, th, fg);
             }
         }

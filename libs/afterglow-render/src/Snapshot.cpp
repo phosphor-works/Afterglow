@@ -197,6 +197,18 @@ void PaneSnapshot::capture(const Terminal& t, const Selection* selection, const 
     // Unicode placeholders continue from the placeholder to their left: the
     // store's own decoder, so both read a run the same way.
     AfterglowVt::PlaceholderDecoder placeholders;
+    // What a cell that is neither selected nor in a match takes from its
+    // style alone. Neighboring cells mostly share a style: the next cell of
+    // the same style copies it, instead of resolving its colors again.
+    struct ByStyle
+    {
+        bool valid = false;
+        std::uint32_t styleId = 0;
+        std::uint32_t fg = 0, bg = 0, underlineColor = 0, link = 0;
+        std::uint16_t attrs = 0;
+        AfterglowVt::UnderlineStyle underline = AfterglowVt::UnderlineStyle::None;
+        bool backgroundOverride = false, backgroundUsesWindowOpacity = false, blinks = false;
+    } byStyle;
     for (int y = 0; y < captureRows; ++y) {
         const Row& row = scr.absoluteRow(top + std::size_t(y));
         lineSizes[std::size_t(y)] = row.lineSize;
@@ -219,64 +231,97 @@ void PaneSnapshot::capture(const Terminal& t, const Selection* selection, const 
         }
         for (int x = 0; x < cols; ++x) {
             const Cell& c = row.at(x);
-            const Style& st = scr.styles().get(c.styleId());
             const bool selected = hasSelection && range.contains(rowId, x);
             SnapshotCell& out = cells[std::size_t(y) * std::size_t(cols) + std::size_t(x)];
             out.logicalColumn = x;
             out.bidiLevel = 0;
-
-            auto [fg, bg] = resolveColors(st);
-            const bool bgDefault = st.bg.isDefault() && !st.has(Attr::Inverse) && !selected;
             // The selection stays visible inside a match.
             const std::uint32_t highlight = rowHighlight.empty() || selected ? 0 : rowHighlight[std::size_t(x)];
-            if (selected) {
-                // OSC 17/19 colours when set; otherwise the cell inverted.
-                const Rgb* selFg = t.selectionForeground();
-                const Rgb* selBg = t.selectionBackground();
-                const Rgb invFg = bg;
-                const Rgb invBg = fg;
-                fg = selFg ? *selFg : invFg;
-                bg = selBg ? *selBg : invBg;
-            }
-            if (adjustContrast) {
-                fg = contrastFor(fg, bg);
-            }
-            hasBlinkingText |= st.has(Attr::Blink) && !c.isEmpty();
-            std::uint8_t fgAlpha = 255;
-            if (st.has(Attr::Faint)) {
-                fgAlpha = 128;
-            }
-            if (st.has(Attr::Invisible)) {
-                fgAlpha = 0;
-            }
-
-            out.cp = c.isEmpty() ? 0 : c.codepoint();
-            out.fg = packRgba(fg, fgAlpha);
-            out.bg = bgDefault ? 0 : packRgba(bg);
-            out.backgroundOverride = false;
-            out.backgroundUsesWindowOpacity = false;
-            // A selection background stays opaque, even in a transparent colour.
-            for (const auto& transparent : t.transparentColors()) {
-                if (!selected && transparent && transparent->color == bg) {
-                    out.backgroundOverride = true;
-                    out.backgroundUsesWindowOpacity = transparent->opacity < 0;
-                    out.bg = packRgba(bg, std::uint8_t(std::lround(std::max(0.0, transparent->opacity) * 255.0)));
-                    hasTransparentBackgrounds = true;
-                    break;
+            const bool plain = !selected && highlight == 0;
+            if (plain && byStyle.valid && byStyle.styleId == c.styleId()) {
+                out.fg = byStyle.fg;
+                out.bg = byStyle.bg;
+                out.backgroundOverride = byStyle.backgroundOverride;
+                out.backgroundUsesWindowOpacity = byStyle.backgroundUsesWindowOpacity;
+                out.underlineColor = byStyle.underlineColor;
+                out.attrs = byStyle.attrs;
+                out.underline = byStyle.underline;
+                out.link = byStyle.link;
+                hasBlinkingText |= byStyle.blinks && !c.isEmpty();
+            } else {
+                const Style& st = scr.styles().get(c.styleId());
+                auto [fg, bg] = resolveColors(st);
+                const bool bgDefault = st.bg.isDefault() && !st.has(Attr::Inverse) && !selected;
+                if (selected) {
+                    // OSC 17/19 colors when set, else the cell inverted.
+                    const Rgb* selFg = t.selectionForeground();
+                    const Rgb* selBg = t.selectionBackground();
+                    const Rgb invFg = bg;
+                    const Rgb invBg = fg;
+                    fg = selFg ? *selFg : invFg;
+                    bg = selBg ? *selBg : invBg;
                 }
+                if (adjustContrast) {
+                    fg = contrastFor(fg, bg);
+                }
+                hasBlinkingText |= st.has(Attr::Blink) && !c.isEmpty();
+                std::uint8_t fgAlpha = 255;
+                if (st.has(Attr::Faint)) {
+                    fgAlpha = 128;
+                }
+                if (st.has(Attr::Invisible)) {
+                    fgAlpha = 0;
+                }
+
+                out.fg = packRgba(fg, fgAlpha);
+                out.bg = bgDefault ? 0 : packRgba(bg);
+                out.backgroundOverride = false;
+                out.backgroundUsesWindowOpacity = false;
+                // A selection background stays opaque, even in a transparent color.
+                for (const auto& transparent : t.transparentColors()) {
+                    if (!selected && transparent && transparent->color == bg) {
+                        out.backgroundOverride = true;
+                        out.backgroundUsesWindowOpacity = transparent->opacity < 0;
+                        out.bg = packRgba(bg, std::uint8_t(std::lround(std::max(0.0, transparent->opacity) * 255.0)));
+                        hasTransparentBackgrounds = true;
+                        break;
+                    }
+                }
+                if (highlight != 0) {
+                    // Matches read as dark text on the highlight color.
+                    out.bg = highlight;
+                    out.backgroundOverride = out.backgroundUsesWindowOpacity = false;
+                    // Concealed and faint text keep their opacity.
+                    out.fg = (search.textColor & 0x00FFFFFFu) | (std::uint32_t(fgAlpha) << 24);
+                }
+                // An SGR 58 color is concealed and faded with the text.
+                out.underlineColor =
+                    st.underlineColor.isDefault() ? out.fg : packRgba(resolve(st.underlineColor, fg), fgAlpha);
+                out.attrs = st.attrs;
+                out.underline = st.underline;
+                out.link = 0;
+                if (st.link != 0) {
+                    auto [it, fresh] = linkIndex.try_emplace(st.link, 0);
+                    if (fresh) {
+                        links.emplace_back(scr.styles().linkUri(st.link));
+                        it->second = std::uint32_t(links.size());
+                    }
+                    out.link = it->second;
+                }
+                if (plain)
+                    byStyle = {true,
+                               c.styleId(),
+                               out.fg,
+                               out.bg,
+                               out.underlineColor,
+                               out.link,
+                               out.attrs,
+                               out.underline,
+                               out.backgroundOverride,
+                               out.backgroundUsesWindowOpacity,
+                               st.has(Attr::Blink)};
             }
-            if (highlight != 0) {
-                // Matches read as dark text on the highlight colour.
-                out.bg = highlight;
-                out.backgroundOverride = out.backgroundUsesWindowOpacity = false;
-                // Concealed and faint text keep their opacity.
-                out.fg = (search.textColor & 0x00FFFFFFu) | (std::uint32_t(fgAlpha) << 24);
-            }
-            // An SGR 58 colour is concealed and faded with the text.
-            out.underlineColor =
-                st.underlineColor.isDefault() ? out.fg : packRgba(resolve(st.underlineColor, fg), fgAlpha);
-            out.attrs = st.attrs;
-            out.underline = st.underline;
+            out.cp = c.isEmpty() ? 0 : c.codepoint();
             out.width = std::uint8_t(c.width());
             out.mcScale = 0;
             if (c.isMulticell()) {
@@ -288,15 +333,6 @@ void PaneSnapshot::capture(const Terminal& t, const Selection* selection, const 
                     out.mcDx = std::uint8_t(c.multicellDx());
                     out.mcDy = std::uint8_t(c.multicellDy());
                 }
-            }
-            out.link = 0;
-            if (st.link != 0) {
-                auto [it, fresh] = linkIndex.try_emplace(st.link, 0);
-                if (fresh) {
-                    links.emplace_back(scr.styles().linkUri(st.link));
-                    it->second = std::uint32_t(links.size());
-                }
-                out.link = it->second;
             }
             out.grapheme = 0;
             // Every cell goes through the decoder, so any other cell ends a run.
