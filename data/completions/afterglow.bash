@@ -28,7 +28,7 @@ goto_tab_6 goto_tab_7 goto_tab_8 goto_tab_9 close_window toggle_fullscreen next_
 show_last_output show_first_output_on_screen show_last_visited_output copy_mode copy paste select_all clear_screen clear_scrollback save_scrollback reset notify_on_finish monitor_activity monitor_silence focus_left focus_right focus_up
 focus_down equalize_splits toggle_pane_zoom toggle_sync_input resize_left resize_right resize_up resize_down font_bigger font_smaller
 font_reset font_bigger_all font_smaller_all font_reset_all scroll_page_up scroll_page_down scroll_top scroll_bottom jump_prompt_up jump_prompt_down search
-command_palette reload_config open_config choose_theme show_urls_open show_urls_copy unicode_input"
+command_palette show_menu reload_config open_config choose_theme show_urls_open show_urls_copy unicode_input"
 
 # Completes the command line from words[$1] on as a command of its own.
 _afterglow_offset()

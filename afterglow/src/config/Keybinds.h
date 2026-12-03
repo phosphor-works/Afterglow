@@ -109,6 +109,7 @@ enum class Action {
     SwitchSession,
     EndScriptKeyMode, ///< always ends a script's key mode, so a script cannot keep the keyboard
     CancelOverlay, ///< ends the focused pane's overlay, whose result is cancelled
+    ShowMenu, ///< opens the context menu of the focused pane at its cursor
     Count, ///< not an action: the number of the values before it, for a test that goes through them
 };
 

@@ -205,13 +205,13 @@ See [panes and projects](PROJECTS.md) to move panes between windows.
 The command palette, `afterglow ctl action` and Luau can also run these actions.
 ### Input to all panes
 
-`toggle_sync_input` (Toggle Input to All Panes of the Tab) works as tmux `synchronize-panes`.
+`toggle_sync_input` (Input to All Panes of the Tab) works as tmux `synchronize-panes`.
 While it is on, the keys, text bindings, Unicode input, input method text, pastes and dropped text that go to a pane of the tab also go to every other pane of the tab.
 Each program gets a key in the keyboard modes of its own terminal.
 A badge, "Input to all panes", shows at the top right of the tab.
 A split that opens in the tab gets the input too.
 The state belongs to the tab. Other tabs keep their own state.
-The Tab submenu of the context menu has the item Input to All Panes.
+The menu of a tab and the Tab submenu of the context menu have the item Input to All Panes of the Tab, with a check mark when it is on.
 Scripts see the state as `sync_input` of the tab.
 
 Some input does not go to the other panes:
@@ -304,7 +304,7 @@ The file then holds the last 1 MiB, and a notice tells you.
 Two monitors tell you with a notice when a pane changes, as Konsole's Monitor for Activity and Monitor for Silence and tmux's `monitor-activity` and `monitor-silence` do.
 Each action turns its monitor of the focused pane on or off.
 They are in the Notify submenu of the context menu, with a check mark when they are on, and in the command palette.
-The submenu also holds Notify on Next Command Finish. The monitors have no default keys.
+The submenu also holds Notify When the Next Command Finishes. The monitors have no default keys.
 
 | Action | Notice |
 | --- | --- |
@@ -480,6 +480,23 @@ In the context menu, Copy Link Address copies the absolute path, not a `file://`
 A selection that you extend past the top or bottom of a pane scrolls one row each `Mouse.autoScrollInterval` milliseconds.
 
 When the program in a pane reports the mouse, hold Shift to select. The program does not get a press with Shift.
+
+### Context menu
+
+The context menu holds the actions of the pane, its tab, its session and its window.
+These open it:
+
+| Input | Where the menu opens |
+| --- | --- |
+| A right click, while `Mouse.rightClick` is `menu` | At the pointer |
+| Shift and a right click, whatever `Mouse.rightClick` is | At the pointer |
+| `show_menu` (Show Menu), from a key that you bind, the command palette, `afterglow ctl action` or a script | At the text cursor of the focused pane |
+| The accessible action Show Menu of a pane (see [DESKTOP.md](DESKTOP.md#pane-actions)) | At the text cursor of that pane |
+
+Shift and a right click also open the menu when the program in the pane reports the mouse, as in Ghostty.
+`show_menu` has no default key, so the Menu key and Shift+F10 go to the program.
+The items have the titles of the command palette, and they show the keys of their actions.
+A check item shows a check mark when it is on, in the menu and in the command palette.
 
 ### Drag selected text out of a pane
 

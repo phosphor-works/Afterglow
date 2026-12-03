@@ -118,6 +118,27 @@ constexpr int TabMenuClose = 40004;
 constexpr int TabMenuCloseOthers = 40005;
 constexpr int TabMenuCloseRight = 40006;
 constexpr int TabMenuDetach = 40007;
+constexpr int TabMenuSyncInput = 40008;
+
+QVariant menuEntry(int id, const QString& title, const char* icon, const QString& shortcut = {}, bool enabled = true,
+                   std::optional<bool> checked = std::nullopt)
+{
+    QVariantMap entry{{QStringLiteral("id"), id},
+                      {QStringLiteral("title"), title},
+                      {QStringLiteral("icon"), QString::fromLatin1(icon)},
+                      {QStringLiteral("shortcut"), shortcut},
+                      {QStringLiteral("enabled"), enabled}};
+    if (checked)
+        entry.insert(QStringLiteral("checked"), *checked);
+    return entry;
+}
+
+QVariant menuSubmenu(const QString& title, const char* icon, const QVariantList& items)
+{
+    return QVariantMap{{QStringLiteral("title"), title},
+                       {QStringLiteral("icon"), QString::fromLatin1(icon)},
+                       {QStringLiteral("items"), items}};
+}
 } // namespace
 
 namespace Afterglow {
@@ -454,10 +475,11 @@ TerminalWindow::TerminalWindow(Services& services, const WindowOptions& options)
         } else if (paneAlive) {
             actOnPane(pane, Action(id));
         } else {
-            constexpr std::array windowItems{Action::CommandPalette, Action::RenameTab,     Action::NewTab,
-                                             Action::CloseTab,       Action::NewWindow,     Action::CloseWindow,
-                                             Action::OpenConfig,     Action::ReloadConfig,  Action::RenameSession,
-                                             Action::DetachSession,  Action::SwitchSession, Action::CloseOtherTabs,
+            // The items of the window, which do not need the pane. Find
+            // opens the search of the pane that has the focus now.
+            constexpr std::array windowItems{Action::CommandPalette, Action::Search,        Action::NewWindow,
+                                             Action::CloseWindow,    Action::OpenConfig,    Action::ReloadConfig,
+                                             Action::RenameSession,  Action::DetachSession, Action::SwitchSession,
                                              Action::RenameWindow,   Action::ChooseTheme};
             if (std::find(windowItems.begin(), windowItems.end(), Action(id)) != windowItems.end())
                 performAction(Action(id));
@@ -2919,6 +2941,11 @@ void TerminalWindow::runTabMenuItem(int id)
     case TabMenuDetach:
         detachTab(index);
         break;
+    case TabMenuSyncInput:
+        m_tabs[std::size_t(index)]->syncInput = !m_tabs[std::size_t(index)]->syncInput;
+        updateChrome();
+        scheduleRender();
+        break;
     case TabMenuClose:
         requestCloseTabs({index});
         break;
@@ -2985,33 +3012,39 @@ void TerminalWindow::openTabMenu(int index, const QPointF& pos)
     }
     m_menuTab = m_tabs[std::size_t(index)]->id;
     m_menuPane = nullptr; // a tab menu has no pane items
+    m_controller->openContextMenu(pos, tabMenuItems(index));
+}
+
+QVariantList TerminalWindow::tabMenuItems(int index) const
+{
+    const Tab& tab = *m_tabs[std::size_t(index)];
     const int count = int(m_tabs.size());
     Pane* firstPane = nullptr;
-    m_tabs[std::size_t(index)]->splits->forEachPane([&firstPane](Pane* p, const QRect&) {
+    tab.splits->forEachPane([&firstPane](Pane* p, const QRect&) {
         if (!firstPane)
             firstPane = p;
     });
-    auto entry = [](int id, const QString& title, const char* icon, bool enabled = true) {
-        return QVariant(QVariantMap{{QStringLiteral("id"), id},
-                                    {QStringLiteral("title"), title},
-                                    {QStringLiteral("icon"), QString::fromLatin1(icon)},
-                                    {QStringLiteral("enabled"), enabled}});
+    // The titles and keys of the actions that do the same to the current tab.
+    auto item = [this](int id, Action a, const char* icon, bool enabled = true,
+                       std::optional<bool> checked = std::nullopt) {
+        return menuEntry(id, Keybinds::title(a), icon, actionShortcuts(a).value(0), enabled, checked);
     };
     const QVariant separator = QVariantMap{{QStringLiteral("separator"), true}};
-    const QVariantList items{
-        entry(TabMenuRename, QStringLiteral("Change Tab Title\u2026"), "document-edit"),
-        entry(TabMenuNew, QStringLiteral("New Tab"), "tab-new"),
-        entry(TabMenuDetach, QStringLiteral("Detach Tab to New Window"), "window-new",
-              breakOutError(firstPane, true).isEmpty()),
+    return {
+        item(TabMenuRename, Action::RenameTab, "document-edit"),
+        item(TabMenuNew, Action::NewTab, "tab-new"),
+        item(TabMenuDetach, Action::DetachTab, "window-new", breakOutError(firstPane, true).isEmpty()),
         separator,
-        entry(TabMenuMoveLeft, QStringLiteral("Move Left"), "go-previous", index > 0),
-        entry(TabMenuMoveRight, QStringLiteral("Move Right"), "go-next", index < count - 1),
+        item(TabMenuMoveLeft, Action::MoveTabLeft, "go-previous", index > 0),
+        item(TabMenuMoveRight, Action::MoveTabRight, "go-next", index < count - 1),
         separator,
-        entry(TabMenuClose, QStringLiteral("Close Tab"), "tab-close"),
-        entry(TabMenuCloseOthers, QStringLiteral("Close Other Tabs"), "tab-close-other", count > 1),
-        entry(TabMenuCloseRight, QStringLiteral("Close Tabs to the Right"), "tab-close-other", index < count - 1),
+        item(TabMenuSyncInput, Action::ToggleSyncInput, "edit-copy-path", true, tab.syncInput),
+        separator,
+        item(TabMenuClose, Action::CloseTab, "tab-close"),
+        item(TabMenuCloseOthers, Action::CloseOtherTabs, "tab-close-other", count > 1),
+        menuEntry(TabMenuCloseRight, QStringLiteral("Close Tabs to the Right"), "tab-close-other", {},
+                  index < count - 1),
     };
-    m_controller->openContextMenu(pos, items);
 }
 
 void TerminalWindow::setFocusedPane(Pane* pane)
@@ -4754,6 +4787,13 @@ bool TerminalWindow::performAction(Action action)
     case Action::Search:
         m_controller->setSearchOpen(true);
         return true;
+    case Action::ShowMenu:
+        // At the text cursor, as the accessible Show Menu opens it: a key
+        // has no pointer.
+        if (!m_focused)
+            return false;
+        openPaneMenu(m_focused);
+        return m_controller->contextMenuOpen();
     case Action::JumpPromptUp:
     case Action::JumpPromptDown:
         // As the scroll keys: a full-screen program gets the key, as the
@@ -4931,9 +4971,13 @@ void TerminalWindow::updatePaletteActions()
         if ((a == Action::MovePaneToWindow || a == Action::DetachTab)
             && !breakOutError(m_focused, a == Action::DetachTab).isEmpty())
             continue;
-        actions.append(QVariantMap{{QStringLiteral("id"), int(a)},
-                                   {QStringLiteral("title"), Keybinds::title(a)},
-                                   {QStringLiteral("shortcut"), actionShortcuts(a).join(QStringLiteral("  "))}});
+        QVariantMap entry{{QStringLiteral("id"), int(a)},
+                          {QStringLiteral("title"), Keybinds::title(a)},
+                          {QStringLiteral("shortcut"), actionShortcuts(a).join(QStringLiteral("  "))}};
+        // A check item shows its state, as in the menu: its title has no "Toggle".
+        if (const std::optional<bool> checked = actionChecked(a, m_focused))
+            entry.insert(QStringLiteral("checked"), *checked);
+        actions.append(entry);
     }
     m_paletteCommands.clear();
     for (const ScriptCommand& c : listedScriptCommands()) {
@@ -5530,91 +5574,60 @@ bool TerminalWindow::openPathWhenFound(Pane* pane, const QPointF& pos)
 
 void TerminalWindow::openContextMenu(const QPointF& pos, const LinkHover& link)
 {
-    auto entry = [](int id, const QString& title, const char* icon, const QString& shortcut = {}, bool enabled = true) {
-        return QVariant(QVariantMap{{QStringLiteral("id"), id},
-                                    {QStringLiteral("title"), title},
-                                    {QStringLiteral("icon"), QString::fromLatin1(icon)},
-                                    {QStringLiteral("shortcut"), shortcut},
-                                    {QStringLiteral("enabled"), enabled}});
-    };
-    auto action = [&](Action a, const QString& title, const char* icon, bool enabled = true) {
-        return entry(int(a), title, icon, actionShortcuts(a).value(0), enabled);
-    };
-    auto submenu = [](const QString& title, const char* icon, const QVariantList& items) {
-        return QVariant(QVariantMap{{QStringLiteral("title"), title},
-                                    {QStringLiteral("icon"), QString::fromLatin1(icon)},
-                                    {QStringLiteral("items"), items}});
+    // The items of actions take the palette's titles: the two say the same.
+    auto action = [this](Action a, const char* icon, bool enabled = true) {
+        return menuEntry(int(a), Keybinds::title(a), icon, actionShortcuts(a).value(0), enabled,
+                         actionChecked(a, m_focused));
     };
     const QVariant separator = QVariantMap{{QStringLiteral("separator"), true}};
     const bool pane = m_focused != nullptr;
     m_menuPane = m_focused;
-    m_menuTab = 0; // a pane menu has no tab items
+    // The Tab submenu is the tab bar's menu of the current tab.
+    m_menuTab = m_currentTab < int(m_tabs.size()) ? m_tabs[std::size_t(m_currentTab)]->id : 0;
 
     QVariantList items;
     m_menuLink = link;
     if (!m_menuLink.url.isEmpty()) {
-        items << entry(MenuOpenLink, QStringLiteral("Open Link"), "internet-web-browser")
-              << entry(MenuCopyLink, QStringLiteral("Copy Link Address"), "insert-link") << separator;
+        items << menuEntry(MenuOpenLink, QStringLiteral("Open Link"), "internet-web-browser")
+              << menuEntry(MenuCopyLink, QStringLiteral("Copy Link Address"), "insert-link") << separator;
     }
-    QVariantMap notify = action(Action::NotifyOnFinish, QStringLiteral("Notify on Next Command Finish"),
-                                "preferences-desktop-notification-bell", pane)
-                             .toMap();
-    notify.insert(QStringLiteral("checked"), pane && m_notifyOnFinish.contains(m_focused.data()));
-    QVariantMap activity = action(Action::MonitorActivity, QStringLiteral("Monitor for Activity"),
-                                  "preferences-desktop-notification", pane)
-                               .toMap();
-    activity.insert(QStringLiteral("checked"), pane && m_focused->monitorsActivity());
-    QVariantMap silence =
-        action(Action::MonitorSilence, QStringLiteral("Monitor for Silence"), "preferences-desktop-notification", pane)
-            .toMap();
-    silence.insert(QStringLiteral("checked"), pane && m_focused->monitorsSilence());
-    items << action(Action::Copy, QStringLiteral("Copy"), "edit-copy", pane && inputPane(m_focused)->hasSelection())
+    items << action(Action::Copy, "edit-copy", pane && inputPane(m_focused)->hasSelection())
           // The offered types, not the text: reading it would wait on the source application.
-          << action(Action::Paste, QStringLiteral("Paste"), "edit-paste",
+          << action(Action::Paste, "edit-paste",
                     [] {
                         const QMimeData* data = QGuiApplication::clipboard()->mimeData();
                         return data && data->hasText();
                     }())
-          << action(Action::SelectAll, QStringLiteral("Select All"), "edit-select-all", pane)
-          << action(Action::Search, QStringLiteral("Find\u2026"), "edit-find")
-          << submenu(QStringLiteral("Notify"), "preferences-desktop-notification-bell",
-                     {QVariant(notify), QVariant(activity), QVariant(silence)})
-          << action(Action::CommandPalette, QStringLiteral("Command Palette\u2026"), "system-run") << separator
-          << action(Action::ClearScreen, QStringLiteral("Clear"), "edit-clear-all", pane)
-          << action(Action::ClearScrollback, QStringLiteral("Clear Scrollback"), "edit-clear-history", pane)
-          << action(Action::SaveScrollback, QStringLiteral("Save Scrollback\u2026"), "document-save-as", pane)
-          << action(Action::ResetTerminal, QStringLiteral("Reset"), "view-refresh", pane) << separator;
-    items << submenu(QStringLiteral("Split"), "view-split-left-right",
-                     {action(Action::RenamePane, QStringLiteral("Change Title\u2026"), "document-edit", pane),
-                      separator, action(Action::SplitRight, QStringLiteral("Split Right"), "view-split-left-right"),
-                      action(Action::SplitDown, QStringLiteral("Split Down"), "view-split-top-bottom"),
-                      action(Action::SplitLeft, QStringLiteral("Split Left"), "view-split-left-right"),
-                      action(Action::SplitUp, QStringLiteral("Split Up"), "view-split-top-bottom"), separator,
-                      action(Action::EqualizeSplits, QStringLiteral("Equalize Splits"), "distribute-horizontal-equal",
-                             m_splits && m_splits->paneCount() > 1),
-                      action(Action::ClosePane, QStringLiteral("Close Split"), "view-close", pane),
-                      action(Action::CloseOtherPanes, QStringLiteral("Close Other Splits"), "view-close",
-                             pane && m_splits && m_splits->paneCount() > 1)});
-    QVariantMap syncInput =
-        action(Action::ToggleSyncInput, QStringLiteral("Input to All Panes"), "edit-copy-path").toMap();
-    syncInput.insert(QStringLiteral("checked"), syncsInput(m_focused));
-    items << submenu(
-        QStringLiteral("Tab"), "tab-new",
-        {action(Action::RenameTab, QStringLiteral("Change Tab Title\u2026"), "document-edit"),
-         action(Action::NewTab, QStringLiteral("New Tab"), "tab-new"),
-         action(Action::CloseTab, QStringLiteral("Close Tab"), "tab-close"),
-         action(Action::CloseOtherTabs, QStringLiteral("Close Other Tabs"), "tab-close-other", m_tabs.size() > 1),
-         separator, QVariant(syncInput)});
+          << action(Action::SelectAll, "edit-select-all", pane) << action(Action::Search, "edit-find", pane)
+          << menuSubmenu(QStringLiteral("Notify"), "preferences-desktop-notification-bell",
+                         {action(Action::NotifyOnFinish, "preferences-desktop-notification-bell", pane),
+                          action(Action::MonitorActivity, "preferences-desktop-notification", pane),
+                          action(Action::MonitorSilence, "preferences-desktop-notification", pane)})
+          << action(Action::CommandPalette, "system-run") << separator
+          << action(Action::ClearScreen, "edit-clear-all", pane)
+          << action(Action::ClearScrollback, "edit-clear-history", pane)
+          << action(Action::SaveScrollback, "document-save-as", pane)
+          << action(Action::ResetTerminal, "view-refresh", pane) << separator;
+    items << menuSubmenu(
+        QStringLiteral("Split"), "view-split-left-right",
+        {action(Action::RenamePane, "document-edit", pane), separator,
+         action(Action::SplitRight, "view-split-left-right"), action(Action::SplitDown, "view-split-top-bottom"),
+         action(Action::SplitLeft, "view-split-left-right"), action(Action::SplitUp, "view-split-top-bottom"),
+         separator,
+         action(Action::EqualizeSplits, "distribute-horizontal-equal", m_splits && m_splits->paneCount() > 1),
+         action(Action::ClosePane, "view-close", pane),
+         action(Action::CloseOtherPanes, "view-close", pane && m_splits && m_splits->paneCount() > 1)});
+    if (m_currentTab < int(m_tabs.size()))
+        items << menuSubmenu(QStringLiteral("Tab"), "tab-new", tabMenuItems(m_currentTab));
     if (m_session) {
-        items << submenu(tr("Session %1").arg(sessionName()), "view-list-tree",
-                         {action(Action::RenameSession, QStringLiteral("Rename Session\u2026"), "document-edit"),
-                          action(Action::DetachSession, QStringLiteral("Detach Session"), "view-restore"),
-                          action(Action::SwitchSession, QStringLiteral("Switch Session\u2026"), "view-list-tree")});
+        items << menuSubmenu(tr("Session %1").arg(sessionName()), "view-list-tree",
+                             {action(Action::RenameSession, "document-edit"),
+                              action(Action::DetachSession, "view-restore"),
+                              action(Action::SwitchSession, "view-list-tree")});
     }
-    items << submenu(QStringLiteral("Window"), "window-new",
-                     {action(Action::NewWindow, QStringLiteral("New Window"), "window-new"),
-                      action(Action::RenameWindow, QStringLiteral("Change Window Title\u2026"), "document-edit"),
-                      action(Action::CloseWindow, QStringLiteral("Close Window"), "window-close")});
+    items << menuSubmenu(QStringLiteral("Window"), "window-new",
+                         {action(Action::NewWindow, "window-new"), action(Action::RenameWindow, "document-edit"),
+                          action(Action::CloseWindow, "window-close")});
     m_menuCommands.clear();
     QVariantList scripts;
     for (const ScriptCommand& c : listedScriptCommands()) {
@@ -5622,19 +5635,34 @@ void TerminalWindow::openContextMenu(const QPointF& pos, const LinkHover& link)
         if (MenuScriptBase + m_menuCommands.size() >= TabMenuRename)
             break;
         // In the Scripts submenu, away from Afterglow's own items.
-        scripts << entry(MenuScriptBase + int(m_menuCommands.size()), c.palette, "",
-                         scriptCommandShortcuts(c.token()).value(0));
+        scripts << menuEntry(MenuScriptBase + int(m_menuCommands.size()), c.palette, "",
+                             scriptCommandShortcuts(c.token()).value(0));
         m_menuCommands.append(c.token());
     }
     if (!scripts.isEmpty()) {
-        items << submenu(QStringLiteral("Scripts"), "dialog-scripts", scripts);
+        items << menuSubmenu(QStringLiteral("Scripts"), "dialog-scripts", scripts);
     }
     items << separator
-          << submenu(QStringLiteral("Config"), "configure",
-                     {action(Action::OpenConfig, QStringLiteral("Open Config"), "document-open"),
-                      action(Action::ReloadConfig, QStringLiteral("Reload Config"), "view-refresh"),
-                      action(Action::ChooseTheme, QStringLiteral("Choose Theme\u2026"), "color-management")});
+          << menuSubmenu(QStringLiteral("Config"), "configure",
+                         {action(Action::OpenConfig, "document-open"), action(Action::ReloadConfig, "view-refresh"),
+                          action(Action::ChooseTheme, "color-management")});
     m_controller->openContextMenu(pos, items);
+}
+
+std::optional<bool> TerminalWindow::actionChecked(Action action, const Pane* pane) const
+{
+    switch (action) {
+    case Action::NotifyOnFinish:
+        return pane && m_notifyOnFinish.contains(pane);
+    case Action::MonitorActivity:
+        return pane && pane->monitorsActivity();
+    case Action::MonitorSilence:
+        return pane && pane->monitorsSilence();
+    case Action::ToggleSyncInput:
+        return syncsInput(pane);
+    default:
+        return std::nullopt;
+    }
 }
 
 bool TerminalWindow::chromePromptOpen() const
@@ -7547,15 +7575,24 @@ void TerminalWindow::mousePressEvent(QMouseEvent* e)
         }
     }
     if (e->button() == Qt::RightButton) {
-        switch (mouse.rightClick) {
-        case MouseSettings::RightClick::Menu: {
+        auto openMenu = [&] {
             // Only a link under the pointer: not one at the focused pane's
             // edge, where a click on a divider would clamp to.
             Pane* under = paneUnder(e->position());
             openContextMenu(e->position(),
                             under == m_focused ? linkAt(inputPane(m_focused), e->position()) : LinkHover{});
-            break;
+        };
+        // Shift and a right click open the menu whatever Mouse.rightClick
+        // does, also over a program that reports the mouse, which does not
+        // get a press with Shift (as in Ghostty).
+        if ((e->modifiers() & chordModifiers) == Qt::ShiftModifier) {
+            openMenu();
+            return;
         }
+        switch (mouse.rightClick) {
+        case MouseSettings::RightClick::Menu:
+            openMenu();
+            break;
         case MouseSettings::RightClick::Paste:
             paste(QClipboard::Clipboard);
             break;

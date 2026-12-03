@@ -866,6 +866,9 @@ private:
     void sessionRenamed(const QString& previous);
     /// The menu of the tab at @p index, at @p pos (logical pixels).
     void openTabMenu(int index, const QPointF& pos);
+    /// The items of the menu of the tab at @p index: the tab bar's menu, and
+    /// the Tab submenu of the context menu for the current tab.
+    QVariantList tabMenuItems(int index) const;
     void runTabMenuItem(int id);
     /// Closes every tab but the one at @p index, after the question of
     /// Terminal.confirmClose. False when it is the only tab.
@@ -1968,6 +1971,9 @@ private:
     /// The right-click menu, at @p pos (logical pixels), with @p link, the
     /// link it opens and copies, if any.
     void openContextMenu(const QPointF& pos, const LinkHover& link);
+    /// Whether the check item of @p action is on for @p pane, as the menu
+    /// and the palette show it; nothing for an action that is not a check item.
+    std::optional<bool> actionChecked(Action action, const Pane* pane) const;
     /// Opens @p url with Links.openWith, or the desktop's handler.
     void openLink(const QString& url);
     /// The link modifier (Links.modifier) is in @p modifiers, or none is
@@ -1982,10 +1988,11 @@ private:
     /// The pane the context menu was opened on: its items act on it, even
     /// when the focus moved while the menu was open.
     QPointer<Pane> m_menuPane;
-    /// Tab::id of the tab the last menu was opened on (0: a pane menu, or
-    /// none). A dismissed tab menu leaves it set, which is harmless: closing a
-    /// closed menu does nothing. An id, not an address: a tab created after a
-    /// move can reuse a freed one.
+    /// Tab::id of the tab the last menu was opened on: the tab of a tab
+    /// menu, the current tab of a pane menu (its Tab submenu), 0 for none. A
+    /// dismissed menu leaves it set, which is harmless: closing a closed menu
+    /// does nothing. An id, not an address: a tab created after a move can
+    /// reuse a freed one.
     quint32 m_menuTab = 0;
     /// What the open title prompt renames: a pane, or (pane null) the tab
     /// with this Tab::id (0: none).

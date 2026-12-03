@@ -16,6 +16,9 @@ Item {
         id: metrics
         font: input.font
     }
+    FontMetrics {
+        id: checkMetrics
+    }
     readonly property var matches: {
         const words = filter.toLowerCase().split(/\s+/).filter(w => w.length > 0);
         return controller.actions.filter(a => {
@@ -139,14 +142,32 @@ Item {
                     width: Math.max(0, list.width - (scrollBar.visible ? scrollBar.width + 8 : 0))
                     height: commandPalette.rowHeight
                     text: modelData.title
-                    contentItem: Label {
-                        text: row.text
-                        textFormat: Text.PlainText
-                        font: row.font
-                        color: row.highlighted ? row.palette.highlightedText : row.palette.text
-                        elide: Text.ElideRight
-                        verticalAlignment: Text.AlignVCenter
+                    // A check item (monitors, input to all panes) shows its
+                    // state as the context menu does. Not checkable: a click
+                    // runs the action, which changes the state.
+                    readonly property bool checkItem: modelData.checked !== undefined
+                    contentItem: RowLayout {
+                        spacing: 6
+                        Label {
+                            visible: row.checkItem
+                            text: row.modelData.checked === true ? "✓" : ""
+                            Layout.preferredWidth: checkMetrics.advanceWidth("✓")
+                            font: row.font
+                            color: row.highlighted ? row.palette.highlightedText : row.palette.text
+                            Accessible.ignored: true
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: row.text
+                            textFormat: Text.PlainText
+                            font: row.font
+                            color: row.highlighted ? row.palette.highlightedText : row.palette.text
+                            elide: Text.ElideRight
+                            verticalAlignment: Text.AlignVCenter
+                        }
                     }
+                    Accessible.checkable: checkItem
+                    Accessible.checked: modelData.checked === true
                     highlighted: ListView.isCurrentItem
                     focusPolicy: Qt.NoFocus
                     rightPadding: shortcut.width + 24
