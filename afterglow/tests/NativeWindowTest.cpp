@@ -24711,6 +24711,34 @@ TEST_F(NativeWindow, AReadOnlyPaneTakesNoInput)
         EXPECT_FALSE(screenOf(watched).contains(QString::fromUtf8(refused))) << refused;
 }
 
+// A held key turns a toggle once: each auto-repeat would turn it back.
+TEST_F(NativeWindow, AHeldKeyTurnsEachToggleOnce)
+{
+    restartApplication(
+        QStringLiteral("held-toggles.conf"),
+        testSettings(
+            {{QStringLiteral("Keybinds"),
+              QJsonObject{{QStringLiteral("bindings"),
+                           QJsonObject{{QStringLiteral("monitor_activity"), QStringLiteral("Ctrl+Alt+A")},
+                                       {QStringLiteral("monitor_silence"), QStringLiteral("Ctrl+Alt+S")},
+                                       {QStringLiteral("toggle_sync_input"), QStringLiteral("Ctrl+Alt+I")},
+                                       {QStringLiteral("toggle_read_only"), QStringLiteral("Ctrl+Alt+O")}}}}}}),
+        catWithoutEcho());
+    if (HasFatalFailure())
+        return;
+    Pane* pane = window->focusedPane();
+    ASSERT_NE(pane, nullptr);
+    // A press and three repeats: four turns, which an even count undoes.
+    for (const auto& [key, text] :
+         {std::pair{Qt::Key_A, "a"}, std::pair{Qt::Key_S, "s"}, std::pair{Qt::Key_I, "i"}, std::pair{Qt::Key_O, "o"}})
+        holdKey(window, key, Qt::ControlModifier | Qt::AltModifier, QString::fromLatin1(text), 3);
+    ASSERT_TRUE(settleQueued());
+    EXPECT_TRUE(pane->monitorsActivity());
+    EXPECT_TRUE(pane->monitorsSilence());
+    EXPECT_TRUE(window->syncsInput(pane));
+    EXPECT_TRUE(pane->readOnly());
+}
+
 // The palette shows the state of a check item, as the menu does: its title
 // has no "Toggle".
 TEST_F(NativeWindow, ThePaletteShowsTheStateOfACheckItem)
