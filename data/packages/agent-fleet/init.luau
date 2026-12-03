@@ -867,10 +867,6 @@ function script.on_load(ev)
     -- The tick first: everything else waits for it.
     local out = {}
     add(out, afterglow.timer("tick", 1000, 1000))
-    -- The watch of on_mux_changed tells only changes: the list as it is now comes from here.
-    if addBackground(out, afterglow.request("mux-sessions", afterglow.mux_sessions())) then
-        jobs.mux = tick
-    end
     flush(out, ev.terminal)
     if dirty then
         armDraw(out)
@@ -1192,9 +1188,6 @@ function script.on_result(ev)
     elseif id == "ports-ss" then
         jobEnded("ports", ev.ok, config.port_poll_seconds)
         applyDetectedPorts(ev.terminal, ev.ok and ev.data and ev.data.stdout or nil)
-    elseif id == "mux-sessions" then
-        jobs.mux = nil
-        muxSessions = st.normalizeMuxSessions(ev.ok and ev.data and ev.data.sessions or nil)
     elseif id == "state-save" then
         saveInFlight = false
         if ev.ok and ev.data and type(ev.data.revision) == "number" then

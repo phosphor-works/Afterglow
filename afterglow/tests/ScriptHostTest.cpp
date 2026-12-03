@@ -143,6 +143,12 @@ protected:
             }
             return apply(effect);
         };
+        callbacks = c;
+        makeHost(c);
+    }
+
+    void makeHost(const ScriptHost::Callbacks& c)
+    {
         host = std::make_unique<ScriptHost>(c);
         // Beside the configuration in production, so outside the search path.
         host->setStateDirectory(stateDir.path());
@@ -349,6 +355,7 @@ protected:
     QList<QVariantMap> overlays; ///< the overlay effects that reached the window
     QSet<QString> shownSessions; ///< the mux sessions that a window shows
     QList<bool> muxWatches; ///< each call of watchMuxSessions
+    ScriptHost::Callbacks callbacks; ///< what SetUp made the host with
     QString keyModeOwner; ///< the owner of the last key_mode that no end_key_mode of its owner ended
     struct Notice
     {
@@ -9092,7 +9099,9 @@ TEST_F(ScriptHostTest, AgentFleetLoadsRendersDocksAndUsesMuxEffects)
     EXPECT_TRUE(sawTopbar);
     EXPECT_TRUE(sawFooter);
     EXPECT_TRUE(sawPaneHeader);
-    EXPECT_TRUE(sawMuxSessions);
+    // The list comes with the first on_mux_changed after on_load: the fleet
+    // asks for none.
+    EXPECT_FALSE(sawMuxSessions);
 
     // Report blocked state via script command and confirm signal + pulse emit cleanly.
     rec.applied.clear();
@@ -9583,6 +9592,55 @@ return {
     EXPECT_EQ(muxWatches, (QList<bool>{true, false, true}));
     host->setEnabled(false);
     EXPECT_EQ(muxWatches, (QList<bool>{true, false, true, false}));
+}
+
+// The watch tells changes only: a script that loads while it is on, by a
+// reload too, gets the list as it is now once, and a rescan that keeps it
+// sends nothing again.
+TEST_F(ScriptHostTest, AScriptThatLoadsGetsTheMuxListOnce)
+{
+    QVariantList sessions{QVariantMap{{QStringLiteral("name"), QStringLiteral("work")}}};
+    callbacks.muxSessions = [&sessions] {
+        return sessions;
+    };
+    makeHost(callbacks);
+    const QByteArray source = R"(
+return {
+    on_mux_changed = function(ev)
+        local names = {}
+        for _, session in ev.sessions do table.insert(names, session.name) end
+        return afterglow.copy("%1 " .. table.concat(names, ","))
+    end,
+}
+)";
+    auto texts = [&] {
+        QStringList out;
+        for (const auto& e : std::as_const(rec.applied))
+            out << e[QStringLiteral("text")].toString();
+        return out;
+    };
+    WRITE(user, QStringLiteral("fleet.luau"), QByteArray(source).replace("%1", "first"));
+    host->setEnabled(true);
+    pump();
+    EXPECT_EQ(texts(), QStringList{QStringLiteral("first work")});
+    // A rescan that keeps the script sends nothing.
+    host->reload();
+    pump();
+    EXPECT_EQ(texts(), QStringList{QStringLiteral("first work")});
+    // A reload, while the watch stays on and the list stays the same.
+    sessions.append(QVariantMap{{QStringLiteral("name"), QStringLiteral("play")}});
+    WRITE(user, QStringLiteral("fleet.luau"), QByteArray(source).replace("%1", "second"));
+    host->reload();
+    pump();
+    EXPECT_EQ(muxWatches, QList<bool>{true});
+    EXPECT_EQ(texts(), (QStringList{QStringLiteral("first work"), QStringLiteral("second work,play")}));
+    // A script that loads next to it gets the list, and the first does not.
+    WRITE(user, QStringLiteral("other.luau"), QByteArray(source).replace("%1", "other"));
+    host->reload();
+    pump();
+    EXPECT_EQ(texts(),
+              (QStringList{QStringLiteral("first work"), QStringLiteral("second work,play"),
+                           QStringLiteral("other work,play")}));
 }
 
 // Events whose news no later call tells again are not dropped at the

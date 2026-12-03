@@ -95,6 +95,9 @@ public:
         /// and with false when none does any more: only then is the list of
         /// the mux daemon's sessions watched.
         std::function<void(bool wanted)> watchMuxSessions;
+        /// The list of sessions as on_mux_changed gave it last, while the
+        /// watch is on. A script that loads then gets it once.
+        std::function<QVariantList()> muxSessions;
     };
 
     /// Where a command run's output goes. A run with no client (the palette,

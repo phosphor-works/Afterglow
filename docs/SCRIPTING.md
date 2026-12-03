@@ -1437,8 +1437,8 @@ The watch connects to the daemon when one runs, and starts no daemon.
 `on_mux_changed` then runs when the list changes, at most 5 times in a second.
 When the daemon ends, `ev.sessions` is empty.
 When a daemon starts again, `on_mux_changed` runs with its list.
-`on_mux_changed` tells changes only. A script that loads while the list stays the same gets no call.
-Use `mux_sessions` in `on_load` to get the list at the start.
+After `on_load`, `on_mux_changed` runs once with the list as Afterglow has it. A reload is the same.
+Before the watch has the first list of the daemon, that list is empty. A daemon list that is not empty then comes in a second call.
 
 ## Helpers
 

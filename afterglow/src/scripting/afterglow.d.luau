@@ -311,7 +311,7 @@ export type Effects = Effect | { Effect }
 -- returns a new state object. Migration/init failures retain the old instance.
 --   on_load(ev: LoadEvent)             on_unload(ev: HostEvent) -- returns state_write and log only
 --   on_config_changed(ev: ConfigChangedEvent)
---   on_mux_changed(ev: { sessions: { MuxSession }, terminal: State }) -- while a daemon runs; changes only
+--   on_mux_changed(ev: { sessions: { MuxSession }, terminal: State }) -- once after on_load, then at each change
 --   on_overview_changed(ev: { window: number, open: boolean, highlighted: number, cards: { number }, terminal: State }) -- opens and closes
 --   on_key_mode_ended(ev: KeyModeEndedEvent) -- this script's key mode ended, not by its own end_key_mode
 --   on_timer(ev: HostEvent & { name: string })
