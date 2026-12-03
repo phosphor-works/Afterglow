@@ -21,8 +21,8 @@
 // event (TakenOver, Detached or SessionEnded). The window writes on channel
 // 0 its input, its layout, its settings and its answers to Control events
 // (ControlReply and ControlReplyPart); on ActionChannel what is not for a
-// program (its Kill, ClosePane, Visible, Refresh, PaneForgotten and
-// DownloadAnswer); and on CommandsChannel
+// program (its Kill, ClosePane, Visible, Refresh, PaneForgotten,
+// DownloadAnswer, Page and Credit); and on CommandsChannel
 // the bytes of the command clients that the daemon passes it. The ids of
 // each direction are apart, so a pane's state channel and the action
 // channel can both be 1. Integers are LEB128 varints in their shortest form.
@@ -30,14 +30,22 @@
 // A pane's channel closes after its last frame, and then PaneClosed follows
 // on channel 0. The window learns that a pane's program exited once it has
 // both: the two channels do not keep an order between them.
+//
+// The frames of a pane's state go on credit (FrameCredit): the daemon makes
+// a frame of a live pane only while the window has credit for that pane, and
+// the window gives the credit of each frame back with Credit. Until then the
+// changes wait in the daemon's terminal, and the next frame carries all of
+// them: a window that draws at its display's rate gets about that many
+// frames, whatever the program writes. The events on channel 0 take no
+// credit, and neither do the last frames of a pane whose program exited.
 
 namespace AfterglowMux::Attach {
 
 /// The channel of the events (from the daemon) and of the input (from the
 /// window). The state channels of panes start at 1.
 inline constexpr std::uint32_t ControlChannel = 0;
-/// The window's channel for Kill, ClosePane, Visible, Refresh, PaneForgotten
-/// and DownloadAnswer: the daemon reads it also while input waits for a full
+/// The window's channel for Kill, ClosePane, Visible, Refresh, PaneForgotten,
+/// DownloadAnswer, Page and Credit: the daemon reads it also while input waits for a full
 /// PTY and the control channel gets no credit.
 inline constexpr std::uint32_t ActionChannel = 1;
 inline constexpr const char* ActionCodec = "afterglow.mux.actions.v1";
@@ -59,6 +67,15 @@ inline constexpr const char* InputCodec = "afterglow.mux.input.v1";
 /// The window is connected already: the stream goes over the connection of
 /// the call.
 inline constexpr int StreamStartWaitMs = 5000;
+
+/// The frames of a live pane that the daemon sends before the window gives
+/// credit back (InputType::Credit), for each pane of each window. A window
+/// gives a frame's credit back once it drew the frame, at its next frame
+/// callback, or as the frame comes when it does not draw the pane; a client
+/// that draws nothing, as the frame comes. More than one, so that output
+/// that comes in a few writes in one display frame, and a key's echo after
+/// them, each go at once: the credit runs out only under a flood.
+inline constexpr std::uint32_t FrameCredit = 8;
 
 enum class EventType : std::uint8_t {
     PaneOpened = 1, ///< a pane exists, and its state comes on `channel`
@@ -179,6 +196,10 @@ enum class InputType : std::uint8_t {
     /// the user cleared the pane's history and kept its screen
     /// (Action::ClearScrollback)
     ClearHistory = 18,
+    /// The window gives back the credit of `credit` frames of the pane
+    /// (FrameCredit), at least one: it drew them, or does not draw them.
+    /// The daemon keeps at most FrameCredit for a pane (ActionChannel only).
+    Credit = 19,
 };
 
 /// What a DownloadAnswer says. A download of the pane that it does not fit
@@ -212,6 +233,7 @@ struct Input
     bool visible = false;
     DownloadReply download = DownloadReply::Refuse; ///< DownloadAnswer
     std::uint64_t row = 0; ///< Page
+    std::uint32_t credit = 0; ///< Credit
 };
 
 /// The inputs that come on ActionChannel, and never on the control channel.
@@ -219,7 +241,7 @@ constexpr bool isAction(InputType type)
 {
     return type == InputType::Kill || type == InputType::ClosePane || type == InputType::Visible
         || type == InputType::Refresh || type == InputType::PaneForgotten || type == InputType::DownloadAnswer
-        || type == InputType::Page;
+        || type == InputType::Page || type == InputType::Credit;
 }
 
 std::string encode(const Input& input);

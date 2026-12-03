@@ -137,7 +137,10 @@ Pane::~Pane()
     m_pty.reset();
     // A session pane that the user closes ends its program, or its session,
     // or leaves it running (windowCloseRelease): the window said which. One that
-    // the session left ends nothing.
+    // the session left ends nothing. The frames that it took before go back
+    // to the daemon's credit: a pane that runs on still sends its frames,
+    // which go nowhere.
+    sessionFramesDrawn();
     if (m_session)
         m_session->release(m_sessionPane, m_sessionGone ? MuxRelease::Nothing : m_sessionRelease);
     for (const auto& dock : m_docks)
@@ -2124,6 +2127,10 @@ bool Pane::applySessionFrame(std::string_view frame)
     // After the frames and the host calls of this read: a command's start
     // or end that they bring comes before the state that it left.
     queueShellCheck();
+    // Before the window hears of it: the window gives the credit back at
+    // once when it does not draw the pane.
+    if (m_drawnByWindow)
+        ++m_sessionCredit;
     Q_EMIT contentChanged();
     return true;
 }
@@ -2785,7 +2792,16 @@ void Pane::setSeen(bool seen)
         tickAnimations();
     } else {
         m_animationTimer.stop();
+        // No frame of the window draws the pane now: the frames that came
+        // need not wait for one.
+        sessionFramesDrawn();
     }
+}
+
+void Pane::sessionFramesDrawn()
+{
+    if (m_session && m_sessionCredit > 0)
+        m_session->giveCredit(m_sessionPane, std::exchange(m_sessionCredit, 0));
 }
 
 bool Pane::advanceAnimations()

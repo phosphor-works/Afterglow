@@ -1015,6 +1015,26 @@ void MuxClient::sendVisible(std::uint32_t id, bool visible)
     sendAction(input);
 }
 
+void MuxClient::giveCredit(std::uint32_t id, std::uint32_t frames)
+{
+    // The daemon sends nothing more on a channel that closed.
+    if (frames == 0 || !m_channels.contains(id) || m_closedChannels.contains(id))
+        return;
+    Attach::Input input;
+    input.type = Attach::InputType::Credit;
+    input.pane = id;
+    input.credit = frames;
+    sendAction(input);
+}
+
+void MuxClient::releaseHeldCredit()
+{
+    for (const auto& [id, pane] : m_panes) {
+        if (pane)
+            pane->sessionFramesDrawn();
+    }
+}
+
 void MuxClient::sendPaneInput(std::uint32_t id, Attach::Input& input)
 {
     if (!showing())
@@ -1496,6 +1516,7 @@ bool MuxClient::waitForHostCalls(int waitMs, const std::function<bool()>& done)
         if (left.count() <= 0)
             break;
         // A stream that no longer works ends the link in handleFrames.
+        releaseHeldCredit();
         m_stream->pump(int(left.count()));
         handleFrames();
     }
@@ -1573,7 +1594,9 @@ bool MuxClient::waitRefreshed(const std::map<std::uint32_t, std::uint64_t>& tick
             break;
         }
         // A stream that no longer works ends the link in handleFrames. The
-        // Refresh may wait for room in the channel.
+        // Refresh may wait for room in the channel, and the frames that it
+        // marks for credit.
+        releaseHeldCredit();
         m_stream->pump(int(left.count()));
         sendWaitingInput();
         handleFrames();
@@ -1887,9 +1910,18 @@ bool MuxClient::readState(std::uint32_t id)
     const QPointer<Pane> pane = bound == m_panes.end() ? QPointer<Pane>() : bound->second;
     std::string frame;
     bool counted = false;
+    // The frames whose credit goes back as they come: those that no window
+    // draws (Pane::setDrawnByWindow), and those of a pane that the user
+    // closed. Once for the frames of this read.
+    std::uint32_t credit = 0;
+    const auto creditBack = qScopeGuard([&] {
+        giveCredit(id, credit);
+    });
     while (true) {
         const ReadResult result = state->read(frame);
         if (result == ReadResult::Frame) {
+            if (!pane || !pane->drawnByWindow())
+                ++credit;
             const auto applyStart =
                 m_stats ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
             // The replica no longer matches what the daemon sends: the

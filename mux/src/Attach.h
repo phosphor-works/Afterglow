@@ -51,7 +51,11 @@ class Session;
 /// A pane's frame that the channel refuses waits, and no newer frame is made
 /// until it went: a frame covers every change since the one before, so the
 /// output that comes meanwhile is in the next one. A slow window sees fewer
-/// frames, never a growing queue. Input waits too when the program's PTY has
+/// frames, never a growing queue. Each pane's frames also go on the credit
+/// that this window gives (Attach::FrameCredit): a pane without credit makes
+/// no frame, so a program that floods its pane costs the daemon about one
+/// frame for each frame that the window draws, and the window of another
+/// session, or another pane, does not wait for it. Input waits too when the program's PTY has
 /// no room for it, or when a pane that waits for a decode already holds its
 /// bound of input: in the attachment, for that pane, with the pane's input
 /// that follows it. The input of the other panes goes on. Only once the
@@ -353,6 +357,10 @@ private:
         /// meanwhile.
         std::uint64_t marked = 0;
         std::uint64_t frames = 0; ///< the frames written on the channel, which each host call names
+        /// The frames that the pane may still send before the window gives
+        /// credit back (Attach::FrameCredit, InputType::Credit). A frame
+        /// takes one, also one that the channel refused.
+        std::uint32_t credit = Attach::FrameCredit;
         std::unique_ptr<MuxPane> closed; ///< the pane once its program exited
     };
 

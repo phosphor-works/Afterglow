@@ -214,6 +214,24 @@ public:
     /// A pane that nobody sees asks for no frames of its animated images.
     /// When it shows again, they move on from where their clocks are.
     void setSeen(bool seen);
+    /// A window draws the pane (TerminalWindow::bindPane): the credit of
+    /// each session frame that applies waits until the window drew it, or
+    /// found that it does not draw it (sessionFramesDrawn()). So the daemon
+    /// sends about as many frames as the window draws (Attach::FrameCredit).
+    /// Without a window, as in a client that draws nothing, MuxClient gives
+    /// the credit back as each frame applies. GUI thread.
+    void setDrawnByWindow(bool drawn)
+    {
+        m_drawnByWindow = drawn;
+    }
+    bool drawnByWindow() const
+    {
+        return m_drawnByWindow;
+    }
+    /// The window drew the session frames that applied, or does not draw
+    /// them: their credit goes back to the daemon (MuxClient::giveCredit).
+    /// GUI thread.
+    void sessionFramesDrawn();
     /// False for a session pane until its first frame applied: until then
     /// its replica is a blank terminal, whose cursor, context and status
     /// are none of the program's. GUI thread.
@@ -1378,6 +1396,10 @@ private:
     /// way from the daemon. m_mutex held.
     bool historyArrivingLocked() const;
     int m_sessionVisible = -1; ///< the last state given to the daemon (setSessionVisible), -1 for none yet
+    bool m_drawnByWindow = false; ///< GUI thread: setDrawnByWindow()
+    /// GUI thread: the session frames that applied whose credit waits for
+    /// the window (sessionFramesDrawn()).
+    std::uint32_t m_sessionCredit = 0;
     /// GUI thread: sessionScreensHeld(). A read refreshes the replica, so
     /// the reads that are const change it.
     mutable bool m_sessionHeld = false;
