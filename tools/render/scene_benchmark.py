@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Phosphor Works Team
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Reproducible Phosphor scene renders and NVIDIA per-process memory sampling.
+"""Reproducible Phosphor scene renders and per-process GPU memory sampling.
 
 Build afterglow_renderpng with AFTERGLOW_BUILD_TOOLS=ON. Timings include CPU
 submission and synchronous GPU readback, not presentation or input latency.
+GPU memory comes from nvidia-smi, else from the DRM fdinfo of the process
+(the VRAM of each DRM client of amdgpu, i915, xe and other DRM drivers).
 """
 import argparse
 import json
@@ -33,6 +35,37 @@ source = out / 'input.ansi'
 source.write_text('\x1b[38;2;100;228;242mPHOSPHOR / REACTIVE SCENE\x1b[0m\r\n\r\n' +
     ''.join(f'  [{i:02d}]  build / render / verify    \x1b[32mPASS\x1b[0m\r\n' for i in range(24)) +
     '\r\nuser@afterglow ~/Projects $ ')
+
+
+def drm_vram_mib(pid):
+    """The VRAM of the DRM clients of PID in MiB, from /proc/PID/fdinfo, or None."""
+    clients = {}
+    for info in Path(f'/proc/{pid}/fdinfo').glob('*'):
+        try:
+            fields = dict(line.split(':', 1) for line in info.read_text().splitlines() if ':' in line)
+        except OSError:
+            continue
+        client = fields.get('drm-client-id', '').strip()
+        # drm-memory-vram is the older key, drm-resident-vram the newer one.
+        value = fields.get('drm-resident-vram', fields.get('drm-memory-vram', '')).split()
+        if client and len(value) == 2:
+            scale = {'KiB': 1 / 1024, 'MiB': 1, 'GiB': 1024}.get(value[1])
+            if scale:
+                clients[client] = int(value[0]) * scale
+    return round(sum(clients.values())) if clients else None
+
+
+def nvidia_mib(pid):
+    """The graphics memory of PID in MiB from nvidia-smi, or None."""
+    xml = subprocess.check_output(['nvidia-smi', '-q', '-x'], timeout=5, stderr=subprocess.DEVNULL)
+    for item in ET.fromstring(xml).findall('.//process_info'):
+        if item.findtext('pid') == str(pid):
+            value = item.findtext('used_memory', '')
+            if value.endswith(' MiB'):
+                return int(value.split()[0])
+    return None
+
+
 env = dict(os.environ, XDG_CONFIG_HOME=str(out / 'config'))
 results = []
 full = ['--background-shader','phosphor-field','--background-shader','phosphor-lens',
@@ -64,12 +97,10 @@ for pixels in ['1920x1080', '3840x2160']:
             process = subprocess.Popen(cmd, env=env, stdout=log, stderr=subprocess.STDOUT)
             while process.poll() is None:
                 try:
-                    xml = subprocess.check_output(['nvidia-smi','-q','-x'],timeout=5)
-                    for item in ET.fromstring(xml).findall('.//process_info'):
-                        if item.findtext('pid') == str(process.pid):
-                            value = item.findtext('used_memory','')
-                            if value.endswith(' MiB'): memory.append(int(value.split()[0]))
-                except (OSError, subprocess.SubprocessError, ET.ParseError): pass
+                    value = nvidia_mib(process.pid)
+                except (OSError, subprocess.SubprocessError, ET.ParseError):
+                    value = drm_vram_mib(process.pid)
+                if value is not None: memory.append(value)
                 time.sleep(.1)
             if process.returncode: raise RuntimeError((out/(stem+'.log')).read_text())
         text = (out/(stem+'.log')).read_text()
