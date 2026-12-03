@@ -290,12 +290,13 @@ TEST_F(ScriptMuxTest, TheWatchConnectsAgainToASocketThatRefusedIt)
     ASSERT_EQ(::bind(server, reinterpret_cast<const sockaddr*>(&address), sizeof(address)), 0) << std::strerror(errno);
 
     m_control->watchMuxSessions(true);
-    // The first connect: refused, as nothing listens yet.
-    pumpUntil(
-        [] {
-            return false;
+    // The first connect is refused, as nothing listens yet: the watch counts
+    // the failure and waits to connect again.
+    ASSERT_TRUE(pumpUntil(
+        [&] {
+            return m_control->muxWatchFailuresForTest() >= 1;
         },
-        300);
+        3000));
     ASSERT_EQ(::listen(server, 4), 0) << std::strerror(errno);
     int accepted = -1;
     EXPECT_TRUE(pumpUntil(
