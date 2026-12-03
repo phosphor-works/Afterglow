@@ -3442,21 +3442,22 @@ void TerminalWindow::renderNow()
     // A window dock with hide_in_overview fades out while the overview
     // opens and in while it closes, by the eased amount that the overview's
     // shader gets. Pointers and assistive technology lose it at once
-    // (hiddenByOverview).
+    // (hiddenByOverview). A dock that the open overview hides still goes to
+    // the renderer, at opacity 0: it draws nothing, and the renderer keeps
+    // the texture that the dock fades in, for the close.
     const float overviewFade = 1.0f - float(std::clamp(m_overview.amount.value(), 0.0, 1.0));
     std::vector<AfterglowRender::WindowRenderer::Pane> docks;
     for (const auto& dock : m_docks) {
-        const float opacity = dock->hidesInOverview() ? overviewFade : 1.0f;
-        if (dock->rect().isEmpty() || opacity <= 0.0f)
+        if (dock->rect().isEmpty())
             continue;
         AfterglowRender::WindowRenderer::Pane wp;
-        wp.opacity = opacity;
+        wp.opacity = dock->hidesInOverview() ? overviewFade : 1.0f;
         wp.snapshot = &dock->snapshot();
         wp.params.rect = dock->rect();
         wp.params.contentOrigin = dock->rect().topLeft();
         wp.params.backgroundAlpha = backgroundAlpha;
         wp.params.textBlinkOn = m_textBlinkOn;
-        anyBlinkingText |= wp.snapshot->hasBlinkingText;
+        anyBlinkingText |= wp.opacity > 0.0f && wp.snapshot->hasBlinkingText;
         docks.push_back(wp);
     }
     m_renderer->setDocks(std::move(docks));

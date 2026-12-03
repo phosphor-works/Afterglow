@@ -1893,7 +1893,8 @@ TEST_F(Render, AWindowDockThatFadesMixesWithWhatIsUnderIt)
     // own, then mixed with what is under it (the clear colour here): whole at
     // 1, gone at 0, and the mean of the two at 0.5. The opacities come again
     // and in another order, as an overview that opens, stays open and closes
-    // gives them, with and without a chain.
+    // gives them, with and without a chain. The texture stays from the first
+    // frame below 1 to the next frame at 1: a cycle makes it once.
     terminal->feed("\x1b[?25l");
     snapshot.capture(*terminal);
     AfterglowVt::Terminal dockTerminal(Cols, 1, host);
@@ -1915,11 +1916,21 @@ TEST_F(Render, AWindowDockThatFadesMixesWithWhatIsUnderIt)
         if (shaded)
             chains.window = {ShaderProgram::passthrough()};
         renderer->setShaderChains(chains);
-        for (const float opacity : {1.0f, 0.5f, 0.0f, 0.0f, 0.5f, 1.0f, 0.5f, 1.0f}) {
+        const std::array<std::pair<float, bool>, 8> frames{{{1.0f, false},
+                                                            {0.5f, true},
+                                                            {0.0f, false},
+                                                            {0.0f, false},
+                                                            {0.5f, false},
+                                                            {1.0f, false},
+                                                            {0.5f, true},
+                                                            {1.0f, false}}};
+        for (const auto& [opacity, made] : frames) {
             SCOPED_TRACE(testing::Message() << "shaded " << shaded << ", opacity " << opacity);
             dock.opacity = opacity;
             renderer->setDocks({dock});
+            const std::uint64_t generation = renderer->dockFadeGeneration();
             const QImage image = renderer->renderToImage(size, {pane}, {}, 0xFF000000u);
+            EXPECT_EQ(renderer->dockFadeGeneration() != generation, made);
             if (opacity >= 1.0f)
                 EXPECT_PIXEL(image, inDock, red);
             else if (opacity <= 0.0f)

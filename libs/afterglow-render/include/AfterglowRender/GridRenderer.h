@@ -510,6 +510,13 @@ public:
     /// paneContentPoint() use change, so what is under the pointer can be
     /// looked for again.
     std::uint64_t pointerMapSerial() const;
+    /// Changes each time the texture that the fading window docks are drawn
+    /// into is made (Pane::opacity). For the tests: a texture that stays
+    /// over an overview cycle shows no change.
+    std::uint64_t dockFadeGeneration() const
+    {
+        return m_dockFadeGeneration;
+    }
     using CaptureDone = std::function<void(QImage)>;
     /// Reads back the next frame that render() presents, as the window shows
     /// it: shader packs and chrome included. @p done gets the image in device
