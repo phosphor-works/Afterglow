@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <AfterglowRender/LruCache.h>
 #include <AfterglowRender/PostChain.h>
 #include <AfterglowRender/ShaderProgram.h>
 #include <AfterglowRender/afterglowrender_export.h>
@@ -170,6 +171,27 @@ public:
     {
         m_shapeCache.clear();
     }
+    /// Starts a frame: the shapes that this frame uses stay cached, also
+    /// when they need more than the limit of the cache.
+    void startFrame()
+    {
+        m_shapeCache.newGeneration();
+    }
+    /// The limit of the shape cache, which counts the bytes of its keys and
+    /// glyphs, and what it holds now.
+    static constexpr std::size_t DefaultShapeCacheBytes = std::size_t(2) << 20;
+    void setShapeCacheLimit(std::size_t bytes)
+    {
+        m_shapeCache.setLimit(bytes);
+    }
+    std::size_t shapeCacheBytes() const
+    {
+        return m_shapeCache.bytes();
+    }
+    std::size_t shapeCacheEntries() const
+    {
+        return m_shapeCache.size();
+    }
 
 private:
     struct ShapedGlyph
@@ -187,6 +209,9 @@ private:
         bool rtl;
         std::uint32_t script;
         std::u32string text;
+        /// ShapeKeyHash of the fields above, set once for each lookup: the
+        /// cache hashes a key again when it removes it.
+        std::size_t hash = 0;
         bool operator==(const ShapeKey&) const = default;
     };
     struct ShapeKeyHash
@@ -198,7 +223,7 @@ private:
                                           bool rtl = false, std::uint32_t script = 0);
 
     std::uint64_t m_shapeFont = 0;
-    std::unordered_map<ShapeKey, std::vector<ShapedGlyph>, ShapeKeyHash> m_shapeCache;
+    LruCache<ShapeKey, std::vector<ShapedGlyph>, ShapeKeyHash> m_shapeCache{DefaultShapeCacheBytes};
     ShapeKey m_lookup; ///< reused for lookups, so a cache hit copies no text
     std::u32string m_runText;
     std::vector<int> m_runColumns;

@@ -8,6 +8,7 @@
 #include <AfterglowProto/Base64.h>
 #include <AfterglowRender/GpuDevice.h>
 #include <AfterglowRender/GridRenderer.h>
+#include <AfterglowRender/LruCache.h>
 #include <AfterglowRender/Snapshot.h>
 #include <AfterglowVt/Search.h>
 #include <AfterglowVt/Terminal.h>
@@ -517,6 +518,79 @@ QRgb word(const QImage& image, int x, int y)
 }
 
 } // namespace
+
+TEST(LruCache, AnInsertRemovesTheLeastRecentlyUsedEntries)
+{
+    AfterglowRender::LruCache<int, std::string> cache(300);
+    cache.insert(1, "one", 100);
+    cache.newGeneration();
+    cache.insert(2, "two", 100);
+    cache.newGeneration();
+    cache.insert(3, "three", 100);
+    cache.newGeneration();
+    ASSERT_NE(cache.find(1), nullptr); // 1 is now newer than 2
+    cache.newGeneration();
+    EXPECT_EQ(cache.insert(4, "four", 100), "four");
+    EXPECT_EQ(cache.find(2), nullptr);
+    EXPECT_NE(cache.find(1), nullptr);
+    EXPECT_NE(cache.find(3), nullptr);
+    EXPECT_NE(cache.find(4), nullptr);
+    EXPECT_EQ(cache.size(), 3u);
+    EXPECT_EQ(cache.bytes(), 300u);
+
+    cache.newGeneration();
+    cache.insert(5, "five", 250); // removes 1 and 3, then 4: the oldest first
+    EXPECT_EQ(cache.size(), 1u);
+    EXPECT_EQ(cache.bytes(), 250u);
+    EXPECT_NE(cache.find(5), nullptr);
+
+    cache.newGeneration();
+    cache.insert(6, "six", 400); // over the limit alone: kept, and 5 goes
+    EXPECT_EQ(cache.size(), 1u);
+    EXPECT_EQ(*cache.find(6), "six");
+    cache.clear();
+    EXPECT_EQ(cache.size(), 0u);
+    EXPECT_EQ(cache.bytes(), 0u);
+}
+
+TEST(LruCache, WithoutGenerationsKeepsEveryInsertUnderTheLimit)
+{
+    AfterglowRender::LruCache<int, int> cache(250);
+    for (int i = 0; i < 3; ++i)
+        cache.insert(i, int(i), 100);
+    EXPECT_EQ(cache.size(), 2u);
+    EXPECT_EQ(cache.bytes(), 200u);
+    EXPECT_EQ(cache.find(0), nullptr);
+}
+
+TEST(LruCache, KeepsTheEntriesOfTheCurrentGenerationOverTheLimit)
+{
+    AfterglowRender::LruCache<int, int> cache(1000);
+    cache.newGeneration();
+    for (int i = 0; i < 50; ++i)
+        cache.insert(i, int(i), 100);
+    // One frame that needs 5000 bytes keeps them all.
+    EXPECT_EQ(cache.size(), 50u);
+    EXPECT_EQ(cache.bytes(), 5000u);
+    cache.newGeneration();
+    for (int i = 40; i < 45; ++i)
+        ASSERT_NE(cache.find(i), nullptr);
+    cache.insert(100, 100, 100);
+    // The next insert goes back to the limit, and keeps what this frame used.
+    EXPECT_EQ(cache.bytes(), 1000u);
+    for (int i = 40; i < 45; ++i)
+        EXPECT_NE(cache.find(i), nullptr) << i;
+    EXPECT_NE(cache.find(100), nullptr);
+    EXPECT_NE(cache.find(49), nullptr); // the four newest of the old ones
+    EXPECT_EQ(cache.find(45), nullptr);
+    // 46 to 48 were not used again: they go, the rest were used in this
+    // generation.
+    cache.setLimit(200);
+    EXPECT_EQ(cache.bytes(), 700u);
+    cache.newGeneration();
+    cache.setLimit(200);
+    EXPECT_EQ(cache.bytes(), 200u);
+}
 
 TEST(Readback, EightBitFormatsKeepTheirPremultipliedBytes)
 {
@@ -3449,6 +3523,34 @@ TEST_F(Render, ArabicLigatureUsesLeftEdgeOfItsVisualCells)
             text.push_back(instances[i]);
     ASSERT_EQ(text.size(), 1u); // contextual lam-alef ligature, not isolated forms
     EXPECT_LT(text.front().x, cw);
+}
+
+TEST_F(Render, TheShapeCacheStaysUnderItsLimitWhileTheTextChanges)
+{
+    FrameBuilder builder;
+    constexpr std::size_t Limit = 16 << 10;
+    builder.setShapeCacheLimit(Limit);
+    std::vector<Instance> instances;
+    FrameBuilder::Ranges ranges;
+    FrameBuilder::PaneParams params;
+    params.rect = QRect(0, 0, Cols * cw, Rows * ch);
+    auto& resources = renderer->fonts();
+    std::size_t peak = 0;
+    for (int frame = 0; frame < 300; ++frame) {
+        // Each frame shows rows that no frame before showed.
+        std::string text = "\x1b[H\x1b[2J";
+        for (int row = 0; row < Rows; ++row)
+            text += "w" + std::to_string(frame) + "x" + std::to_string(row) + " text\r\n";
+        terminal->feed(text);
+        snapshot.capture(*terminal);
+        builder.startFrame();
+        instances.clear();
+        builder.buildPane(snapshot, params, *resources.fonts, resources.glyphs, instances, ranges);
+        peak = std::max(peak, builder.shapeCacheBytes());
+    }
+    EXPECT_GT(builder.shapeCacheEntries(), 0u);
+    EXPECT_LE(peak, Limit + 4096); // one frame of new shapes over the limit at most
+    EXPECT_LT(builder.shapeCacheEntries(), std::size_t(300 * Rows));
 }
 
 TEST_F(Render, ShaderUniformsUseResolvedCursorAndSelectionColors)

@@ -146,9 +146,7 @@ FrameBuilder::~FrameBuilder()
 
 std::size_t FrameBuilder::ShapeKeyHash::operator()(const ShapeKey& k) const noexcept
 {
-    // slot takes bits 0-1, rtl bit 2, the script from bit 3.
-    return std::hash<std::u32string>{}(k.text) ^ (std::size_t(k.face) * 0x9E3779B97F4A7C15ull) ^ std::size_t(k.slot)
-        ^ (std::size_t(k.rtl) << 2) ^ (std::size_t(k.script) << 3);
+    return k.hash;
 }
 
 const std::vector<FrameBuilder::ShapedGlyph>&
@@ -163,11 +161,11 @@ FrameBuilder::shape(FontSet& fonts, int face, int slot, const std::u32string& te
     m_lookup.rtl = rtl;
     m_lookup.script = script;
     m_lookup.text.assign(text); // reuses its capacity: no allocation on a hit
-    if (auto it = m_shapeCache.find(m_lookup); it != m_shapeCache.end()) {
-        return it->second;
-    }
-    if (m_shapeCache.size() > 16384) {
-        m_shapeCache.clear();
+    // slot takes bits 0-1, rtl bit 2, the script from bit 3.
+    m_lookup.hash = std::hash<std::u32string>{}(text) ^ (std::size_t(face) * 0x9E3779B97F4A7C15ull) ^ std::size_t(slot)
+        ^ (std::size_t(rtl) << 2) ^ (std::size_t(script) << 3);
+    if (const auto* hit = m_shapeCache.find(m_lookup)) {
+        return *hit;
     }
 
     hb_buffer_clear_contents(m_hbBuffer);
@@ -199,7 +197,12 @@ FrameBuilder::shape(FontSet& fonts, int face, int slot, const std::u32string& te
                           float(pos[i].y_offset) / 64.0f, pen + float(pos[i].x_offset) / 64.0f});
         pen += float(pos[i].x_advance) / 64.0f;
     }
-    return m_shapeCache.emplace(m_lookup, std::move(glyphs)).first->second;
+    // What an entry holds on the heap: the map node with its links, hash and
+    // bucket, the text of its key and its glyphs, each block with the header
+    // of the allocator.
+    constexpr std::size_t EntryBytes = sizeof(ShapeKey) + sizeof(std::vector<ShapedGlyph>) + 96;
+    const std::size_t bytes = EntryBytes + text.size() * sizeof(char32_t) + glyphs.capacity() * sizeof(ShapedGlyph);
+    return m_shapeCache.insert(m_lookup, std::move(glyphs), bytes);
 }
 
 namespace {
@@ -1808,6 +1811,7 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
         m_builder.clearShapeCache();
         m_fontEpoch = m_device.fontEpoch();
     }
+    m_builder.startFrame();
 
     // Panes outside the current tab are built too, after the visible ones:
     // overview cards of other tabs, the tab a switch leaves, or a closing
