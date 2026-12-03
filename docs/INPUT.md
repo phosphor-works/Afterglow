@@ -563,11 +563,11 @@ The menu has these groups, from the top:
 
 | Group | Items |
 | --- | --- |
-| A link under the pointer | Open Link, Copy Link Address |
+| A link under the pointer | Open Link, Copy Link Address. For a path: Open File or Open Folder, Copy Path |
 | Clipboard | Copy, Paste |
 | Text | Select All, Copy as HTML, Find…, and Search the Web while the pane has a selection |
 | Terminal | Clear Screen and Scrollback, Clear Scrollback, Save Scrollback…, Reset Terminal |
-| Pane submenu | Change Pane Title…, Zoom Pane, Read-Only, the four splits, Equalize Splits, Move Pane to New Tab, Move Pane to New Window, Close Pane, Close Other Panes |
+| Pane submenu | Change Pane Title…, Open File Manager Here, Zoom Pane, Read-Only, the four splits, Equalize Splits, Move Pane to New Tab, Move Pane to New Window, Close Pane, Close Other Panes |
 | Tab submenu | The items of the menu of the current tab |
 | Session submenu, in the window of a mux session | Rename Session…, Detach Session, Switch Session… |
 | Window submenu | New Window, Change Window Title…, Toggle Fullscreen, Increase Font Size, Decrease Font Size, Reset Font Size, Close Window |
