@@ -25,6 +25,8 @@ class ChromeController : public QObject
     Q_PROPERTY(QString keyMode READ keyMode NOTIFY keyModeChanged)
     /// The tab on screen sends what the user types to all of its panes.
     Q_PROPERTY(bool syncInput READ syncInput NOTIFY syncInputChanged)
+    /// The focused pane is read-only (Pane::readOnly).
+    Q_PROPERTY(bool readOnly READ readOnly NOTIFY readOnlyChanged)
     /// The pane overview covers the panes: open, or still easing open or
     /// shut (TerminalWindow::overviewShowing()).
     Q_PROPERTY(bool overviewShowing READ overviewShowing NOTIFY overviewShowingChanged)
@@ -128,6 +130,17 @@ public:
         if (m_syncInput != value) {
             m_syncInput = value;
             Q_EMIT syncInputChanged();
+        }
+    }
+    bool readOnly() const
+    {
+        return m_readOnly;
+    }
+    void setReadOnly(bool value)
+    {
+        if (m_readOnly != value) {
+            m_readOnly = value;
+            Q_EMIT readOnlyChanged();
         }
     }
     QString keyMode() const
@@ -461,6 +474,7 @@ Q_SIGNALS:
     void searchRegexChanged();
     void keyModeChanged();
     void syncInputChanged();
+    void readOnlyChanged();
     void overviewShowingChanged();
     void overviewAreaChanged();
     void badgeStripChanged();
@@ -501,6 +515,7 @@ private:
     bool m_searchRegex = false;
     QString m_keyMode;
     bool m_syncInput = false;
+    bool m_readOnly = false;
     bool m_overviewShowing = false;
     QRectF m_overviewArea;
     qreal m_badgeStrip = 0;
