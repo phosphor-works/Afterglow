@@ -30,7 +30,11 @@ concurrency:
 jobs:
   ci:
     name: CI
-    uses: phosphor-works/workspace/.github/workflows/cpp-ci.yml@v5
+    # The build jobs delete the older caches of main.
+    permissions:
+      actions: write
+      contents: read
+    uses: phosphor-works/workspace/.github/workflows/cpp-ci.yml@ci-cache-budget
     with:
       pin-file: cmake/AfterglowDependencies.cmake
       # Run in the suite CI images of the packaging repository.
