@@ -24457,6 +24457,107 @@ TEST_F(NativeWindow, MenusTakeThePaletteTitlesAndKeysAndShareTheTabItems)
     EXPECT_EQ(window->focusedPane(), pane);
 }
 
+// The pane menu: Copy and Paste alone at the top, then the text and the
+// terminal, then the Pane, Tab, Window and Notify submenus, then the
+// palette and Config. The Pane submenu holds the title, the zoom, the splits,
+// the moves and the closes of the pane.
+TEST_F(NativeWindow, ThePaneMenuGroupsItsItemsIntoSubmenus)
+{
+    auto* chrome = window->findChild<ChromeController*>();
+    ASSERT_NE(chrome, nullptr);
+    Pane* first = window->focusedPane();
+    ASSERT_NE(first, nullptr);
+    PaneLaunchOptions launch;
+    launch.command = catWithoutEcho();
+    QString error;
+    Pane* second = window->splitPane(first, SplitTree::Direction::Right, launch, &error);
+    ASSERT_NE(second, nullptr) << error.toStdString();
+    const auto titleOf = [](const QVariant& item) {
+        const QVariantMap entry = item.toMap();
+        return entry.value(QStringLiteral("separator")).toBool() ? QStringLiteral("-")
+                                                                 : entry.value(QStringLiteral("title")).toString();
+    };
+    const auto openMenu = [&] {
+        if (chrome->contextMenuOpen()) {
+            chrome->closeContextMenu();
+            if (!waitFor([&] {
+                    return !chrome->contextMenuOpen();
+                }))
+                return QVariantList();
+        }
+        if (!window->runAction(second, Action::ShowMenu))
+            return QVariantList();
+        return chrome->contextMenu().value(QStringLiteral("items")).toList();
+    };
+    const QVariantList items = openMenu();
+    QStringList top;
+    QVariantList pane;
+    for (const QVariant& item : items) {
+        top << titleOf(item);
+        if (titleOf(item) == QLatin1String("Pane"))
+            pane = item.toMap().value(QStringLiteral("items")).toList();
+    }
+    EXPECT_EQ(
+        top,
+        (QStringList{QStringLiteral("Copy"), QStringLiteral("Paste"), QStringLiteral("-"), QStringLiteral("Select All"),
+                     QStringLiteral("Find…"), QStringLiteral("-"), QStringLiteral("Clear Screen and Scrollback"),
+                     QStringLiteral("Clear Scrollback"), QStringLiteral("Save Scrollback…"),
+                     QStringLiteral("Reset Terminal"), QStringLiteral("-"), QStringLiteral("Pane"),
+                     QStringLiteral("Tab"), QStringLiteral("Window"), QStringLiteral("Notify"), QStringLiteral("-"),
+                     QStringLiteral("Command Palette…"), QStringLiteral("Config")}));
+    QStringList paneTitles;
+    QVariantMap zoom;
+    for (const QVariant& item : pane) {
+        paneTitles << titleOf(item);
+        if (item.toMap().value(QStringLiteral("id")).toInt() == int(Action::TogglePaneZoom))
+            zoom = item.toMap();
+    }
+    EXPECT_EQ(paneTitles,
+              (QStringList{QStringLiteral("Change Pane Title…"), QStringLiteral("Zoom Pane"), QStringLiteral("-"),
+                           QStringLiteral("Split Right"), QStringLiteral("Split Down"), QStringLiteral("Split Left"),
+                           QStringLiteral("Split Up"), QStringLiteral("Equalize Splits"), QStringLiteral("-"),
+                           QStringLiteral("Move Pane to New Tab"), QStringLiteral("Move Pane to New Window"),
+                           QStringLiteral("-"), QStringLiteral("Close Pane"), QStringLiteral("Close Other Panes")}));
+    // Zoom Pane is a check item of the tab.
+    ASSERT_FALSE(zoom.isEmpty());
+    EXPECT_TRUE(zoom.value(QStringLiteral("enabled")).toBool());
+    EXPECT_EQ(zoom.value(QStringLiteral("checked")), QVariant(false));
+    chrome->activateMenuItem(int(Action::TogglePaneZoom));
+    ASSERT_TRUE(settleQueued());
+    for (const QVariant& item : openMenu()) {
+        if (titleOf(item) != QLatin1String("Pane"))
+            continue;
+        for (const QVariant& entry : item.toMap().value(QStringLiteral("items")).toList()) {
+            if (entry.toMap().value(QStringLiteral("id")).toInt() == int(Action::TogglePaneZoom)) {
+                EXPECT_EQ(entry.toMap().value(QStringLiteral("checked")), QVariant(true));
+            }
+        }
+    }
+    chrome->closeContextMenu();
+    ASSERT_TRUE(waitFor([&] {
+        return !chrome->contextMenuOpen();
+    }));
+    ASSERT_TRUE(window->runAction(second, Action::TogglePaneZoom));
+    // One pane: no zoom, no move to a tab, no closing of the others.
+    ASSERT_TRUE(window->runAction(second, Action::CloseOtherPanes));
+    if (chrome->confirmPromptOpen())
+        chrome->answerConfirm(true);
+    ASSERT_TRUE(waitFor([&] {
+        return window->panes().size() == 1;
+    }));
+    for (const QVariant& item : openMenu()) {
+        if (titleOf(item) != QLatin1String("Pane"))
+            continue;
+        for (const QVariant& entry : item.toMap().value(QStringLiteral("items")).toList()) {
+            const int id = entry.toMap().value(QStringLiteral("id")).toInt();
+            if (id == int(Action::TogglePaneZoom) || id == int(Action::MovePaneToTab)
+                || id == int(Action::CloseOtherPanes)) {
+                EXPECT_FALSE(entry.toMap().value(QStringLiteral("enabled")).toBool()) << id;
+            }
+        }
+    }
+}
+
 // The palette shows the state of a check item, as the menu does: its title
 // has no "Toggle".
 TEST_F(NativeWindow, ThePaletteShowsTheStateOfACheckItem)

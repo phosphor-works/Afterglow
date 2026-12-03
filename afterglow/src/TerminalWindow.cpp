@@ -5591,6 +5591,8 @@ void TerminalWindow::openContextMenu(const QPointF& pos, const LinkHover& link)
         items << menuEntry(MenuOpenLink, QStringLiteral("Open Link"), "internet-web-browser")
               << menuEntry(MenuCopyLink, QStringLiteral("Copy Link Address"), "insert-link") << separator;
     }
+    // Copy and Paste alone at the top, then the items of the pane's text and
+    // terminal, then a submenu for each thing that the menu acts on.
     items << action(Action::Copy, "edit-copy", pane && inputPane(m_focused)->hasSelection())
           // The offered types, not the text: reading it would wait on the source application.
           << action(Action::Paste, "edit-paste",
@@ -5598,25 +5600,23 @@ void TerminalWindow::openContextMenu(const QPointF& pos, const LinkHover& link)
                         const QMimeData* data = QGuiApplication::clipboard()->mimeData();
                         return data && data->hasText();
                     }())
-          << action(Action::SelectAll, "edit-select-all", pane) << action(Action::Search, "edit-find", pane)
-          << menuSubmenu(QStringLiteral("Notify"), "preferences-desktop-notification-bell",
-                         {action(Action::NotifyOnFinish, "preferences-desktop-notification-bell", pane),
-                          action(Action::MonitorActivity, "preferences-desktop-notification", pane),
-                          action(Action::MonitorSilence, "preferences-desktop-notification", pane)})
-          << action(Action::CommandPalette, "system-run") << separator
+          << separator << action(Action::SelectAll, "edit-select-all", pane)
+          << action(Action::Search, "edit-find", pane) << separator
           << action(Action::ClearScreen, "edit-clear-all", pane)
           << action(Action::ClearScrollback, "edit-clear-history", pane)
           << action(Action::SaveScrollback, "document-save-as", pane)
           << action(Action::ResetTerminal, "view-refresh", pane) << separator;
+    const bool split = pane && m_splits && m_splits->paneCount() > 1;
     items << menuSubmenu(
-        QStringLiteral("Split"), "view-split-left-right",
-        {action(Action::RenamePane, "document-edit", pane), separator,
+        QStringLiteral("Pane"), "view-split-left-right",
+        {action(Action::RenamePane, "document-edit", pane),
+         action(Action::TogglePaneZoom, "zoom-fit-best", split && !m_overview.open), separator,
          action(Action::SplitRight, "view-split-left-right"), action(Action::SplitDown, "view-split-top-bottom"),
          action(Action::SplitLeft, "view-split-left-right"), action(Action::SplitUp, "view-split-top-bottom"),
-         separator,
-         action(Action::EqualizeSplits, "distribute-horizontal-equal", m_splits && m_splits->paneCount() > 1),
-         action(Action::ClosePane, "view-close", pane),
-         action(Action::CloseOtherPanes, "view-close", pane && m_splits && m_splits->paneCount() > 1)});
+         action(Action::EqualizeSplits, "distribute-horizontal-equal", split), separator,
+         action(Action::MovePaneToTab, "tab-new", split),
+         action(Action::MovePaneToWindow, "window-new", pane && breakOutError(m_focused, false).isEmpty()), separator,
+         action(Action::ClosePane, "view-close", pane), action(Action::CloseOtherPanes, "view-close", split)});
     if (m_currentTab < int(m_tabs.size()))
         items << menuSubmenu(QStringLiteral("Tab"), "tab-new", tabMenuItems(m_currentTab));
     if (m_session) {
@@ -5627,7 +5627,11 @@ void TerminalWindow::openContextMenu(const QPointF& pos, const LinkHover& link)
     }
     items << menuSubmenu(QStringLiteral("Window"), "window-new",
                          {action(Action::NewWindow, "window-new"), action(Action::RenameWindow, "document-edit"),
-                          action(Action::CloseWindow, "window-close")});
+                          action(Action::CloseWindow, "window-close")})
+          << menuSubmenu(QStringLiteral("Notify"), "preferences-desktop-notification-bell",
+                         {action(Action::NotifyOnFinish, "preferences-desktop-notification-bell", pane),
+                          action(Action::MonitorActivity, "preferences-desktop-notification", pane),
+                          action(Action::MonitorSilence, "preferences-desktop-notification", pane)});
     m_menuCommands.clear();
     QVariantList scripts;
     for (const ScriptCommand& c : listedScriptCommands()) {
@@ -5642,7 +5646,7 @@ void TerminalWindow::openContextMenu(const QPointF& pos, const LinkHover& link)
     if (!scripts.isEmpty()) {
         items << menuSubmenu(QStringLiteral("Scripts"), "dialog-scripts", scripts);
     }
-    items << separator
+    items << separator << action(Action::CommandPalette, "system-run")
           << menuSubmenu(QStringLiteral("Config"), "configure",
                          {action(Action::OpenConfig, "document-open"), action(Action::ReloadConfig, "view-refresh"),
                           action(Action::ChooseTheme, "color-management")});
@@ -5660,6 +5664,10 @@ std::optional<bool> TerminalWindow::actionChecked(Action action, const Pane* pan
         return pane && pane->monitorsSilence();
     case Action::ToggleSyncInput:
         return syncsInput(pane);
+    case Action::TogglePaneZoom: {
+        const int tab = pane ? tabOf(pane) : -1;
+        return tab >= 0 && m_tabs[std::size_t(tab)]->splits->zoomedPane() != nullptr;
+    }
     default:
         return std::nullopt;
     }
