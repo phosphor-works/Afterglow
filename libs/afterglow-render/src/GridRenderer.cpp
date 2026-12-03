@@ -2039,15 +2039,18 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
     }
     // Docks go straight into the window, after every chain. One that fades
     // goes into a transparent texture first, where text has no subpixels.
-    std::vector<float> dockOpacity;
-    dockOpacity.reserve(docks.size());
+    // One that does not show at all is not drawn.
+    std::vector<float>& dockOpacity = m_dockOpacity;
+    dockOpacity.clear();
     bool docksFade = false;
+    bool docksDimmed = false;
     m_dockRanges.clear();
     for (const Pane& dock : docks) {
         const float opacity = std::isfinite(dock.opacity) ? std::clamp(dock.opacity, 0.0f, 1.0f) : 1.0f;
         dockOpacity.push_back(opacity);
-        docksFade |= opacity < 1.0f;
-        m_dockRanges.push_back(appendPane(dock, !m_translucent && opacity >= 1.0f));
+        docksFade |= opacity > 0.0f && opacity < 1.0f;
+        docksDimmed |= opacity < 1.0f;
+        m_dockRanges.push_back(opacity > 0.0f ? appendPane(dock, !m_translucent && opacity >= 1.0f) : DrawRange{});
     }
     for (const auto& instance : m_frame) {
         if (instance.kind == std::uint32_t(InstanceKind::GrayGlyph)
@@ -2082,8 +2085,11 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
         if (const Pane::Overlay* popup = popupOver(pane))
             appendImages(*popup->snapshot, popup->popup->rect.topLeft(), popup->scrollShift, m_ranges[i].docks.back());
     }
-    for (std::size_t i = 0; i < m_dockRanges.size(); ++i)
-        appendImages(*docks[i].snapshot, docks[i].params.contentOrigin, docks[i].params.scrollShift, m_dockRanges[i]);
+    for (std::size_t i = 0; i < m_dockRanges.size(); ++i) {
+        if (dockOpacity[i] > 0.0f)
+            appendImages(*docks[i].snapshot, docks[i].params.contentOrigin, docks[i].params.scrollShift,
+                         m_dockRanges[i]);
+    }
     // Other tabs' overlays (dividers, dimming) go with their panes.
     for (const TabSlice& slice : slices) {
         if (!slice.overlays || slice.overlays->empty() || slice.begin == slice.end)
@@ -2114,10 +2120,11 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
     // of image.frag), mixed with what is under it by its opacity. A dock
     // replaces what is under it (its fill), so a mix, not a blend over it,
     // ends where the dock that shows whole begins.
-    std::vector<std::optional<std::uint32_t>> dockFadeQuads(docks.size());
+    std::vector<std::optional<std::uint32_t>>& dockFadeQuads = m_dockFadeQuads;
+    dockFadeQuads.assign(docks.size(), std::nullopt);
     for (std::size_t i = 0; i < docks.size(); ++i) {
         const QRect r = docks[i].params.rect.intersected(QRect(QPoint(0, 0), framePx));
-        if (dockOpacity[i] >= 1.0f || r.isEmpty())
+        if (dockOpacity[i] >= 1.0f || dockOpacity[i] <= 0.0f || r.isEmpty())
             continue;
         const float w = float(framePx.width()), h = float(framePx.height());
         dockFadeQuads[i] = std::uint32_t(m_frame.size());
@@ -2772,7 +2779,7 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
         frame.endPass();
         gridPass = savedPass;
         gridPipelines = savedPipelines;
-    } else if (m_dockFadeTexture) {
+    } else if (m_dockFadeTexture && !docksDimmed) {
         releaseDockFade();
     }
     // The panes under fading overlays first, through the layer and pane

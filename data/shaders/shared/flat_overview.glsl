@@ -278,18 +278,22 @@ vec4 flatOverview(vec2 uv) {
     // pane's card shows its pixels, and the window would show them again at
     // full size behind the moving cards. Elsewhere (the dividers, the
     // padding) it is the window, so nothing there jumps as the overview
-    // starts to open or ends its close.
-    bool onPane = false;
-    for (int i = 0; i < n; ++i) {
-        vec4 r = paneRect(i);
-        if (paneTab(i) == currentTab() && all(greaterThanEqual(pixel, r.xy)) && all(lessThan(pixel, r.xy + r.zw))) {
-            onPane = true;
-            break;
-        }
-    }
-    vec4 window = onPane ? vec4(uBackgroundColor.rgb, 1.0) * uBackgroundColor.a : terminalTexel(uv);
+    // starts to open or ends its close. Open, the backdrop hides the window:
+    // shown is the same for every pixel, so the branch costs nothing.
     vec4 deep = vec4(uBackgroundColor.rgb * (1.0 - p_backdropDim), 1.0) * uBackgroundColor.a;
-    vec4 color = mix(window, deep, shown);
+    vec4 color = deep;
+    if (shown < 1.0) {
+        bool onPane = false;
+        for (int i = 0; i < n; ++i) {
+            vec4 r = paneRect(i);
+            if (paneTab(i) == currentTab() && all(greaterThanEqual(pixel, r.xy)) && all(lessThan(pixel, r.xy + r.zw))) {
+                onPane = true;
+                break;
+            }
+        }
+        vec4 window = onPane ? vec4(uBackgroundColor.rgb, 1.0) * uBackgroundColor.a : terminalTexel(uv);
+        color = mix(window, deep, shown);
+    }
 
     // A card covers what is behind it. Cards never overlap when the overview
     // is open, and cross only while it opens. The highlighted card, and the

@@ -1887,6 +1887,49 @@ TEST_F(Render, DocksAreDrawnAfterEveryShaderChain)
     }
 }
 
+TEST_F(Render, AWindowDockThatFadesMixesWithWhatIsUnderIt)
+{
+    // A window dock below 1 opacity is drawn whole into a texture of its
+    // own, then mixed with what is under it (the clear colour here): whole at
+    // 1, gone at 0, and the mean of the two at 0.5. The opacities come again
+    // and in another order, as an overview that opens, stays open and closes
+    // gives them, with and without a chain.
+    terminal->feed("\x1b[?25l");
+    snapshot.capture(*terminal);
+    AfterglowVt::Terminal dockTerminal(Cols, 1, host);
+    dockTerminal.resize(Cols, 1, cw, ch);
+    dockTerminal.feed("\x1b[?25l\x1b[41m\x1b[2K");
+    PaneSnapshot dockSnapshot;
+    dockSnapshot.capture(dockTerminal);
+    const QSize size(Cols * cw, (Rows + 1) * ch);
+    WindowRenderer::Pane pane{&snapshot, {}};
+    pane.params.rect = QRect(0, 0, Cols * cw, Rows * ch);
+    WindowRenderer::Pane dock{&dockSnapshot, {}};
+    dock.params.rect = QRect(0, Rows * ch, Cols * cw, ch);
+    dock.params.contentOrigin = dock.params.rect.topLeft();
+    const QPoint inDock(cw / 2, Rows * ch + ch / 2);
+    const QRgb red = rgb(dockSnapshot.cells[0].bg);
+    const QRgb half = qRgb(qRed(red) / 2, qGreen(red) / 2, qBlue(red) / 2);
+    for (bool shaded : {false, true}) {
+        ShaderChains chains;
+        if (shaded)
+            chains.window = {ShaderProgram::passthrough()};
+        renderer->setShaderChains(chains);
+        for (const float opacity : {1.0f, 0.5f, 0.0f, 0.0f, 0.5f, 1.0f, 0.5f, 1.0f}) {
+            SCOPED_TRACE(testing::Message() << "shaded " << shaded << ", opacity " << opacity);
+            dock.opacity = opacity;
+            renderer->setDocks({dock});
+            const QImage image = renderer->renderToImage(size, {pane}, {}, 0xFF000000u);
+            if (opacity >= 1.0f)
+                EXPECT_PIXEL(image, inDock, red);
+            else if (opacity <= 0.0f)
+                EXPECT_PIXEL(image, inDock, qRgb(0, 0, 0));
+            else
+                EXPECT_PIXEL_NEAR(image, inDock, half, 2);
+        }
+    }
+}
+
 TEST_F(Render, DocksAreDrawnOnlyInTheFrameThatSetsThem)
 {
     // The renderer keeps no dock pointer past a frame: a frame without its
