@@ -1,9 +1,9 @@
 ---
 name: afterglow-terminal
 description: >-
-  Use this skill in Afterglow, and when you drive terminal sessions that stay
-  with the `afterglow` MCP tools, `afterglow ctl`, `afterglow mux` or
-  `aglow run agent-fleet`. Use Afterglow instead of a one-shot shell command for
+  Use this skill in Afterglow, and when you use the `afterglow` MCP tools,
+  `afterglow ctl`, `afterglow mux` or `aglow run agent-fleet` to drive terminal
+  sessions that stay open. Use Afterglow instead of a one-shot shell command for
   interactive programs (gdb, lldb, REPLs, psql, ssh, TUIs). Use it also for dev
   servers and build watchers whose logs must stay, and that the user can attach
   to. Use it to read other panes, to take screenshots and previews, and to
@@ -15,8 +15,8 @@ description: >-
 
 # Afterglow terminal work
 
-In Afterglow, or with the `afterglow mcp` server, you have terminal sessions that stay, control of the user's window,
-and the Agent Fleet package. Use them when they do the work better than a one-shot shell command.
+In Afterglow, or with the `afterglow mcp` server, you have terminal sessions that stay open, control of the user's
+window, and the Agent Fleet package. Use them when they do the work better than a one-shot shell command.
 
 ## Choose the tool
 

@@ -11,15 +11,23 @@ run in Afterglow. It also tells how agents report their state to it.
 Afterglow installs Agent Fleet in `<datadir>/phosphor-works/afterglow/packages/agent-fleet`, outside the scripts
 directories. It does not load until you put it in your own scripts directory.
 `<datadir>` is `/usr/share` for a distribution package, `/usr/local/share` for a build with the default prefix, and
-`~/.nix-profile/share` for a Nix profile.
+the `share` directory of the profile for a Nix install.
 
-1. Find the package directory. With a Nix profile, use the path in the profile:
+1. Find the package directory. With Nix, use the path in the profile that has Afterglow:
+
+   | Nix install | `FLEET` |
+   | --- | --- |
+   | `nix profile`, `nix-env` or a standalone home-manager | `~/.nix-profile/share/phosphor-works/afterglow/packages/agent-fleet` |
+   | home-manager as a NixOS module, with `useUserPackages` | `/etc/profiles/per-user/$USER/share/phosphor-works/afterglow/packages/agent-fleet` |
+   | NixOS `environment.systemPackages` | `/run/current-system/sw/share/phosphor-works/afterglow/packages/agent-fleet` |
+
+   For example:
 
    ```sh
    FLEET=~/.nix-profile/share/phosphor-works/afterglow/packages/agent-fleet
    ```
 
-   Else, find it beside the `afterglow` program:
+   Without Nix, find it beside the `afterglow` program:
 
    ```sh
    FLEET="$(readlink -f "$(dirname "$(readlink -f "$(command -v afterglow)")")/../share/phosphor-works/afterglow/packages/agent-fleet")"

@@ -239,8 +239,8 @@ local function headersOn(winId: number): boolean
 end
 
 -- The draw timer fires DrawMs after the first change, then each DrawRepeatMs
--- while changes come: a timer costs an effect of the budget, so a stream of
--- events must not start one for each flush.
+-- while changes wait: a timer costs an effect of the budget, so a stream of
+-- events must not start one for each flush. Its calls cost no budget.
 local DrawMs = 150
 local DrawRepeatMs = 250
 -- Something changed that a flush has not sent yet.
@@ -1160,10 +1160,10 @@ function script.on_timer(ev)
             return out
         end
         drawArmedTick = tick
-        -- A flush that sent nothing waited for the dock budget: the tick goes on.
-        if flush(out, ev.terminal) == 0 and dirty then
-            stopDraw(out)
-        end
+        -- Docks that the budget holds back keep the timer: its calls cost no
+        -- budget, and a later call sends them when the budget has room. A
+        -- cancel now would need a new timer, an effect, at the next event.
+        flush(out, ev.terminal)
         return out
     end
 
@@ -1174,6 +1174,14 @@ function script.on_timer(ev)
         st.expireSubagents(panesMeta, tick)
         pruneGitCache(ev.terminal)
         local out = {}
+        -- A save whose result the host dropped: a change that waited for it saves now.
+        if saveInFlightTick ~= nil and tick - saveInFlightTick >= SaveLostTicks then
+            saveInFlightTick = nil
+            if savePending then
+                savePending = false
+                saveToggles(out)
+            end
+        end
         flush(out, ev.terminal)
         maybeStartGit(out, ev.terminal)
         maybePollPorts(out)
@@ -1232,10 +1240,12 @@ function script.on_result(ev)
             -- Another write came first: read the revision, then write again.
             -- Another failure gives up after MaxSaveRetries, and the next
             -- change of a toggle saves again.
-            savePending = true
             if saveRetries < MaxSaveRetries and add(out, afterglow.request("state-read", afterglow.state_read())) then
+                savePending = true
                 saveRetries += 1
                 saveInFlightTick = tick
+            else
+                savePending = false
             end
             return out
         end
@@ -1249,9 +1259,12 @@ function script.on_result(ev)
         if ev.ok and ev.data and type(ev.data.revision) == "number" then
             stateRevision = ev.data.revision
         end
+        -- A read that failed gives the save up, as a write that failed does.
         if savePending and ev.ok then
             savePending = false
             saveToggles(out, true)
+        else
+            savePending = false
         end
         return out
     else
