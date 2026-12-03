@@ -21,6 +21,7 @@
 #include <QPointer>
 #include <QSet>
 #include <QThreadPool>
+#include <QTimer>
 #include <QStringList>
 #include <QVariantMap>
 
@@ -695,27 +696,43 @@ private:
     /// The show of attachMuxSession(), for newMuxSession() too.
     void showMuxSession(const QString& name, MuxShown done);
     /// While the watch of the list of sessions is on, connects it through
-    /// @p sockets, the sockets of a call that reached a daemon.
+    /// @p sockets. The caller passes the sockets that it looked up before a
+    /// call, and only after that call reached a daemon.
     void refreshMuxWatch(const AfterglowProto::MuxSockets& sockets);
     /// Follows the directories where the sockets of m_muxWatchSockets
     /// appear: a daemon that starts connects the watch.
     void followMuxSockets();
+    /// Whether a socket of m_muxWatchSockets is there.
+    bool muxSocketThere() const;
     /// Connects the watch, off the GUI thread, when it is wanted and has no
     /// connection.
     void connectMuxWatch();
+    /// A connect found a daemon that it could not use, or the daemon closed
+    /// the watch before it sent a list: connects again after
+    /// MuxWatchRetryMs, doubled at each failure, MuxWatchRetries times at most.
+    void retryMuxWatch();
     /// Subscribes on @p fd, a connection to the daemon that answered its
     /// version call.
     void subscribeMuxWatch(int fd);
     /// The watch's connection @p link went, or failed: the list is empty.
-    void endMuxWatch(DaemonLink* link);
+    /// @p closed: the daemon closed it, and a daemon that comes again at
+    /// once gets a connect.
+    void endMuxWatch(DaemonLink* link, bool closed = false);
     /// Emits muxSessionsChanged() when @p sessions differs from the last.
     void setMuxSessions(QVariantList sessions);
+    static constexpr int MuxWatchRetries = 4;
+    static constexpr int MuxWatchRetryMs = 500;
     bool m_muxWatchWanted = false;
     AfterglowProto::MuxSockets m_muxWatchSockets;
     /// A connect of the watch runs, and another came while it ran.
     bool m_muxWatchConnecting = false;
     bool m_muxWatchAgain = false;
+    /// The failed connects since the last list or the last new socket.
+    int m_muxWatchFailures = 0;
+    QTimer m_muxWatchRetry;
     QPointer<DaemonLink> m_muxLink;
+    /// m_muxLink gave a list.
+    bool m_muxLinkListed = false;
     QPointer<QFileSystemWatcher> m_muxSocketWatch;
     /// What muxSessionsChanged() gave last.
     QVariantList m_muxSessions;

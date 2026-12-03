@@ -350,8 +350,6 @@ void Daemon::pumpSessionList(std::chrono::steady_clock::time_point now)
 
 void Daemon::sendSessions(std::chrono::steady_clock::time_point now, IpcServerConnection* added)
 {
-    m_sessionsDirty = false;
-    m_sessionsSent = now;
     // A status that changes from now on wakes the daemon again
     // (MuxPane::takeStatusChanged()): the list below reads it.
     for (const auto& session : m_sessions) {
@@ -369,6 +367,10 @@ void Daemon::sendSessions(std::chrono::steady_clock::time_point now, IpcServerCo
         compared.push_back(toJson(info));
     }
     std::string snapshot = Json::write(Json::Value(std::move(compared)));
+    // After the work that can fail (out of memory): a list that was not made
+    // stays dirty.
+    m_sessionsDirty = false;
+    m_sessionsSent = now;
     const bool changed = snapshot != m_sessionsSnapshot;
     if (!changed && !added)
         return;

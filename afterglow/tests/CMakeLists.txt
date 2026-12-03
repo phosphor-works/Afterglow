@@ -129,9 +129,11 @@ target_link_libraries(afterglow_pane_tests PRIVATE afterglow_app afterglow_image
 afterglow_test_runs(afterglow_pane_tests AFTERGLOW_MUX aglow-mux)
 gtest_discover_tests(afterglow_pane_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
 
-# A window's link to a session (MuxClient), with panes and no window, against
-# a daemon of its own (mux/tests/TestDaemon.h).
-qt_add_executable(afterglow_mux_client_tests MuxClientTest.cpp)
+# A window's link to a session (MuxClient), with panes and no window, and the
+# mux_* effects of scripts and their watch of the sessions through a Control
+# with no window (ScriptMuxTest.cpp), against a daemon of their own
+# (mux/tests/TestDaemon.h).
+qt_add_executable(afterglow_mux_client_tests MuxClientTest.cpp ScriptMuxTest.cpp)
 target_link_libraries(afterglow_mux_client_tests PRIVATE afterglow_app GTest::gtest)
 target_include_directories(afterglow_mux_client_tests PRIVATE ${PROJECT_SOURCE_DIR}/mux/tests)
 afterglow_test_runs(afterglow_mux_client_tests AFTERGLOW_MUX aglow-mux)
