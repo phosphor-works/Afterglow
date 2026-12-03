@@ -33,7 +33,7 @@ Its actions are the command palette actions that act on that pane or start from 
 | Text | Copy, Paste, Select All, Find…, Keyboard Copy Mode, Select Text or File Reference, Open a URL on Screen, Copy a URL on Screen, Insert Unicode Character |
 | Terminal | Clear Screen and Scrollback, Clear Scrollback, Save Scrollback…, Reset Terminal, Change Pane Title…, Notify When the Next Command Finishes, Monitor for Activity, Monitor for Silence, View Last Command Output in Pager, View First Command Output on Screen in Pager, View Last Visited Command Output in Pager |
 | Scroll | Scroll Page Up, Scroll Page Down, Scroll to Top, Scroll to Bottom, Jump to Previous Prompt, Jump to Next Prompt |
-| Layout | Split Right, Split Down, Split Left, Split Up, Resize Pane Left, Resize Pane Right, Resize Pane Up, Resize Pane Down, Swap Pane Left, Swap Pane Right, Swap Pane Above, Swap Pane Below, Focus Pane Left, Focus Pane Right, Focus Pane Above, Focus Pane Below, Close Pane, Close Other Panes, Toggle Pane Zoom |
+| Layout | Split Right, Split Down, Split Left, Split Up, Resize Pane Left, Resize Pane Right, Resize Pane Up, Resize Pane Down, Swap Pane Left, Swap Pane Right, Swap Pane Above, Swap Pane Below, Focus Pane Left, Focus Pane Right, Focus Pane Above, Focus Pane Below, Close Pane, Close Other Panes, Zoom Pane |
 | Move and open | Move Pane to New Tab, Move Pane to New Window, New Tab, New Window |
 
 New Tab and New Window start in the directory of the pane, when the `Window.workingDirectory` setting allows it.
@@ -55,7 +55,7 @@ An action runs in the pane whose object you use, also when another pane has the 
 Afterglow first shows the window and the tab of the pane, and gives the pane the focus.
 Confirmations, such as the close confirmation, show as they do for a key.
 When an action has nothing to do, its key goes on to the program, but the accessible action does nothing.
-For example, Scroll Page Up does nothing in a full-screen program, and Toggle Pane Zoom does nothing in a tab with one pane.
+For example, Scroll Page Up does nothing in a full-screen program, and Zoom Pane does nothing in a tab with one pane.
 
 Pane actions do nothing while a prompt, a menu, the palette, the search field or a keyboard mode has the keys.
 Keyboard modes are the overview, copy mode, URL hints, Unicode input and a script's key mode.
