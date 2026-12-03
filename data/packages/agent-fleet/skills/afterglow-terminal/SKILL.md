@@ -1,13 +1,13 @@
 ---
 name: afterglow-terminal
 description: >-
-  Use when running inside Afterglow or driving persistent terminal sessions via
-  `afterglow` MCP tools, `afterglow ctl`, `afterglow mux`, or `aglow run agent-fleet`.
-  Prefer Afterglow over one-shot Bash for interactive or stateful programs
-  (gdb/lldb, REPLs, psql, ssh, TUIs), long-running dev servers and build watchers
-  that need persistent logs or live user attach, inspecting sibling terminal
-  panes, capturing screenshots or inline previews, and reporting milestones,
-  PRs, or ports to the Agent Fleet sidebar.
+  Use this skill in Afterglow, and when you drive terminal sessions that stay
+  with the `afterglow` MCP tools, `afterglow ctl`, `afterglow mux` or
+  `aglow run agent-fleet`. Use Afterglow instead of a one-shot shell command for
+  interactive programs (gdb, lldb, REPLs, psql, ssh, TUIs). Use it also for dev
+  servers and build watchers whose logs must stay, and that the user can attach
+  to. Use it to read other panes, to take screenshots and previews, and to
+  report milestones, pull requests and ports to the Agent Fleet sidebar.
 ---
 
 <!-- SPDX-FileCopyrightText: 2026 Phosphor Works Team -->

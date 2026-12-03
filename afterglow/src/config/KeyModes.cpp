@@ -365,10 +365,13 @@ QHash<QString, QStringList> KeyModes::scriptBindings() const
             const QStringList prefixes = from.isNull() ? QStringList{QString()} : chords.value(from);
             if (!found.contains(name))
                 next << name;
+            QStringList& chordsOfName = found[name];
             for (const QString& prefix : prefixes) {
+                if (chordsOfName.size() >= MaxTableChords)
+                    break;
                 const QString chord = prefix.isEmpty() ? keys : prefix + QStringLiteral(", ") + keys;
-                if (!found[name].contains(chord))
-                    found[name] << chord;
+                if (!chordsOfName.contains(chord))
+                    chordsOfName << chord;
             }
         }
     };

@@ -13,10 +13,16 @@ directories. It does not load until you put it in your own scripts directory.
 `<datadir>` is `/usr/share` for a distribution package, `/usr/local/share` for a build with the default prefix, and
 `~/.nix-profile/share` for a Nix profile.
 
-1. Find the package directory:
+1. Find the package directory. With a Nix profile, use the path in the profile:
 
    ```sh
-   FLEET="$(dirname "$(readlink -f "$(command -v afterglow)")")/../share/phosphor-works/afterglow/packages/agent-fleet"
+   FLEET=~/.nix-profile/share/phosphor-works/afterglow/packages/agent-fleet
+   ```
+
+   Else, find it beside the `afterglow` program:
+
+   ```sh
+   FLEET="$(readlink -f "$(dirname "$(readlink -f "$(command -v afterglow)")")/../share/phosphor-works/afterglow/packages/agent-fleet")"
    ```
 
 2. Make your scripts directory:
@@ -28,13 +34,12 @@ directories. It does not load until you put it in your own scripts directory.
 3. Link the package into it:
 
    ```sh
-   ln -s "$(readlink -f "$FLEET")" ~/.config/phosphor-works/afterglow/scripts/agent-fleet
+   ln -s "$FLEET" ~/.config/phosphor-works/afterglow/scripts/agent-fleet
    ```
 
 Afterglow loads the package when the link appears. The sidebar, the top bar, the footer and the pane headers show.
 A link follows an update of Afterglow. To keep one version, copy the directory instead of the link.
-With a Nix profile, link `~/.nix-profile/share/phosphor-works/afterglow/packages/agent-fleet`: a link into the Nix
-store breaks when the store path goes away.
+Do not link a path in the Nix store: the link breaks when the garbage collector removes that store path.
 
 To turn Agent Fleet off, remove the link. Afterglow unloads the package and removes its docks.
 

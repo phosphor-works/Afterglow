@@ -88,8 +88,8 @@ public:
         /// it, the host asks paneInfo.
         std::function<bool(quint32 pane)> paneExists;
         /// Whether a window shows mux session @p name, or opens to show it:
-        /// mux_attach and mux_detach of such a session open or close no
-        /// window, and are not structural. Without it, they always are.
+        /// mux_attach of such a session opens no window, and is not
+        /// structural. Without it, mux_attach always is.
         std::function<bool(const QString& name)> muxSessionShown;
         /// Called with true when a running script handles on_mux_changed,
         /// and with false when none does any more: only then is the list of
@@ -263,8 +263,9 @@ public:
     };
     /// Whether an event of @p handler states news that no later call of it
     /// tells again: past the callback limit or the CPU budget, its call
-    /// waits instead of being dropped. on_config_changed, on_mux_changed,
-    /// on_overview_changed and on_key_mode_ended.
+    /// waits instead of being dropped. on_config_changed, on_mux_changed
+    /// and on_overview_changed. on_key_mode_ended goes to one script
+    /// through dispatchTo(), which does not count it.
     static bool waitingEvent(const QString& handler);
 
     /// Scripts.cpuBudget, in ms of handler CPU time in each second.
