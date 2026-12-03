@@ -11,7 +11,8 @@
 #
 # The state goes to the terminal of the agent as an OSC 7501 report, else through
 # `aglow run agent-fleet report`. agent_hook.py beside this file does the work.
-# Without python3, only STATE works, and a hook event does nothing.
+# Without python3, only STATE works, its MESSAGE keeps only printable ASCII,
+# and a hook event does nothing.
 # AFTERGLOW_AGENT_NAME names the agent in the sidebar and the pane header.
 # An unknown STATE exits with status 1. Everything else exits with status 0.
 
@@ -62,9 +63,10 @@ fi
 case "${TERM:-}" in *afterglow*) in_afterglow=1 ;; esac
 [ -n "$in_afterglow" ] || exit 0
 
-# No control characters. A message over 400 bytes goes away: a cut could
-# split a character, and the terminal refuses a report that is not UTF-8.
-MESSAGE=$(printf '%s' "$*" | tr '\000-\037\177' ' ')
+# Printable ASCII only: the shell cannot check UTF-8 or find the C1 controls,
+# and the terminal refuses a whole report that has either. A message over 400
+# characters goes away.
+MESSAGE=$(printf '%s' "$*" | LC_ALL=C tr -c '\040-\176' ' ')
 [ "${#MESSAGE}" -le 400 ] || MESSAGE=
 BODY="state=$STATE"
 if [ -n "$MESSAGE" ]; then

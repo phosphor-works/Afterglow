@@ -9511,6 +9511,23 @@ end }
         EXPECT_TRUE(refused[i].startsWith(QLatin1String(reasons[i]))) << i << ": " << refused[i].toStdString();
 }
 
+// mux_new with options that are not a table is an error of the script: a
+// string would otherwise read as no options, and start an unnamed session.
+TEST_F(ScriptHostTest, MuxNewRefusesOptionsThatAreNotATable)
+{
+    WRITE(user, QStringLiteral("mux.luau"), R"(
+return { on_bell = function(ev)
+    local ok, err = pcall(afterglow.mux_new, "work")
+    local refused = not ok and string.find(tostring(err), "afterglow.mux_new expects a table of options", 1, true)
+    return afterglow.copy(refused and "refused" or tostring(err))
+end }
+)");
+    host->setEnabled(true);
+    host->dispatch(QStringLiteral("on_bell"), 7);
+    ASSERT_EQ(rec.applied.size(), 1);
+    EXPECT_EQ(rec.applied[0][QStringLiteral("text")], QStringLiteral("refused"));
+}
+
 // Scripts.allowAgentSessions, read at the effect: off, mux_new with agent
 // fails and spends no slot, and mux_new without agent still works.
 TEST_F(ScriptHostTest, AnAgentSessionNeedsAllowAgentSessions)
@@ -9599,7 +9616,8 @@ return {
 // sends nothing again.
 TEST_F(ScriptHostTest, AScriptThatLoadsGetsTheMuxListOnce)
 {
-    QVariantList sessions{QVariantMap{{QStringLiteral("name"), QStringLiteral("work")}}};
+    // As Control: the watch starts with no list, and the daemon's comes later.
+    QVariantList sessions;
     callbacks.muxSessions = [&sessions] {
         return sessions;
     };
@@ -9622,29 +9640,36 @@ return {
     WRITE(user, QStringLiteral("fleet.luau"), QByteArray(source).replace("%1", "first"));
     host->setEnabled(true);
     pump();
-    EXPECT_EQ(texts(), QStringList{QStringLiteral("first work")});
+    EXPECT_EQ(texts(), QStringList{QStringLiteral("first ")});
+    EXPECT_EQ(muxWatches, QList<bool>{true});
+    // The daemon's list, as connectScriptEvents() gives muxSessionsChanged.
+    sessions.append(QVariantMap{{QStringLiteral("name"), QStringLiteral("work")}});
+    host->dispatch(QStringLiteral("on_mux_changed"), 0, {{QStringLiteral("sessions"), sessions}});
+    pump();
+    const QStringList first{QStringLiteral("first "), QStringLiteral("first work")};
+    EXPECT_EQ(texts(), first);
     // A rescan that keeps the script sends nothing.
     host->reload();
     pump();
-    EXPECT_EQ(texts(), QStringList{QStringLiteral("first work")});
+    EXPECT_EQ(texts(), first);
     // A reload, while the watch stays on and the list stays the same.
     sessions.append(QVariantMap{{QStringLiteral("name"), QStringLiteral("play")}});
     WRITE(user, QStringLiteral("fleet.luau"), QByteArray(source).replace("%1", "second"));
     host->reload();
     pump();
     EXPECT_EQ(muxWatches, QList<bool>{true});
-    EXPECT_EQ(texts(), (QStringList{QStringLiteral("first work"), QStringLiteral("second work,play")}));
+    EXPECT_EQ(texts(), first + QStringList{QStringLiteral("second work,play")});
     // A script that loads next to it gets the list, and the first does not.
     WRITE(user, QStringLiteral("other.luau"), QByteArray(source).replace("%1", "other"));
     host->reload();
     pump();
-    EXPECT_EQ(texts(),
-              (QStringList{QStringLiteral("first work"), QStringLiteral("second work,play"),
-                           QStringLiteral("other work,play")}));
+    EXPECT_EQ(texts(), first + (QStringList{QStringLiteral("second work,play"), QStringLiteral("other work,play")}));
 }
 
 // Events whose news no later call tells again are not dropped at the
 // callback limit or at the CPU budget: they wait, as on_dock_layout does.
+// on_key_mode_ended goes to its one script through dispatchTo(), which the
+// callback limit does not count, and whose call waits for the CPU budget.
 TEST_F(ScriptHostTest, EventsThatNoLaterCallRepeatsWaitInsteadOfBeingDropped)
 {
     WRITE(user, QStringLiteral("news.luau"), R"(
@@ -9695,16 +9720,22 @@ return {
     // reaches it as it is when the handler starts.
     rec.applied.clear();
     host->setCpuBudget(1);
-    // A new second for the callback limit.
-    await(
-        [] {
-            return false;
+    // A new second for the callback limit: a title gets through again.
+    const auto droppedNow = [&] {
+        return firstDiagnostic()[QStringLiteral("dropped_callbacks")].toULongLong();
+    };
+    ASSERT_TRUE(await(
+        [&] {
+            const quint64 before = droppedNow();
+            host->dispatch(QStringLiteral("on_title"), 7, {{QStringLiteral("title"), QStringLiteral("t")}});
+            return droppedNow() == before;
         },
-        1100);
+        3000));
+    const quint64 droppedBefore = droppedNow();
     host->dispatch(QStringLiteral("on_bell"), 7);
     host->dispatch(QStringLiteral("on_bell"), 7);
-    const quint64 dropped = firstDiagnostic()[QStringLiteral("dropped_callbacks")].toULongLong();
-    EXPECT_EQ(dropped, 2u);
+    const quint64 dropped = droppedNow();
+    EXPECT_EQ(dropped, droppedBefore + 1);
     dispatchNews();
     host->setScriptConfigs({{QStringLiteral("news"), QVariantMap{{QStringLiteral("mode"), QStringLiteral("late")}}}});
     EXPECT_TRUE(rec.applied.isEmpty());
@@ -9725,7 +9756,6 @@ TEST_F(ScriptHostTest, AScriptsConfigEntryThatNamesNoScriptIsDiagnosed)
 {
     WRITE(user, QStringLiteral("present.luau"), "return {}");
     host->setScriptConfigs({{QStringLiteral("present"), QVariantMap{}}, {QStringLiteral("ghost"), QVariantMap{}}});
-    host->setEnabled(true);
     auto unused = [&] {
         QStringList ids;
         for (const QVariant& entry : host->diagnostics()) {
@@ -9738,6 +9768,10 @@ TEST_F(ScriptHostTest, AScriptsConfigEntryThatNamesNoScriptIsDiagnosed)
         }
         return ids;
     };
+    // While scripts are off, no entry configures a loaded script, and none is
+    // wrong for that.
+    EXPECT_TRUE(unused().isEmpty());
+    host->setEnabled(true);
     EXPECT_EQ(unused(), QStringList{QStringLiteral("ghost")});
     WRITE(user, QStringLiteral("ghost.luau"), "return {}");
     host->reload();
@@ -10198,6 +10232,23 @@ TEST_F(ScriptHostTest, AgentFleetSignalsOnlyAChangeOnItsChannel)
               QStringLiteral("blocked\n"));
     EXPECT_TRUE(appliedOf(QStringLiteral("signal")).isEmpty());
     EXPECT_TRUE(appliedOf(QStringLiteral("pulse")).isEmpty());
+
+    // Another channel: the old one goes back to 0, and the new one gets the state.
+    rec.applied.clear();
+    host->setScriptConfigs({{QStringLiteral("agent-fleet"), QVariantMap{{QStringLiteral("signal_channel"), 5}}}});
+    host->dispatch(QStringLiteral("on_config_changed"), 0);
+    ASSERT_TRUE(await([&] {
+        return appliedOf(QStringLiteral("signal")).size() >= 2;
+    }));
+    const auto moved = appliedOf(QStringLiteral("signal"));
+    QStringList sent;
+    for (const QVariantMap& signal : moved) {
+        if (signal.value(QStringLiteral("pane")).toUInt() == 7)
+            sent << QStringLiteral("%1=%2")
+                        .arg(signal.value(QStringLiteral("channel")).toInt())
+                        .arg(signal.value(QStringLiteral("value")).toInt());
+    }
+    EXPECT_EQ(sent, (QStringList{QStringLiteral("3=0"), QStringLiteral("5=2")}));
 }
 
 // When the host ends the fleet's key mode (the end key, an error, another
@@ -10380,6 +10431,73 @@ TEST_F(ScriptHostTest, AgentFleetStartsAgentSessionsOnlyWhenAskedTo)
     Client& agent = fleetRun(QStringLiteral("spawn-worker"), {QStringLiteral("w2"), QStringLiteral("--detach")});
     EXPECT_EQ(agent.status.value_or(-1), 1);
     EXPECT_TRUE(agent.err.contains(QStringLiteral("Scripts.allowAgentSessions"))) << agent.err.toStdString();
+}
+
+// A stream of events keeps one draw timer running instead of a new one for
+// each flush: a timer is an effect of the budget, and timers for each flush
+// left no room for the signals and the background work. The test gives the
+// draw and tick calls itself, and runs no event loop, so the host's own
+// timers do not fire.
+TEST_F(ScriptHostTest, AgentFleetKeepsRoomForBackgroundWorkWhileEventsStream)
+{
+    installPackage(QStringLiteral("agent-fleet"), QStringLiteral(AFTERGLOW_DATA_PACKAGES));
+    if (HasFatalFailure())
+        return;
+    WRITE(user, QStringLiteral("agent-fleet/config.json"), R"({"git":false,"ports":false,"subagent_scan":false})");
+    fleetWindow();
+    host->setEnabled(true);
+    pump();
+    int title = 0;
+    // Eight events, each followed by the draw timer's call.
+    auto stream = [&] {
+        for (int i = 0; i < 8; ++i) {
+            host->dispatch(QStringLiteral("on_title"), 7,
+                           {{QStringLiteral("title"), QStringLiteral("t%1").arg(++title)}});
+            host->dispatch(QStringLiteral("on_timer"), 0, {{QStringLiteral("name"), QStringLiteral("draw")}});
+        }
+    };
+    stream();
+    host->dispatch(QStringLiteral("on_timer"), 0, {{QStringLiteral("name"), QStringLiteral("tick")}});
+    stream();
+    // Two ticks of the stream: a new state still has room for its signal.
+    rec.applied.clear();
+    host->dispatch(QStringLiteral("on_status"), 8, {{QStringLiteral("state"), QStringLiteral("blocked")}});
+    EXPECT_EQ(appliedOf(QStringLiteral("signal")).size(), 1);
+    EXPECT_EQ(firstDiagnostic()[QStringLiteral("dropped_callbacks")].toULongLong(), 0u);
+    EXPECT_EQ(firstDiagnostic()[QStringLiteral("effect_errors")].toULongLong(), 0u);
+}
+
+// A save of the toggles that fails for another cause than a conflict reads
+// and writes again a bounded number of times, and then stops, instead of a
+// loop that uses up the effect budget.
+TEST_F(ScriptHostTest, AgentFleetStopsSavingAfterAWriteThatKeepsFailing)
+{
+    installPackage(QStringLiteral("agent-fleet"), QStringLiteral(AFTERGLOW_DATA_PACKAGES));
+    if (HasFatalFailure())
+        return;
+    WRITE(user, QStringLiteral("agent-fleet/config.json"), R"({"git":false,"ports":false,"subagent_scan":false})");
+    fleetWindow();
+    // A state directory under a file: a read finds no state, and every
+    // write fails, as on a full disk.
+    WRITE(stateDir, QStringLiteral("blocker"), "");
+    host->setStateDirectory(stateDir.filePath(QStringLiteral("blocker/state")));
+    host->setEnabled(true);
+    pump();
+    int writes = 0;
+    QObject context;
+    QObject::connect(host.get(), &ScriptHost::effectApplied, &context,
+                     [&writes](const QString&, const QVariantMap& effect, const QString&) {
+                         if (effect.value(QStringLiteral("kind")) == QLatin1String("state_write"))
+                             ++writes;
+                     });
+    EXPECT_EQ(fleetRun(QStringLiteral("toggle-sidebar"), {}).status.value_or(-1), 0);
+    await(
+        [] {
+            return false;
+        },
+        1500);
+    // The write, and one after each of the two reads that follow a failure.
+    EXPECT_EQ(writes, 3);
 }
 
 // A change of the mux sessions waits for the draw timer, with the changes

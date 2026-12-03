@@ -84,8 +84,16 @@ local config: { [string]: any } = normalizeConfig(nil)
 local keybinds: { leader: string, commands: { [string]: { string } } } = { leader = "", commands = {} }
 local persisted: { [string]: any } = {}
 local stateRevision: number = 0
-local saveInFlight = false
+-- The tick at which a save or its read started, while its result waits. A
+-- result that the host dropped never comes: after SaveLostTicks the save
+-- counts as gone.
+local saveInFlightTick: number? = nil
+local SaveLostTicks = 5
 local savePending = false
+-- The reads and writes again after the failures of one save, at most
+-- MaxSaveRetries: a failure other than a conflict fails again.
+local saveRetries = 0
+local MaxSaveRetries = 2
 local tick: number = 0
 
 local sidebarEnabled: boolean = true
@@ -230,10 +238,14 @@ local function headersOn(winId: number): boolean
     return headersEnabled
 end
 
+-- The draw timer fires DrawMs after the first change, then each DrawRepeatMs
+-- while changes come: a timer costs an effect of the budget, so a stream of
+-- events must not start one for each flush.
 local DrawMs = 150
+local DrawRepeatMs = 250
 -- Something changed that a flush has not sent yet.
 local dirty: boolean = false
--- The tick at which the draw timer started, while it runs.
+-- The tick at which the draw timer started or fired last, while it runs.
 local drawArmedTick: number? = nil
 
 -- Async caches: cwd -> { label, stat, tick }
@@ -345,6 +357,17 @@ end
 -- Returns whether some wait for a later flush.
 local function flushSignals(out: { any }, terminal: any, limit: number): boolean
     if lastSignalChannel ~= config.signal_channel then
+        -- The old channel goes back to 0 first: a pack that reads it must not
+        -- keep a state that the fleet no longer sends there.
+        for id, value in pairs(lastSignal) do
+            if value ~= 0 then
+                if #out >= limit or not hasRoom("signal", 2) then
+                    return true
+                end
+                add(out, afterglow.signal(id, lastSignalChannel, 0))
+                lastSignal[id] = 0
+            end
+        end
         lastSignalChannel = config.signal_channel
         lastSignal = {}
     end
@@ -514,9 +537,15 @@ local function armDraw(out: { any })
         return
     end
     if #out < MaxEffectsPerCall and hasRoom("timer") then
-        add(out, afterglow.timer("draw", DrawMs, 0))
+        add(out, afterglow.timer("draw", DrawMs, DrawRepeatMs))
         drawArmedTick = tick
     end
+end
+
+-- Stops the draw timer. A cancel costs no budget.
+local function stopDraw(out: { any })
+    drawArmedTick = nil
+    add(out, afterglow.cancel("draw"))
 end
 
 -- Marks the docks as changed. Signals go at once. The docks go now with
@@ -711,19 +740,23 @@ end
 
 -- Saves the toggles, with the options that they were made under: a later
 -- change of an option wins over a toggle made before it.
-local function saveToggles(out: { any })
+-- @p again: a write after a failure or a conflict, not a new change.
+local function saveToggles(out: { any }, again: boolean?)
+    if not again then
+        saveRetries = 0
+    end
     persisted.toggles = togglesNow()
     local under: { [string]: boolean } = {}
     for _, name in ipairs(ToggleNames) do
         under[name] = config[name]
     end
     persisted.toggles_config = under
-    if saveInFlight then
+    if saveInFlightTick ~= nil and tick - saveInFlightTick < SaveLostTicks then
         savePending = true
         return
     end
     if add(out, afterglow.request("state-save", afterglow.state_write(persisted, stateRevision))) then
-        saveInFlight = true
+        saveInFlightTick = tick
     end
 end
 
@@ -1120,14 +1153,16 @@ end
 
 function script.on_timer(ev)
     if ev.name == "draw" then
-        drawArmedTick = nil
-        if not dirty then
-            return nil
-        end
         local out = {}
+        -- No change in the last interval: the timer stops until the next one.
+        if not dirty then
+            stopDraw(out)
+            return out
+        end
+        drawArmedTick = tick
         -- A flush that sent nothing waited for the dock budget: the tick goes on.
-        if flush(out, ev.terminal) > 0 and dirty then
-            armDraw(out)
+        if flush(out, ev.terminal) == 0 and dirty then
+            stopDraw(out)
         end
         return out
     end
@@ -1189,14 +1224,18 @@ function script.on_result(ev)
         jobEnded("ports", ev.ok, config.port_poll_seconds)
         applyDetectedPorts(ev.terminal, ev.ok and ev.data and ev.data.stdout or nil)
     elseif id == "state-save" then
-        saveInFlight = false
+        saveInFlightTick = nil
         if ev.ok and ev.data and type(ev.data.revision) == "number" then
             stateRevision = ev.data.revision
+            saveRetries = 0
         elseif not ev.ok then
             -- Another write came first: read the revision, then write again.
+            -- Another failure gives up after MaxSaveRetries, and the next
+            -- change of a toggle saves again.
             savePending = true
-            if add(out, afterglow.request("state-read", afterglow.state_read())) then
-                saveInFlight = true
+            if saveRetries < MaxSaveRetries and add(out, afterglow.request("state-read", afterglow.state_read())) then
+                saveRetries += 1
+                saveInFlightTick = tick
             end
             return out
         end
@@ -1206,13 +1245,13 @@ function script.on_result(ev)
         end
         return out
     elseif id == "state-read" then
-        saveInFlight = false
+        saveInFlightTick = nil
         if ev.ok and ev.data and type(ev.data.revision) == "number" then
             stateRevision = ev.data.revision
         end
         if savePending and ev.ok then
             savePending = false
-            saveToggles(out)
+            saveToggles(out, true)
         end
         return out
     else

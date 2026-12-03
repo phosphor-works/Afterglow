@@ -453,6 +453,7 @@ A change to `config.json` or `package.json` replaces the package instance, which
 `commands` maps each command of the script to the key chords that run it, single keys first.
 A chord is a list of keys with `", "` between them, such as `"Ctrl+Space, F"`.
 A chord of a [key table](INPUT.md#keybinds) starts with the keys that open the table, also through the tables that open it.
+When several keys open a table, `commands` gives at most 8 chords that open it, the shortest first.
 Each key is in Qt's portable text form, as in the configuration file, and does not change with the language of the desktop.
 The keys that `on_key` gets have another form (see [key modes](#key-modes)). Convert one form to the other before you compare them.
 
@@ -1174,7 +1175,7 @@ When the key mode ends for another cause than the script's own `end_key_mode`, t
 | `reason` | Cause |
 | --- | --- |
 | `end_key` | The user pressed the `end_script_key_mode` key |
-| `error` | A handler of the script failed |
+| `error` | A handler of the script failed, also in the cleanup of a run that ended |
 | `overview` | The mode started while the pane overview was open, and the overview closed |
 | `replaced` | The script started a key mode in another window |
 | `window_closed` | The window of the mode closed |
@@ -1393,7 +1394,7 @@ They do not reach a daemon of another host.
 | `afterglow.mux_sessions()` | `sessions`: the sessions of the daemon. The list is empty when no daemon runs. The effect starts no daemon. |
 | `afterglow.mux_new(options)` | `name`, and `session_pane`: the daemon's ID of the first pane of the session. The daemon starts when none runs. |
 | `afterglow.mux_new` with `detach = false` | Also `window_id`, `reused`, and `pane_id`: the ID of the first pane in the window that shows the session. |
-| `afterglow.mux_attach(name)` | `name`, `window_id` and `reused`. `reused` is true when a window showed the session before the call. |
+| `afterglow.mux_attach(name)` | `name`, `window_id` and `reused`. `reused` is true when a window showed the session before the call, or opened for an earlier call that had not ended. |
 | `afterglow.mux_detach(name)` | `name`. The session continues to run. |
 | `afterglow.mux_kill(name)` | `name`. For a session that does not exist, the error is the daemon's. |
 
@@ -1408,6 +1409,7 @@ They do not reach a daemon of another host.
 | `detach` | `false` shows the session in a window. The default is `true`: the session runs with no window. |
 
 An option of another type, or a name that breaks the rule, refuses the effect with `invalid_effect`. Such an effect uses no budget.
+`mux_new` with options that are not a table is an error of the handler.
 The helpers pass the values as the script gives them, so `mux_attach(7)` is refused, not attached to a session named `7`.
 `mux_new` with `agent` set to `true` fails with `operation_failed` while `Scripts.allowAgentSessions` is off.
 The clients of an agent session can read the text of its panes. Afterglow reads the setting at each effect.

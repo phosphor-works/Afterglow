@@ -3620,6 +3620,29 @@ TEST(KeyModes, ScriptBindingsGiveRootSequencesAndTheChordsOfNestedTables)
     EXPECT_EQ(modes.leader(), portable("Ctrl+Space"));
 }
 
+// Two keys that open each table of a chain give 2, 4, 8... chords: the
+// count stops at MaxTableChords for each table.
+TEST(KeyModes, ScriptBindingsGiveABoundedNumberOfChordsForEachTable)
+{
+    QStringList errors;
+    QVariantMap root{{QStringLiteral("table:t0"), QStringList{QStringLiteral("Ctrl+F1"), QStringLiteral("Ctrl+F2")}}};
+    QVariantMap tables;
+    constexpr int Depth = 12;
+    for (int i = 0; i < Depth; ++i) {
+        QVariantMap table{{QStringLiteral("script:fleet.c%1").arg(i), QStringLiteral("X")}};
+        if (i + 1 < Depth)
+            table.insert(QStringLiteral("table:t%1").arg(i + 1), QStringList{QStringLiteral("A"), QStringLiteral("B")});
+        tables.insert(QStringLiteral("t%1").arg(i), table);
+    }
+    const auto modes = modesFor(root, tables, {}, &errors);
+    ASSERT_TRUE(errors.isEmpty()) << errors.join(QLatin1Char('\n')).toStdString();
+    const auto scripts = modes.scriptBindings();
+    EXPECT_EQ(scripts.value(QStringLiteral("fleet.c0")).size(), 2);
+    EXPECT_EQ(scripts.value(QStringLiteral("fleet.c2")).size(), 8);
+    for (int i = 3; i < Depth; ++i)
+        EXPECT_EQ(scripts.value(QStringLiteral("fleet.c%1").arg(i)).size(), KeyModes::MaxTableChords) << i;
+}
+
 TEST(KeyModes, ALeaderThatDoesNotWorkIsOneProblemAndBindsNothing)
 {
     const QVariantMap bindings{{QStringLiteral("split_right"), QStringLiteral("Leader, E")},

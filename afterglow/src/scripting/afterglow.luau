@@ -562,6 +562,10 @@ afterglow = {
     -- that the host refuses one of the wrong type. A nil option takes its default.
     mux_sessions = function() return { kind = "mux_sessions" } end,
     mux_new = function(options)
+        -- A string would read as no options, and start an unnamed session.
+        if options ~= nil and type(options) ~= "table" then
+            error("afterglow.mux_new expects a table of options", 2)
+        end
         local o = options or {}
         return {
             kind = "mux_new",

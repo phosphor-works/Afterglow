@@ -1302,8 +1302,9 @@ QVariantList ScriptHost::diagnostics() const
         result << QVariantMap{{QStringLiteral("path"), it.key()},
                               {QStringLiteral("status"), QStringLiteral("superseded")},
                               {QStringLiteral("error"), QStringLiteral("Its id belongs to %1").arg(it.value())}};
-    // A misspelled ID would configure nothing, without a word.
-    for (auto it = m_scriptConfigs.cbegin(); it != m_scriptConfigs.cend(); ++it) {
+    // A misspelled ID would configure nothing, without a word. While scripts
+    // are off, no script loads, and no entry is wrong for it.
+    for (auto it = m_scriptConfigs.cbegin(); m_enabled && it != m_scriptConfigs.cend(); ++it) {
         if (std::none_of(m_scripts.cbegin(), m_scripts.cend(), [&](const ScriptPtr& s) {
                 return s->id == it.key();
             }))
@@ -1689,7 +1690,7 @@ void ScriptHost::dispatch(const QString& handler, quint32 pane, QVariantMap even
 bool ScriptHost::waitingEvent(const QString& handler)
 {
     return handler == QLatin1String("on_config_changed") || handler == QLatin1String("on_mux_changed")
-        || handler == QLatin1String("on_overview_changed") || handler == QLatin1String("on_key_mode_ended");
+        || handler == QLatin1String("on_overview_changed");
 }
 
 QVariantMap ScriptHost::eventPane(quint32 pane) const

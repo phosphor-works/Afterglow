@@ -480,9 +480,9 @@ local function compactElapsed(raw: string?): string
     if mins then
         return mins .. "m"
     end
-    local secs = string.match(raw, "(%d+)s")
-    if secs then
-        return secs .. "s"
+    -- Seconds would change the label, and send the sidebar again, at each scan.
+    if string.match(raw, "%d+s") then
+        return "<1m"
     end
     return ""
 end
@@ -875,11 +875,11 @@ function M.finishActiveSubagents(panesMeta: { [number]: PaneMeta }, paneId: numb
     return nextEff ~= prevEff, nextEff
 end
 
-function M.expireSubagents(panesMeta: { [number]: PaneMeta }, tick: number): { number }
-    local changedPanes: { number } = {}
-    for paneId, entry in pairs(panesMeta) do
+-- Removes the subagents that ended longer ago than their TTL. The next flush
+-- sends what that changes.
+function M.expireSubagents(panesMeta: { [number]: PaneMeta }, tick: number)
+    for _, entry in pairs(panesMeta) do
         if entry.subagent_order and #entry.subagent_order > 0 then
-            local prevEff = M.effectiveState(entry)
             local removedAny = false
             local keep = {}
             for _, sid in ipairs(entry.subagent_order) do
@@ -896,14 +896,9 @@ function M.expireSubagents(panesMeta: { [number]: PaneMeta }, tick: number): { n
             end
             if removedAny then
                 entry.subagent_order = keep
-                local nextEff = M.effectiveState(entry)
-                if nextEff ~= prevEff then
-                    table.insert(changedPanes, paneId)
-                end
             end
         end
     end
-    return changedPanes
 end
 
 function M.visibleSubagents(meta: PaneMeta?): { SubagentMeta }

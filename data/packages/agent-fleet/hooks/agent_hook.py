@@ -406,6 +406,9 @@ def handle_agy_subagent(payload, ev, conv_id, state):
     sub_id = conv_id or "subagent"
     roles = state.data.get("roles") if isinstance(state.data.get("roles"), dict) else {}
     sub_name = roles.get(sub_id) or ""
+    # Sent after the lock goes: aglow run can take seconds, and the other
+    # hooks of the pane wait for the lock.
+    stopped = None
     if not sub_name:
         # The role that the root gave with invoke_subagent, in the order of the calls.
         pending = state.data.get("pending_roles") if isinstance(state.data.get("pending_roles"), list) else []
@@ -415,13 +418,15 @@ def handle_agy_subagent(payload, ev, conv_id, state):
                 sub_name = str(claimed.get("role") or "")
                 old_sid = str(claimed.get("sid") or "")
                 if old_sid and old_sid != sub_id:
-                    emit_subagent(["stop", old_sid, "idle"])
+                    stopped = old_sid
             if sub_name:
                 roles[sub_id] = sub_name
                 state.data["roles"] = dict(list(roles.items())[-64:])
             state.data["pending_roles"] = pending
             state.save()
     state.close()
+    if stopped:
+        emit_subagent(["stop", stopped, "idle"])
     sub_name = clean(sub_name or payload.get("role") or payload.get("agentName") or "sub-" + sub_id[:6], 36)
     if ev == "PreInvocation":
         emit_subagent(["update", sub_id, "working", "--name", sub_name, "Thinking…"])

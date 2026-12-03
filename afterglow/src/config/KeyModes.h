@@ -52,8 +52,12 @@ public:
     /// its root sequences in binding order, then the keys that open its key
     /// table, through the tables that open that table, followed by its keys
     /// in the table. Each key is in QKeySequence::PortableText, with ", "
-    /// between keys. A table that several paths open gives the shortest ones.
+    /// between keys. A table that several paths open gives the shortest ones,
+    /// MaxTableChords at most: each chord of a table that several keys open
+    /// gives one chord to each table that it opens, so the count multiplies
+    /// at each level.
     QHash<QString, QStringList> scriptBindings() const;
+    static constexpr int MaxTableChords = 8;
     bool operator==(const KeyModes&) const = default;
 
 private:
