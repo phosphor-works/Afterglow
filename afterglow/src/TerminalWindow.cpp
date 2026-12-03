@@ -464,6 +464,9 @@ TerminalWindow::TerminalWindow(Services& services, const WindowOptions& options)
         // The items act on the pane the menu was opened on; when it has
         // gone, the pane items go with it.
         const QPointer<Pane> pane = std::exchange(m_menuPane, {});
+        // A script's menu has only its rows.
+        if (m_scriptMenu)
+            return finishScriptMenu(id);
         const bool paneAlive = pane && tabOf(pane) >= 0;
         // A link is the pane's too: its program may have put it there.
         const LinkHover link = std::exchange(m_menuLink, LinkHover{});
@@ -505,6 +508,9 @@ TerminalWindow::TerminalWindow(Services& services, const WindowOptions& options)
             if (std::find(windowItems.begin(), windowItems.end(), Action(id)) != windowItems.end())
                 performAction(Action(id));
         }
+    });
+    connect(m_controller, &ChromeController::contextMenuDismissed, this, [this] {
+        finishScriptMenu(-1);
     });
     connect(m_controller, &ChromeController::pasteConfirmChanged, this, &TerminalWindow::scheduleRender);
     connect(m_controller, &ChromeController::clipboardPromptChanged, this, &TerminalWindow::scheduleRender);
@@ -685,6 +691,7 @@ TerminalWindow::~TerminalWindow()
     if (m_hintCancel)
         *m_hintCancel = true;
     finishScriptDialog(false, {});
+    finishScriptMenu(-1);
     // Scripts that track the overview hear that it went with the window.
     if (m_overview.open)
         Q_EMIT overviewChanged(m_id,

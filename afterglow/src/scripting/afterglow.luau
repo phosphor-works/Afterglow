@@ -410,6 +410,14 @@ afterglow = {
     exit = function(run, code) return { kind = "exit", run = runId(run), code = code } end,
     select = function(pane, title, items) return {kind="select", pane=paneId(pane), title=title, items=items} end,
     prompt = function(pane, title, text) return {kind="prompt", pane=paneId(pane), title=title, text=text or ""} end,
+    -- A menu as the context menu, at the pointer or at the pane's cursor. Await it: the
+    -- result is the {id, title} of the chosen item. The host checks the items whole.
+    menu = function(pane, items, options)
+        if options ~= nil and type(options) ~= "table" then
+            error("afterglow.menu expects a table of options", 2)
+        end
+        return { kind = "menu", pane = paneId(pane), items = items, at = options and options.at }
+    end,
     -- Runs command over the pane, with the input focus, until it exits: in the pane's place,
     -- or as a popup over a part of it. Await it: the result is {exit_code, stdout, truncated}.
     -- options: stdin (text for its stdin), capture ("stdout", the default, "file" or "none"),

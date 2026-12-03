@@ -1351,21 +1351,30 @@ local function diffOrNotice(pane: any): any
     return overlay or afterglow.notify("Agent Fleet", problem or "No diff", pane)
 end
 
+-- The first key chord of a command of the fleet, as the hint of its menu item.
+local function commandKey(command: string): string?
+    local chords = keybinds.commands[command]
+    return if type(chords) == "table" and type(chords[1]) == "string" then chords[1] else nil
+end
+
+-- The menu of a pane's row: the host's context menu, at the click.
 local function paneContextMenu(anchor: any, targetPane: any, terminal: any): { any }?
     local items = {
-        { id = "focus", title = "Focus pane" },
-        { id = "diff", title = "Show Git diff" },
-        { id = "interrupt", title = "Interrupt the agent (Ctrl+C)" },
-        { id = "new-tab", title = "Move to a new tab" },
-        { id = "new-window", title = "Move to a new window" },
+        { id = "focus", title = "Focus Pane" },
+        { id = "diff", title = "Show Git Diff", shortcut = commandKey("diff") },
+        { separator = true },
+        { id = "interrupt", title = "Interrupt the Agent (Ctrl+C)…" },
+        { id = "new-tab", title = "Move to a New Tab" },
+        { id = "new-window", title = "Move to a New Window" },
     }
     if #st.visibleSubagents(panesMeta[targetPane.id]) > 0 then
-        table.insert(items, { id = "clear-subagents", title = "Clear subagents" })
+        table.insert(items, { id = "clear-subagents", title = "Clear Subagents" })
     end
-    table.insert(items, { id = "close", title = "Close pane" })
+    table.insert(items, { separator = true })
+    table.insert(items, { id = "close", title = "Close Pane…" })
 
     local label = st.truncate(st.paneLabel(targetPane, panesMeta[targetPane.id], terminal), 48)
-    local choice, _, fresh = awaitFresh(afterglow.select(anchor, "Agent · " .. label, items), terminal)
+    local choice, _, fresh = awaitFresh(afterglow.menu(anchor, items), terminal)
     if not choice then
         return nil
     end
@@ -1405,10 +1414,11 @@ end
 
 local function muxContextMenu(anchor: any, sessName: string, terminal: any): any?
     local name = st.truncate(sessName, 48)
-    local choice, _, fresh = awaitFresh(afterglow.select(anchor, "Mux session · " .. name, {
-        { id = "attach", title = "Attach in a window" },
-        { id = "rename", title = "Rename the session…" },
-        { id = "kill", title = "End the session" },
+    local choice, _, fresh = awaitFresh(afterglow.menu(anchor, {
+        { id = "attach", title = "Attach in a Window" },
+        { id = "rename", title = "Rename Session…" },
+        { separator = true },
+        { id = "kill", title = "End Session…" },
     }), terminal)
     if not choice then
         return nil

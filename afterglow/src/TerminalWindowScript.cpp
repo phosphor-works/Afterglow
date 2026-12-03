@@ -16,6 +16,83 @@
 #include <cmath>
 
 namespace Afterglow {
+namespace {
+/// The menu ids of the rows of a script menu: above those of the window's
+/// own menus.
+constexpr int ScriptMenuBase = 50000;
+
+/// The rows of a script menu, which ScriptHost checked, as ContextMenu.qml
+/// reads them. Each row to choose gets the next menu id, and its id and
+/// title go to @p chosen at that index.
+QVariantList scriptMenuRows(const QVariantList& items, QVariantList& chosen)
+{
+    QVariantList rows;
+    for (const QVariant& value : items) {
+        QVariantMap row = value.toMap();
+        if (row.contains(QStringLiteral("items"))) {
+            row.insert(QStringLiteral("items"), scriptMenuRows(row.value(QStringLiteral("items")).toList(), chosen));
+        } else if (!row.value(QStringLiteral("separator")).toBool()) {
+            chosen.append(QVariantMap{{QStringLiteral("id"), row.value(QStringLiteral("id"))},
+                                      {QStringLiteral("title"), row.value(QStringLiteral("title"))}});
+            row.insert(QStringLiteral("id"), ScriptMenuBase + int(chosen.size()) - 1);
+        }
+        rows.append(row);
+    }
+    return rows;
+}
+} // namespace
+
+QString TerminalWindow::openScriptMenu(const QString& owner, Pane* pane, const QVariantMap& effect, ScriptReply reply)
+{
+    const int tab = tabOf(pane);
+    if (tab < 0)
+        return QStringLiteral("Pane closed");
+    // As the tab menu: not over a prompt or the palette, and an open menu
+    // gives way.
+    if (m_scriptDialog || m_controller->confirmPromptOpen() || m_controller->titlePromptOpen()
+        || m_controller->pasteConfirmOpen() || m_controller->clipboardPromptOpen() || m_controller->paletteOpen())
+        return QStringLiteral("A prompt or the palette is open");
+    QPointF at;
+    if (effect.value(QStringLiteral("at")) == QLatin1String("cursor")) {
+        // As Show Menu: the cursor that shows, an overlay's while one runs,
+        // in the layout of the pane's tab.
+        if (tab != m_currentTab)
+            switchTab(tab);
+        ensureLayout();
+        Pane* shown = inputPane(pane);
+        shown->refreshSnapshot();
+        at = cursorCellRect(shown).center();
+    } else {
+        at = std::exchange(m_dockClickAt, std::nullopt).value_or(m_pointer.x() >= 0 ? m_pointer : QPointF(0, 0));
+    }
+    // The menu that is open answers before this one takes its place: a
+    // script's menu gets cancelled.
+    m_controller->closeContextMenu();
+    QVariantList chosen;
+    const QVariantList rows = scriptMenuRows(effect.value(QStringLiteral("items")).toList(), chosen);
+    m_scriptMenu =
+        ScriptMenu{owner, std::move(reply), effect.value(QStringLiteral("request_id")).toString(), std::move(chosen)};
+    // The pane's close closes the menu; no item of the window's menus is in it.
+    m_menuPane = pane;
+    m_menuTab = 0;
+    m_menuFromPress = m_rightPressAt.has_value();
+    m_controller->openContextMenu(at, rows);
+    return {};
+}
+
+void TerminalWindow::finishScriptMenu(int row)
+{
+    if (!m_scriptMenu)
+        return;
+    auto pending = std::move(*m_scriptMenu);
+    m_scriptMenu.reset();
+    const qsizetype index = qsizetype(row) - ScriptMenuBase;
+    if (row < 0 || index < 0 || index >= pending.items.size())
+        pending.reply(QStringLiteral("The menu closed with no item chosen"), {});
+    else
+        pending.reply({}, pending.items[index].toMap());
+}
+
 QString TerminalWindow::showScriptDialog(const QString& owner, Pane* pane, const QVariantMap& effect, ScriptReply reply)
 {
     if (m_scriptDialog || m_controller->wantsKeyboard())
@@ -655,6 +732,8 @@ void TerminalWindow::closeRunWaits(const QString& owner, const QString& prefix)
 {
     if (m_scriptDialog && m_scriptDialog->owner == owner && m_scriptDialog->request.startsWith(prefix))
         finishScriptDialog(false, {});
+    if (m_scriptMenu && m_scriptMenu->owner == owner && m_scriptMenu->request.startsWith(prefix))
+        m_controller->closeContextMenu();
     // An overlay the run waits for closes the same way: first, its program
     // gets SIGHUP, and the handler's wait ends with "cancelled".
     closeOverlays(owner, prefix, QStringLiteral("The run ended"));
@@ -688,6 +767,8 @@ void TerminalWindow::clearScriptOwner(const QString& owner)
     applyPaneShaders(m_shaderControls.clearOwner(owner));
     if (m_scriptDialog && m_scriptDialog->owner == owner)
         finishScriptDialog(false, {});
+    if (m_scriptMenu && m_scriptMenu->owner == owner)
+        m_controller->closeContextMenu();
     closeOverlays(owner, {}, QStringLiteral("The script stopped"));
     std::erase_if(m_scriptAppearance, [&](const auto& item) {
         return item.owner == owner;

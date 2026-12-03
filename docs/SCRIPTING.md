@@ -175,7 +175,7 @@ A generic `action` runs in the pane's tab, and shows that tab first.
 With `Mux.onClose` at `detach`, closing the last tab of a mux session asks nothing about the programs of the session (see [MUX.md](MUX.md#windows-of-a-session)).
 The same is true in a window that a project opened into its session, in the window of an [agent session](MUX.md#agent-sessions), and while Afterglow quits.
 In these windows, `close` of the last pane and `close_tab` of the last tab leave the programs of the session running.
-`exec`, `select`, `prompt` and `overlay` deliver their results when the process or the dialog finishes.
+`exec`, `select`, `prompt`, `menu` and `overlay` deliver their results when the process, the dialog or the menu finishes.
 `open_project` for a project that opens into a mux session delivers its result when the window of the session opens.
 In the window of a mux session, `split`, `new_tab` and `detach_tab` deliver their results when the pane shows (see [launch options](#launch-options)).
 This is also true for `move_pane` to `new-window`, and for `move_pane` into the window of another session.
@@ -571,6 +571,85 @@ An empty table clears the owner's values.
 `values` must be a table. Another value fails with `invalid_effect`.
 Unload and pane closure remove all contributions.
 
+### Menus
+
+`menu(pane, items, options?)` opens a menu with the look and the keys of the context menu of the terminal.
+Use it for a right click on a [docked area](#docked-areas), or for a list of actions on an item.
+Use `select` when the user must find one entry in a long list: a menu has no search field.
+Wait for the result with `afterglow.await`, or wrap the effect with `afterglow.request`.
+The result has the `id` and the `title` of the chosen item.
+
+```lua
+function script.on_dock_click(ev)
+    if ev.button ~= "right" or not ev.pane then return nil end
+    local choice = afterglow.await(afterglow.menu(ev.pane, {
+        { id = "open", title = "Open" },
+        { id = "copy", title = "Copy Path", shortcut = "Ctrl+Shift+C" },
+        { separator = true },
+        { title = "Sort By", items = {
+            { id = "name", title = "Name", checked = true },
+            { id = "date", title = "Date", checked = false },
+        } },
+        { id = "remove", title = "Remove", enabled = false },
+    }))
+    if not choice then return nil end -- the user closed the menu
+    return afterglow.log("chose " .. choice.id)
+end
+```
+
+Each entry of `items` is one of these rows:
+
+| Row | Fields |
+| --- | --- |
+| An item | `id`, and optional `title`, `shortcut`, `enabled` and `checked` |
+| A submenu | `title` and `items`, and optional `enabled` |
+| A separator | `separator = true`, and no other field |
+
+| Field | Value |
+| --- | --- |
+| `id` | The value that the result gives back. It is unique in the menu and its submenus. |
+| `title` | The text of the row. An item without a `title` shows its `id`. |
+| `shortcut` | The text at the right of the row, such as a key chord of `ev.keybinds`. It is a hint only: the menu does not bind the key. |
+| `enabled` | `false` shows the row grayed, and the user cannot choose it. The default is `true`. |
+| `checked` | A check mark when `true`, an empty check box when `false`. Leave it out for a row that is not a check item. |
+| `items` | The rows of the submenu |
+
+The menu shows `title` and `shortcut` as plain text. Markup, such as `<b>`, shows as it is.
+A field that is not in the tables above, or a field of the wrong type, refuses the effect with `invalid_effect`.
+
+The `at` option sets where the menu opens:
+
+| `at` | Place |
+| --- | --- |
+| `"pointer"` (the default) | At the last click on an item of a docked area of the pane's window, else at the pointer. When the pointer is outside the window, at the top left corner. |
+| `"cursor"` | At the text cursor of the pane. The pane's tab shows first. |
+
+The menu works as the context menu:
+
+- Up and Down move between the rows. Home and Page Up go to the first row, End and Page Down to the last.
+- A letter goes to the next row whose title starts with it.
+- Right, Return, Enter and Space open a submenu. Left and Escape close it.
+- Return, Enter, Space and a click choose an item.
+- A screen reader reads each row, and the shortcut as its description.
+
+Escape on the top menu, a click outside the menu and a focus change close the menu.
+The result is then the error code `cancelled`.
+A close of the pane, a new menu in the window, a disable of the script and the end of a [command run](#cancel) that waits for the menu also close it with `cancelled`.
+While a prompt, a script dialog or the command palette is open in the window, the result is `busy`.
+A menu that is open closes, and the new menu opens in its place.
+A pane that closed before the menu opened returns `no_pane`.
+
+| Limit | Value |
+| --- | --- |
+| Rows in a menu, with its submenus and separators | 256 |
+| Levels of submenus below the menu | 3 |
+| `id` | 1 to 64 UTF-16 units |
+| `title` | 1 to 256 UTF-16 units |
+| `shortcut` | 64 UTF-16 units |
+
+A menu or a submenu with no rows, a text over its limit, a control character in a text, or a repeated `id` refuses the complete effect with `invalid_effect`.
+A menu does not need a [package permission](PACKAGES.md#permissions).
+
 ## Overlays
 
 An overlay runs a program over a pane and returns the result to the script.
@@ -847,7 +926,7 @@ A wait for `afterglow.output` then takes longer. The output that waits counts to
 A run also ends when its client leaves, at a cancel, at the time limit and at the output limit.
 When its handler waits at that moment, these steps occur:
 
-1. The dialogs, selectors and [overlays](#overlays) that the handler waits for close. The program of an overlay gets `SIGHUP`.
+1. The dialogs, selectors, [menus](#menus) and [overlays](#overlays) that the handler waits for close. The program of an overlay gets `SIGHUP`.
    An `open_project` that the handler waits for does not stop. Its session and its window still open.
    In the window of a mux session, a `split`, `new_tab` or `detach_tab` does not stop either. The pane still opens or moves.
    The same is true for a `move_pane` to `new-window` or to another session.
@@ -1481,6 +1560,7 @@ The [typed declarations](../afterglow/src/scripting/afterglow.d.luau) give the s
 | `afterglow.exit` | `(run: string \| CommandEvent, code: number) -> Effect` |
 | `afterglow.select` | `(pane: PaneRef, title: string, items: { { id: string, title: string? } }) -> Effect` |
 | `afterglow.prompt` | `(pane: PaneRef, title: string, text: string?) -> Effect` |
+| `afterglow.menu` | `(pane: PaneRef, items: { MenuItem }, options: { at: ("pointer" \| "cursor")? }?) -> Effect` |
 | `afterglow.overlay` | `(pane: PaneRef, command: string \| { string }, options: OverlayOptions?) -> Effect` |
 | `afterglow.status` | `(pane: PaneRef, text: string?, tab_title: string?) -> Effect` |
 | `afterglow.override` | `(pane: PaneRef, values: { cursorBlink: boolean?, backgroundOpacity: number?, unfocusedDim: number? }) -> Effect` |
