@@ -548,13 +548,12 @@ void ShaderLibrary::buildRegistry()
     // Packages first, below every base directory: the registry keeps one
     // pack for each declared id, from the last directory that has it, so a
     // package pack that declares a base pack's id can never replace it.
-    for (const QString& d : std::as_const(m_packageShaders)) {
-        m_registry->addSearchPath(d);
-    }
-    for (const QString& d : m_baseDirectories) {
-        m_registry->addSearchPath(d);
-    }
-    m_registry->refresh();
+    // One call: each call scans every directory that the registry has, so
+    // a call for each directory scanned the first ones again and again.
+    QStringList directories = m_packageShaders.values();
+    directories += m_baseDirectories;
+    m_registry->addSearchPaths(directories, PhosphorFsLoader::LiveReload::On,
+                               PhosphorFsLoader::RegistrationOrder::LowestPriorityFirst);
     seedPresets();
     reindex();
     connect(m_registry.get(), &PhosphorShaders::ShaderRegistry::shadersChanged, this, [this] {
