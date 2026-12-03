@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Phosphor Works Team
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "scripting/PackageCatalog.h"
 #include "scripting/ScriptPackage.h"
 #include "scripting/ScriptState.h"
 #include "scripting/ScriptFiles.h"
@@ -143,6 +144,145 @@ TEST(ScriptPackage, ReadsAndChecksItsCommands)
     EXPECT_EQ(ScriptPackage::read(file, p),
               QStringLiteral("package.json: A script has at most %1 commands").arg(MaxScriptCommands));
 }
+TEST(ScriptPackage, ReadsItsNameDescriptionAndPermissions)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const auto file = dir.filePath(QStringLiteral("package.json"));
+    PUT(dir.filePath(QStringLiteral("init.luau")), "return {}");
+    ScriptPackage p;
+    // All three are optional.
+    PUT(file, manifest());
+    ASSERT_TRUE(ScriptPackage::read(file, p).isEmpty());
+    EXPECT_TRUE(p.name.isEmpty());
+    EXPECT_TRUE(p.description.isEmpty());
+    EXPECT_TRUE(p.permissions.isEmpty());
+    PUT(file,
+        manifest({{QStringLiteral("name"), QStringLiteral("Test")},
+                  {QStringLiteral("description"), QStringLiteral("Tests the manifest")},
+                  {QStringLiteral("permissions"),
+                   QJsonObject{{QStringLiteral("process"), QStringLiteral("Runs git")},
+                               {QStringLiteral("terminal.read"), QStringLiteral("Reads the prompt")}}}}));
+    ASSERT_TRUE(ScriptPackage::read(file, p).isEmpty());
+    EXPECT_EQ(p.name, QStringLiteral("Test"));
+    EXPECT_EQ(p.description, QStringLiteral("Tests the manifest"));
+    EXPECT_EQ(p.permissions.value(QStringLiteral("process")), QStringLiteral("Runs git"));
+    EXPECT_EQ(p.permissions.value(QStringLiteral("terminal.read")), QStringLiteral("Reads the prompt"));
+    EXPECT_EQ(p.permissions.size(), 2);
+    const std::pair<QJsonObject, const char*> bad[] = {
+        {{{QStringLiteral("name"), 5}}, "name must be text of 1 to 64"},
+        {{{QStringLiteral("name"), QStringLiteral(" ")}}, "name must be text"},
+        {{{QStringLiteral("name"), QString(65, QLatin1Char('x'))}}, "name must be text of 1 to 64"},
+        {{{QStringLiteral("description"), QStringLiteral("a\nb")}}, "description must be text of 1 to 512"},
+        {{{QStringLiteral("description"), QString(513, QLatin1Char('x'))}}, "description must be text"},
+        {{{QStringLiteral("permissions"), QJsonArray{QStringLiteral("process")}}},
+         "permissions must map each permission"},
+        {{{QStringLiteral("permissions"), QJsonObject{{QStringLiteral("network"), QStringLiteral("x")}}}},
+         "permission network is unknown"},
+        {{{QStringLiteral("permissions"), QJsonObject{{QStringLiteral("process"), true}}}},
+         "the reason of permission process must be text"},
+        {{{QStringLiteral("permissions"), QJsonObject{{QStringLiteral("process"), QString()}}}},
+         "the reason of permission process must be text"},
+    };
+    for (const auto& [fields, error] : bad) {
+        PUT(file, manifest(fields));
+        const QString message = ScriptPackage::read(file, p);
+        EXPECT_TRUE(message.contains(QLatin1String(error))) << message.toStdString();
+    }
+}
+
+TEST(ScriptPackage, PermissionWarningsNameFullTrustAndAWayOut)
+{
+    EXPECT_TRUE(permissionWarnings({}).isEmpty());
+    EXPECT_TRUE(permissionWarnings({QStringLiteral("terminal.read"), QStringLiteral("mux")}).isEmpty());
+    EXPECT_EQ(permissionWarnings({QStringLiteral("process")}).size(), 1);
+    EXPECT_EQ(permissionWarnings({QStringLiteral("terminal.input")}).size(), 1);
+    // Reading with a way to send it out.
+    EXPECT_EQ(permissionWarnings({QStringLiteral("terminal.read"), QStringLiteral("open_url")}),
+              QStringList{QStringLiteral("This package can send what you type and see to another place.")});
+    EXPECT_EQ(permissionWarnings({QStringLiteral("terminal.read"), QStringLiteral("process")}).size(), 2);
+    for (const QString& name : packagePermissionNames())
+        EXPECT_FALSE(permissionSummary(name).isEmpty()) << name.toStdString();
+}
+
+namespace {
+/// A package with @p id and @p version in @p dir/<id>.
+void package(const QString& dir, const QString& id, const QString& version = QStringLiteral("1.0.0"))
+{
+    PUT(dir + QLatin1Char('/') + id + QStringLiteral("/init.luau"), "return {}");
+    PUT(dir + QLatin1Char('/') + id + QStringLiteral("/package.json"),
+        manifest({{QStringLiteral("id"), id}, {QStringLiteral("version"), version}}));
+}
+}
+
+TEST(PackageCatalog, FollowsThePrioritiesAndTheStatesOfTheScriptHost)
+{
+    QTemporaryDir root;
+    ASSERT_TRUE(root.isValid());
+    const QString bundled = root.filePath(QStringLiteral("system/packages"));
+    const QString installed = root.filePath(QStringLiteral("home/packages"));
+    const QString systemScripts = root.filePath(QStringLiteral("system/scripts"));
+    const QString scripts = root.filePath(QStringLiteral("config/scripts"));
+    ASSERT_NO_FATAL_FAILURE(package(bundled, QStringLiteral("fleet")));
+    ASSERT_NO_FATAL_FAILURE(package(bundled, QStringLiteral("shared"), QStringLiteral("1.0.0")));
+    ASSERT_NO_FATAL_FAILURE(package(installed, QStringLiteral("shared"), QStringLiteral("2.0.0")));
+    ASSERT_NO_FATAL_FAILURE(package(scripts, QStringLiteral("shared"), QStringLiteral("3.0.0")));
+    ASSERT_NO_FATAL_FAILURE(package(systemScripts, QStringLiteral("local")));
+    ASSERT_NO_FATAL_FAILURE(package(scripts, QStringLiteral("mine")));
+    // A copy in progress, which Afterglow does not load.
+    ASSERT_NO_FATAL_FAILURE(package(scripts, QStringLiteral(".fleet.fork-1")));
+    // A directory with no manifest is no package.
+    ASSERT_TRUE(QDir().mkpath(scripts + QStringLiteral("/empty")));
+    const auto scan = [&](const QHash<QString, bool>& states) {
+        return scanPackages({systemScripts, scripts}, {bundled, installed}, installed, states);
+    };
+    const auto find = [](const QList<PackageEntry>& all, const QString& id) -> const PackageEntry* {
+        for (const PackageEntry& entry : all)
+            if (entry.id == id)
+                return &entry;
+        return nullptr;
+    };
+    QList<PackageEntry> all = scan({});
+    QStringList ids;
+    for (const PackageEntry& entry : all)
+        ids << entry.id;
+    EXPECT_EQ(ids,
+              (QStringList{QStringLiteral("fleet"), QStringLiteral("local"), QStringLiteral("mine"),
+                           QStringLiteral("shared")}));
+    // A package of the library is off until its entry is on, a package of a
+    // scripts directory on until its entry is off.
+    EXPECT_FALSE(find(all, QStringLiteral("fleet"))->on);
+    EXPECT_EQ(find(all, QStringLiteral("fleet"))->origin, PackageEntry::Origin::Bundled);
+    EXPECT_TRUE(find(all, QStringLiteral("mine"))->on);
+    EXPECT_TRUE(find(all, QStringLiteral("local"))->on);
+    // The scripts directory beside the config wins, then the installed copy.
+    const PackageEntry* shared = find(all, QStringLiteral("shared"));
+    ASSERT_TRUE(shared);
+    EXPECT_EQ(shared->package.version, QStringLiteral("3.0.0"));
+    EXPECT_EQ(shared->origin, PackageEntry::Origin::Scripts);
+    ASSERT_EQ(shared->overrides.size(), 2);
+    EXPECT_EQ(shared->overrides[0].origin, PackageEntry::Origin::Installed);
+    EXPECT_EQ(shared->overrides[0].package.version, QStringLiteral("2.0.0"));
+    EXPECT_EQ(shared->overrides[1].origin, PackageEntry::Origin::Bundled);
+    all = scan({{QStringLiteral("fleet"), true}, {QStringLiteral("mine"), false}});
+    EXPECT_TRUE(find(all, QStringLiteral("fleet"))->on);
+    EXPECT_FALSE(find(all, QStringLiteral("mine"))->on);
+    // A copy that does not load holds no ID: the next copy is the one that loads.
+    PUT(scripts + QStringLiteral("/shared/package.json"), "{");
+    all = scan({});
+    shared = find(all, QStringLiteral("shared"));
+    ASSERT_TRUE(shared);
+    EXPECT_EQ(shared->origin, PackageEntry::Origin::Installed);
+    EXPECT_FALSE(shared->on);
+    ASSERT_EQ(shared->overrides.size(), 2);
+    EXPECT_FALSE(shared->overrides[0].error.isEmpty());
+    // A manifest whose ID is not the name of its directory does not load.
+    PUT(scripts + QStringLiteral("/mine/package.json"), manifest({{QStringLiteral("id"), QStringLiteral("other")}}));
+    all = scan({});
+    EXPECT_TRUE(find(all, QStringLiteral("mine"))->error.contains(QLatin1String("its id is other")));
+    EXPECT_FALSE(find(all, QStringLiteral("mine"))->on);
+}
+
 TEST(ScriptFiles, Utf8PrefixKeepsACharacterThatEndsAtTheLimit)
 {
     for (const QByteArray& character :

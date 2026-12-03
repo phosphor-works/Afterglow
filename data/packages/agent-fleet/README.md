@@ -26,7 +26,7 @@ detached mux sessions. Afterglow installs it, but it does not load until you tur
 
 ## Use
 
-1. Link the installed package into `~/.config/phosphor-works/afterglow/scripts/agent-fleet`.
+1. Turn the package on with `afterglow pkg enable agent-fleet`.
 2. Bind the commands to keys in `Keybinds.bindings`, such as `script:agent-fleet.menu`.
 3. Add the hooks to your agents, so that they report their state.
 

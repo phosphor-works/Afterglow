@@ -13,6 +13,7 @@
 #include <QSet>
 #include <algorithm>
 #include <cmath>
+#include <tuple>
 
 namespace Afterglow {
 namespace {
@@ -213,6 +214,46 @@ struct Builder
         }
         return true;
     }
+    /// The name, the description and the permissions of the root package.
+    /// Returns an error, or empty.
+    QString describe(const QJsonObject& manifest)
+    {
+        // One line of text that a list can show.
+        const auto text = [](const QJsonValue& value, int limit) {
+            const QString string = value.toString();
+            return value.isString() && !string.trimmed().isEmpty() && string.size() <= limit
+                && std::none_of(string.begin(), string.end(), unprintable);
+        };
+        const QString rule = QStringLiteral(
+            "text of 1 to %1 UTF-16 units, with no control characters, line or paragraph separators or "
+            "bidirectional controls");
+        for (const auto& [key, limit, field] :
+             {std::tuple{QStringLiteral("name"), MaxPackageName, &out.name},
+              std::tuple{QStringLiteral("description"), MaxPackageText, &out.description}}) {
+            const QJsonValue value = manifest.value(key);
+            if (value.isUndefined())
+                continue;
+            if (!text(value, limit))
+                return QStringLiteral("%1 must be %2").arg(key, rule.arg(limit));
+            *field = value.toString();
+        }
+        const QJsonValue permissions = manifest.value(QStringLiteral("permissions"));
+        if (permissions.isUndefined())
+            return {};
+        if (!permissions.isObject())
+            return QStringLiteral("permissions must map each permission to the reason that the package needs it");
+        static const QStringList Known = packagePermissionNames();
+        const QJsonObject declared = permissions.toObject();
+        for (auto it = declared.begin(); it != declared.end(); ++it) {
+            if (!Known.contains(it.key()))
+                return QStringLiteral("permission %1 is unknown. The permissions are %2")
+                    .arg(shown(it.key()), Known.join(QStringLiteral(", ")));
+            if (!text(it.value(), MaxPackageText))
+                return QStringLiteral("the reason of permission %1 must be %2").arg(it.key(), rule.arg(MaxPackageText));
+            out.permissions.insert(it.key(), it.value().toString());
+        }
+        return {};
+    }
     /// @p alias and @p expected: the name and the version that the
     /// package that depends on this one gives it.
     QByteArray package(const QString& base, const QString& prefix, const QString& alias = {},
@@ -274,6 +315,8 @@ struct Builder
                 return refused(
                     QStringLiteral("state_version must be an integer from 1 to %1").arg(ScriptState::MaxVersion));
             }
+            if (const QString why = describe(manifest); !why.isEmpty())
+                return refused(why);
             if (manifest.contains(QStringLiteral("config")) && !manifest.value(QStringLiteral("config")).isObject()) {
                 return refused(QStringLiteral("config must be an object"));
             }
@@ -447,6 +490,13 @@ QString readCommand(const QString& name, const QVariantMap& fields, ScriptComman
         return QStringLiteral("Command %1: palette must not be blank").arg(name);
     return {};
 }
+}
+
+QStringList packagePermissionNames()
+{
+    return {QStringLiteral("terminal.read"), QStringLiteral("terminal.input"), QStringLiteral("process"),
+            QStringLiteral("files.read"),    QStringLiteral("open_url"),       QStringLiteral("mux"),
+            QStringLiteral("mux.agent"),     QStringLiteral("remote")};
 }
 
 QString readCommands(const QVariant& table, QList<ScriptCommand>& out)

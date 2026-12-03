@@ -436,6 +436,31 @@ _afterglow_mcp()
     _afterglow_given -h || _afterglow_given --help || _afterglow_unused --session --adopt --cwd
 }
 
+# afterglow pkg COMMAND [ID] [--yes] [--config FILE]: its commands, their
+# options, and the file of --config. No package ID is offered: a completion
+# runs no program but aglow run --complete.
+_afterglow_pkg()
+{
+    if ((cword == 2)); then
+        if [[ $cur == -* ]]; then
+            _afterglow_matching -h --help
+        else
+            _afterglow_matching list info enable disable path fork unfork
+        fi
+        return
+    fi
+    if [[ $prev == --config ]]; then
+        _afterglow_files
+        return
+    fi
+    [[ $cur == -* ]] || return
+    local start=3
+    case ${words[2]} in
+    enable | unfork) _afterglow_unused --yes --config ;;
+    list | info | disable | path | fork) _afterglow_unused --config ;;
+    esac
+}
+
 # Whether the option $1 is on the command line before the cursor.
 _afterglow_given()
 {
@@ -489,6 +514,10 @@ _afterglow()
             ;;
         mcp)
             _afterglow_mcp
+            return
+            ;;
+        pkg)
+            _afterglow_pkg
             return
             ;;
         run | transfer | dnd | icat | clipboard)
@@ -548,7 +577,7 @@ _afterglow()
     --title | -o | --override | --class) return ;;
     esac
     if ((cword == 1)) && [[ $cur != -* ]]; then
-        _afterglow_matching ctl mux mcp run ssh transfer dnd icat clipboard
+        _afterglow_matching ctl mux mcp pkg run ssh transfer dnd icat clipboard
         return
     fi
     local start=1

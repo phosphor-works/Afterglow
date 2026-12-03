@@ -75,6 +75,7 @@ function __afterglow_window
     if test $n -eq 0; and not string match -q -- '-*' "$cur"
         __afterglow_print ctl\t'Drive a running Afterglow' mux\t'Keep terminal sessions running, and show them in windows' \
             mcp\t'Give an agent a terminal session of its own (MCP server)' \
+            pkg\t'List the packages, and turn them on and off' \
             run\t'Run a command of a script' \
             ssh\t'ssh with the remote side prepared' \
             transfer\t'Copy files to and from the computer of the terminal' \
@@ -491,6 +492,35 @@ function __afterglow_mcp
     __afterglow_print $offer
 end
 
+# afterglow pkg COMMAND [ID] [--yes] [--config FILE]. No package ID is
+# offered: a completion runs no program but aglow run --complete.
+function __afterglow_pkg
+    set -l cur (commandline -ct)
+    if not set -q argv[1]
+        if string match -q -- '-*' "$cur"
+            __afterglow_print -h\t'Show the usage' --help\t'Show the usage'
+        else
+            __afterglow_print list\t'List the packages' info\t'Show a package' enable\t'Turn a package on' \
+                disable\t'Turn a package off' path\t'Print the directory of a package' \
+                fork\t'Copy a package into the scripts directory to change it' \
+                unfork\t'Remove the copy that fork made'
+        end
+        return
+    end
+    set -l command $argv[1]
+    set -e argv[1]
+    if test "$argv[-1]" = --config
+        __fish_complete_path "$cur"
+        return
+    end
+    string match -q -- '-*' "$cur"; or return
+    set -l offer
+    contains -- $command enable unfork; and not contains -- --yes $argv
+    and set -a offer --yes\t'Do not ask'
+    contains -- --config $argv; or set -a offer --config\t'The config file to read and write'
+    __afterglow_print $offer
+end
+
 function __afterglow_complete
     set -l words (commandline -xpc)[2..]
     switch "$words[1]"
@@ -503,6 +533,8 @@ function __afterglow_complete
             __afterglow_mux $words[2..]
         case mcp
             __afterglow_mcp $words[2..]
+        case pkg
+            __afterglow_pkg $words[2..]
         case run transfer dnd icat clipboard
             # These run aglow, which completes the same arguments. Fish loads
             # the completion of aglow only when aglow is on PATH, and afterglow

@@ -9,7 +9,14 @@ run in Afterglow. It also tells how agents report their state to it.
 ## Turn on Agent Fleet
 
 Afterglow installs Agent Fleet in `<datadir>/phosphor-works/afterglow/packages/agent-fleet`, in the package library
-(see [bundled packages](PACKAGES.md#bundled-packages)). It does not load until you turn it on in `config.json`:
+(see [bundled packages](PACKAGES.md#bundled-packages)). It does not load until you turn it on:
+
+```sh
+afterglow pkg enable agent-fleet
+```
+
+The command lists the permissions of Agent Fleet and asks first. It writes this entry in `config.json`, which you can
+also write yourself:
 
 ```json
 {
@@ -19,8 +26,8 @@ Afterglow installs Agent Fleet in `<datadir>/phosphor-works/afterglow/packages/a
 }
 ```
 
-The sidebar, the top bar, the footer and the pane headers show. Set `"enabled": false`, or remove the entry, to turn
-Agent Fleet off. Afterglow unloads the package and removes its docks.
+The sidebar, the top bar, the footer and the pane headers show. Run `afterglow pkg disable agent-fleet`, set
+`"enabled": false`, or remove the entry, to turn Agent Fleet off. Afterglow unloads the package and removes its docks.
 
 The hooks of Claude Code and Antigravity (see [agent hooks](#agent-hooks)) name the package through a link in your scripts
 directory. For the hooks, make that link:

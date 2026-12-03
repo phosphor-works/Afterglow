@@ -13,7 +13,8 @@ of icat --engine), the options of aglow run against libs/afterglow-proto/src/Run
 afterglow ctl against runCtl in afterglow/src/control/Ctl.cpp, the keybind actions of ctl action against
 afterglow/src/config/Keybinds.cpp, the signals of ctl signal-program against libs/afterglow-pty/src/Pty.cpp, the keys
 of ctl send-key against libs/afterglow-vt/src/KeyNames.cpp, the commands and options of afterglow mux against
-afterglow/src/control/Mux.cpp, and the options of afterglow mcp against afterglow/src/mcp/Mcp.cpp.
+afterglow/src/control/Mux.cpp, the options of afterglow mcp against afterglow/src/mcp/Mcp.cpp, and the commands and options of afterglow pkg against
+afterglow/src/control/Pkg.cpp.
 """
 import os
 import pty
@@ -32,6 +33,7 @@ COMPLETIONS = ROOT / 'data/completions'
 CTL = ROOT / 'afterglow/src/control/Ctl.cpp'
 MUX = ROOT / 'afterglow/src/control/Mux.cpp'
 MCP = ROOT / 'afterglow/src/mcp/Mcp.cpp'
+PKG = ROOT / 'afterglow/src/control/Pkg.cpp'
 KEYBINDS = ROOT / 'afterglow/src/config/Keybinds.cpp'
 PTY = ROOT / 'libs/afterglow-pty/src/Pty.cpp'
 KEY_NAMES = ROOT / 'libs/afterglow-vt/src/KeyNames.cpp'
@@ -228,6 +230,19 @@ def mcp_options():
     if not found:
         raise SystemExit(f'FAIL: no options in runMcp in {MCP}')
     return found
+
+
+def pkg_commands():
+    """COMMAND -> options of afterglow pkg, from the Commands table in Pkg.cpp: --config for each, and --yes for those
+    that take it."""
+    table = re.search(r'^const Command Commands\[\] = \{(.*?)^\};', PKG.read_text(), re.M | re.S)
+    if not table:
+        raise SystemExit(f'FAIL: no Commands table in {PKG}')
+    commands = {name: {'--config'} | ({'--yes'} if yes == 'true' else set())
+                for name, yes in re.findall(r'\{"([a-z]+)", \w+, (?:true|false), (true|false)\}', table.group(1))}
+    if not commands:
+        raise SystemExit(f'FAIL: no commands in the Commands table of {PKG}')
+    return commands
 
 
 def keybind_actions():
@@ -657,6 +672,19 @@ def mcp_cases(options):
     yield 'afterglow mcp --help -', lambda got: not got & options
 
 
+def pkg_cases(commands):
+    """(line, expected) pairs for afterglow pkg. COMMANDS are those of Pkg.cpp, with their options."""
+    yield 'afterglow pkg ', set(commands)
+    yield 'afterglow pkg -', {'-h', '--help'}
+    for command, options in commands.items():
+        yield f'afterglow pkg {command} -', options
+        yield f'afterglow pkg {command} --config x -', options - {'--config'}
+    yield 'afterglow pkg enable x --yes -', {'--config'}
+    yield 'afterglow pkg list --config ', FILES
+    # The IDs are the packages': nothing to offer, not files.
+    yield 'afterglow pkg info ', lambda got: 'adir' not in got and 'afile' not in got
+
+
 # The options of the generic commands of afterglow ctl, which phosphor-ipc's PhosphorIpcCli reads
 # (libs/phosphor-ipc/src/cli in phosphor-libs). They take no --pane.
 GENERIC_OPTIONS = {'call': {'--arg', '--timeout', '--socket'}, 'list': {'--socket'}, 'schema': {'--socket'},
@@ -684,7 +712,7 @@ def cases(ctl_commands, paneless, actions, options, run, overlay, screenshot, mu
     _, _, reads, window_only = ctl_launch(source)
     window_only |= reads if reads & window_only else set()
     scopes = {option[2:] for option in group('get-text')}
-    yield 'afterglow ', {'ctl', 'mux', 'mcp', 'run', 'ssh', 'transfer', 'dnd', 'icat', 'clipboard'}
+    yield 'afterglow ', {'ctl', 'mux', 'mcp', 'pkg', 'run', 'ssh', 'transfer', 'dnd', 'icat', 'clipboard'}
     # The word at the cursor is the subcommand itself.
     yield 'afterglow ss', {'ssh'}
     # A subcommand only comes first.
@@ -703,6 +731,7 @@ def cases(ctl_commands, paneless, actions, options, run, overlay, screenshot, mu
     yield from run_cases('afterglow', run)
     yield from mux_cases(*mux)
     yield from mcp_cases(mcp_options())
+    yield from pkg_cases(pkg_commands())
     if set(generic) != set(GENERIC_OPTIONS):
         raise SystemExit(f'FAIL: GenericCommands in {CTL} are {sorted(generic)}, the test knows {sorted(GENERIC_OPTIONS)}')
     yield 'afterglow ctl ', set(ctl_commands) | set(generic)

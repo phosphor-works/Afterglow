@@ -15,7 +15,7 @@ Afterglow is a terminal for Linux and Wayland. It uses Qt and Vulkan to render t
 - Unicode text, font shaping, color emoji and optional bidirectional text.
 - Kitty graphics, Sixel and iTerm2 inline images.
 - Shader effects and 3D meshes that respond to system audio, commands and current-tab history.
-- Luau scripts, local packages and saved script state.
+- Luau scripts and packages, which `afterglow pkg` turns on and off, and saved script state.
 - Command-line and socket control.
 - Accessible terminal text and input methods.
 - Kitty file transfers, drag and drop, and file downloads.
