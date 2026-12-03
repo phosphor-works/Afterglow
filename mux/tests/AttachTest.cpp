@@ -1281,11 +1281,28 @@ TEST(MuxAttach, TheWindowSaysWhetherThePaneCanBeSeen)
         return reports(w).size() == 2;
     }));
     EXPECT_EQ(reports(w)[1], "\x1b[?999;1n");
+    // The lines that start with a prompt. A command is typed only after the
+    // prompt of its turn: typed before, the terminal echoes it at once, and a
+    // shell that does not draw the line again (BusyBox ash) prints its prompt
+    // on the line of the output.
+    const auto prompts = [&] {
+        const std::string text = "\n" + w.screen();
+        std::size_t count = 0;
+        for (std::size_t at = text.find("\n$ "); at != std::string::npos; at = text.find("\n$ ", at + 1))
+            ++count;
+        return count;
+    };
+    ASSERT_TRUE(w.until([&] {
+        return prompts() == 2;
+    })) << w.screen();
     // No change, no report.
     ASSERT_TRUE(w.show(w.pane, true));
     ASSERT_TRUE(w.type("echo mark\n"));
     ASSERT_TRUE(w.until([&] {
         return contains(w.screen(), "\nmark ");
+    })) << w.screen();
+    ASSERT_TRUE(w.until([&] {
+        return prompts() == 3;
     })) << w.screen();
     EXPECT_EQ(reports(w).size(), 2u);
     // A pane that no window shows cannot be seen, and the program hears so
@@ -4251,7 +4268,25 @@ TEST(MuxAttach, TheNextWindowGetsTheBellAndTheNewestNotificationsOfADetachedSess
     ASSERT_NE(pane, 0u);
     // The program's text after the sequences: the daemon parsed them all
     // once it shows. The quotes keep the word off the command line.
+    // The shell waits at an empty prompt: its last line that is not blank is
+    // the prompt alone. A command typed before its prompt is echoed at once,
+    // and a shell that does not draw the line again (BusyBox ash) prints its
+    // prompt on the line of the output.
+    const auto atPrompt = [&] {
+        return waitFor([&] {
+            const auto text = ctl.call("getText", Json::Array{std::int64_t(pane), "screen"});
+            if (!text)
+                return false;
+            std::string screen = (*text)["text"].toString();
+            while (!screen.empty() && (screen.back() == '\n' || screen.back() == ' '))
+                screen.pop_back();
+            const std::size_t start = screen.rfind('\n');
+            return screen.substr(start == std::string::npos ? 0 : start + 1) == "$";
+        });
+    };
     const auto run = [&](const std::string& command, const std::string& word) {
+        if (!atPrompt())
+            return false;
         if (!ctl.call("sendText",
                       Json::Array{std::int64_t(pane),
                                   command + "; echo " + word.substr(0, 1) + "''" + word.substr(1) + "\n"})) {
