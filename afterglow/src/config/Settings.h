@@ -173,6 +173,9 @@ struct LinkSettings
     bool detectUrls = true; ///< plain-text URLs, besides OSC 8 links
     bool detectPaths = true; ///< plain-text paths of files and directories that exist on this machine
     QString openWith; ///< command the URL is appended to; empty for the desktop's choice
+    /// What Search the Web of the context menu opens, with %s for the
+    /// selected text; empty for no such item.
+    QString searchUrl = QStringLiteral("https://duckduckgo.com/?q=%s");
     /// Program and arguments that open a file link, with {file}, {line} and
     /// {column}; empty to open its file:// URL as other links open.
     QStringList openFilesWith;

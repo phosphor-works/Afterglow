@@ -1976,6 +1976,8 @@ private:
     std::optional<bool> actionChecked(Action action, const Pane* pane) const;
     /// Opens @p url with Links.openWith, or the desktop's handler.
     void openLink(const QString& url);
+    /// Opens Links.searchUrl for the selected text of @p pane.
+    void searchWeb(Pane* pane);
     /// The link modifier (Links.modifier) is in @p modifiers, or none is
     /// needed. Without @p modifiers, the keyboard's as Keybinds.remapModifiers
     /// makes them.

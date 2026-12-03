@@ -140,6 +140,7 @@ A color in `Colors` and in `Mux.agentColor` has one of the forms of [color value
 | `openWith` | `""` |  | Command for opening links. Afterglow splits it into words, adds the URL as the last argument and runs it without a shell. Quotes keep spaces in one word. An empty value uses the desktop browser. |
 | `remoteClients` | `["ssh", "mosh-client", "et", "telnet", "rlogin"]` |  | Names of programs that connect to another host. While one of them runs in a pane, paths in that pane are not links. A pane compares the name of its foreground process, of which Linux keeps the first 15 characters. A mux session pane compares the first word of the command line that its shell reported. An empty list turns this check off. |
 | `schemes` | `["http", "https", "mailto", "ftp", "file"]` |  | URL schemes that open without a prompt. Links with other schemes ask first. |
+| `searchUrl` | `"https://duckduckgo.com/?q=%s"` |  | The web search that Search the Web in the context menu opens for the selected text. %s stands for the text, encoded for a URL. Afterglow opens it as other links open, only when you choose the item. An empty value removes the item. |
 
 ## Mcp
 
