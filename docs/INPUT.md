@@ -580,6 +580,19 @@ Shift and a right click also open the menu when the program in the pane reports 
 The items have the titles of the command palette, and they show the keys of their actions.
 A check item shows a check mark when it is on, in the menu and in the command palette.
 
+| Key in an open menu | Result |
+| --- | --- |
+| Up, Down | The previous or the next item |
+| Home or Page Up, End or Page Down | The first or the last item |
+| A letter or a digit | The next item whose title starts with it |
+| Right, or Left in a right-to-left layout | Opens the submenu of the item |
+| Left, or Right in a right-to-left layout | Closes the submenu |
+| Return, Enter, Space | Runs the item, or opens its submenu |
+| Escape | Closes the submenu, or the menu |
+
+A submenu opens on the right side, or on the left side in a right-to-left layout. Near the edge of the window it opens
+on the other side.
+
 ### Drag selected text out of a pane
 
 Set `Mouse.dragSelection` to `true` to drag selected text to another pane or another desktop application.
