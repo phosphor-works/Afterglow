@@ -1029,6 +1029,7 @@ void WindowRenderer::releaseSwapChain()
     m_postPipelines = {};
     m_postPipelinePass.reset();
     m_swapPipelines = {};
+    releaseDockFade();
     m_imageBindings.clear();
     m_pageBindings.clear();
     m_uniforms.reset();
@@ -1181,13 +1182,22 @@ std::unique_ptr<QRhiGraphicsPipeline> WindowRenderer::makeGridPipeline(QRhiRende
     return p;
 }
 
-std::unique_ptr<QRhiGraphicsPipeline> WindowRenderer::makeImagePipeline(QRhiRenderPassDescriptor* pass,
-                                                                        QRhiShaderResourceBindings* layout)
+std::unique_ptr<QRhiGraphicsPipeline>
+WindowRenderer::makeImagePipeline(QRhiRenderPassDescriptor* pass, QRhiShaderResourceBindings* layout, bool crossfade)
 {
     std::unique_ptr<QRhiGraphicsPipeline> p(m_device.rhi()->newGraphicsPipeline());
-    p->setTargetBlends({premultipliedBlend()});
+    QRhiGraphicsPipeline::TargetBlend blend = premultipliedBlend();
+    auto flags = QRhiGraphicsPipeline::Flags(QRhiGraphicsPipeline::UsesScissor);
+    if (crossfade) {
+        // out = texel * a + under * (1 - a): at a = 1 the texel replaces
+        // what is under it, also where it is translucent.
+        blend.dstColor = QRhiGraphicsPipeline::OneMinusConstantAlpha;
+        blend.dstAlpha = QRhiGraphicsPipeline::OneMinusConstantAlpha;
+        flags |= QRhiGraphicsPipeline::UsesBlendConstants;
+    }
+    p->setTargetBlends({blend});
     p->setTopology(QRhiGraphicsPipeline::TriangleStrip);
-    p->setFlags(QRhiGraphicsPipeline::UsesScissor);
+    p->setFlags(flags);
     p->setShaderStages({
         {QRhiShaderStage::Vertex, loadShader(QStringLiteral(":/afterglow/shaders/grid.vert.qsb"))},
         {QRhiShaderStage::Fragment, loadShader(QStringLiteral(":/afterglow/shaders/image.frag.qsb"))},
@@ -1218,6 +1228,32 @@ QRhiShaderResourceBindings* WindowRenderer::imageBindings(QRhiTexture* texture, 
     }
     b.lastUsed = m_frameCounter;
     return b.srb.get();
+}
+
+QRhiTextureRenderTarget* WindowRenderer::dockFadeTarget(const QSize& size)
+{
+    if (m_dockFadeTexture && m_dockFadeTexture->pixelSize() == size)
+        return m_dockFadeTarget.get();
+    releaseDockFade();
+    QRhi* rhi = m_device.rhi();
+    m_dockFadeTexture.reset(rhi->newTexture(QRhiTexture::RGBA8, size, 1, QRhiTexture::RenderTarget));
+    if (!m_dockFadeTexture->create())
+        throw std::runtime_error("dock fade texture allocation failed");
+    m_dockFadeTarget.reset(rhi->newTextureRenderTarget({m_dockFadeTexture.get()}));
+    m_dockFadePass.reset(m_dockFadeTarget->newCompatibleRenderPassDescriptor());
+    m_dockFadeTarget->setRenderPassDescriptor(m_dockFadePass.get());
+    if (!m_dockFadeTarget->create())
+        throw std::runtime_error("dock fade target allocation failed");
+    ++m_dockFadeGeneration;
+    return m_dockFadeTarget.get();
+}
+
+void WindowRenderer::releaseDockFade()
+{
+    m_dockFadePipelines = {};
+    m_dockFadeTarget.reset();
+    m_dockFadePass.reset();
+    m_dockFadeTexture.reset();
 }
 
 namespace {
@@ -2001,10 +2037,18 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
         }
         m_ranges.push_back(std::move(range));
     }
-    // Docks go straight into the window, after every chain.
+    // Docks go straight into the window, after every chain. One that fades
+    // goes into a transparent texture first, where text has no subpixels.
+    std::vector<float> dockOpacity;
+    dockOpacity.reserve(docks.size());
+    bool docksFade = false;
     m_dockRanges.clear();
-    for (const Pane& dock : docks)
-        m_dockRanges.push_back(appendPane(dock, !m_translucent));
+    for (const Pane& dock : docks) {
+        const float opacity = std::isfinite(dock.opacity) ? std::clamp(dock.opacity, 0.0f, 1.0f) : 1.0f;
+        dockOpacity.push_back(opacity);
+        docksFade |= opacity < 1.0f;
+        m_dockRanges.push_back(appendPane(dock, !m_translucent && opacity >= 1.0f));
+    }
     for (const auto& instance : m_frame) {
         if (instance.kind == std::uint32_t(InstanceKind::GrayGlyph)
             || instance.kind == std::uint32_t(InstanceKind::LinearGlyph))
@@ -2065,6 +2109,21 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
         chromeInstance = std::uint32_t(m_frame.size());
         m_frame.push_back(
             {0, 0, float(framePx.width()), float(framePx.height()), 0, 0, 1, 1, packRgba(255, 255, 255), 1u});
+    }
+    // A dock that fades: its part of the dock texture, premultiplied (kind 1
+    // of image.frag), mixed with what is under it by its opacity. A dock
+    // replaces what is under it (its fill), so a mix, not a blend over it,
+    // ends where the dock that shows whole begins.
+    std::vector<std::optional<std::uint32_t>> dockFadeQuads(docks.size());
+    for (std::size_t i = 0; i < docks.size(); ++i) {
+        const QRect r = docks[i].params.rect.intersected(QRect(QPoint(0, 0), framePx));
+        if (dockOpacity[i] >= 1.0f || r.isEmpty())
+            continue;
+        const float w = float(framePx.width()), h = float(framePx.height());
+        dockFadeQuads[i] = std::uint32_t(m_frame.size());
+        m_frame.push_back({float(r.x()), float(r.y()), float(r.width()), float(r.height()), float(r.x()) / w,
+                           float(r.y()) / h, float(r.x() + r.width()) / w, float(r.y() + r.height()) / h,
+                           packRgba(255, 255, 255, std::uint8_t(std::lround(dockOpacity[i] * 255))), 1u});
     }
 
     // Staged with the frame: if it fails before the first pass, these uploads
@@ -2694,6 +2753,28 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
         drawOverlays();
         frame.endPass();
     };
+    // The docks that fade, each whole, in the first pass: the window pass
+    // mixes each in as one layer, so what a dock draws over its own
+    // background does not show that background through.
+    if (docksFade) {
+        QRhiTextureRenderTarget* fadeTarget = dockFadeTarget(px);
+        QRhiRenderPassDescriptor* const savedPass = gridPass;
+        PipelineSet* const savedPipelines = gridPipelines;
+        gridPass = m_dockFadePass.get();
+        gridPipelines = &m_dockFadePipelines;
+        ensureGridPipelines(*gridPipelines, gridPass);
+        frame.beginPass(fadeTarget, Qt::transparent, {1.0f, 0}, std::exchange(firstUpdates, nullptr));
+        bindGrid();
+        for (std::size_t i = 0; i < m_dockRanges.size(); ++i) {
+            if (dockFadeQuads[i])
+                drawRange(m_dockRanges[i]);
+        }
+        frame.endPass();
+        gridPass = savedPass;
+        gridPipelines = savedPipelines;
+    } else if (m_dockFadeTexture) {
+        releaseDockFade();
+    }
     // The panes under fading overlays first, through the layer and pane
     // chains, into the tab image: the overlay transition blends from them.
     const std::span<const DrawRange> hostRanges(m_ranges.data() + hostBegin,
@@ -2754,8 +2835,29 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
         gridPipelines = target.pipelines;
         ensureGridPipelines(*gridPipelines, gridPass);
         bindGrid();
-        for (const DrawRange& range : m_dockRanges)
-            drawRange(range);
+        for (std::size_t i = 0; i < m_dockRanges.size(); ++i) {
+            if (dockOpacity[i] >= 1.0f)
+                drawRange(m_dockRanges[i]);
+        }
+        if (docksFade) {
+            QRhiShaderResourceBindings* srb =
+                imageBindings(m_dockFadeTexture.get(), (1ull << 62) | m_dockFadeGeneration);
+            if (!target.pipelines->crossfade)
+                target.pipelines->crossfade = makeImagePipeline(target.renderPass, srb, true);
+            cb->setGraphicsPipeline(target.pipelines->crossfade.get());
+            cb->setViewport({0, 0, float(px.width()), float(px.height())});
+            cb->setShaderResources(srb);
+            cb->setVertexInput(0, 1, &input);
+            for (std::size_t i = 0; i < dockFadeQuads.size(); ++i) {
+                if (!dockFadeQuads[i])
+                    continue;
+                // The alpha that the quad carries, as its byte gives it.
+                const float shown = float(m_frame[*dockFadeQuads[i]].color >> 24) / 255.0f;
+                cb->setBlendConstants(QColor::fromRgbF(0, 0, 0, shown));
+                cb->setScissor(scissor(docks[i].params.rect));
+                cb->draw(4, 1, 0, *dockFadeQuads[i]);
+            }
+        }
     }
     drawChrome();
     frame.endPass(target.finalUpdates ? target.finalUpdates() : nullptr);

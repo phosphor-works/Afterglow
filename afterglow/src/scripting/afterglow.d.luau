@@ -173,7 +173,7 @@ export type DockSpec = {
     edge: "top" | "bottom" | "left" | "right",
     size: number?, -- rows (top, bottom: 1-8) or columns (left, right: 1-80); default 1
     tab_bar: boolean?, -- top, window scope only: drawn in place of the tab bar; default false
-    hide_in_overview: boolean?, -- window scope only: hidden while the pane overview shows without resizing panes; default false
+    hide_in_overview: boolean?, -- window scope only: fades out while the pane overview shows, without resizing panes; default false
     -- "window" (default): at the window's edge, the panes get what is left. "pane": at the pane's
     -- edge, part of the pane (its shaders, overview card, transitions); its text gets what is left.
     scope: ("window" | "pane")?,

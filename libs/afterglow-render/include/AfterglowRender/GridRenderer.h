@@ -276,6 +276,10 @@ public:
             std::optional<Popup> popup = {};
         };
         std::optional<Overlay> overlay = {};
+        /// Read for a window's dock only (setDocks): how much of it shows,
+        /// from 0 to 1. Below 1 the dock is drawn whole into a texture of its
+        /// own first, then mixed by it with what the window has under it.
+        float opacity = 1;
     };
 
     /// @p window may be null for a renderer that only renders to images;
@@ -378,7 +382,7 @@ public:
     /// renderToImage() only, which forgets them: the snapshots must stay
     /// valid until it returns, and a frame without its own setDocks() draws
     /// no docks. A window dock has no docks of its own: its Pane::docks are
-    /// not drawn.
+    /// not drawn. A dock with Pane::opacity below 1 fades as one layer.
     void setDocks(std::vector<Pane> docks)
     {
         m_docks = std::move(docks);
@@ -551,6 +555,8 @@ private:
         std::unique_ptr<QRhiGraphicsPipeline> fill; ///< grid without blending, for pane backgrounds
         std::unique_ptr<QRhiGraphicsPipeline> image;
         std::unique_ptr<QRhiGraphicsPipeline> subpixel;
+        /// image, but a mix by the blend constant's alpha: the docks that fade
+        std::unique_ptr<QRhiGraphicsPipeline> crossfade;
     };
     /// Where a frame goes: the swapchain or an offscreen texture.
     struct Target
@@ -575,8 +581,11 @@ private:
         Subpixel
     };
     std::unique_ptr<QRhiGraphicsPipeline> makeGridPipeline(QRhiRenderPassDescriptor* pass, GridBlend blend);
+    /// With @p crossfade, a premultiplied texel that the instance's alpha
+    /// scaled replaces that part of what is under it: the blend constant's
+    /// alpha, which must be the instance's.
     std::unique_ptr<QRhiGraphicsPipeline> makeImagePipeline(QRhiRenderPassDescriptor* pass,
-                                                            QRhiShaderResourceBindings* layout);
+                                                            QRhiShaderResourceBindings* layout, bool crossfade = false);
 
     struct ImageDraw
     {
@@ -641,6 +650,9 @@ private:
     const PaneSnapshot& popupFrame(const Pane::Overlay& popup, int cols, int rows);
     std::unordered_map<std::uint64_t, PopupFrame> m_popupFrames;
     QRhiShaderResourceBindings* imageBindings(QRhiTexture* texture, std::uint64_t serial);
+    /// The target of the docks that fade, made for @p size.
+    QRhiTextureRenderTarget* dockFadeTarget(const QSize& size);
+    void releaseDockFade();
 
     GpuDevice& m_device;
     QWindow* m_window;
@@ -651,6 +663,13 @@ private:
     std::unique_ptr<QRhiTexture> m_offscreenTexture;
     std::unique_ptr<QRhiTextureRenderTarget> m_offscreenTarget;
     std::unique_ptr<QRhiRenderPassDescriptor> m_offscreenPass;
+    /// The window docks that fade (Pane::opacity), drawn whole into a
+    /// transparent texture that the window pass blends. Kept while one fades.
+    PipelineSet m_dockFadePipelines;
+    std::unique_ptr<QRhiTexture> m_dockFadeTexture;
+    std::unique_ptr<QRhiTextureRenderTarget> m_dockFadeTarget;
+    std::unique_ptr<QRhiRenderPassDescriptor> m_dockFadePass;
+    std::uint64_t m_dockFadeGeneration = 0; ///< a new one for each texture: its image binding
     qreal m_devicePixelRatio = 1.0;
     std::optional<double> m_clockOverride;
     std::optional<std::array<float, 4>> m_dateOverride;

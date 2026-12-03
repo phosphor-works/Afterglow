@@ -553,7 +553,8 @@ public:
         return m_overview.open ? m_overview.highlighted.data() : nullptr;
     }
     /// The overview is open or still easing open or shut: its cards cover
-    /// the panes, and the window docks with hide_in_overview are hidden.
+    /// the panes, and the window docks with hide_in_overview take no input
+    /// and fade by overviewAmount().
     bool overviewShowing() const;
     /// How far the overview has eased open: 0 shut, 1 open. A spring can
     /// overshoot.
@@ -1065,8 +1066,9 @@ private:
     /// Whether @p dock is one of this window's and shows.
     bool showsDock(const DockArea* dock) const;
     /// A window dock with hide_in_overview while the overview shows, until
-    /// its close has eased out: not drawn, and no pointer or assistive
-    /// technology reaches it. It keeps its place, so the panes keep their size.
+    /// its close has eased out: no pointer or assistive technology reaches
+    /// it, and it fades with the overview (renderNow). It keeps its place,
+    /// so the panes keep their size.
     bool hiddenByOverview(const DockArea& dock) const;
     /// Where the overview's cards show, in px: the window below the tab bar,
     /// less the window docks that stay over the overview.

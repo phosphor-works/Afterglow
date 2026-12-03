@@ -469,7 +469,7 @@ Tab and Shift+Tab step through the cards in order with both values.
 
 `overviewArea()` is the window less the tab bar, the window docks that stay over the overview and a strip at its foot.
 The key-mode badge of the overview shows in that strip. The strip is as tall as the badge with a 12 px margin above and below it, in logical pixels.
-Window docks with `hide_in_overview` do not show while the overview shows, so their place is in `overviewArea()`.
+Window docks with `hide_in_overview` fade out while the overview opens, over the cards, so their place is in `overviewArea()`.
 `paneArea()` and `overviewArea()` are in window pixels, so they follow the device pixel ratio.
 
 Input does not reach the panes while the overview is open.

@@ -920,7 +920,7 @@ return {
 | `edge` | Required. `top`, `bottom`, `left` or `right`. |
 | `size` | Rows for `top` and `bottom`, 1 to 8. Columns for `left` and `right`, 1 to 80. The default is 1. |
 | `tab_bar` | `true` draws a `top` area in place of the tab bar. The default is `false`. Only a `top` area with the `window` scope can have `true`. |
-| `hide_in_overview` | `true` hides a `window` area while the pane overview shows. The default is `false`. See [the overview](#areas-in-the-overview). A `pane` area with `true` refuses the effect. |
+| `hide_in_overview` | `true` fades a `window` area out while the pane overview shows. The default is `false`. See [the overview](#areas-in-the-overview). A `pane` area with `true` refuses the effect. |
 | `scope` | `window` puts the area at an edge of the pane's window. `pane` puts it at an edge of the pane. The default is `window`. |
 | `fill` | A palette index from 0 to 255, or `"#rrggbb"`. It is the background of the complete area. Without it, the area uses the theme's background. When the background is translucent, the fill has the same opacity as the pane background. A `window` area follows `Window.backgroundOpacity`, or the opacity that `afterglow ctl set-opacity` sets. A `pane` area follows its pane, also a `backgroundOpacity` override of a script. |
 | `lines` | A list of lines from the top. A line is a list of runs from the left. Without `lines`, the area is empty. |
@@ -1077,9 +1077,10 @@ Drag a tab to move it.
 
 ### Areas in the overview
 
-A `window` area with `hide_in_overview` does not show while the pane overview is open, and until its close has finished.
+A `window` area with `hide_in_overview` fades out while the pane overview opens, and fades in while the overview closes.
+It does not show while the overview is open.
 The panes keep their size, and the area keeps its size, so it sends no `on_dock_layout`.
-It takes no clicks, hovers, wheel turns or drags, and an accessibility client does not see its items.
+From the start of the open until the close has finished, it takes no clicks, hovers, wheel turns or drags, and an accessibility client does not see its items.
 A pointer that was on one of its items leaves the item: the script gets `on_dock_hover` without `item`.
 A drag that started on the area ends when the pointer next moves: the script gets `on_dock_drag` with phase `cancel`.
 A drag on an area without `hide_in_overview` goes on over the overview.
