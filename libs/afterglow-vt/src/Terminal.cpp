@@ -1479,6 +1479,11 @@ void Terminal::printAscii(const char* text, std::size_t length)
             }
         }
         styles.retain(pen, retained);
+        if (k > 0) {
+            // What REP repeats, as print() sets it: a character that starts
+            // a cell. One that joined a cluster in print() leaves it.
+            m_lastPrinted = char32_t(static_cast<unsigned char>(text[i + k - 1]));
+        }
         i += k;
         if (k > 0) {
             m_lastX = x0 + int(k) - 1;
@@ -1499,8 +1504,6 @@ void Terminal::printAscii(const char* text, std::size_t length)
             cur.x = x0 + int(k);
         }
     }
-    const auto last = char32_t(static_cast<unsigned char>(text[length - 1]));
-    m_lastPrinted = last;
     if (m_modes.graphemeClustering) {
         // The cluster now ends in this ASCII character.
         m_segmenter.reset();

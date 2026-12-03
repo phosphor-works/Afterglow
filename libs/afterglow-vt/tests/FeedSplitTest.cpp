@@ -80,6 +80,16 @@ std::string randomOutput(std::uint32_t seed, std::size_t pieces)
         "\xd8\x80", // U+0600, a Prepend
         "\xc3\xa9\xc3\xb1", // narrow Latin-1
         "\xe2\x96\x80", // U+2580, as DOOM-fire draws
+        "\xea\xb0\x80", // Hangul LV syllable
+        "\xe1\x84\x80", // Hangul L jamo
+        "\xe1\x85\xa1", // Hangul V jamo
+        "\xe1\x86\xa8", // Hangul T jamo
+        "\xf0\x9f\x87\xaf", // a regional indicator
+        "\xe2\x9d\xa4\xef\xb8\x8f", // heart + VS16
+        "\xf0\x9f\x91\x8b\xf0\x9f\x8f\xbd", // emoji + skin tone
+        "\xe0\xa4\x95\xe0\xa5\x8d\xe0\xa4\xb7", // Devanagari conjunct
+        "\xe0\xa4\xbe", // a spacing mark
+        "\xe2\x80\x8e", // LRM, a directional control
         "\xc2\x85", // a C1 control as UTF-8
         "\xe6\x97", // a cut sequence
         "\xff", // never UTF-8

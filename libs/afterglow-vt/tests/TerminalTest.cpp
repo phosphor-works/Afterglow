@@ -707,6 +707,25 @@ TEST(Terminal, AnAsciiRunThatWrapsAfterAPrependStartsANewCluster)
     EXPECT_EQ(t.t.screen().cursor.y, 1);
 }
 
+TEST(Terminal, RepeatAfterAnAsciiCharacterThatJoinedAClusterRepeatsItsBase)
+{
+    // The 'e' joins the cluster of U+0600 (GB9b). REP repeats the character
+    // that started the last cell, whether the 'e' came in the same read
+    // (decoded with the U+0600) or in the next one (an ASCII run).
+    Term whole(5, 3);
+    whole.feed(
+        "\xd8\x80"
+        "e\x1b[b");
+    Term split(5, 3);
+    split.feed("\xd8\x80");
+    split.feed("e\x1b[b");
+    EXPECT_EQ(rowText(whole.t, 0),
+              "\xd8\x80"
+              "e\xd8\x80");
+    EXPECT_EQ(rowText(split.t, 0), rowText(whole.t, 0));
+    EXPECT_EQ(split.t.screen().cursor.x, whole.t.screen().cursor.x);
+}
+
 TEST(Terminal, AmbiguousWidthFollowsTheOption)
 {
     Term narrow(10, 2);
