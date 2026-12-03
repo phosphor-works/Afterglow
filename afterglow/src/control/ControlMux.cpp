@@ -271,6 +271,26 @@ void Control::detachMuxSession(const QString& name, MuxReply done)
         done(unstarted, {});
 }
 
+void Control::renameMuxSession(const QString& name, const QString& newName, MuxReply done)
+{
+    for (const QString& checked : {name, newName})
+        if (const QString refused = badSessionName(checked); !refused.isEmpty())
+            return done(refused, {});
+    const LocalDaemon daemon = localDaemon(m_settings.settings());
+    const QString unstarted = offThread<QString>(
+        [daemon, name = name.toStdString(), newName = newName.toStdString()] {
+            return localMuxCall(daemon, AfterglowMux::Fn::RenameSession, Json::Array{name, newName});
+        },
+        [this, sockets = daemon.sockets, newName, done](const QString& error) {
+            if (!error.isEmpty())
+                return done(error, {});
+            refreshMuxWatch(sockets);
+            done({}, {{QStringLiteral("name"), newName}});
+        });
+    if (!unstarted.isEmpty())
+        done(unstarted, {});
+}
+
 void Control::killMuxSession(const QString& name, MuxReply done)
 {
     if (const QString refused = badSessionName(name); !refused.isEmpty())

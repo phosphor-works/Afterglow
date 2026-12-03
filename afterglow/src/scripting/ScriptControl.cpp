@@ -227,12 +227,13 @@ ScriptHost::Callbacks scriptCallbacks(Control& control)
         }
         if (kind == QLatin1String("mux_sessions") || kind == QLatin1String("mux_new")
             || kind == QLatin1String("mux_attach") || kind == QLatin1String("mux_detach")
-            || kind == QLatin1String("mux_kill")) {
+            || kind == QLatin1String("mux_rename") || kind == QLatin1String("mux_kill")) {
             const QString name = e.value(QStringLiteral("name")).toString();
             const QString cwd = e.value(QStringLiteral("cwd")).toString();
             const QStringList command = e.value(QStringLiteral("command")).toStringList();
             const bool agent = e.value(QStringLiteral("agent")).toBool();
             const bool detach = e.value(QStringLiteral("detach"), true).toBool();
+            const QString newName = e.value(QStringLiteral("new_name")).toString();
             return deferrable(
                 [&](Completion finish) {
                     const Control::MuxReply reply = [finish](const QString& error, const QVariantMap& data) {
@@ -246,6 +247,8 @@ ScriptHost::Callbacks scriptCallbacks(Control& control)
                         control.attachMuxSession(name, reply);
                     } else if (kind == QLatin1String("mux_detach")) {
                         control.detachMuxSession(name, reply);
+                    } else if (kind == QLatin1String("mux_rename")) {
+                        control.renameMuxSession(name, newName, reply);
                     } else {
                         control.killMuxSession(name, reply);
                     }

@@ -450,5 +450,7 @@ declare afterglow: {
     mux_new: (options: { name: string?, cwd: string?, command: (string | { string })?, agent: boolean?, detach: boolean? }?) -> Effect,
     mux_attach: (name: string) -> Effect,
     mux_detach: (name: string) -> Effect,
+    -- new_name must be free. The windows of the session and afterglow ctl --session follow it.
+    mux_rename: (name: string, new_name: string) -> Effect,
     mux_kill: (name: string) -> Effect,
 }

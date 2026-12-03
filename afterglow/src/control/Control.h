@@ -511,6 +511,9 @@ public:
     /// Ends session @p name and its programs. The result: name. The error is
     /// the daemon's: no such session, for one.
     void killMuxSession(const QString& name, MuxReply done);
+    /// Gives session @p name the free name @p newName. The result has the
+    /// new name. The windows of the session follow it.
+    void renameMuxSession(const QString& name, const QString& newName, MuxReply done);
     /// A session of the daemon's list as scripts get it: name, attached,
     /// panes, jobs, agent, bound, blocked, working, done, error and
     /// attention_text.

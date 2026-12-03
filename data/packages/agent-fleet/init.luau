@@ -1355,7 +1355,7 @@ local function paneContextMenu(anchor: any, targetPane: any, terminal: any): { a
     local items = {
         { id = "focus", title = "Focus pane" },
         { id = "diff", title = "Show Git diff" },
-        { id = "interrupt", title = "Send Ctrl+C" },
+        { id = "interrupt", title = "Interrupt the agent (Ctrl+C)" },
         { id = "new-tab", title = "Move to a new tab" },
         { id = "new-window", title = "Move to a new window" },
     }
@@ -1380,7 +1380,11 @@ local function paneContextMenu(anchor: any, targetPane: any, terminal: any): { a
     elseif choice.id == "diff" then
         add(out, diffOrNotice(target))
     elseif choice.id == "interrupt" then
-        add(out, afterglow.send_text(target, "\x03"))
+        -- Ctrl+C stops the agent's work: as a close, it asks first.
+        local agreed, after = confirm(anchor, "Interrupt the agent in " .. label .. "?", "Interrupt", fresh)
+        if agreed and afterglow.panes(after, "pane", target.id)[1] then
+            add(out, afterglow.send_text(target, "\x03"))
+        end
     elseif choice.id == "new-tab" then
         add(out, afterglow.move_pane(target, nil, "new-tab"))
     elseif choice.id == "new-window" then
@@ -1403,6 +1407,7 @@ local function muxContextMenu(anchor: any, sessName: string, terminal: any): any
     local name = st.truncate(sessName, 48)
     local choice, _, fresh = awaitFresh(afterglow.select(anchor, "Mux session · " .. name, {
         { id = "attach", title = "Attach in a window" },
+        { id = "rename", title = "Rename the session…" },
         { id = "kill", title = "End the session" },
     }), terminal)
     if not choice then
@@ -1410,6 +1415,12 @@ local function muxContextMenu(anchor: any, sessName: string, terminal: any): any
     end
     if choice.id == "attach" then
         return afterglow.mux_attach(sessName)
+    elseif choice.id == "rename" then
+        local answer = afterglow.await(afterglow.prompt(anchor, "New name of the session " .. name, sessName))
+        local newName = answer and type(answer.text) == "string" and (string.match(answer.text, "^%s*(.-)%s*$") or "") or ""
+        if newName ~= "" and newName ~= sessName then
+            return afterglow.mux_rename(sessName, newName)
+        end
     elseif choice.id == "kill" then
         -- As a middle click: the programs of the session end with it.
         if confirm(anchor, "End the session " .. name .. "?", "End session", fresh) then

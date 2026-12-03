@@ -181,7 +181,10 @@ The fleet's overview (`overview`) has its own keys while it is open:
 | A detached session in the sidebar | Show the session in a window | End the session, after a confirmation | The session's menu |
 | A tab in the top bar | Focus the tab | Close the tab | The tab's menu |
 
-Close Pane in the menu of a pane, and End the Session in the menu of a session, also ask for a confirmation.
+The menu of a pane can focus it, show its Git diff, interrupt its agent with Ctrl+C, move it to a new tab or window,
+clear its subagents and close it. The menu of a session can show it in a window, rename it and end it.
+Interrupt the Agent and Close Pane in the menu of a pane, and End the Session in the menu of a session, ask for a
+confirmation first. Rename the Session asks for the new name.
 Drag a pane in the sidebar onto another pane to move it beside that pane.
 The mouse wheel scrolls the sidebar.
 

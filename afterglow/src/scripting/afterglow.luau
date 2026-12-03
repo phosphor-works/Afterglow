@@ -578,5 +578,6 @@ afterglow = {
     end,
     mux_attach = function(name) return { kind = "mux_attach", name = name } end,
     mux_detach = function(name) return { kind = "mux_detach", name = name } end,
+    mux_rename = function(name, new_name) return { kind = "mux_rename", name = name, new_name = new_name } end,
     mux_kill = function(name) return { kind = "mux_kill", name = name } end,
 }
