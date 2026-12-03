@@ -1,0 +1,12 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 Phosphor Works Team
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# @AFTERGLOW_HOOK_PROGRAM@: the hook of the bundled Agent Fleet package as a
+# program, so that the hook commands of an agent name it, wherever the package
+# is (docs/AGENT-FLEET.md). It runs the hook of the package that Afterglow
+# installs with it, by a path relative to the real path of this file: a link to
+# it, as in a Nix profile, works too.
+
+SELF=$(readlink -f -- "$0" 2>/dev/null) || SELF=$0
+exec "$(dirname -- "$SELF")/@AFTERGLOW_HOOK_SCRIPT@" "$@"

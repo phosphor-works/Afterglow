@@ -21,7 +21,7 @@ detached mux sessions. Afterglow installs it, but it does not load until you tur
 | Spawn dialog | Starts an agent in a split, a tab or a detached mux session, also in a new Git worktree. |
 | `shaders/rim` | `agent-fleet.rim`, a line at the edge of each pane in the color of its agent's state. |
 | `shaders/overview` | `agent-fleet.overview`, the flat overview with the number of each card at its bottom. |
-| `hooks/` | Hooks that report the state of Claude Code and Antigravity, and a card for the start of a session. |
+| `hooks/` | Hooks that report the state of Claude Code and Antigravity, and a card for the start of a session. Afterglow installs them as the programs `aglow-agent-hook` and `aglow-session-start`. |
 | `skills/afterglow-terminal` | A skill that tells an agent when Afterglow helps more than a one-shot shell command. |
 
 ## Use
