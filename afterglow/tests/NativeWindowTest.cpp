@@ -16247,6 +16247,68 @@ TEST_F(NativeWindow, CommandOutputsOpenInThePagerAndACtrlShiftRightClickPicksOne
     EXPECT_EQ(pane->selectedText(), QStringLiteral("first-out"));
 }
 
+// A right click on the output of a command gives its menu items: copy it,
+// select it and show it in the pager. Elsewhere the menu has none.
+TEST_F(NativeWindow, TheMenuCopiesSelectsAndShowsTheCommandOutputUnderThePointer)
+{
+    restartApplication(
+        QStringLiteral("pager.conf"),
+        testSettings({{QStringLiteral("Terminal"), QJsonObject{{QStringLiteral("pager"), QStringLiteral("tail -f")}}}}),
+        catWithoutEcho());
+    if (HasFatalFailure())
+        return;
+    Pane* pane = window->focusedPane();
+    // Rows 0 and 1: "$ one" and its output. Rows 2 and 3: "$ two" and its output.
+    feedFromReader(pane,
+                   "\x1b]133;A\x1b\\$ \x1b]133;B\x1b\\one\x1b]133;C\x1b\\\r\nfirst-out\r\n\x1b]133;D;0\x1b\\"
+                   "\x1b]133;A\x1b\\$ \x1b]133;B\x1b\\two\x1b]133;C\x1b\\\r\nsecond-out\r\n\x1b]133;D;0\x1b\\");
+    ASSERT_TRUE(settleQueued());
+    auto* chrome = window->findChild<ChromeController*>();
+    ASSERT_NE(chrome, nullptr);
+    const auto menuAt = [&](int row) {
+        if (chrome->contextMenuOpen()) {
+            chrome->closeContextMenu();
+            if (!waitFor([&] {
+                    return !chrome->contextMenuOpen();
+                }))
+                return false;
+        }
+        const QPointF at = cellCentre(window, pane, 2, row);
+        mouseAt(window, QEvent::MouseButtonPress, at, Qt::RightButton, Qt::RightButton);
+        mouseAt(window, QEvent::MouseButtonRelease, at, Qt::RightButton, Qt::NoButton);
+        return waitFor([&] {
+            return chrome->contextMenuOpen();
+        });
+    };
+    // Below the outputs: no command there.
+    ASSERT_TRUE(menuAt(8));
+    EXPECT_EQ(menuItem(chrome, QStringLiteral("Copy Command Output")), -1);
+    ASSERT_TRUE(menuAt(1));
+    const int copy = menuItem(chrome, QStringLiteral("Copy Command Output"));
+    ASSERT_GE(copy, 0);
+    chrome->activateMenuItem(copy);
+    EXPECT_TRUE(waitFor([&] {
+        return QGuiApplication::clipboard()->text() == QLatin1String("first-out");
+    })) << QGuiApplication::clipboard()->text().toStdString();
+    EXPECT_EQ(pane->lastVisitedOutput(), pane->commandOutputAtRow(1));
+    ASSERT_TRUE(menuAt(3));
+    const int select = menuItem(chrome, QStringLiteral("Select Command Output"));
+    ASSERT_GE(select, 0);
+    chrome->activateMenuItem(select);
+    EXPECT_EQ(pane->selectedText(), QStringLiteral("second-out"));
+    ASSERT_TRUE(menuAt(1));
+    const int pager = menuItem(chrome, QStringLiteral("Show Command Output in Pager"));
+    ASSERT_GE(pager, 0);
+    chrome->activateMenuItem(pager);
+    ASSERT_EQ(window->tabs().size(), 2);
+    const QPointer<Pane> shown = window->focusedPane();
+    ASSERT_NE(shown, pane);
+    EXPECT_TRUE(waitFor([&] {
+        return shown && screenOf(shown).contains(QStringLiteral("first-out"));
+    }));
+    EXPECT_TRUE(shown && !screenOf(shown).contains(QStringLiteral("second-out")));
+}
+
 TEST_F(NativeWindow, CommandOutputModifierChoosesTheRightClickThatOpensAnOutput)
 {
     // Mouse.commandOutputModifier "alt": Alt+right-click opens the output,
