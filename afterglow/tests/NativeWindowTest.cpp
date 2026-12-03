@@ -14473,8 +14473,13 @@ TEST_F(NativeWindow, AWindowDockThatHidesInTheOverviewTakesNoInputUntilItShowsAg
     ASSERT_EQ(events.of("on_dock_click").size(), 1);
     events.all.clear();
 
+    const std::uint64_t fadeTexture = window->dockFadeGeneration();
     ASSERT_TRUE(window->runAction(pane, Action::PaneOverview));
     ASSERT_TRUE(window->overviewOpen());
+    // The overview opens all the way: the frames there show none of the dock.
+    ASSERT_TRUE(waitFor([&] {
+        return window->overviewAmount() >= 1.0;
+    }));
     ASSERT_EQ(overviewEvents.size(), 1);
     EXPECT_TRUE(overviewEvents.last().value(QStringLiteral("open")).toBool());
     EXPECT_EQ(shownDock(window, "sidebar"), nullptr);
@@ -14507,6 +14512,9 @@ TEST_F(NativeWindow, AWindowDockThatHidesInTheOverviewTakesNoInputUntilItShowsAg
     EXPECT_EQ(pane->cols(), colsWithSidebar);
     clickLeft(window, overItem);
     EXPECT_EQ(events.of("on_dock_click").size(), 1);
+    // The dock faded out and in through one texture, kept while the overview
+    // stayed open.
+    EXPECT_EQ(window->dockFadeGeneration() - fadeTexture, 1u);
 
     window->clearScriptOwner(QStringLiteral("a@1"));
 }

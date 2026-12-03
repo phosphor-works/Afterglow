@@ -215,6 +215,12 @@ public:
     {
         return m_sessionLayoutTimer.isActive();
     }
+    /// Changes each time the renderer makes the texture that window docks
+    /// fade in. For the tests.
+    std::uint64_t dockFadeGeneration() const
+    {
+        return m_renderer->dockFadeGeneration();
+    }
     /// The size of the frames that the renderer draws, in device pixels:
     /// the size of a window screenshot. For the tests.
     QSize framePixels() const
