@@ -3,138 +3,272 @@
 
 # Native terminal performance
 
-This page gives the performance measurements of Afterglow and their test conditions, for developers who change the terminal core or the renderer.
-The native benchmark measures the application in an isolated KWin desktop.
+This page gives the performance of Afterglow, its test conditions and a comparison with other terminals.
+It is for developers who change the terminal core, the renderer or the session daemon.
+The native benchmark measures the application in a headless KWin desktop.
 The headless VT benchmark measures the terminal core without a window.
 See [testing](TESTING.md#native-performance-measurements) for the commands of the native benchmark.
-See the [Phosphor example](../examples/phosphor/README.md#performance) for the shader scene measurements.
 
 ## Test conditions
 
-The native benchmark tables use this machine and these settings.
+All measurements on this page come from one machine.
+Afterglow renders with Vulkan, and it runs on Linux only.
 
 | Condition | Value |
 | --- | --- |
-| CPU | Intel Core i7-9700K, 8 cores |
-| GPU | NVIDIA GeForce RTX 2080, driver 615.78.08 |
-| System | CachyOS 7.3.0-4, Qt 6.12.0, nested KWin 6.8.1 |
+| CPU | AMD Ryzen 9 9950X3D, 16 cores. The runs used the 8 cores of the second CCD (CPUs 8 to 15 and 24 to 31) |
+| GPU | AMD Radeon RX 9070 XT, Mesa 26.3.1 (RADV) |
+| Memory | 30 GiB |
+| System | CachyOS, Linux 7.3.7, Qt 6.12.1, KWin 6.8.3 |
+| Desktop | A headless KWin with the virtual backend, one 60 Hz output of the window size, and a private session bus |
 | Build type | `RelWithDebInfo` |
-| Viewport | Exact 1920×1080 and 3840×2160 windows, scale 1 |
-| Font | Monaspace Neon Var, 11 points, grayscale antialiasing, light hinting |
-| Appearance | Basic controls, generic platform theme, opaque background, no shaders or audio |
-| Power | 225 W GPU limit, normal power management, shared desktop GPU, unlocked clocks |
+| Viewport | Windows of exactly 1920×1080 and 3840×2160 pixels, scale 1 |
+| Font | Monaspace Neon Var, 11 points |
+| Appearance | Basic controls, generic platform theme, opaque background, no audio. The shader, panes and overview cases set their own packs |
+| Power | Normal power management, no locked clocks |
+| Load | The 1-minute load average was between 1.1 and 3.3 |
 
-The native measurements come from two data sets.
+## Data
 
-| Data set | Runs | Workloads | Files |
-| --- | --- | --- | --- |
-| Native | 72 case runs: three repeats of each workload at each resolution | All workloads except resize | [Summary and ranges](../data/benchmarks/native-2026-10-30.summary.json), [compressed raw samples](../data/benchmarks/native-2026-10-30.raw.json.gz) |
-| Resize | Three repeats of the resize workload at each resolution | Resize | [Summary and ranges](../data/benchmarks/resize-optimized-2026-10-30.summary.json), [compressed raw samples](../data/benchmarks/resize-optimized-2026-10-30.raw.json.gz) |
+The measurements come from one run of each benchmark.
 
-Timed cases request 15 seconds. CPU rates use actual elapsed time.
-Input cases use 100 acknowledgments per run. Script cases use 10,000 callbacks per run.
-Tables show medians of per-run statistics. Maximum columns contain the largest observed sample.
+| Data | Contents | Files |
+| --- | --- | --- |
+| Native benchmark | 540 case runs: three repeats of each case, on each path, at each size, with 15-second cases | [Summary and ranges](../data/benchmarks/native-2026-12-02.summary.json), [compressed raw samples](../data/benchmarks/native-2026-12-02.raw.json.gz) |
+| Input latency of terminals | Three runs of 300 samples for each terminal | [Results](../data/benchmarks/latency-2026-12-02.json) |
+| Headless VT benchmark | The output of each mode of `afterglow_vtbench` | [Output](../data/benchmarks/vtbench-2026-12-02.txt) |
+
+The first run of the scripts case timed calls that ScriptHost had dropped.
+The data set has a second run of that case, which a fixed benchmark made after the main run.
+The field `scripts_case` of the environment record names its commit.
+
+The tables show medians of per-run statistics.
 Percentiles are not pooled across runs.
+Maximum columns show the largest sample.
+CPU rates use the actual elapsed time. 100% is one full CPU core.
 
-The headless VT benchmark tables give their own conditions.
+## Comparison with other terminals
 
-## CPU and frame service
+`tools/bench/terminal_latency.py` measures the input latency of Afterglow and other terminals in the same way.
+Each terminal runs alone and full screen in a headless KWin at 1920×1080, with its default settings.
+The runner types the Return key through KWin's emulated input, as a keyboard does.
+The pane program writes an acknowledgment 50 ms after it reads the key.
+A sample is the time from the key to the first commit of the terminal's window after the acknowledgment, without the 50 ms.
+Each terminal had three runs of 300 samples. The 1-minute load average was between 0.9 and 3.8.
 
-CPU percentages use 100% for one full core.
+| Terminal | p50 (ms) | p95 (ms) | p99 (ms) | Maximum (ms) | Key to program p50 (ms) | Program to commit p50 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| kitty 0.51.1 | 0.48 | 0.75 | 0.83 | 1.01 | 0.19 | 0.25 |
+| tmux 3.8 in kitty | 0.57 | 0.87 | 1.00 | 3.45 | 0.22 | 0.30 |
+| Alacritty 0.17.0 | 0.66 | 0.94 | 1.02 | 1.51 | 0.29 | 0.34 |
+| foot 1.28.0 | 0.81 | 0.96 | 1.07 | 6.30 | 0.13 | 0.67 |
+| tmux 3.8 in foot | 0.89 | 1.07 | 1.21 | 7.63 | 0.15 | 0.74 |
+| Afterglow | 0.90 | 1.24 | 1.38 | 2.48 | 0.32 | 0.54 |
+| Afterglow, session pane | 1.00 | 1.37 | 1.46 | 4.65 | 0.36 | 0.63 |
+| Ghostty 1.4.0 | 1.59 | 2.17 | 2.33 | 8.99 | 0.91 | 0.69 |
+| Konsole 26.08.3 | 10.79 | 11.08 | 11.17 | 12.55 | 0.43 | 10.34 |
 
-| Workload | 1080p CPU (%) | 4K CPU (%) | 1080p frame p95 (ms) | 4K frame p95 (ms) |
-| --- | ---: | ---: | ---: | ---: |
-| Idle | 0.09 | 0.08 | — | — |
-| Idle with blink | 0.31 | 0.52 | 0.96 | 1.98 |
-| Scroll, 100,000 rows | 6.79 | 12.79 | 1.29 | 2.71 |
-| Resize, 100,000 rows | 40.32 | 46.09 | 22.85 | 24.58 |
+The table is in the order of the p50 column.
+The key to program column is the time until the pane program read the key.
+The program to commit column starts when the program wrote its acknowledgment.
+The session pane runs in a private `aglow-mux` daemon, as tmux runs the pane program of kitty and foot.
+A commit is not the time that the display shows the frame.
 
-Static idle submitted no frames in all six runs.
-Scroll frame-interval p95 is 33.56 ms at 1080p and 33.60 ms at 4K.
-The resize rows come from the resize data set.
+## Local pane
 
-## Terminal GPU timing and allocation
+These workloads run a program on the window's own PTY.
 
-GPU elapsed time is asynchronous. Allocation is the largest external process sample across all repeats.
+| Workload | 1080p CPU (%) | 4K CPU (%) | 1080p frame p95 (ms) | 4K frame p95 (ms) | 1080p GPU p95 (ms) | 4K GPU p95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Idle | 0.00 | 0.07 | — | — | — | — |
+| Idle with blink | 0.21 | 0.21 | 0.86 | 1.45 | 0.054 | 0.169 |
+| Scroll, 100,000 rows | 4.53 | 8.60 | 1.05 | 1.84 | 0.065 | 0.226 |
+| Scroll, 1,000,000 rows | 4.95 | 8.04 | 1.17 | 1.75 | 0.065 | 0.184 |
+| Wheel, eased, 1,000,000 rows | 5.99 | 8.18 | 1.22 | 1.68 | 0.053 | 0.225 |
+| Wheel, immediate, 1,000,000 rows | 5.72 | 8.11 | 1.17 | 1.71 | 0.053 | 0.226 |
+| Resize, 100,000 rows | 9.31 | 9.89 | 16.97 | 16.99 | 0.060 | 0.218 |
+| Input | 1.00 | 1.21 | 0.73 | 1.33 | 0.047 | 0.153 |
+| Input with output | 8.24 | 13.51 | 0.87 | 1.54 | 0.052 | 0.166 |
 
-| Workload | 1080p GPU p95 (ms) | 4K GPU p95 (ms) | 1080p allocation (MiB) | 4K allocation (MiB) |
-| --- | ---: | ---: | ---: | ---: |
-| Idle with blink | 0.11 | 0.33 | 71.00 | 137.00 |
-| Scroll | 0.13 | 0.40 | 81.00 | 169.00 |
-| Resize | 0.21 | 0.74 | 91.00 | 201.00 |
+An idle window draws no frames.
+The resize case changes the size 20 times a second. Each resize frame takes about one display interval of 16.7 ms.
+Without shader packs, the window uses about 101 MiB of video memory at 1080p, and 171 to 235 MiB at 4K.
 
-The driver supplied process activity for only some external samples.
-The table below pools available SM activity readings across three repeats.
-Coverage is the number of numerical readings divided by all external samples.
-These medians exclude missing readings. They are not time-weighted utilization.
-Vendor readings can repeat between polls.
+## Session panes
 
-| Workload | 1080p coverage | 1080p SM median / max (%) | 4K coverage | 4K SM median / max (%) |
-| --- | ---: | ---: | ---: | ---: |
-| Scroll | 117 / 177 | 21 / 41 | 79 / 177 | 25 / 37 |
-| Resize | 10 / 178 | 16 / 33 | 4 / 180 | 21 / 21 |
-| Input | 13 / 121 | 17 / 29 | 1 / 123 | 20 / 20 |
-| Input with output | 85 / 123 | 20 / 41 | 52 / 123 | 17 / 39 |
+These workloads run the program in a session of a private `aglow-mux` daemon.
+On the session path, the window attaches to the daemon's socket.
+On the ssh path, the window reaches the daemon through `aglow-mux proxy` over a private `sshd` on the same computer.
+The transport column is the CPU of `ssh`, `sshd` and the proxy.
+The table gives the CPU of each process at 1080p.
 
-Idle and idle with blink supplied no numerical SM activity readings.
-Zero submitted frames does not establish zero GPU utilization.
-The GPU values of the resize workload come from the native data set, not from the resize data set.
-In the build of the native data set, each width change reflowed all history rows.
+| Workload | Session: window (%) | Session: daemon (%) | ssh: window (%) | ssh: daemon (%) | ssh: transport (%) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Idle with blink | 0.21 | 0.00 | 0.14 | 0.00 | 0.00 |
+| Scroll, 100,000 rows | 6.43 | 1.71 | 7.26 | 2.29 | 4.03 |
+| Scroll, 1,000,000 rows | 6.66 | 1.86 | 7.20 | 2.00 | 4.61 |
+| Wheel, eased, 1,000,000 rows | 4.71 | 0.00 | 4.47 | 0.07 | 0.00 |
+| Wheel, immediate, 1,000,000 rows | 4.51 | 0.00 | 4.40 | 0.00 | 0.00 |
+| Resize, 100,000 rows | 6.22 | 4.82 | 6.67 | 4.84 | 4.45 |
+| Input | 0.78 | 0.11 | 0.77 | 0.11 | 0.11 |
+| Input with output | 3.76 | 5.99 | 4.57 | 7.82 | 3.55 |
+| Image | 8.44 | 50.40 | 10.01 | 43.71 | 47.30 |
+| Transfer, random bytes | 100.75 | 101.44 | 85.96 | 98.69 | 106.43 |
+| Transfer, log rows | 34.90 | 10.92 | 33.38 | 10.93 | 12.74 |
 
-## History memory
-
-| Retained rows | 1080p RSS / PSS (MiB) | 4K RSS / PSS (MiB) | 1080p RSS growth (MiB) | 4K RSS growth (MiB) |
-| ---: | ---: | ---: | ---: | ---: |
-| 0 | 150.89 / 71.70 | 155.74 / 76.57 | 1.25 | 2.39 |
-| 100,000 | 236.04 / 148.94 | 243.34 / 156.11 | 86.19 | 89.57 |
-| 1,000,000 | 802.78 / 715.59 | 847.72 / 760.58 | 651.36 | 695.86 |
-
-The growth is the change from the same process before it fills the history.
-It includes parser storage, viewport content and font-cache changes.
+A wheel scroll moves the view of the window's own copy of the history.
+The daemon does no work for it, unless the view reaches rows that the window does not keep (`Mux.windowHistory`).
+The frame service p95 of the session paths is within 0.3 ms of the local pane in every workload.
 
 ## Input response
 
-All 1,200 acknowledgment requests completed. These times end at terminal frame submission.
+The time starts at the Return key. The terminal column ends when the window's terminal has the acknowledgment of the pane program.
+The frame column ends when a submitted frame shows it.
 
-| Viewport | Output | p50 (ms) | p95 (ms) | p99 (ms) | Maximum (ms) | Achieved output (MiB/s) |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| 1080p | Acknowledgments only | 1.52 | 5.52 | 6.34 | 7.20 | — |
-| 1080p | 4 MiB/s target | 33.93 | 50.55 | 50.68 | 66.87 | 4.00 |
-| 4K | Acknowledgments only | 2.31 | 4.31 | 5.24 | 6.34 | — |
-| 4K | 4 MiB/s target | 13.75 | 18.64 | 30.76 | 50.33 | 4.00 |
+| Path | Workload | 1080p key to terminal p50 / p95 (ms) | 1080p key to frame p50 / p95 (ms) | 4K key to frame p50 / p95 (ms) |
+| --- | --- | ---: | ---: | ---: |
+| Local | Input | 0.11 / 0.19 | 0.67 / 0.91 | 1.02 / 1.41 |
+| Local | Input with output | 0.03 / 0.29 | 8.69 / 16.43 | 9.46 / 16.60 |
+| Session | Input | 0.13 / 0.20 | 0.60 / 0.82 | 1.23 / 1.67 |
+| Session | Input with output | 0.08 / 0.39 | 8.72 / 16.06 | 9.44 / 16.67 |
+| ssh | Input | 0.28 / 0.44 | 0.75 / 1.06 | 1.24 / 1.77 |
+| ssh | Input with output | 0.18 / 0.53 | 8.94 / 16.65 | 9.24 / 16.68 |
 
-The observed maximum is not a worst-case latency bound.
-Compositor scheduling, other applications and power management can change tail latency.
+In the input with output workload, the pane program writes 4 MiB/s on each path.
+The window then draws one frame in each display interval of 16.7 ms.
+The acknowledgment waits for the next of these frames, on average half an interval.
 
-## Script callback duration
+## Memory
 
-All 180,000 callbacks completed without handler errors.
-The maximum column covers both viewport sizes. The duration does not include effect application.
+The history case keeps 0, 100,000 or 1,000,000 rows of 75 characters, and then measures the idle processes.
+The table gives the PSS at 1080p in MiB.
 
-| Synthetic panes | 1080p p50 / p95 (µs) | 4K p50 / p95 (µs) | Maximum (µs) |
+| History rows | Local: window | Session: window | Session: daemon | ssh: daemon | Detached: daemon |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0 | 77.6 | 81.9 | 3.2 | 2.9 | 3.2 |
+| 100,000 | 98.2 | 89.1 | 29.6 | 17.0 | 17.1 |
+| 1,000,000 | 227.5 | 94.8 | 149.7 | 143.5 | 142.6 |
+
+The window of a session keeps the newest 5,000 history rows (`Mux.windowHistory`), and the daemon keeps all of them.
+A detached session has no window.
+
+## Shader packs
+
+The shader case runs the scroll case over 1,000 history rows with the packs of one variant.
+
+| Variant | 1080p GPU p50 / p95 (ms) | 4K GPU p50 / p95 (ms) | 1080p CPU (%) | 1080p window PSS (MiB) | 1080p window start (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| No packs | 0.053 / 0.065 | 0.183 / 0.226 | 5.20 | 83.8 | 20.2 |
+| `bloom` | 0.261 / 0.319 | 0.990 / 0.994 | 5.19 | 85.9 | 21.5 |
+| `cursor-trail` | 0.128 / 0.158 | 0.449 / 0.555 | 5.35 | 84.5 | 22.1 |
+| `phosphor-depths` | 0.631 / 0.645 | 2.416 / 2.468 | 5.02 | 84.8 | 23.4 |
+| `crt-curve` | 0.087 / 0.087 | 0.306 / 0.378 | 5.21 | 85.1 | 18.5 |
+| `feedback-glow` | 0.149 / 0.182 | 0.525 / 0.644 | 5.20 | 85.8 | 20.1 |
+| `depth-trails` | 0.228 / 0.279 | 0.784 / 0.966 | 4.96 | 85.8 | 22.2 |
+| `orrery` | 0.235 / 0.287 | 0.784 / 0.796 | 5.16 | 87.0 | 22.0 |
+| `mesh-reactor` | 0.653 / 0.791 | 2.186 / 2.200 | 5.21 | 86.1 | 24.2 |
+| Phosphor scene | 7.356 / 7.611 | 13.337 / 13.612 | 5.32 | 87.5 | 21.2 |
+
+The window start includes the compile of the packs. The runner keeps one shader cache for the cases of a size, so a pack compiles once.
+
+## Pane effects and the overview
+
+The panes case draws 1, 4, 16 or 32 panes in one tab. Each pane program writes 60 rows a second.
+Each pane program first reports a shell on another host. As a result, `Shaders.paneEffects` marks every pane, and its pass runs in each frame.
+The variant with no pane effects draws the same panes without the pass.
+The table gives the GPU time of the whole frame, p50 / p95 in ms.
+
+| Panes | Size | No pane effects | `plain-panes` | `phosphor-panes` | Frame p95, `phosphor-panes` (ms) |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1 | 1080p | 0.054 / 0.066 | 0.092 / 0.113 | 0.098 / 0.120 | 1.19 |
+| 4 | 1080p | 0.078 / 0.097 | 0.153 / 0.190 | 0.160 / 0.198 | 1.48 |
+| 16 | 1080p | 0.082 / 0.102 | 0.309 / 0.384 | 0.315 / 0.391 | 1.38 |
+| 32 | 1080p | 0.084 / 0.103 | 0.512 / 0.637 | 0.518 / 0.645 | 1.31 |
+| 1 | 4K | 0.184 / 0.228 | 0.317 / 0.391 | 0.340 / 0.420 | 1.83 |
+| 4 | 4K | 0.268 / 0.332 | 0.549 / 0.551 | 0.575 / 0.583 | 2.20 |
+| 16 | 4K | 0.312 / 0.314 | 1.183 / 1.185 | 1.209 / 1.210 | 3.03 |
+| 32 | 4K | 0.315 / 0.319 | 1.973 / 1.975 | 1.999 / 2.002 | 3.05 |
+
+The overview case puts 4 or 16 panes in 4 tabs. It opens the overview, moves the highlight, and closes it, again and again.
+The GPU column has only the frames that the overview was open for.
+
+| Panes | Size | Pack | Overview GPU p50 / p95 (ms) | Overview frame p95 (ms) | CPU (%) |
+| ---: | --- | --- | ---: | ---: | ---: |
+| 4 | 1080p | `plain-overview` | 0.422 / 0.436 | 2.48 | 11.86 |
+| 4 | 1080p | `phosphor-overview` | 0.481 / 0.502 | 2.42 | 11.57 |
+| 4 | 1080p | `pane-deck` | 0.637 / 0.650 | 2.37 | 11.73 |
+| 16 | 1080p | `plain-overview` | 0.739 / 0.818 | 2.90 | 15.84 |
+| 16 | 1080p | `phosphor-overview` | 0.794 / 0.876 | 2.87 | 15.82 |
+| 16 | 1080p | `pane-deck` | 0.934 / 1.015 | 2.87 | 16.10 |
+| 4 | 4K | `plain-overview` | 1.510 / 1.546 | 4.96 | 27.00 |
+| 4 | 4K | `phosphor-overview` | 1.739 / 1.797 | 4.93 | 26.91 |
+| 4 | 4K | `pane-deck` | 2.338 / 2.375 | 4.87 | 26.93 |
+| 16 | 4K | `plain-overview` | 2.712 / 3.015 | 6.58 | 37.98 |
+| 16 | 4K | `phosphor-overview` | 2.929 / 3.239 | 6.57 | 38.05 |
+| 16 | 4K | `pane-deck` | 3.448 / 3.774 | 6.77 | 38.54 |
+
+## Start and sessions
+
+The table gives medians at 1080p.
+
+| Measurement | Local | Session | ssh |
+| --- | ---: | ---: | ---: |
+| Window start (ms) | 28.74 | 7.32 | 7.90 |
+| Start to first frame (ms) | 127.15 | 69.35 | 178.53 |
+| Daemon start (ms) | — | 20.36 | 20.39 |
+| Session start (ms) | — | 31.46 | 31.50 |
+| Attach call p50 (ms) | — | 0.27 | 99.66 |
+| Attach to screen p50, 0 rows (ms) | — | 0.45 | 99.86 |
+| Attach to screen p50, 100,000 rows (ms) | — | 5.08 | 106.79 |
+| Attach to screen p50, 1,000,000 rows (ms) | — | 4.82 | 101.57 |
+
+These values come from the idle case, the first case of each repeat.
+In the other cases, the local window starts in 16 to 26 ms.
+Its first frame comes 80 to 113 ms after its process starts.
+Each attach on the ssh path makes a new ssh connection. The connection takes most of its time.
+The attach to screen time does not grow with the history, because the window gets only the rows that it keeps.
+
+## Images and file transfers
+
+The image case sends a 1920×1080 PNG of 4.3 MB with the Kitty graphics protocol, again and again.
+The transfer case sends a file of 64 MiB with `aglow transfer`.
+The table gives medians at 1080p.
+
+| Path | Image round trip (ms) | Transfer, random bytes (MiB/s) | Transfer, log rows (MiB/s) |
+| --- | ---: | ---: | ---: |
+| Local | 31.4 | 313 | 521 |
+| Session | 33.8 | 307 | 513 |
+| ssh | 36.3 | 294 | 511 |
+
+The image round trip is mostly the decode of the PNG in a decoding process.
+
+## Script callbacks
+
+The scripts case loads the Phosphor scene's script through ScriptHost.
+It calls the command-finished callback 60 times a second for 15 seconds, with 1, 8 or 32 synthetic panes in the state of the script.
+
+| Synthetic panes | 1080p callback p50 / p95 (µs) | 4K callback p50 / p95 (µs) | Maximum (µs) |
 | ---: | ---: | ---: | ---: |
-| 1 | 5.12 / 9.04 | 5.13 / 9.30 | 84.68 |
-| 8 | 9.31 / 14.25 | 9.27 / 14.14 | 146.91 |
-| 32 | 21.48 / 30.27 | 21.66 / 30.31 | 225.91 |
+| 1 | 19.45 / 34.88 | 20.26 / 35.65 | 73.04 |
+| 8 | 25.47 / 42.43 | 26.19 / 42.28 | 74.13 |
+| 32 | 37.42 / 60.11 | 27.84 / 51.54 | 106.14 |
 
-## Resize
+The load of the script takes 1.5 to 1.9 ms.
+The window size does not change the callback, so the two columns show the spread between runs.
 
-The resize data set uses 100,000 history rows in each process. Each text line has 75 ASCII characters.
+## Output throughput
 
-| Metric | 1080p | 4K |
-| --- | ---: | ---: |
-| Frame service p95 (ms) | 22.85 | 24.58 |
-| CPU (% of one core) | 40.32 | 46.09 |
-| RSS after resize (MiB) | 268.43 | 276.30 |
-| Resize requests per second | 19.80 | 19.73 |
+Run `afterglow_vtbench` without arguments from the build's `tools/bench` directory.
+Each case feeds 64 MiB of generated output to a 200×60 terminal, in 64 KiB chunks.
+The scrollback cases keep 10,000 lines.
+The measurement used a `RelWithDebInfo` build on the machine of the [test conditions](#test-conditions). The values are the best of three runs.
 
-The resize path moves compact history rows when a complete line still fits.
-It keeps their cell allocations, styles and graphemes.
-Rows that enter the active screen expand to the new screen width.
-Wrapped lines and lines wider than the new width still use full reflow.
-The resize path still visits each history row.
-Long wrapped text can cost more than these short lines. See [reflow of long wrapped lines](#reflow-of-long-wrapped-lines).
-These results do not establish a frame-time bound for all history content.
+| Case name | Output | Throughput (MB/s) |
+| --- | --- | ---: |
+| `ascii` | Lines of 20 to 119 random printable ASCII characters | 302 |
+| `ascii, no scrollback` | The same lines, with no scrollback | 426 |
+| `sgr colours` | Words of six letters, each in a 256-color SGR color | 308 |
+| `unicode` | Japanese, Chinese and Korean words, emoji, a ZWJ family sequence and accented Latin words | 134 |
 
 ## Reflow of long wrapped lines
 
@@ -166,21 +300,21 @@ After the first pass, the long cases hold about 71,000 rows at 200 columns.
 
 | Condition | Value |
 | --- | --- |
-| Machine | Shared 8-core machine, load average between 11 and 23 |
+| Machine | The machine and the 8 cores of the [test conditions](#test-conditions) |
 | Build type | `RelWithDebInfo` |
 | Runs | Five. The tables show the medians of the five runs |
 
 | Case | Median (ms) | p95 (ms) |
 | --- | ---: | ---: |
-| Short ASCII | 9.69 | 12.03 |
-| Long ASCII | 59.94 | 65.66 |
-| Long rich | 140.12 | 168.89 |
-| Mixed rich | 134.24 | 150.98 |
+| Short ASCII | 1.16 | 1.19 |
+| Long ASCII | 23.26 | 28.67 |
+| Long rich | 96.10 | 107.99 |
+| Mixed rich | 90.02 | 100.89 |
 
 | Case | Process peak RSS, one run (MiB) |
 | --- | ---: |
-| Long ASCII | 185 |
-| Long rich | 305 |
+| Long ASCII | 53 |
+| Long rich | 283 |
 
 Absolute values change with load.
 Reflow rewraps one logical line at a time, directly from the old rows into the new rows.
@@ -194,8 +328,8 @@ Reflow compacts again only the rows that can store blank cells after their conte
 Reflow rebuilds every row of a wrapped line. Each new row needs one allocation.
 Cost increases with the number of history cells.
 Grapheme clusters add cost, because reflow visits each stored cluster.
-Long rich history at this size takes more than 100 ms of CPU for each resize.
-This is longer than one frame interval.
+Long rich history at this size takes about 100 ms of CPU for each resize.
+This is longer than five frame intervals at 60 Hz.
 No native benchmark data set uses long wrapped lines, so these results do not give frame service times.
 
 ## Worst-case terminal input
@@ -218,34 +352,20 @@ A case that fails this check prints an error and the command exits with status 1
 An 80×24 screen has 1,920 cells, fewer than the limit of 4,096 extra cursors.
 As a result, no sequence stops at the limit.
 
-The measurement used a `RelWithDebInfo` build on a shared 8-core machine with a load average of about 16.
+The measurement used a `RelWithDebInfo` build on the machine of the [test conditions](#test-conditions).
 
 | Case name | Unit | Time per unit (µs) | Throughput (MB/s) |
 | --- | --- | ---: | ---: |
-| `region lf, no regions` | Line feed | 0.40 | 128.5 |
-| `region lf, 1024 regions` | Line feed | 0.41 | 125.9 |
-| `cursors 80x24, one group repeated` | Sequence | 235 | 34.8 |
-| `cursors 80x24, distinct rects` | Sequence | 1,599 | 6.4 |
+| `region lf, no regions` | Line feed | 0.20 | 249.4 |
+| `region lf, 1024 regions` | Line feed | 0.21 | 247.2 |
+| `cursors 80x24, one group repeated` | Sequence | 78.5 | 104.4 |
+| `cursors 80x24, distinct rects` | Sequence | 661 | 15.6 |
 
 The terminal keeps an upper bound on the rows of the retained OSC 133 regions.
 When every region is above the scroll region, a scroll of that region does not examine them.
 An extra-cursor sequence visits each cell of each different rectangle once.
 It also compares each existing cursor with each rectangle.
 As a result, the cost increases with the number of rectangles multiplied by their area.
-
-## Output throughput
-
-Run `afterglow_vtbench` without arguments from the build's `tools/bench` directory.
-Each case feeds 64 MiB of generated output to a 200×60 terminal, in 64 KiB chunks.
-The scrollback cases keep 10,000 lines.
-The measurement used a `RelWithDebInfo` build on the Intel Core i7-9700K. The values are the best of three runs.
-
-| Case name | Output | Throughput (MB/s) |
-| --- | --- | ---: |
-| `ascii` | Lines of 20 to 119 random printable ASCII characters | 146 |
-| `ascii, no scrollback` | The same lines, with no scrollback | 219 |
-| `sgr colours` | Words of six letters, each in a 256-color SGR color | 156 |
-| `unicode` | Japanese, Chinese and Korean words, emoji, a ZWJ family sequence and accented Latin words | 63 |
 
 ## Frames of the mux codec
 
@@ -262,37 +382,11 @@ The time is the process CPU time of the frames only, the best of three runs.
 | `same rows scroll` | 20,000 | Eight equal rows that scroll a region, as the `input-load` workload writes |
 | `new rows scroll` | 5,000 | Eight rows of new colored words that scroll the screen |
 
-The command prints the CPU time and the bytes of one frame for each case.
-
-## Comparison with other terminals
-
-[DOOM-fire-zig](https://github.com/const-void/DOOM-fire-zig) draws a full-screen fire with 256-color SGR sequences and the `▀` character.
-Each frame is one write of about 200 KiB to the terminal.
-The program counts the frames that it writes in each second.
-As a result, the result shows how fast a terminal reads and parses output.
-It does not show how many frames the terminal shows on the display.
-
-| Condition | Value |
-| --- | --- |
-| Machine | Intel Core i7-9700K and NVIDIA GeForce RTX 2080, load average below 3 |
-| Display | Each terminal full screen in its own nested KWin at 1920×1080, with its default settings |
-| Font | DejaVu Sans Mono, 11 points, in every terminal |
-| Runs | 15 seconds each. The terminals ran in turn, three rounds |
-| Program | Commit `eb0631b`, built with Zig 0.17 in `ReleaseFast` mode |
-
-For Zig 0.17, a port uses C library calls for the terminal I/O. The port also stops the program after 15 seconds.
-The fonts and the window size give each terminal a different grid.
-As a result, the cells per second column compares the terminals best.
-The three runs of each terminal are within 1% of each other.
-
-| Terminal | Grid | Frames per second (three runs) | Median | Cells per second |
-| --- | --- | --- | ---: | ---: |
-| Alacritty 0.17.0 | 212×112 | 626, 626, 628 | 626 | 14.9 M |
-| Afterglow | 210×118 | 595, 596, 596 | 596 | 14.8 M |
-| foot 1.28.0 | 212×112 | 533, 536, 537 | 536 | 12.7 M |
-| kitty 0.49.2 | 212×112 | 510, 510, 512 | 510 | 12.1 M |
-| Ghostty 1.3.1 | 211×118 | 287, 288, 289 | 288 | 7.2 M |
-| Konsole 26.08.2 | 208×109 | 186, 187, 188 | 187 | 4.2 M |
+| Case name | CPU time of a frame (µs) | Bytes of a frame |
+| --- | ---: | ---: |
+| `one row of a full screen` | 32.07 | 1,076 |
+| `same rows scroll` | 16.74 | 6 |
+| `new rows scroll` | 44.67 | 8,553 |
 
 ## Workloads
 
@@ -309,16 +403,15 @@ These are the workloads of the native benchmark.
 | History | `history` | Retain exactly 0, 100,000 or 1,000,000 rows, then measure idle memory |
 | Input | `input` | Send ASCII key events through Qt and the PTY and wait for a visible acknowledgment |
 | Input with output | `input-load` | Repeat the input case while the child targets 4 MiB/s of colored output |
-| Scripts | `scripts` | Run the Phosphor scene's command-finished callback 10,000 times with 1, 8 or 32 pane snapshots |
+| Scripts | `scripts` | Run the Phosphor scene's command-finished callback 60 times a second for the duration of the case, with 1, 8 or 32 pane snapshots |
 | Shader | `shader` | The scroll case over 1,000 history rows, with the packs of one variant (`--shaders`): none, `bloom`, `cursor-trail`, `phosphor-depths`, the example packs `crt-curve`, `feedback-glow`, `depth-trails`, `orrery` and `mesh-reactor`, or the scene of the Phosphor example. Local path only |
-| Panes | `panes` | 1, 4 or 16 panes in one tab, in a grid. Each pane program writes 60 rows a second, in 60 parts. Local path only |
+| Panes | `panes` | 1, 4, 16 or 32 panes in one tab, in a grid. Each pane program reports a shell on another host, then writes 60 rows a second, in 60 parts. One pack of `Shaders.paneEffects` (`--pane-effects`): `phosphor-panes`, `plain-panes`, or none (`off`). Local path only |
 | Overview | `overview` | 4 or 16 panes of the panes case in 4 tabs. Every 200 ms in turn: the overview opens, the highlight moves to the next card 6 times, and the overview closes. One overview pack (`--overview-packs`): `phosphor-overview`, `plain-overview` or the example `pane-deck`. Local path only |
 | Image | `image` | The pane program sends a 1920×1080 PNG of 4.3 MB (noise over a gradient) with the Kitty graphics protocol, again and again as one image, each time when the answer to the last one came |
 | Transfer | `transfer` | The pane program sends a file of 64 MiB with `aglow transfer --permissions-bypass` (`Terminal.fileTransferPassword`), again and again. The file (`--transfer-data`) has random bytes, which do not compress, or the rows of a log |
 
 Resize uses 100,000 history rows and enables normal text reflow.
 Before measurement, the pane program writes the history rows through the path of the pane.
-The tables on this page come from the local path, before the paths existed. At that time, history population fed the terminal parser directly.
 Each history line has 75 ASCII characters and a carriage return/newline pair.
 The input cases use a real PTY child.
 They send one acknowledgment request at a time.
@@ -342,7 +435,8 @@ The input cases divide each sample into parts. Each time starts at the Return ke
 | `input_content_since_frame` | The time from the start of the last submitted frame to the moment that the window's terminal had the acknowledgment |
 
 The child logs its times in `CLOCK_MONOTONIC`, the clock of the benchmark.
-On the local path, a frame that started before the pane's notification can already show the acknowledgment, because the renderer reads the terminal that the PTY reader thread fed.
+On the local path, a frame that started before the pane's notification can already show the acknowledgment.
+The reason is that the renderer reads the terminal that the PTY reader thread fed.
 Such a sample has no content time. `input_shown_before_notice` counts these samples.
 
 The script case loads the Phosphor scene's callback through ScriptHost.
@@ -364,7 +458,7 @@ It does not measure effect application, real pane creation or a complete plugin 
 | PSS | Resident memory with shared pages divided between their users |
 | Peak RSS | Largest resident allocation since process startup |
 | Input response | Synthetic Qt dispatch of the Return key until a submitted terminal snapshot contains the child acknowledgment |
-| Callback duration | ScriptHost's measured callback invocation time |
+| Callback duration | ScriptHost's measured callback invocation time. ScriptHost runs at most 64 callbacks of a script in a second, so the case calls 60 a second |
 | Attach | The time of the attach call of a window to the daemon |
 | Attach to screen | The time from the start of the attach until the window's terminal has the screen and the history rows that it keeps (`Mux.windowHistory`) |
 | Daemon start | The time from the start of `aglow-mux` until its socket exists, in steps of 20 ms |
@@ -376,6 +470,7 @@ It does not measure effect application, real pane creation or a complete plugin 
 | Image round trip | The time from the first byte of an image to the terminal's answer, as the pane program measures it: parse, decode and store |
 | Transfer rate | MiB a second of one transfer, as the pane program measures it, from the start of `aglow transfer` to its end |
 | Overview frame service | Frame service of the frames that the overview case drew while the overview was open |
+| Overview GPU | GPU elapsed of the frames that the overview case drew after the overview was open for three frames. A GPU sample is that of an earlier frame |
 | GPU allocation | The largest sample of the window's GPU memory: `nvidia-smi`, or VRAM in the DRM fdinfo of the process (AMD, Intel), twice a second |
 | Frames with absent rows | Frames of a session pane whose view showed history rows that the window did not have yet, blank until their page came (`Mux.windowHistory`) |
 
@@ -390,19 +485,20 @@ An empty timing distribution has a count of zero and no percentile fields.
 This can mean that Afterglow submitted no frames, or that the timing source was not available.
 NVIDIA process utilization fields remain null when the driver does not supply them.
 GPU allocation samples describe the application process, not the complete desktop.
-CPU measurements exclude the child workload and nested compositor.
+CPU measurements of a process exclude the pane program and the headless KWin.
 Application CPU time includes the bookkeeping of the benchmark.
 
 ## Limits
 
-These workloads use no shaders, no audio, one visible terminal pane and scale 1.
+The workloads use no audio and scale 1. Only the shader, panes and overview cases use shader packs or more than one pane.
 The scripts case changes only its synthetic state snapshot size.
 The tests do not measure physical keyboard latency, presentation latency, mixed-scale monitors or thermal stability.
 The scroll case traverses the scrollbar position. The wheel case sends its events at a fixed interval, through the window's wheel path. Neither case reproduces the timing of real wheel or touchpad events.
 The history case uses short ASCII rows. Images, styles and complex text change memory requirements.
 The input case does not represent every full-screen application or output pattern.
-The nested compositor shares the host GPU and normal power management.
+The headless KWin shares the GPU and normal power management.
 Its additional presentation stage can affect frame pacing.
 These timings do not establish latency with a direct connection to the host compositor.
-The headless VT benchmark ran on a shared, loaded machine. Its absolute values change with load.
-Short repeated measurements do not establish a cross-terminal performance comparison.
+The headless VT benchmark gives process CPU time. Its absolute values change with load.
+The comparison with other terminals measures input latency only, with the default settings of each terminal.
+It does not compare output throughput, memory or GPU cost.

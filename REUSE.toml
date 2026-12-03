@@ -36,6 +36,7 @@ path = [
     "flake.lock",
     "data/benchmarks/*.json",
     "data/benchmarks/*.json.gz",
+    "data/benchmarks/*.txt",
 ]
 SPDX-FileCopyrightText = "2026 Phosphor Works Team"
 SPDX-License-Identifier = "CC0-1.0"

@@ -1,0 +1,34 @@
+$ afterglow_vtbench
+ascii                     302.4 MB/s  (67 MB in 0.222 s)
+ascii, no scrollback      425.5 MB/s  (67 MB in 0.158 s)
+sgr colours               308.1 MB/s  (67 MB in 0.218 s)
+unicode                   134.4 MB/s  (67 MB in 0.499 s)
+
+$ afterglow_vtbench --reflow
+short ascii 20-120       history 100000 rows filled, 99995 after resizes, 8 MB input
+short ascii 20-120       resize CPU median     1.16 ms  p95     1.19 ms  (medians of 5 runs, 24 resizes each)
+long ascii 300-3000      history 100000 rows filled, 71120 after resizes, 19 MB input
+long ascii 300-3000      resize CPU median    23.26 ms  p95    28.67 ms  (medians of 5 runs, 24 resizes each)
+long rich 300-3000       history 100000 rows filled, 71076 after resizes, 34 MB input
+long rich 300-3000       resize CPU median    96.10 ms  p95   107.99 ms  (medians of 5 runs, 24 resizes each)
+mixed rich 50% long      history 100000 rows filled, 73296 after resizes, 31 MB input
+mixed rich 50% long      resize CPU median    90.02 ms  p95   100.89 ms  (medians of 5 runs, 24 resizes each)
+
+$ afterglow_vtbench --stress
+region lf, no regions                     0.204 us per line feed    249.4 MB/s  (200000 repetitions of 51 bytes, 0.041 s CPU)
+region lf, 1024 regions                   0.206 us per line feed    247.2 MB/s  (200000 repetitions of 51 bytes, 0.041 s CPU)
+cursors 80x24, one group repeated        78.500 us per sequence     104.4 MB/s  (2000 repetitions of 8196 bytes, 0.157 s CPU)
+cursors 80x24, distinct rects           660.636 us per sequence      15.6 MB/s  (200 repetitions of 10301 bytes, 0.132 s CPU)
+
+$ afterglow_vtbench --state
+one row of a full screen      32.07 us per frame     1076 bytes per frame  (20000 frames, 0.641 s CPU)
+same rows scroll              16.74 us per frame        6 bytes per frame  (20000 frames, 0.335 s CPU)
+new rows scroll               44.67 us per frame     8553 bytes per frame  (5000 frames, 0.223 s CPU)
+
+$ /usr/bin/time -f "peak_rss_kib %M" afterglow_vtbench --reflow 1 CASE
+long ascii 300-3000      history 100000 rows filled, 71120 after resizes, 19 MB input
+long ascii 300-3000      resize CPU median    23.71 ms  p95    28.61 ms  (medians of 1 runs, 24 resizes each)
+peak_rss_kib 54432
+long rich 300-3000       history 100000 rows filled, 71076 after resizes, 34 MB input
+long rich 300-3000       resize CPU median   101.43 ms  p95   112.13 ms  (medians of 1 runs, 24 resizes each)
+peak_rss_kib 289904
