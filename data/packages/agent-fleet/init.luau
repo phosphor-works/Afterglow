@@ -1389,23 +1389,32 @@ local function paneContextMenu(anchor: any, targetPane: any, terminal: any): { a
         st.clearSubagents(panesMeta, target.id, false)
         redraw(out, fresh, true)
     elseif choice.id == "close" then
-        add(out, afterglow.close(target))
+        -- As a middle click: the pane's program ends with it.
+        local agreed, after = confirm(anchor, "Close the pane " .. label .. "?", "Close pane", fresh)
+        -- The pane can have closed while the dialog was open.
+        if agreed and afterglow.panes(after, "pane", target.id)[1] then
+            add(out, afterglow.close(target.id))
+        end
     end
     return out
 end
 
-local function muxContextMenu(anchor: any, sessName: string): any?
-    local choice = afterglow.await(afterglow.select(anchor, "Mux session · " .. st.truncate(sessName, 48), {
+local function muxContextMenu(anchor: any, sessName: string, terminal: any): any?
+    local name = st.truncate(sessName, 48)
+    local choice, _, fresh = awaitFresh(afterglow.select(anchor, "Mux session · " .. name, {
         { id = "attach", title = "Attach in a window" },
         { id = "kill", title = "End the session" },
-    }))
+    }), terminal)
     if not choice then
         return nil
     end
     if choice.id == "attach" then
         return afterglow.mux_attach(sessName)
     elseif choice.id == "kill" then
-        return afterglow.mux_kill(sessName)
+        -- As a middle click: the programs of the session end with it.
+        if confirm(anchor, "End the session " .. name .. "?", "End session", fresh) then
+            return afterglow.mux_kill(sessName)
+        end
     end
     return nil
 end
@@ -1562,7 +1571,7 @@ function script.on_dock_click(ev)
             end
             return nil
         elseif ev.button == "right" and ev.pane then
-            return muxContextMenu(ev.pane, name)
+            return muxContextMenu(ev.pane, name, ev.terminal)
         end
         return afterglow.mux_attach(name)
     end
