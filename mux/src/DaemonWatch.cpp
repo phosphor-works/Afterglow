@@ -350,6 +350,9 @@ void Daemon::pumpSessionList(std::chrono::steady_clock::time_point now)
 
 void Daemon::sendSessions(std::chrono::steady_clock::time_point now, IpcServerConnection* added)
 {
+    // Before the work that can fail: a list that failed waits for the
+    // interval too, and the poll does not wake at once for it again.
+    m_sessionsSent = now;
     // A status that changes from now on wakes the daemon again
     // (MuxPane::takeStatusChanged()): the list below reads it.
     for (const auto& session : m_sessions) {
@@ -370,7 +373,6 @@ void Daemon::sendSessions(std::chrono::steady_clock::time_point now, IpcServerCo
     // After the work that can fail (out of memory): a list that was not made
     // stays dirty.
     m_sessionsDirty = false;
-    m_sessionsSent = now;
     const bool changed = snapshot != m_sessionsSnapshot;
     if (!changed && !added)
         return;

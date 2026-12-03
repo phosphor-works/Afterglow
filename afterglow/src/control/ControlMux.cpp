@@ -241,7 +241,10 @@ void Control::attachMuxSession(const QString& name, MuxReply done)
                     done](const QString& error, TerminalWindow* window, bool reused) {
                        if (!error.isEmpty())
                            return done(error, {});
-                       refreshMuxWatch(sockets);
+                       // A window that showed the session already made no
+                       // call to a daemon.
+                       if (!reused)
+                           refreshMuxWatch(sockets);
                        done({},
                             {{QStringLiteral("name"), name},
                              {QStringLiteral("window_id"), window->id()},
@@ -424,6 +427,11 @@ void Control::connectMuxWatch()
                 if (!connected.error.isEmpty()) {
                     qCWarning(lcMux) << "cannot watch the sessions of the mux daemon:" << connected.error;
                     retryMuxWatch();
+                } else if (muxSocketThere()) {
+                    // A socket that refused the connect: a daemon that made
+                    // it and does not listen yet, which changes no directory
+                    // when it starts to, or the socket of one that ended.
+                    retryMuxWatch();
                 }
                 return;
             }
@@ -453,6 +461,7 @@ void Control::subscribeMuxWatch(int fd)
     auto* link = new DaemonLink(fd, this);
     m_muxLink = link;
     m_muxLinkListed = false;
+    m_muxLinkAge.start();
     connect(link, &DaemonLink::controlEvent, this, [this, link](const QString&, const QJsonArray& args) {
         if (link != m_muxLink)
             return;
@@ -467,7 +476,6 @@ void Control::subscribeMuxWatch(int fd)
             return endMuxWatch(link);
         }
         m_muxLinkListed = true;
-        m_muxWatchFailures = 0;
         QVariantList sessions;
         for (const AfterglowMux::SessionInfo& session : *list)
             sessions.append(muxSessionMap(session));
@@ -495,6 +503,11 @@ void Control::endMuxWatch(DaemonLink* link, bool closed)
     if (link != m_muxLink)
         return;
     m_muxLink = nullptr;
+    // Only a link that gave a list and lived past the longest wait of the
+    // retries worked: a daemon that lists and then closes at once counts
+    // a failure each time, so its loop stops after MuxWatchRetries.
+    if (m_muxLinkListed && m_muxLinkAge.elapsed() >= MuxWatchLivedMs)
+        m_muxWatchFailures = 0;
     // No daemon, no sessions: the scripts hear it. A daemon that starts
     // again makes its socket, and the watch follows it (followMuxSockets()).
     setMuxSessions({});
@@ -503,11 +516,10 @@ void Control::endMuxWatch(DaemonLink* link, bool closed)
         return;
     // A daemon that started again before this one's end came made its
     // socket while the watch was still open: no change of the directory
-    // comes for it now. A link that never gave a list failed.
-    if (!m_muxLinkListed)
-        return retryMuxWatch();
-    if (muxSocketThere())
-        connectMuxWatch();
+    // comes for it now. A link that never gave a list failed. Both connect
+    // again through the retries.
+    if (!m_muxLinkListed || muxSocketThere())
+        retryMuxWatch();
 }
 
 void Control::setMuxSessions(QVariantList sessions)

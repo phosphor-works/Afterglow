@@ -19,13 +19,21 @@
 #include <QDir>
 #include <QEventLoop>
 #include <QFile>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <gtest/gtest.h>
 
+#include <cerrno>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <optional>
+
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
 
 using namespace Afterglow;
 using Afterglow::Test::Saved;
@@ -262,6 +270,43 @@ TEST_F(ScriptMuxTest, TheWatchFollowsADaemonThatStartsAgainAtOnce)
         })) << restart
             << " " << m_daemon.errors();
     }
+}
+
+// A socket that is there but refuses the connect (a daemon between its bind
+// and its listen) gets a connect again: its listen changes no directory.
+TEST_F(ScriptMuxTest, TheWatchConnectsAgainToASocketThatRefusedIt)
+{
+    const std::string path = m_daemon.socket();
+    ASSERT_EQ(::mkdir(path.substr(0, path.rfind('/')).c_str(), 0700), 0) << std::strerror(errno);
+    const int server = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    ASSERT_GE(server, 0) << std::strerror(errno);
+    const auto closeServer = qScopeGuard([server] {
+        ::close(server);
+    });
+    sockaddr_un address{};
+    address.sun_family = AF_UNIX;
+    ASSERT_LT(path.size(), sizeof(address.sun_path));
+    std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
+    ASSERT_EQ(::bind(server, reinterpret_cast<const sockaddr*>(&address), sizeof(address)), 0) << std::strerror(errno);
+
+    m_control->watchMuxSessions(true);
+    // The first connect: refused, as nothing listens yet.
+    pumpUntil(
+        [] {
+            return false;
+        },
+        300);
+    ASSERT_EQ(::listen(server, 4), 0) << std::strerror(errno);
+    int accepted = -1;
+    EXPECT_TRUE(pumpUntil(
+        [&] {
+            accepted = ::accept4(server, nullptr, nullptr, SOCK_CLOEXEC);
+            return accepted >= 0;
+        },
+        3000));
+    if (accepted >= 0)
+        ::close(accepted);
+    m_control->watchMuxSessions(false);
 }
 
 } // namespace

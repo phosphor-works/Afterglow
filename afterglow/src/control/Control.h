@@ -12,6 +12,7 @@
 #include <AfterglowProto/Socket.h>
 #include <AfterglowVt/Terminal.h>
 
+#include <QElapsedTimer>
 #include <QHash>
 #include <QJsonObject>
 #include <QList>
@@ -707,8 +708,8 @@ private:
     /// Connects the watch, off the GUI thread, when it is wanted and has no
     /// connection.
     void connectMuxWatch();
-    /// A connect found a daemon that it could not use, or the daemon closed
-    /// the watch before it sent a list: connects again after
+    /// A connect found a daemon that it could not use or a socket that
+    /// refused it, or the daemon closed the watch: connects again after
     /// MuxWatchRetryMs, doubled at each failure, MuxWatchRetries times at most.
     void retryMuxWatch();
     /// Subscribes on @p fd, a connection to the daemon that answered its
@@ -722,17 +723,22 @@ private:
     void setMuxSessions(QVariantList sessions);
     static constexpr int MuxWatchRetries = 4;
     static constexpr int MuxWatchRetryMs = 500;
+    /// A link that lived this long worked: the longest wait of the retries.
+    static constexpr int MuxWatchLivedMs = MuxWatchRetryMs << (MuxWatchRetries - 1);
     bool m_muxWatchWanted = false;
     AfterglowProto::MuxSockets m_muxWatchSockets;
     /// A connect of the watch runs, and another came while it ran.
     bool m_muxWatchConnecting = false;
     bool m_muxWatchAgain = false;
-    /// The failed connects since the last list or the last new socket.
+    /// The failed connects since a link that lived MuxWatchLivedMs, a call
+    /// that reached a daemon or the last new socket.
     int m_muxWatchFailures = 0;
     QTimer m_muxWatchRetry;
     QPointer<DaemonLink> m_muxLink;
     /// m_muxLink gave a list.
     bool m_muxLinkListed = false;
+    /// Since m_muxLink connected.
+    QElapsedTimer m_muxLinkAge;
     QPointer<QFileSystemWatcher> m_muxSocketWatch;
     /// What muxSessionsChanged() gave last.
     QVariantList m_muxSessions;
