@@ -119,10 +119,10 @@ PATHS = ('local', 'mux', 'ssh', 'detached')
 # case needs a session. A detached session has no window to draw, scroll,
 # resize or type in. The renderer draws the same frames on each path, so the
 # rendering cases (shader, panes, overview) have the local path only.
-PATH_CASES = {'local': {'idle', 'idle-blink', 'scroll', 'wheel', 'resize', 'history', 'input', 'input-load', 'scripts',
-                        'shader', 'panes', 'overview', 'image', 'transfer'},
+PATH_CASES = {'local': {'idle', 'idle-blink', 'scroll', 'wheel', 'resize', 'history', 'input', 'input-load',
+                        'input-flood', 'scripts', 'shader', 'panes', 'overview', 'image', 'transfer'},
               'mux': {'idle', 'idle-blink', 'scroll', 'wheel', 'attach', 'resize', 'history', 'input', 'input-load',
-                      'image', 'transfer'},
+                      'input-flood', 'image', 'transfer'},
               'detached': {'idle', 'history'}}
 PATH_CASES['ssh'] = PATH_CASES['mux']
 
@@ -643,8 +643,8 @@ def main():
     parser.add_argument('--samples', type=int, default=100)
     parser.add_argument('--sizes', nargs='+', default=['1920x1080', '3840x2160'])
     parser.add_argument('--cases', nargs='+', choices=['idle','idle-blink','scroll','wheel','attach','resize','history',
-                                                       'input','input-load','scripts','shader','panes','overview',
-                                                       'image','transfer'])
+                                                       'input','input-load','input-flood','scripts','shader','panes',
+                                                       'overview','image','transfer'])
     parser.add_argument('--shaders', nargs='+', choices=list(SHADER_VARIANTS), default=list(SHADER_VARIANTS),
                         help='The variants of the shader case')
     parser.add_argument('--transfer-data', nargs='+', choices=['random', 'text'], default=['random', 'text'],
@@ -718,7 +718,7 @@ def main():
     cases = [('idle',0,1),('idle-blink',0,1),('scroll',100000,1),('scroll',1000000,1),
              ('wheel',100000,1),('wheel',1000000,1),('attach',0,1),('attach',100000,1),('attach',1000000,1),('resize',100000,1),
              ('history',0,1),('history',100000,1),('history',1000000,1),
-             ('input',0,1),('input-load',0,1),('scripts',0,1),('scripts',0,8),('scripts',0,32),
+             ('input',0,1),('input-load',0,1),('input-flood',0,1),('scripts',0,1),('scripts',0,8),('scripts',0,32),
              ('shader',1000,1),('panes',0,1),('panes',0,4),('panes',0,16),('panes',0,32),('panes',0,64),('overview',0,4),('overview',0,16),
              ('image',0,1),('transfer',0,1)]
     if args.cases:
