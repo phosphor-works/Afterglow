@@ -112,6 +112,7 @@ enum class Action {
     ShowMenu, ///< opens the context menu of the focused pane at its cursor
     ToggleReadOnly,
     CopyHtml,
+    ChooseTabColor,
     Count, ///< not an action: the number of the values before it, for a test that goes through them
 };
 

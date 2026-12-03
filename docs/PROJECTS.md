@@ -145,7 +145,7 @@ A save keeps a pane command that is over the command limits as an empty command,
 | Object | Fields |
 | --- | --- |
 | Document | `version`, `active_tab`, `tabs`, and the optional `session` (true or false) |
-| Tab | `id`, `title`, `active_pane`, `tree` |
+| Tab | `id`, `title`, `active_pane`, `tree`, and the optional `color`: `red`, `green`, `yellow`, `blue`, `magenta` or `cyan` |
 | Leaf | `pane: {id, cwd, title, command}` |
 | Split | `direction`, `ratio`, `first`, `second` |
 

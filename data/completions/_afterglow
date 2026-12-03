@@ -77,6 +77,7 @@ _afterglow_actions() {
         'close_tab:close tab'
         'close_other_tabs:close the other tabs'
         'rename_tab:change tab title'
+        'choose_tab_color:choose the color of the tab'
         'rename_window:change window title'
         'move_tab_left:move tab left'
         'move_tab_right:move tab right'

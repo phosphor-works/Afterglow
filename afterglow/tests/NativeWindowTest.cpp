@@ -24790,6 +24790,93 @@ TEST_F(NativeWindow, CopyAsHtmlPutsTheColorsOnTheClipboard)
     EXPECT_EQ(data->text(), QStringLiteral("red <plain>"));
 }
 
+// Tab Color: the palette and the menu of a tab choose a color of the theme
+// for a tab, which the tab bar shows, scripts see and a project keeps.
+TEST_F(NativeWindow, ATabTakesAColorOfTheThemeAndAProjectKeepsIt)
+{
+    auto* chrome = window->findChild<ChromeController*>();
+    ASSERT_NE(chrome, nullptr);
+    Pane* first = window->focusedPane();
+    ASSERT_NE(first, nullptr);
+    PaneLaunchOptions launch;
+    launch.command = catWithoutEcho();
+    Pane* second = window->openTab(launch, nullptr);
+    ASSERT_NE(second, nullptr);
+    const auto dialogOpen = [chrome] {
+        return chrome->scriptDialog().value(QStringLiteral("open")).toBool();
+    };
+    const auto colorOf = [&](Pane* pane) {
+        for (const QVariant& tab : application->control().state().value(QStringLiteral("tabs")).toList())
+            if (tab.toMap().value(QStringLiteral("id")).toUInt() == window->tabIdOf(pane))
+                return tab.toMap().value(QStringLiteral("color")).toString();
+        return QStringLiteral("no tab");
+    };
+    // The window's palette, as a pane's terminal has it.
+    const auto theme = [first](int index) {
+        const AfterglowVt::Rgb rgb = first->readTerminal([index](const AfterglowVt::Terminal& t) {
+            return t.options().basePalette[std::size_t(index)];
+        });
+        return QColor(rgb.r, rgb.g, rgb.b).name();
+    };
+    EXPECT_EQ(colorOf(second), QString());
+    EXPECT_EQ(chrome->tabColors(), (QStringList{QString(), QString()}));
+
+    // The palette, on the current tab: None first, then the six colors.
+    ASSERT_TRUE(window->runAction(second, Action::ChooseTabColor));
+    ASSERT_TRUE(waitFor(dialogOpen));
+    QStringList ids;
+    for (const QVariant& item : chrome->scriptDialog().value(QStringLiteral("items")).toList())
+        ids << item.toMap().value(QStringLiteral("id")).toString();
+    EXPECT_EQ(
+        ids,
+        (QStringList{QStringLiteral("none"), QStringLiteral("red"), QStringLiteral("green"), QStringLiteral("yellow"),
+                     QStringLiteral("blue"), QStringLiteral("magenta"), QStringLiteral("cyan")}));
+    chrome->answerScriptDialog(true, QStringLiteral("blue"));
+    EXPECT_EQ(colorOf(second), QStringLiteral("blue"));
+    EXPECT_EQ(chrome->tabColors(), (QStringList{QString(), theme(4)}));
+
+    // The menu of the other tab, which does not show.
+    chrome->tabMenu(0, 50, 15);
+    ASSERT_TRUE(chrome->contextMenuOpen());
+    int item = -1;
+    for (const QVariant& entry : chrome->contextMenu().value(QStringLiteral("items")).toList())
+        if (entry.toMap().value(QStringLiteral("title")) == QStringLiteral("Tab Color…"))
+            item = entry.toMap().value(QStringLiteral("id")).toInt();
+    ASSERT_GE(item, 0);
+    chrome->activateMenuItem(item);
+    ASSERT_TRUE(waitFor(dialogOpen));
+    chrome->answerScriptDialog(true, QStringLiteral("red"));
+    EXPECT_EQ(colorOf(first), QStringLiteral("red"));
+    EXPECT_EQ(window->focusedPane(), second);
+    EXPECT_EQ(chrome->tabColors(), (QStringList{theme(1), theme(4)}));
+
+    // A project keeps the colors, and None takes a color away.
+    const QJsonObject layout = window->projectLayout();
+    const QJsonArray tabs = layout.value(QStringLiteral("tabs")).toArray();
+    ASSERT_EQ(tabs.size(), 2);
+    EXPECT_EQ(tabs[0].toObject().value(QStringLiteral("color")).toString(), QStringLiteral("red"));
+    EXPECT_EQ(tabs[1].toObject().value(QStringLiteral("color")).toString(), QStringLiteral("blue"));
+    ASSERT_TRUE(window->runAction(second, Action::ChooseTabColor));
+    ASSERT_TRUE(waitFor(dialogOpen));
+    chrome->answerScriptDialog(true, QStringLiteral("none"));
+    EXPECT_EQ(colorOf(second), QString());
+    EXPECT_FALSE(window->projectLayout()
+                     .value(QStringLiteral("tabs"))
+                     .toArray()[1]
+                     .toObject()
+                     .contains(QStringLiteral("color")));
+    WindowOptions options;
+    options.empty = true;
+    QPointer<TerminalWindow> restored = application->newWindow(options);
+    ASSERT_TRUE(restored);
+    const QVariantMap result = restored->restoreProject(layout);
+    ASSERT_FALSE(result.contains(QStringLiteral("error")))
+        << result.value(QStringLiteral("error")).toString().toStdString();
+    ASSERT_EQ(restored->tabs().size(), 2);
+    EXPECT_EQ(restored->tabs()[0].color, QStringLiteral("red"));
+    EXPECT_EQ(restored->tabs()[1].color, QStringLiteral("blue"));
+}
+
 // The palette shows the state of a check item, as the menu does: its title
 // has no "Toggle".
 TEST_F(NativeWindow, ThePaletteShowsTheStateOfACheckItem)

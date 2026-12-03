@@ -40,6 +40,8 @@ class ChromeController : public QObject
     Q_PROPERTY(QStringList tabTitles READ tabTitles NOTIFY tabsChanged)
     Q_PROPERTY(QVariantList tabStatus READ tabStatus NOTIFY tabStatusChanged)
     Q_PROPERTY(QVariantList tabContexts READ tabContexts NOTIFY tabContextsChanged)
+    /// Per tab: the color of its Tab Color as #rrggbb, empty for none.
+    Q_PROPERTY(QStringList tabColors READ tabColors NOTIFY tabColorsChanged)
     Q_PROPERTY(QVariantMap agentMarker READ agentMarker NOTIFY agentMarkerChanged)
     Q_PROPERTY(QVariantList urlHints READ urlHints NOTIFY urlHintsChanged)
     Q_PROPERTY(QVariantMap unicodeInput READ unicodeInput NOTIFY unicodeInputChanged)
@@ -269,6 +271,17 @@ public:
             Q_EMIT tabContextsChanged();
         }
     }
+    QStringList tabColors() const
+    {
+        return m_tabColors;
+    }
+    void setTabColors(const QStringList& colors)
+    {
+        if (colors != m_tabColors) {
+            m_tabColors = colors;
+            Q_EMIT tabColorsChanged();
+        }
+    }
     /// The badge of a window that shows an agent session: { label, color },
     /// empty for any other window.
     QVariantMap agentMarker() const
@@ -464,6 +477,7 @@ Q_SIGNALS:
     void paneAreaChanged();
     void tabStatusChanged();
     void tabContextsChanged();
+    void tabColorsChanged();
     void agentMarkerChanged();
     void urlHintsChanged();
     void scriptDialogChanged();
@@ -522,6 +536,7 @@ private:
     QStringList m_tabTitles;
     QVariantList m_tabStatus;
     QVariantList m_tabContexts;
+    QStringList m_tabColors;
     QVariantMap m_agentMarker;
     QVariantList m_urlHints;
     QVariantMap m_unicodeInput;
