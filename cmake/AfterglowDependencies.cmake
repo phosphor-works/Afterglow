@@ -200,6 +200,20 @@ endif()
 set(PHOSPHOR_DEPS_ARCHIVES "" CACHE PATH
     "Directory with the archives that cmake/AfterglowDependencies.cmake pins, for an offline build. Empty: download them with CPM")
 
+# A package build that builds phosphor-libs on its own, from the commit pinned
+# above, turns this on: Afterglow then links that installed phosphor-libs and
+# does not build the tree. The Nix package does this (nix/package.nix), so that
+# phosphor-libs is a derivation of its own, which CI caches. Nothing checks the
+# commit of the installed libraries: the build that installs them must take the
+# pin from this file.
+option(PHOSPHOR_LIBS_INSTALLED
+    "Link an installed phosphor-libs, built from the pinned commit, instead of building the pinned tree" OFF)
+# The CMake packages of the installed phosphor-libs that Afterglow links. Each
+# finds the packages that it needs itself.
+set(AFTERGLOW_PHOSPHOR_PACKAGES
+    PhosphorAnimation PhosphorAudio PhosphorChannel PhosphorConfig PhosphorDBus PhosphorFsLoader PhosphorIpc
+    PhosphorMcp PhosphorPaths PhosphorScripting PhosphorShaders PhosphorShortcuts PhosphorWayland)
+
 # CPM keeps part of its state in ordinary variables of the scope that includes
 # it, so it is loaded here, at the including scope, and not in a function. The
 # phosphor-libs module, included after this one, uses it again. An offline
@@ -309,10 +323,39 @@ endfunction()
 # checkout, and PHOSPHOR_LIBS_GIT_REF a branch or a commit. A build that holds
 # the tree already, the workspace superbuild, keeps the one it has. A macro, so
 # CPM leaves phosphor-libs_SOURCE_DIR in the caller's scope.
+#
+# With PHOSPHOR_LIBS_INSTALLED, it finds the installed packages instead
+# (AFTERGLOW_PHOSPHOR_PACKAGES), and Afterglow links those libraries where they
+# are installed: it installs no copy of them. Their layer-shell plugin is in
+# Qt's plugin directory of that installation, where the wrapper of the Nix
+# package points Qt.
+#
+# It sets AFTERGLOW_PHOSPHOR_SUITE_MODULE to the PhosphorSuite.cmake of the
+# libraries in use, and AFTERGLOW_PHOSPHOR_LIBS_SOURCE_DIR to a phosphor-libs
+# source tree at the pinned commit (or the local checkout), which the test of
+# aglow and aglow-mux alone builds phosphor-channel from. With an installed
+# phosphor-libs, that tree is unpacked only when the tests are built.
 macro(afterglow_add_phosphor_libs)
     set(PHOSPHOR_EMBED_APP "afterglow")
+    set(AFTERGLOW_PHOSPHOR_SUITE_MODULE "")
+    set(AFTERGLOW_PHOSPHOR_LIBS_SOURCE_DIR "")
     if(TARGET PhosphorChannel)
         message(STATUS "Afterglow: phosphor-libs is already in this build")
+    elseif(PHOSPHOR_LIBS_INSTALLED)
+        if(AFTERGLOW_AGLOW_ONLY)
+            message(FATAL_ERROR "AFTERGLOW_AGLOW_ONLY builds phosphor-channel from the pinned tree. "
+                                "Turn PHOSPHOR_LIBS_INSTALLED off.")
+        endif()
+        foreach(_afterglow_package IN LISTS AFTERGLOW_PHOSPHOR_PACKAGES)
+            find_package(${_afterglow_package} CONFIG REQUIRED)
+        endforeach()
+        message(STATUS "Afterglow: links the installed phosphor-libs in ${PhosphorPaths_DIR}")
+        # PhosphorPathsConfig.cmake includes it, with the install functions.
+        set(AFTERGLOW_PHOSPHOR_SUITE_MODULE "${PhosphorPaths_DIR}/PhosphorSuite.cmake")
+        if(BUILD_TESTING)
+            afterglow_fetch_dependency(phosphor-libs)
+            set(AFTERGLOW_PHOSPHOR_LIBS_SOURCE_DIR "${phosphor-libs_SOURCE_DIR}")
+        endif()
     elseif(PHOSPHOR_DEPS_ARCHIVES)
         afterglow_fetch_dependency(phosphor-libs)
         add_subdirectory("${phosphor-libs_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/_deps/phosphor-libs-build")
@@ -330,6 +373,10 @@ macro(afterglow_add_phosphor_libs)
         message(FATAL_ERROR
             "The phosphor-libs tree in use has no phosphor_embedded_dirs(): it is older than the commit that "
             "cmake/AfterglowDependencies.cmake pins.")
+    endif()
+    if(NOT AFTERGLOW_PHOSPHOR_SUITE_MODULE)
+        set(AFTERGLOW_PHOSPHOR_SUITE_MODULE "${PHOSPHOR_LIBS_CMAKE_DIR}/PhosphorSuite.cmake")
+        get_filename_component(AFTERGLOW_PHOSPHOR_LIBS_SOURCE_DIR "${PHOSPHOR_LIBS_CMAKE_DIR}" DIRECTORY)
     endif()
 endmacro()
 

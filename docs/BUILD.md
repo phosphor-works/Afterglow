@@ -160,6 +160,9 @@ Use this option to build against a change to phosphor-libs before the pin moves 
 
 The flake builds Afterglow on `x86_64-linux` and `aarch64-linux`.
 It fetches the archives that `cmake/AfterglowDependencies.cmake` pins, and the archives of the pinned phosphor-libs commit.
+The Phosphor libraries are a derivation of their own (`nix/phosphor-libs.nix`), built from the pinned phosphor-libs commit.
+Afterglow links them where they are installed, with `-DPHOSPHOR_LIBS_INSTALLED=ON`, and the wrapper of `afterglow` points Qt at their layer-shell plugin.
+CI caches that derivation, so a change to Afterglow alone does not build the libraries again.
 
 | Command | Result |
 | --- | --- |

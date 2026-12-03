@@ -292,13 +292,15 @@ target_compile_definitions(afterglow_app PUBLIC AFTERGLOW_VERSION="${PROJECT_VER
 # The layer-shell QPA plugin is part of the phosphor build; make sure it
 # exists. The native tests and the native benchmark start windows as
 # afterglow does (app/Startup.h), and a build of one of them alone needs it
-# too.
-add_dependencies(afterglow phosphorwayland-qpa)
-foreach(windows afterglow_native_tests afterglow_native_bench)
-    if(TARGET ${windows})
-        add_dependencies(${windows} phosphorwayland-qpa)
-    endif()
-endforeach()
+# too. An installed phosphor-libs (PHOSPHOR_LIBS_INSTALLED) has it installed.
+if(TARGET phosphorwayland-qpa)
+    add_dependencies(afterglow phosphorwayland-qpa)
+    foreach(windows afterglow_native_tests afterglow_native_bench)
+        if(TARGET ${windows})
+            add_dependencies(${windows} phosphorwayland-qpa)
+        endif()
+    endforeach()
+endif()
 target_include_directories(afterglow_app PUBLIC src)
 target_link_libraries(afterglow_app PUBLIC afterglow_shell afterglow_config afterglow_shaders afterglow_scripting afterglow_audio Afterglow::Render Afterglow::Pty Afterglow::Vt Qt6::Core Qt6::Gui
     Qt6::Concurrent Qt6::Widgets Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::CorePrivate Qt6::GuiPrivate Qt6::QuickPrivate

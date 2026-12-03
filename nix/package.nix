@@ -5,16 +5,23 @@
 # themes, shell integration, terminfo and desktop files, the bundled Agent
 # Fleet package in share/phosphor-works/afterglow/packages (it loads only
 # when a user turns it on, docs/AGENT-FLEET.md) with its hooks as the
-# programs aglow-agent-hook and aglow-session-start, and the Phosphor libraries
-# it is built with, from the phosphor-libs commit that
-# cmake/AfterglowDependencies.cmake pins. The package builds and runs the test
-# suite in the sandbox, and the flake's `checks.<system>.tests` is the same
-# derivation. `withTests = false` builds it with no tests. The sandbox has no
-# Wayland display, so the tests that draw with Vulkan report Skipped, as
+# programs aglow-agent-hook and aglow-session-start. It links the Phosphor
+# libraries of the phosphor-libs commit that cmake/AfterglowDependencies.cmake
+# pins, which nix/phosphor-libs.nix builds as a derivation of their own
+# (passthru.phosphorLibs). The package builds and runs the test suite in the
+# sandbox, and the flake's `checks.<system>.tests` is the same derivation.
+# `withTests = false` builds it with no tests. The sandbox has no Wayland
+# display, so the tests that draw with Vulkan report Skipped, as
 # docs/TESTING.md says.
+#
+# passthru.dependencies holds every derivation that the package builds from
+# pinned sources and that is not Afterglow itself: the Phosphor libraries and
+# the archives. The Nix job of the shared CI caches it, so a run that changes
+# only Afterglow builds only Afterglow.
 {
   lib,
   stdenv,
+  callPackage,
   fetchurl,
   linkFarm,
   cmake,
@@ -46,23 +53,25 @@
 }:
 
 let
-  # The archives that cmake/AfterglowDependencies.cmake pins, and the Luau and
-  # jsoncons archives that the pinned phosphor-libs commit pins in its
-  # cmake/PhosphorDependencies.cmake. The sandbox has no network, so they are
-  # fetched here as fixed-output derivations and handed to CMake as one
-  # directory (PHOSPHOR_DEPS_ARCHIVES, which the phosphor-libs tree reads too),
-  # each under the FILE name of its pin. CMake checks each against the pin's
-  # hash again before it unpacks it. fetchurl, not fetchFromGitHub: the pin
-  # hashes the archive file itself. A pin that changes there changes here too.
+  # The archives that cmake/AfterglowDependencies.cmake pins. The sandbox has
+  # no network, so they are fetched here as fixed-output derivations and handed
+  # to CMake as one directory (PHOSPHOR_DEPS_ARCHIVES), each under the FILE
+  # name of its pin. CMake checks each against the pin's hash again before it
+  # unpacks it. fetchurl, not fetchFromGitHub: the pin hashes the archive file
+  # itself. A pin that changes there changes here too: tools/change pin of the
+  # workspace repository moves both. The phosphor-libs archive is the source of
+  # the Phosphor libraries below, and the test of aglow and aglow-mux alone
+  # builds phosphor-channel from it.
+  phosphorLibsArchive = {
+    name = "phosphor-libs-2085021342da01f3725ef28602d64d31d9bf2ba2.tar.gz";
+    path = fetchurl {
+      url = "https://github.com/phosphor-works/phosphor-libs/archive/2085021342da01f3725ef28602d64d31d9bf2ba2.tar.gz";
+      # sha256 323aa0ee9c9db5c176330d9a9718182ee1132f74e4353df55df7850e41f9fc02
+      hash = "sha256-Mjqg7pydtcF2Mw2alxgYLuETL3TkNT31XfeFDkH5/AI=";
+    };
+  };
   depsArchives = linkFarm "afterglow-deps-archives" [
-    {
-      name = "phosphor-libs-2085021342da01f3725ef28602d64d31d9bf2ba2.tar.gz";
-      path = fetchurl {
-        url = "https://github.com/phosphor-works/phosphor-libs/archive/2085021342da01f3725ef28602d64d31d9bf2ba2.tar.gz";
-        # sha256 323aa0ee9c9db5c176330d9a9718182ee1132f74e4353df55df7850e41f9fc02
-        hash = "sha256-Mjqg7pydtcF2Mw2alxgYLuETL3TkNT31XfeFDkH5/AI=";
-      };
-    }
+    phosphorLibsArchive
     {
       name = "zlib-ng-2.3.3.tar.gz";
       path = fetchurl {
@@ -119,23 +128,34 @@ let
         hash = "sha256-1uySYdQ5EUj1wh37Ar5BAhTULqZ18VWKgmBC1j9JUJQ=";
       };
     }
-    {
-      name = "luau-0.745.tar.gz";
-      path = fetchurl {
-        url = "https://github.com/luau-lang/luau/archive/refs/tags/0.745.tar.gz";
-        # sha256 53c22773bace6cabbabaead576fbc08d11a0317fce11a3dbf9d027dda6849248
-        hash = "sha256-U8Inc7rObKu6uurVdvvAjRGgMX/OEaPb+dAn3aaEkkg=";
-      };
-    }
-    {
-      name = "jsoncons-1.10.0.tar.gz";
-      path = fetchurl {
-        url = "https://github.com/danielaparker/jsoncons/archive/refs/tags/v1.10.0.tar.gz";
-        # sha256 c829350a2eece662beb378143e2ab1c1cbb07d703687bf168626665a8a7d8bc1
-        hash = "sha256-yCk1Ci7s5mK+s3gUPiqxwcuwfXA2h78WhiZmWop9i8E=";
-      };
-    }
   ];
+
+  # The Phosphor libraries, from the pinned phosphor-libs archive, with the
+  # Luau and jsoncons archives that the pinned commit pins in its
+  # cmake/PhosphorDependencies.cmake.
+  phosphorLibs = callPackage ./phosphor-libs.nix {
+    src = phosphorLibsArchive.path;
+    # The pinned commit.
+    version = lib.removeSuffix ".tar.gz" (lib.removePrefix "phosphor-libs-" phosphorLibsArchive.name);
+    archives = linkFarm "phosphor-libs-deps-archives" [
+      {
+        name = "luau-0.745.tar.gz";
+        path = fetchurl {
+          url = "https://github.com/luau-lang/luau/archive/refs/tags/0.745.tar.gz";
+          # sha256 53c22773bace6cabbabaead576fbc08d11a0317fce11a3dbf9d027dda6849248
+          hash = "sha256-U8Inc7rObKu6uurVdvvAjRGgMX/OEaPb+dAn3aaEkkg=";
+        };
+      }
+      {
+        name = "jsoncons-1.10.0.tar.gz";
+        path = fetchurl {
+          url = "https://github.com/danielaparker/jsoncons/archive/refs/tags/v1.10.0.tar.gz";
+          # sha256 c829350a2eece662beb378143e2ab1c1cbb07d703687bf168626665a8a7d8bc1
+          hash = "sha256-yCk1Ci7s5mK+s3gUPiqxwcuwfXA2h78WhiZmWop9i8E=";
+        };
+      }
+    ];
+  };
 in
 stdenv.mkDerivation {
   pname = "afterglow";
@@ -150,15 +170,16 @@ stdenv.mkDerivation {
     nasm
     # tic compiles the terminfo entry.
     ncurses
-    # Wraps afterglow so it finds every Qt input's plugins and QML modules, and
-    # collects those directories into qtWrapperArgs, which preCheck turns into
-    # the test environment.
+    # Wraps afterglow so it finds every Qt input's plugins and QML modules, the
+    # layer-shell plugin of phosphorLibs too, and collects those directories
+    # into qtWrapperArgs, which preCheck turns into the test environment.
     qt6.wrapQtAppsHook
   ]
   # The Python tests in CTest, and the reference generator.
   ++ lib.optional withTests python3;
 
   buildInputs = [
+    phosphorLibs
     qt6.qtbase
     qt6.qtdeclarative
     qt6.qtshadertools
@@ -187,6 +208,7 @@ stdenv.mkDerivation {
     "-DCMAKE_BUILD_TYPE=Release"
     "-DBUILD_TESTING=${if withTests then "ON" else "OFF"}"
     "-DPHOSPHOR_DEPS_ARCHIVES=${depsArchives}"
+    "-DPHOSPHOR_LIBS_INSTALLED=ON"
     # libc.a for the static aglow. Only its link searches here: in
     # buildInputs, every link would find this libc.a first, the shared
     # libraries' too.
@@ -218,6 +240,20 @@ stdenv.mkDerivation {
     export HOME="$(mktemp -d)"
     export CTEST_OUTPUT_ON_FAILURE=1
   '';
+
+  passthru = {
+    inherit phosphorLibs;
+    dependencies = linkFarm "afterglow-dependencies" [
+      {
+        name = "phosphor-libs";
+        path = phosphorLibs;
+      }
+      {
+        name = "archives";
+        path = depsArchives;
+      }
+    ];
+  };
 
   meta = {
     description = "A terminal for Wayland with shader packs, splits, shell integration and Luau scripts";
