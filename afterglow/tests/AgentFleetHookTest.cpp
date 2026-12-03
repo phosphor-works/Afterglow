@@ -40,8 +40,10 @@ struct HookRun
 
 /// Runs the hook with @p args on a new pseudo terminal, which is its
 /// controlling terminal, with @p input on stdin and the environment @p env.
+/// @p program is the script that sh runs: the hook of the package, or a
+/// program of the bindir.
 HookRun runHook(const std::vector<std::string>& args, const std::vector<std::string>& env,
-                const std::string& input = {})
+                const std::string& input = {}, const std::string& program = Hook)
 {
     HookRun run;
     QTemporaryDir files;
@@ -72,7 +74,7 @@ HookRun runHook(const std::vector<std::string>& args, const std::vector<std::str
         close(master);
         return run;
     }
-    std::vector<std::string> argv{"/bin/sh", Hook};
+    std::vector<std::string> argv{"/bin/sh", program};
     argv.insert(argv.end(), args.begin(), args.end());
     std::vector<char*> cargv;
     for (std::string& a : argv)
@@ -159,6 +161,46 @@ TEST(AgentFleetHook, AReportIsAProgramStatusThatTheTerminalReads)
     ASSERT_EQ(records.size(), 1u) << run.terminal;
     EXPECT_EQ(records[0].state, StatusState::Blocked);
     EXPECT_EQ(records[0].msg, "Allow Bash: ctest");
+}
+
+// The programs of the bindir run the hooks of the package that is installed
+// with them, also through a link, as in a Nix profile.
+TEST(AgentFleetHook, TheInstalledProgramsRunTheHooksOfThePackage)
+{
+    if (QStandardPaths::findExecutable(QStringLiteral("python3")).isEmpty())
+        GTEST_SKIP() << "python3 is not installed";
+    QTemporaryDir prefix;
+    ASSERT_TRUE(prefix.isValid());
+    const QString bin = prefix.filePath(QStringLiteral("bin"));
+    const QString hooks = QDir::cleanPath(bin + QLatin1Char('/') + QStringLiteral(AFTERGLOW_BIN_TO_HOOKS));
+    ASSERT_TRUE(QDir().mkpath(QFileInfo(hooks).absolutePath()));
+    ASSERT_TRUE(QDir().mkpath(bin));
+    ASSERT_TRUE(QFile::link(QStringLiteral(AFTERGLOW_DATA_PACKAGES "/agent-fleet/hooks"), hooks));
+    const QString profile = prefix.filePath(QStringLiteral("profile/bin"));
+    ASSERT_TRUE(QDir().mkpath(profile));
+    for (const QString& name : {QStringLiteral("aglow-agent-hook"), QStringLiteral("aglow-session-start")}) {
+        ASSERT_TRUE(QFile::copy(QStringLiteral(AFTERGLOW_HOOK_PROGRAMS "/") + name, bin + QLatin1Char('/') + name));
+        ASSERT_TRUE(QFile::link(bin + QLatin1Char('/') + name, profile + QLatin1Char('/') + name));
+    }
+    QTemporaryDir tools;
+    ASSERT_TRUE(tools.isValid());
+    const std::string path = "PATH="
+        + pathWith(tools, {QStringLiteral("python3"), QStringLiteral("readlink"), QStringLiteral("dirname")})
+              .toStdString();
+    const HookRun run = runHook({"working", "Builds"}, {path, "AFTERGLOW_FORCE_OSC=1"}, {},
+                                (profile + QStringLiteral("/aglow-agent-hook")).toStdString());
+    EXPECT_EQ(run.status, 0);
+    Term t;
+    t.t.feed(run.terminal);
+    const auto& records = t.t.programStatus().records();
+    ASSERT_EQ(records.size(), 1u) << run.terminal;
+    EXPECT_EQ(records[0].state, StatusState::Working);
+    EXPECT_EQ(records[0].msg, "Builds");
+    // The card of a session start, in a pane of Afterglow.
+    const HookRun card = runHook({"--claude"}, {path, "AFTERGLOW_PANE_ID=7"}, {},
+                                 (profile + QStringLiteral("/aglow-session-start")).toStdString());
+    EXPECT_EQ(card.status, 0);
+    EXPECT_NE(card.out.find("Afterglow terminal integration is active (pane=7"), std::string::npos) << card.out;
 }
 
 TEST(AgentFleetHook, TheShellFallbackWritesTheSameReport)

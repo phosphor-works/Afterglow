@@ -22,7 +22,10 @@ qt_add_executable(afterglow_app_tests
 # TestUtil.h of the terminal core: its host for the terminals of the tests.
 target_include_directories(afterglow_app_tests PRIVATE ../src ${PROJECT_SOURCE_DIR}/libs/afterglow-vt/tests)
 # The hook of the bundled Agent Fleet package, which AgentFleetHookTest runs.
-target_compile_definitions(afterglow_app_tests PRIVATE AFTERGLOW_DATA_PACKAGES="${PROJECT_SOURCE_DIR}/data/packages")
+# The hooks as installed programs, and where they find the package.
+target_compile_definitions(afterglow_app_tests PRIVATE AFTERGLOW_DATA_PACKAGES="${PROJECT_SOURCE_DIR}/data/packages"
+    AFTERGLOW_HOOK_PROGRAMS="${CMAKE_CURRENT_BINARY_DIR}/../hook-programs"
+    AFTERGLOW_BIN_TO_HOOKS="${AFTERGLOW_BIN_TO_HOOKS}")
 target_link_libraries(afterglow_app_tests PRIVATE Qt6::Core Afterglow::Vt Afterglow::Proto Afterglow::Render
                                                   GTest::gtest_main)
 set_target_properties(afterglow_app_tests PROPERTIES AUTOMOC OFF)

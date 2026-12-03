@@ -288,6 +288,7 @@ If you do, shell integration is off, and the executable can miss its plugin, sha
 The installation includes the executable, desktop entry, AppStream metadata, icons, shader packs, themes and terminfo entry.
 It also includes the shell integration scripts, the API declarations and the license texts.
 It installs the bundled [Agent Fleet](AGENT-FLEET.md) package in `share/phosphor-works/afterglow/packages`, where it does not load until you turn it on.
+The hooks of Agent Fleet go in the same directory as `afterglow`, as the programs `aglow-agent-hook` and `aglow-session-start`.
 The [examples](../examples/README.md) stay in the source repository.
 It also includes the shell completions for Bash, Zsh and Fish.
 It installs `aglow` in the same directory as `afterglow`, with its Bash, Zsh and Fish completions.

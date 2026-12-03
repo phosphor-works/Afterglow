@@ -29,48 +29,6 @@ Both write this entry in `config.json`, which you can also write yourself:
 The sidebar, the top bar, the footer and the pane headers show. Run `afterglow pkg disable agent-fleet`, set
 `"enabled": false`, or remove the entry, to turn Agent Fleet off. Afterglow unloads the package and removes its docks.
 
-The hooks of Claude Code and Antigravity (see [agent hooks](#agent-hooks)) name the package through a link in your scripts
-directory. For the hooks, make that link:
-
-`<datadir>` is `/usr/share` for a distribution package, `/usr/local/share` for a build with the default prefix, and
-the `share` directory of the profile for a Nix install.
-
-1. Find the package directory. With Nix, use the path in the profile that has Afterglow:
-
-   | Nix install | `FLEET` |
-   | --- | --- |
-   | `nix profile`, `nix-env` or a standalone home-manager | `~/.nix-profile/share/phosphor-works/afterglow/packages/agent-fleet` |
-   | home-manager as a NixOS module, with `useUserPackages` | `/etc/profiles/per-user/$USER/share/phosphor-works/afterglow/packages/agent-fleet` |
-   | NixOS `environment.systemPackages` | `/run/current-system/sw/share/phosphor-works/afterglow/packages/agent-fleet` |
-
-   For example:
-
-   ```sh
-   FLEET=~/.nix-profile/share/phosphor-works/afterglow/packages/agent-fleet
-   ```
-
-   Without Nix, find it beside the `afterglow` program:
-
-   ```sh
-   FLEET="$(readlink -f "$(dirname "$(readlink -f "$(command -v afterglow)")")/../share/phosphor-works/afterglow/packages/agent-fleet")"
-   ```
-
-2. Make your scripts directory:
-
-   ```sh
-   mkdir -p ~/.config/phosphor-works/afterglow/scripts
-   ```
-
-3. Link the package into it:
-
-   ```sh
-   ln -s "$FLEET" ~/.config/phosphor-works/afterglow/scripts/agent-fleet
-   ```
-
-A package in a scripts directory loads also without an entry, so the link turns Agent Fleet on too.
-A link follows an update of Afterglow. To keep one version, copy the directory instead of the link.
-Do not link a path in the Nix store: the link breaks when the garbage collector removes that store path.
-
 ### Agent sessions
 
 The spawn dialog and `spawn-worker --detach` start detached mux sessions. They are plain sessions by default.
@@ -254,15 +212,18 @@ error. The subagents of a pane end when its agent program exits.
 
 ## Agent hooks
 
-The package has hooks that report the state of Claude Code and Antigravity (`agy`) for you. In the commands below,
-`$HOME/.config/phosphor-works/afterglow/scripts/agent-fleet` is the link of [Turn on Agent Fleet](#turn-on-agent-fleet).
+The package has hooks that report the state of Claude Code and Antigravity (`agy`) for you. Afterglow installs them
+as two programs beside `afterglow`, so the hook commands below name a program, not a path in the package. They run the
+hooks of the package that is installed with them, also before you turn the package on.
 
-| Hook | What it does |
+| Program | What it does |
 | --- | --- |
-| `hooks/aglow-session-start.sh` | Gives the agent a short card about Afterglow at the start of a session. Outside Afterglow it gives nothing. |
-| `hooks/aglow-agent-hook.sh` | Reports the state of the agent and of its subagents. It also sets `agent_pr` from `gh pr create` and `agent_port` from a server that starts to listen. |
+| `aglow-session-start` | Gives the agent a short card about Afterglow at the start of a session. Outside Afterglow it gives nothing. |
+| `aglow-agent-hook` | Reports the state of the agent and of its subagents. It also sets `agent_pr` from `gh pr create` and `agent_port` from a server that starts to listen. |
 
-The hooks need `python3`. Without it, `aglow-agent-hook.sh` reports only a STATE that you give, and the card is shorter.
+The hooks need `python3`. Without it, `aglow-agent-hook` reports only a STATE that you give, and the card is shorter.
+A copy of the package that you change (`afterglow pkg fork agent-fleet`) has the same hooks in its `hooks` directory,
+as `aglow-agent-hook.sh` and `aglow-session-start.sh`. Name those paths in the hook commands to run your copy.
 A hook writes the state to the terminal of the agent. When the agent gives the hook no terminal, the hook runs
 `aglow run agent-fleet report`.
 
@@ -273,15 +234,15 @@ Add the hooks to `~/.claude/settings.json`:
 ```json
 {
   "hooks": {
-    "SessionStart": [{ "hooks": [{ "type": "command", "command": "$HOME/.config/phosphor-works/afterglow/scripts/agent-fleet/hooks/aglow-session-start.sh --claude" }] }],
-    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "$HOME/.config/phosphor-works/afterglow/scripts/agent-fleet/hooks/aglow-agent-hook.sh --hook" }] }],
-    "PreToolUse": [{ "hooks": [{ "type": "command", "command": "$HOME/.config/phosphor-works/afterglow/scripts/agent-fleet/hooks/aglow-agent-hook.sh --hook" }] }],
-    "PostToolUse": [{ "hooks": [{ "type": "command", "command": "$HOME/.config/phosphor-works/afterglow/scripts/agent-fleet/hooks/aglow-agent-hook.sh --hook" }] }],
-    "PermissionRequest": [{ "hooks": [{ "type": "command", "command": "$HOME/.config/phosphor-works/afterglow/scripts/agent-fleet/hooks/aglow-agent-hook.sh --hook" }] }],
-    "Notification": [{ "hooks": [{ "type": "command", "command": "$HOME/.config/phosphor-works/afterglow/scripts/agent-fleet/hooks/aglow-agent-hook.sh --hook" }] }],
-    "SubagentStart": [{ "hooks": [{ "type": "command", "command": "$HOME/.config/phosphor-works/afterglow/scripts/agent-fleet/hooks/aglow-agent-hook.sh --hook" }] }],
-    "SubagentStop": [{ "hooks": [{ "type": "command", "command": "$HOME/.config/phosphor-works/afterglow/scripts/agent-fleet/hooks/aglow-agent-hook.sh --hook" }] }],
-    "Stop": [{ "hooks": [{ "type": "command", "command": "$HOME/.config/phosphor-works/afterglow/scripts/agent-fleet/hooks/aglow-agent-hook.sh --hook" }] }]
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "aglow-session-start --claude" }] }],
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "aglow-agent-hook --hook" }] }],
+    "PreToolUse": [{ "hooks": [{ "type": "command", "command": "aglow-agent-hook --hook" }] }],
+    "PostToolUse": [{ "hooks": [{ "type": "command", "command": "aglow-agent-hook --hook" }] }],
+    "PermissionRequest": [{ "hooks": [{ "type": "command", "command": "aglow-agent-hook --hook" }] }],
+    "Notification": [{ "hooks": [{ "type": "command", "command": "aglow-agent-hook --hook" }] }],
+    "SubagentStart": [{ "hooks": [{ "type": "command", "command": "aglow-agent-hook --hook" }] }],
+    "SubagentStop": [{ "hooks": [{ "type": "command", "command": "aglow-agent-hook --hook" }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "aglow-agent-hook --hook" }] }]
   }
 }
 ```
@@ -294,15 +255,15 @@ permission decision.
 ```json
 {
   "afterglow-fleet": {
-    "SessionStart": [{ "type": "command", "command": "$HOME/.config/phosphor-works/afterglow/scripts/agent-fleet/hooks/aglow-session-start.sh --agy", "timeout": 5 }],
-    "PreInvocation": [{ "type": "command", "command": "$HOME/.config/phosphor-works/afterglow/scripts/agent-fleet/hooks/aglow-agent-hook.sh --agy", "timeout": 5 }],
+    "SessionStart": [{ "type": "command", "command": "aglow-session-start --agy", "timeout": 5 }],
+    "PreInvocation": [{ "type": "command", "command": "aglow-agent-hook --agy", "timeout": 5 }],
     "PostToolUse": [
       {
         "matcher": "run_command|edit_file|write_file|replace_file_content|multi_replace_file_content|invoke_subagent|manage_subagents|swarm|run_workflow|mcp__afterglow__.*",
-        "hooks": [{ "type": "command", "command": "$HOME/.config/phosphor-works/afterglow/scripts/agent-fleet/hooks/aglow-agent-hook.sh --agy", "timeout": 5 }]
+        "hooks": [{ "type": "command", "command": "aglow-agent-hook --agy", "timeout": 5 }]
       }
     ],
-    "Stop": [{ "type": "command", "command": "$HOME/.config/phosphor-works/afterglow/scripts/agent-fleet/hooks/aglow-agent-hook.sh --agy", "timeout": 5 }]
+    "Stop": [{ "type": "command", "command": "aglow-agent-hook --agy", "timeout": 5 }]
   }
 }
 ```
@@ -316,7 +277,7 @@ The skill tells an agent when Afterglow helps more than a one-shot shell command
 
 ```sh
 mkdir -p ~/.claude/skills/afterglow-terminal
-cp ~/.config/phosphor-works/afterglow/scripts/agent-fleet/skills/afterglow-terminal/SKILL.md ~/.claude/skills/afterglow-terminal/
+cp "$(afterglow pkg path agent-fleet)/skills/afterglow-terminal/SKILL.md" ~/.claude/skills/afterglow-terminal/
 ```
 
 For Antigravity, the directory is `~/.gemini/config/skills/afterglow-terminal`.

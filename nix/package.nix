@@ -4,7 +4,8 @@
 # The Afterglow package: afterglow, aglow and aglow-mux, the shader packs,
 # themes, shell integration, terminfo and desktop files, the bundled Agent
 # Fleet package in share/phosphor-works/afterglow/packages (it loads only
-# when a user turns it on, docs/AGENT-FLEET.md), and the Phosphor libraries
+# when a user turns it on, docs/AGENT-FLEET.md) with its hooks as the
+# programs aglow-agent-hook and aglow-session-start, and the Phosphor libraries
 # it is built with, from the phosphor-libs commit that
 # cmake/AfterglowDependencies.cmake pins. `withTests` builds and runs the test
 # suite in the sandbox, which is what the flake's `checks.<system>.tests` does.

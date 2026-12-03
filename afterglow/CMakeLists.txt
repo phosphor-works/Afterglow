@@ -350,6 +350,19 @@ install(DIRECTORY ${PROJECT_SOURCE_DIR}/data/packages/
         FILE_PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ
         REGEX "/hooks/[^/]+\\.sh$"
         PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+# The hooks of Agent Fleet as programs in the bindir (workspace#121, D14): the
+# hook commands of an agent name them, wherever the package is. Each runs the
+# hook of the installed package by a path relative to itself. The tests run
+# the ones of the build tree in a prefix of their own (AgentFleetHookTest).
+file(RELATIVE_PATH AFTERGLOW_BIN_TO_DATA "${CMAKE_INSTALL_FULL_BINDIR}" "${CMAKE_INSTALL_FULL_DATADIR}")
+set(AFTERGLOW_BIN_TO_HOOKS "${AFTERGLOW_BIN_TO_DATA}/${AFTERGLOW_DATA_SUBDIR}/packages/agent-fleet/hooks")
+foreach(AFTERGLOW_HOOK_PROGRAM aglow-agent-hook aglow-session-start)
+    set(AFTERGLOW_HOOK_SCRIPT "${AFTERGLOW_BIN_TO_HOOKS}/${AFTERGLOW_HOOK_PROGRAM}.sh")
+    configure_file(${PROJECT_SOURCE_DIR}/cmake/agent-fleet-program.sh.in
+                   ${CMAKE_CURRENT_BINARY_DIR}/hook-programs/${AFTERGLOW_HOOK_PROGRAM} @ONLY)
+    install(PROGRAMS ${CMAKE_CURRENT_BINARY_DIR}/hook-programs/${AFTERGLOW_HOOK_PROGRAM}
+            DESTINATION ${CMAKE_INSTALL_BINDIR})
+endforeach()
 # tldr pages for the three installed programs and their subcommands. tldr
 # clients read a per-user pages directory, so the README tells users to link
 # these files into it.
