@@ -109,6 +109,7 @@ constexpr int ScriptCommandBase = 10000;
 constexpr int MenuOpenLink = 20000;
 constexpr int MenuCopyLink = 20001;
 constexpr int MenuSearchWeb = 20002;
+constexpr int MenuFileManager = 20003;
 /// The characters of a selection that Search the Web sends, at most.
 constexpr qsizetype MaxWebSearchLength = 1000;
 constexpr int MenuScriptBase = 30000;
@@ -473,6 +474,11 @@ TerminalWindow::TerminalWindow(Services& services, const WindowOptions& options)
         } else if (id == MenuSearchWeb) {
             if (paneAlive)
                 searchWeb(inputPane(pane));
+        } else if (id == MenuFileManager) {
+            // The directory as the menu found it, through the desktop's
+            // handler of folders: the file manager.
+            if (paneAlive && !m_menuDirectory.isEmpty())
+                QDesktopServices::openUrl(QUrl::fromLocalFile(m_menuDirectory));
         } else if (id >= TabMenuRename) {
             runTabMenuItem(id);
         } else if (id >= MenuScriptBase) {
@@ -5636,8 +5642,16 @@ void TerminalWindow::openContextMenu(const QPointF& pos, const LinkHover& link)
     QVariantList items;
     m_menuLink = link;
     if (!m_menuLink.url.isEmpty()) {
-        items << menuEntry(MenuOpenLink, QStringLiteral("Open Link"), "internet-web-browser")
-              << menuEntry(MenuCopyLink, QStringLiteral("Copy Link Address"), "insert-link") << separator;
+        // A path is a file or a folder, not a link of the web.
+        const bool path = !m_menuLink.file.path.isEmpty();
+        items << menuEntry(MenuOpenLink,
+                           !path                      ? QStringLiteral("Open Link")
+                               : m_menuLink.directory ? QStringLiteral("Open Folder")
+                                                      : QStringLiteral("Open File"),
+                           path ? (m_menuLink.directory ? "folder-open" : "document-open") : "internet-web-browser")
+              << menuEntry(MenuCopyLink, path ? QStringLiteral("Copy Path") : QStringLiteral("Copy Link Address"),
+                           path ? "edit-copy-path" : "insert-link")
+              << separator;
     }
     // Copy and Paste alone at the top, then the items of the pane's text and
     // terminal, then a submenu for each thing that the menu acts on.
@@ -5659,9 +5673,16 @@ void TerminalWindow::openContextMenu(const QPointF& pos, const LinkHover& link)
           << action(Action::SaveScrollback, "document-save-as", pane)
           << action(Action::ResetTerminal, "view-refresh", pane) << separator;
     const bool split = pane && m_splits && m_splits->paneCount() > 1;
+    // The directory of the pane on this machine, without a wait for the
+    // daemon of a session: none when the shell runs on another host.
+    m_menuDirectory = pane
+        ? inputPane(m_focused)->localPathDirectory(m_settings.settings().links.remoteClients).value_or(QString())
+        : QString();
     items << menuSubmenu(
         QStringLiteral("Pane"), "view-split-left-right",
         {action(Action::RenamePane, "document-edit", pane),
+         menuEntry(MenuFileManager, QStringLiteral("Open File Manager Here"), "system-file-manager", {},
+                   !m_menuDirectory.isEmpty()),
          action(Action::TogglePaneZoom, "zoom-fit-best", split && !m_overview.open),
          action(Action::ToggleReadOnly, "object-locked", pane), separator,
          action(Action::SplitRight, "view-split-left-right"), action(Action::SplitDown, "view-split-top-bottom"),

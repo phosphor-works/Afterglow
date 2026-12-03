@@ -10710,6 +10710,33 @@ TEST_F(NativeWindow, AClickWithTheLinkModifierOpensAPathWithOpenFilesWith)
     EXPECT_EQ(tree.runs().size(), 3) << tree.runs().join(QLatin1Char(' ')).toStdString();
 }
 
+// Takes the URLs of @p scheme that QDesktopServices opens, in place of the
+// desktop's handler.
+class UrlCollector : public QObject
+{
+    Q_OBJECT
+public:
+    UrlCollector(const QString& scheme, QList<QUrl>* into)
+        : m_scheme(scheme)
+        , m_into(into)
+    {
+        QDesktopServices::setUrlHandler(m_scheme, this, "open");
+    }
+    ~UrlCollector() override
+    {
+        QDesktopServices::unsetUrlHandler(m_scheme);
+    }
+public Q_SLOTS:
+    void open(const QUrl& url)
+    {
+        m_into->append(url);
+    }
+
+private:
+    QString m_scheme;
+    QList<QUrl>* m_into;
+};
+
 TEST_F(NativeWindow, TheContextMenuOpensAndCopiesAPathLink)
 {
     PathTree tree;
@@ -10732,7 +10759,9 @@ TEST_F(NativeWindow, TheContextMenuOpensAndCopiesAPathLink)
     }));
     clickRight(window, at);
     ASSERT_TRUE(chrome->contextMenuOpen());
-    const int copy = menuItem(chrome, QStringLiteral("Copy Link Address"));
+    // A path is a file, not a link of the web.
+    EXPECT_EQ(menuItem(chrome, QStringLiteral("Copy Link Address")), -1);
+    const int copy = menuItem(chrome, QStringLiteral("Copy Path"));
     ASSERT_GE(copy, 0);
     chrome->activateMenuItem(copy);
     // The path as a shell takes it, not a file:// URL.
@@ -10741,7 +10770,7 @@ TEST_F(NativeWindow, TheContextMenuOpensAndCopiesAPathLink)
     })) << QGuiApplication::clipboard()->text().toStdString();
     clickRight(window, at);
     ASSERT_TRUE(chrome->contextMenuOpen());
-    const int open = menuItem(chrome, QStringLiteral("Open Link"));
+    const int open = menuItem(chrome, QStringLiteral("Open File"));
     ASSERT_GE(open, 0);
     chrome->activateMenuItem(open);
     ASSERT_TRUE(waitFor([&] {
@@ -10752,7 +10781,21 @@ TEST_F(NativeWindow, TheContextMenuOpensAndCopiesAPathLink)
     chrome->closeContextMenu();
     clickRight(window, cellCenter(window, pane, 19));
     ASSERT_TRUE(chrome->contextMenuOpen());
-    EXPECT_EQ(menuItem(chrome, QStringLiteral("Open Link")), -1);
+    EXPECT_EQ(menuItem(chrome, QStringLiteral("Open File")), -1);
+    // Open File Manager Here opens the directory of the pane, through the
+    // desktop's handler.
+    QList<QUrl> opened;
+    UrlCollector folders(QStringLiteral("file"), &opened);
+    int manager = -1;
+    for (const QVariant& item : chrome->contextMenu().value(QStringLiteral("items")).toList())
+        for (const QVariant& entry : item.toMap().value(QStringLiteral("items")).toList())
+            if (entry.toMap().value(QStringLiteral("title")) == QLatin1String("Open File Manager Here")) {
+                EXPECT_TRUE(entry.toMap().value(QStringLiteral("enabled"), true).toBool());
+                manager = entry.toMap().value(QStringLiteral("id")).toInt();
+            }
+    ASSERT_GE(manager, 0);
+    chrome->activateMenuItem(manager);
+    EXPECT_EQ(opened, QList<QUrl>{QUrl::fromLocalFile(tree.root.path())});
     chrome->closeContextMenu();
 }
 
@@ -24516,10 +24559,10 @@ TEST_F(NativeWindow, ThePaneMenuGroupsItsItemsIntoSubmenus)
             zoom = item.toMap();
     }
     EXPECT_EQ(paneTitles,
-              (QStringList{QStringLiteral("Change Pane Title…"), QStringLiteral("Zoom Pane"),
-                           QStringLiteral("Read-Only"), QStringLiteral("-"), QStringLiteral("Split Right"),
-                           QStringLiteral("Split Down"), QStringLiteral("Split Left"), QStringLiteral("Split Up"),
-                           QStringLiteral("Equalize Splits"), QStringLiteral("-"),
+              (QStringList{QStringLiteral("Change Pane Title…"), QStringLiteral("Open File Manager Here"),
+                           QStringLiteral("Zoom Pane"), QStringLiteral("Read-Only"), QStringLiteral("-"),
+                           QStringLiteral("Split Right"), QStringLiteral("Split Down"), QStringLiteral("Split Left"),
+                           QStringLiteral("Split Up"), QStringLiteral("Equalize Splits"), QStringLiteral("-"),
                            QStringLiteral("Move Pane to New Tab"), QStringLiteral("Move Pane to New Window"),
                            QStringLiteral("-"), QStringLiteral("Close Pane"), QStringLiteral("Close Other Panes")}));
     QStringList windowTitles;

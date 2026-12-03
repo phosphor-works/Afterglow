@@ -1999,6 +1999,8 @@ private:
     /// handles now, remapped or as it came (modifiersAfter()).
     Qt::KeyboardModifiers modifiersAfterKey(const QKeyEvent* e) const;
     LinkHover m_menuLink; ///< the link the menu was opened on
+    /// The directory of the pane of the menu for Open File Manager Here, as the menu found it.
+    QString m_menuDirectory;
     QStringList m_menuCommands; ///< the token of the command that menu id MenuScriptBase + i runs
     /// The pane the context menu was opened on: its items act on it, even
     /// when the focus moved while the menu was open.
