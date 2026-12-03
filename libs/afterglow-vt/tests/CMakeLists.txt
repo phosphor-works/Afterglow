@@ -7,6 +7,7 @@ add_executable(afterglow_vt_tests
     ClipboardTest.cpp
     ConformanceTest.cpp
     ExtensionsTest.cpp
+    FeedSplitTest.cpp
     ../src/ITerm2.cpp # internal helpers under test
     GraphicsTest.cpp
     InputTest.cpp

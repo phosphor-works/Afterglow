@@ -96,6 +96,22 @@ public:
         m_packed = on ? (m_packed | SpacerHeadBit) : (m_packed & ~SpacerHeadBit);
     }
 
+    /// One narrow character, or a blank, and nothing else: width 1, no
+    /// grapheme, no spacer head, no multicell block. Writing a narrow
+    /// character over such a cell changes no other cell.
+    constexpr bool isPlainNarrow() const
+    {
+        return (m_packed & ~StyleMask) == (1u << WidthShift) && (m_cp & MulticellBit) == 0;
+    }
+    /// A plain narrow cell (isPlainNarrow()) that holds @p cp in style @p styleId.
+    static constexpr Cell narrow(char32_t cp, std::uint32_t styleId)
+    {
+        Cell c;
+        c.m_cp = cp & CodepointMask;
+        c.m_packed = (1u << WidthShift) | (styleId & StyleMask);
+        return c;
+    }
+
     constexpr bool operator==(const Cell&) const = default;
 
     /// The two words of the cell as they are stored, for the mux codec

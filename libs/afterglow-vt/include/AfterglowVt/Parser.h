@@ -6,6 +6,7 @@
 #include <AfterglowVt/Unicode.h>
 
 #include <algorithm>
+#include <bit>
 #include <bitset>
 #include <cstddef>
 #include <cstdint>
@@ -13,7 +14,48 @@
 #include <string>
 #include <string_view>
 
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
+
 namespace AfterglowVt {
+
+namespace detail {
+
+/// The end of the printable ASCII (0x20 to 0x7E) that starts at @p p, one
+/// byte at a time. The fallback of printableAsciiEnd(), and its reference in
+/// the tests.
+inline const std::uint8_t* printableAsciiEndScalar(const std::uint8_t* p, const std::uint8_t* end) noexcept
+{
+    while (p < end && *p >= 0x20 && *p < 0x7F) {
+        ++p;
+    }
+    return p;
+}
+
+/// The end of the printable ASCII that starts at @p p: the first control
+/// byte, DEL or byte of a UTF-8 sequence, or @p end. Sixteen bytes at a time
+/// where SSE2 is there, which x86-64 always has.
+inline const std::uint8_t* printableAsciiEnd(const std::uint8_t* p, const std::uint8_t* end) noexcept
+{
+#if defined(__SSE2__)
+    // As signed bytes, 0x80 to 0xFF are below 0x20 too: one compare finds
+    // the controls and the UTF-8 bytes, a second one DEL.
+    const __m128i space = _mm_set1_epi8(0x20);
+    const __m128i del = _mm_set1_epi8(0x7F);
+    while (end - p >= 16) {
+        const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+        const int stops = _mm_movemask_epi8(_mm_or_si128(_mm_cmplt_epi8(v, space), _mm_cmpeq_epi8(v, del)));
+        if (stops != 0) {
+            return p + std::countr_zero(unsigned(stops));
+        }
+        p += 16;
+    }
+#endif
+    return printableAsciiEndScalar(p, end);
+}
+
+} // namespace detail
 
 /// CSI / DCS parameters. A ':' separator marks the following value as a
 /// sub-parameter of the one before it (SGR 4:3, 38:2::r:g:b). Only the
@@ -138,15 +180,24 @@ public:
                 }
             } else if (m_state == State::Ground && m_utf8Needed == 0) {
                 // Fast path: printable ASCII runs go to the handler whole.
+                // Most runs between escape sequences are short, and many
+                // are empty (a UTF-8 character after an SGR): the first byte
+                // decides whether the scan runs at all.
                 const auto* run = p;
-                while (p < end && *p >= 0x20 && *p < 0x7F) {
-                    ++p;
+                if (*p >= 0x20 && *p < 0x7F) {
+                    p = detail::printableAsciiEnd(p + 1, end);
                 }
                 if (p != run) {
                     m_handler.printAscii(reinterpret_cast<const char*>(run), std::size_t(p - run));
                 }
                 if (p == end) {
                     break;
+                }
+                // Fast path: a C0 control in the ground state only executes,
+                // as advance() would do. ESC, CAN and SUB change the state.
+                if (*p < 0x20 && *p != 0x1B && *p != 0x18 && *p != 0x1A) {
+                    m_handler.execute(*p++);
+                    continue;
                 }
                 // Fast path: well-formed UTF-8, decoded a run at a time.
                 // Anything partial or invalid goes through the state machine.

@@ -1450,42 +1450,53 @@ void Terminal::printAscii(const char* text, std::size_t length)
             print(char32_t(static_cast<unsigned char>(text[i++])));
             continue;
         }
-        const int right = (cur.x <= m_margins.right) ? m_margins.right : scr.cols() - 1;
+        // The run fills the row from the cursor to the right edge at most,
+        // with the row, the column and the pen in locals: stores into the
+        // cells could alias members, which the compiler then reloads for
+        // each cell.
+        const int x0 = cur.x;
+        const int right = (x0 <= m_margins.right) ? m_margins.right : scr.cols() - 1;
         Row& row = scr.row(cur.y);
+        Cell* const cells = row.cells.data();
         const std::uint32_t pen = cur.penId;
-        bool wrote = false;
-        while (i < length) {
-            const auto ch = char32_t(static_cast<unsigned char>(text[i]));
-            Cell& c = row.cells[std::size_t(cur.x)];
-            if (c.isMulticell()) {
-                break;
-            }
-            if (c.width() != 1 || c.hasGrapheme() || c.isSpacerHead()) {
-                scr.writeCell(row, cur.x, ch, pen, 1); // breaks up a wide character
-            } else {
-                if (c.styleId() != pen) {
-                    styles.release(c.styleId());
-                    styles.retain(pen);
-                    c.setStyleId(pen);
+        const std::size_t room = std::size_t(right - x0 + 1);
+        const std::size_t count = std::min(length - i, room);
+        std::uint32_t retained = 0; // references to the pen that the run takes
+        std::size_t k = 0;
+        for (; k < count; ++k) {
+            const auto ch = char32_t(static_cast<unsigned char>(text[i + k]));
+            Cell& c = cells[std::size_t(x0) + k];
+            if (c.isPlainNarrow()) {
+                if (const std::uint32_t old = c.styleId(); old != pen) {
+                    styles.release(old);
+                    ++retained;
                 }
-                c.setCodepoint(ch);
-            }
-            m_lastX = cur.x;
-            m_lastY = cur.y;
-            wrote = true;
-            ++i;
-            if (cur.x >= right) {
-                cur.pendingWrap = true;
+                c = Cell::narrow(ch, pen);
+            } else if (c.isMulticell()) {
                 break;
+            } else {
+                scr.writeCell(row, x0 + int(k), ch, pen, 1); // breaks up a wide character
             }
-            ++cur.x;
         }
-        if (wrote && m_modes.graphemeClustering) {
-            // The cluster ends in an ASCII character now: print() of the
-            // character that wraps must not join it to what came before the
-            // run (a Prepend).
-            m_segmenter.reset();
-            m_segmenter.breaksBefore(Unicode::Props{});
+        styles.retain(pen, retained);
+        i += k;
+        if (k > 0) {
+            m_lastX = x0 + int(k) - 1;
+            m_lastY = cur.y;
+            if (i < length && m_modes.graphemeClustering) {
+                // The cluster ends in an ASCII character now: print() of
+                // the character that wraps must not join it to what came
+                // before the run (a Prepend). The end of the run does the
+                // same for the last part.
+                m_segmenter.reset();
+                m_segmenter.breaksBefore(Unicode::Props{});
+            }
+        }
+        if (k == room) {
+            cur.x = right;
+            cur.pendingWrap = true;
+        } else {
+            cur.x = x0 + int(k);
         }
     }
     const auto last = char32_t(static_cast<unsigned char>(text[length - 1]));
