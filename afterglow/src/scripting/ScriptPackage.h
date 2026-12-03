@@ -4,6 +4,7 @@
 #include <QByteArray>
 #include <QHash>
 #include <QList>
+#include <QMap>
 #include <QVariantMap>
 #include <QStringList>
 
@@ -36,11 +37,26 @@ inline constexpr int MaxCommandText = 512; ///< UTF-16 units of a summary, usage
 /// Checks a commands table, name to fields. Returns an error, or empty.
 QString readCommands(const QVariant& table, QList<ScriptCommand>& out);
 
+/// The permissions that a package can declare in package.json, in the order
+/// that lists show them. Afterglow shows them when the user turns a package
+/// on. It does not hold a package to them yet.
+QStringList packagePermissionNames();
+/// The limits of the text fields of a manifest, in UTF-16 units.
+inline constexpr int MaxPackageName = 64;
+inline constexpr int MaxPackageText = 512; ///< a description, or the reason of a permission
+
 /// A bounded, local package snapshot. Modules and vendored dependencies run in one sandbox.
 struct ScriptPackage
 {
     QString id;
     QString version;
+    /// The name and the description that the lists of packages show. Empty
+    /// when the manifest has none.
+    QString name;
+    QString description;
+    /// The permissions that the manifest declares (packagePermissionNames),
+    /// each with the reason that its author gives.
+    QMap<QString, QString> permissions;
     int stateVersion = 1;
     QVariantMap config;
     QVariantMap assets;

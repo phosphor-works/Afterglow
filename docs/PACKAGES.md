@@ -29,6 +29,8 @@ The example packages do not activate themselves.
 ```json
 {
   "id": "my-extension",
+  "name": "My extension",
+  "description": "Formats the output of the last command",
   "version": "1.0.0",
   "api_version": 1,
   "state_version": 1,
@@ -37,13 +39,16 @@ The example packages do not activate themselves.
   "config": {"enabled": true},
   "dependencies": {"utils": {"path": "vendor/utils", "version": "1.0.0"}},
   "assets": {"theme": "assets/theme.json"},
-  "commands": {"format": {"summary": "Format the pane's last output", "palette": "Format output"}}
+  "commands": {"format": {"summary": "Format the pane's last output", "palette": "Format output"}},
+  "permissions": {"terminal.read": "Reads the output that it formats"}
 }
 ```
 
 | Field | Rule |
 | --- | --- |
 | `id` | Required. 1 to 64 letters, digits, `_` and `-`. It must not start with `-`. The ID of an installed package must equal its directory name |
+| `name` | Optional. The name that lists show, such as `afterglow pkg info`. Text of 1 to 64 characters on one line |
+| `description` | Optional. One sentence that tells what the package does. Text of 1 to 512 characters on one line |
 | `version` | Required. `X.Y.Z`: three numbers of 1 to 6 digits, with no leading zero, such as `1.0.12` |
 | `api_version` | Required. `1` |
 | `state_version` | Optional. A whole number from 1 to 10,000. The default is 1 (see [state migration](#state-migration)) |
@@ -54,6 +59,7 @@ The example packages do not activate themselves.
 | `assets` | Optional. Maps each asset name to its file. An asset name has the rules of a module name |
 | `commands` | Optional. See [commands](#commands) |
 | `shaders`, `pulses` | Optional. See [shaders](#shaders) |
+| `permissions` | Optional. Maps each permission that the package uses to the reason, text of 1 to 512 characters on one line (see [permissions](#permissions)) |
 
 A manifest that breaks a rule stops the package from loading. `afterglow ctl scripts` shows the error.
 Each module returns a table.
@@ -84,6 +90,27 @@ An error in a module names the module file and its line.
 Each module must be complete Luau code by itself.
 Afterglow parses each module alone before it loads the package.
 As a result, a syntax error names the module that contains it, as for a single-file script.
+
+## Permissions
+
+A package declares the permissions that it uses, each with a reason.
+`afterglow pkg info` shows them, and `afterglow pkg enable` shows them and asks before it turns the package on.
+Afterglow does not yet limit a package to the permissions that it declares.
+
+| Permission | What it lets the package do |
+| --- | --- |
+| `terminal.read` | Read the text of panes, and the commands that you run |
+| `terminal.input` | Type into panes |
+| `process` | Run programs |
+| `files.read` | Read files |
+| `open_url` | Open links, and write the clipboard |
+| `mux` | Start, show and end mux sessions |
+| `mux.agent` | Start agent sessions |
+| `remote` | Have commands that programs on remote hosts can run |
+
+A package with `process` or `terminal.input` can run any program as you, and the question says so.
+A package with `terminal.read` and one of `process`, `terminal.input` or `open_url` can send what you type and see to another place. The question says that too.
+An unknown permission stops the package from loading.
 
 ## Commands
 
@@ -284,9 +311,30 @@ A change applies at once: the package loads, or stops.
 | `~/.local/share/phosphor-works/afterglow/packages` | Packages that you install. A package here wins over a bundled package with the same ID. |
 | A scripts directory, such as `~/.config/phosphor-works/afterglow/scripts` | Scripts and packages that load unless their entry has `"enabled": false` |
 
+`afterglow pkg enable agent-fleet` writes the same entry (see [turn packages on and off](#turn-packages-on-and-off)).
+
 A copy of a bundled package in a scripts directory overrides the bundled package.
 `afterglow ctl scripts` shows each package of the library that is off as `available`, a bundled package that a copy overrides as `overridden`, and a script that its entry turns off as `off`.
 It reports an entry of `Scripts.packages` that names no script or package as `unused-package`.
+
+### Turn packages on and off
+
+`afterglow pkg` reads and writes `Scripts.packages`. A running Afterglow follows the change at once.
+
+| Command | What it does |
+| --- | --- |
+| `afterglow pkg list` | Lists the packages of the scripts directories and of the package library, with the state, the version and the origin of each: `bundled`, `installed` or `scripts`. It names the copies that a package overrides. |
+| `afterglow pkg info ID` | Shows the name, the description, the state, the directory, the permissions, the commands, the options and the shader packs of a package |
+| `afterglow pkg enable ID` | Turns a package on. When the package declares permissions, it shows them and asks first. `--yes` does not ask. Without a terminal, the command needs `--yes`. |
+| `afterglow pkg disable ID` | Turns a package off. An ID that no package has turns off the single-file script with that ID. |
+| `afterglow pkg path ID` | Prints the directory of the copy that loads |
+| `afterglow pkg fork ID` | Copies a bundled or installed package into the scripts directory beside `config.json`, and prints the directory of the copy. Change the copy there. It overrides the package, and it is on or off as the package was. |
+| `afterglow pkg unfork ID` | Removes the copy that `fork` made, after a question, and the bundled or installed package is used again. `--yes` does not ask. It refuses a package that has no bundled or installed copy. |
+
+Each command takes `--config FILE`, the config file to read and write. The scripts directory is beside that file.
+`afterglow pkg list` reads the manifests only. `afterglow ctl scripts` shows what a running Afterglow loaded, and the errors of a load.
+
+### The bundled packages
 
 | Package | Function |
 | --- | --- |

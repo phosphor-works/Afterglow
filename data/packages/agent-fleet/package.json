@@ -1,7 +1,17 @@
 {
   "id": "agent-fleet",
+  "name": "Agent Fleet",
+  "description": "Shows the coding agents that run in panes and mux sessions, with keys to triage them and to start new ones",
   "version": "1.0.0",
   "api_version": 1,
+  "permissions": {
+    "terminal.read": "Reads the screen of agent panes to find their state and their subagents",
+    "terminal.input": "Types the answers of triage, and Ctrl+C to stop an agent",
+    "process": "Runs git and ss to show branches and ports, and starts agents in splits, tabs and overlays",
+    "mux": "Shows, attaches and ends the mux sessions of agents",
+    "mux.agent": "Starts agent sessions when you turn on the agent_sessions option",
+    "remote": "Lets the agent hooks on remote hosts report the state of their agents"
+  },
   "state_version": 1,
   "entry": "main",
   "modules": {

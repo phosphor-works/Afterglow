@@ -123,7 +123,7 @@ qt_add_library(afterglow_app STATIC
 )
 
 qt_add_executable(afterglow src/main.cpp src/control/Ctl.cpp src/control/Ctl.h src/control/Mux.cpp src/control/Mux.h
-    src/mcp/Mcp.cpp src/mcp/Mcp.h src/shell/Aglow.cpp src/shell/Aglow.h)
+    src/control/Pkg.cpp src/control/Pkg.h src/mcp/Mcp.cpp src/mcp/Mcp.h src/shell/Aglow.cpp src/shell/Aglow.h)
 # afterglow_app brings afterglow_mux_protocol, which Mux.cpp uses too.
 # PhosphorIpcCli gives afterglow ctl the generic call, list, schema and
 # subscribe of the suite's clients.
@@ -223,6 +223,7 @@ target_link_libraries(afterglow_overlayspec PUBLIC Qt6::Core)
 qt_add_library(afterglow_scripting STATIC src/scripting/ScriptHost.cpp src/scripting/ScriptHost.h
     src/scripting/ScriptTasks.cpp src/scripting/ScriptTasks.h
     src/scripting/ScriptPackage.cpp src/scripting/ScriptPackage.h
+    src/scripting/PackageCatalog.cpp src/scripting/PackageCatalog.h
     src/scripting/ScriptState.cpp src/scripting/ScriptState.h)
 target_include_directories(afterglow_scripting PUBLIC src)
 target_link_libraries(afterglow_scripting PUBLIC afterglow_paths afterglow_overlayspec PhosphorScripting::PhosphorScripting PhosphorFsLoader::PhosphorFsLoader

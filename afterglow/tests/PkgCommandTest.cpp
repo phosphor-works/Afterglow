@@ -1,0 +1,318 @@
+// SPDX-FileCopyrightText: 2026 Phosphor Works Team
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// afterglow pkg, run as a program in data and config directories of the test.
+// Its standard input is no terminal, as in a script.
+
+#include "QStringPrinter.h" // IWYU pragma: keep (gtest finds PrintTo(QString) by ADL)
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcess>
+#include <QTemporaryDir>
+
+#include <gtest/gtest.h>
+
+namespace {
+
+struct Result
+{
+    int status = -1;
+    QString out;
+    QString err;
+};
+
+class PkgCommandTest : public ::testing::Test
+{
+protected:
+    void SetUp() override
+    {
+        ASSERT_TRUE(m_root.isValid());
+        m_bundled = m_root.filePath(QStringLiteral("system/phosphor-works/afterglow/packages"));
+        m_installed = m_root.filePath(QStringLiteral("data/phosphor-works/afterglow/packages"));
+        m_scripts = m_root.filePath(QStringLiteral("config/phosphor-works/afterglow/scripts"));
+        m_config = m_root.filePath(QStringLiteral("config/phosphor-works/afterglow/config.json"));
+    }
+
+    void TearDown() override
+    {
+        // The read-only packages of a test, which the directory cannot remove.
+        QProcess::execute(QStringLiteral("chmod"), {QStringLiteral("-R"), QStringLiteral("u+w"), m_root.path()});
+    }
+
+    Result pkg(const QStringList& args) const
+    {
+        QProcess process;
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("HOME"), m_root.filePath(QStringLiteral("home")));
+        env.insert(QStringLiteral("XDG_CONFIG_HOME"), m_root.filePath(QStringLiteral("config")));
+        env.insert(QStringLiteral("XDG_DATA_HOME"), m_root.filePath(QStringLiteral("data")));
+        env.insert(QStringLiteral("XDG_DATA_DIRS"), m_root.filePath(QStringLiteral("system")));
+        env.insert(QStringLiteral("XDG_STATE_HOME"), m_root.filePath(QStringLiteral("state")));
+        process.setProcessEnvironment(env);
+        process.setStandardInputFile(QProcess::nullDevice());
+        process.start(QStringLiteral(AFTERGLOW_BINARY), QStringList{QStringLiteral("pkg")} + args);
+        if (!process.waitForFinished(30000)) {
+            process.kill();
+            process.waitForFinished();
+            return {};
+        }
+        return {process.exitStatus() == QProcess::NormalExit ? process.exitCode() : -1,
+                QString::fromLocal8Bit(process.readAllStandardOutput()),
+                QString::fromLocal8Bit(process.readAllStandardError())};
+    }
+
+    static void put(const QString& path, const QByteArray& bytes)
+    {
+        ASSERT_TRUE(QDir().mkpath(QFileInfo(path).absolutePath())) << path.toStdString();
+        QFile file(path);
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly)) << path.toStdString();
+        ASSERT_EQ(file.write(bytes), bytes.size());
+    }
+
+    /// A package in @p dir/<id>, with @p extra fields in its manifest.
+    static void package(const QString& dir, const QString& id, const QString& version = QStringLiteral("1.0.0"),
+                        const QJsonObject& extra = {})
+    {
+        QJsonObject manifest{
+            {QStringLiteral("id"), id},
+            {QStringLiteral("version"), version},
+            {QStringLiteral("api_version"), 1},
+            {QStringLiteral("entry"), QStringLiteral("main")},
+            {QStringLiteral("modules"), QJsonObject{{QStringLiteral("main"), QStringLiteral("init.luau")}}}};
+        for (auto it = extra.begin(); it != extra.end(); ++it)
+            manifest.insert(it.key(), it.value());
+        put(dir + QLatin1Char('/') + id + QStringLiteral("/init.luau"), "return {}");
+        put(dir + QLatin1Char('/') + id + QStringLiteral("/package.json"), QJsonDocument(manifest).toJson());
+    }
+
+    /// Scripts.packages of the config file.
+    QJsonObject states() const
+    {
+        QFile file(m_config);
+        if (!file.open(QIODevice::ReadOnly))
+            return {};
+        return QJsonDocument::fromJson(file.readAll())
+            .object()
+            .value(QStringLiteral("Scripts"))
+            .toObject()
+            .value(QStringLiteral("packages"))
+            .toObject();
+    }
+
+    /// The line of the list for @p id, its words.
+    static QStringList row(const QString& list, const QString& id)
+    {
+        for (const QString& line : list.split(QLatin1Char('\n')))
+            if (line.startsWith(id + QLatin1Char(' ')))
+                return line.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        return {};
+    }
+
+    QTemporaryDir m_root;
+    QString m_bundled;
+    QString m_installed;
+    QString m_scripts;
+    QString m_config;
+};
+
+const QJsonObject FleetFields{
+    {QStringLiteral("name"), QStringLiteral("Fleet")},
+    {QStringLiteral("description"), QStringLiteral("Shows the agents")},
+    {QStringLiteral("permissions"),
+     QJsonObject{{QStringLiteral("terminal.read"), QStringLiteral("Reads the agents' screens")},
+                 {QStringLiteral("process"), QStringLiteral("Runs git")}}}};
+
+} // namespace
+
+TEST_F(PkgCommandTest, ListsThePackagesAndTurnsThemOnAndOff)
+{
+    ASSERT_NO_FATAL_FAILURE(package(m_bundled, QStringLiteral("fleet"), QStringLiteral("1.0.0"), FleetFields));
+    ASSERT_NO_FATAL_FAILURE(package(m_bundled, QStringLiteral("tool"), QStringLiteral("1.0.0")));
+    ASSERT_NO_FATAL_FAILURE(package(m_installed, QStringLiteral("tool"), QStringLiteral("1.2.0")));
+    ASSERT_NO_FATAL_FAILURE(package(m_scripts, QStringLiteral("mine")));
+    Result r = pkg({QStringLiteral("list")});
+    ASSERT_EQ(r.status, 0) << r.err.toStdString();
+    EXPECT_EQ(row(r.out, QStringLiteral("ID")).mid(0, 5),
+              (QStringList{QStringLiteral("ID"), QStringLiteral("STATE"), QStringLiteral("VERSION"),
+                           QStringLiteral("ORIGIN"), QStringLiteral("NOTES")}));
+    EXPECT_EQ(row(r.out, QStringLiteral("fleet")),
+              (QStringList{QStringLiteral("fleet"), QStringLiteral("off"), QStringLiteral("1.0.0"),
+                           QStringLiteral("bundled")}));
+    EXPECT_EQ(row(r.out, QStringLiteral("mine")),
+              (QStringList{QStringLiteral("mine"), QStringLiteral("on"), QStringLiteral("1.0.0"),
+                           QStringLiteral("scripts")}));
+    EXPECT_EQ(row(r.out, QStringLiteral("tool")),
+              (QStringList{QStringLiteral("tool"), QStringLiteral("off"), QStringLiteral("1.2.0"),
+                           QStringLiteral("installed"), QStringLiteral("overrides"), QStringLiteral("bundled"),
+                           QStringLiteral("1.0.0")}));
+
+    // Its permissions call for a question, which needs a terminal.
+    r = pkg({QStringLiteral("enable"), QStringLiteral("fleet")});
+    EXPECT_EQ(r.status, 1);
+    EXPECT_TRUE(r.err.contains(QLatin1String("Reads the agents' screens"))) << r.err.toStdString();
+    EXPECT_TRUE(r.err.contains(QLatin1String("This package can run any program as you."))) << r.err.toStdString();
+    EXPECT_TRUE(r.err.contains(QLatin1String("give --yes"))) << r.err.toStdString();
+    EXPECT_TRUE(states().isEmpty());
+    r = pkg({QStringLiteral("enable"), QStringLiteral("fleet"), QStringLiteral("--yes")});
+    ASSERT_EQ(r.status, 0) << r.err.toStdString();
+    EXPECT_EQ(states().value(QStringLiteral("fleet")).toObject(), (QJsonObject{{QStringLiteral("enabled"), true}}));
+    EXPECT_EQ(row(pkg({QStringLiteral("list")}).out, QStringLiteral("fleet")).value(1), QStringLiteral("on"));
+    // Once on, nothing to ask.
+    r = pkg({QStringLiteral("enable"), QStringLiteral("fleet")});
+    EXPECT_EQ(r.status, 0) << r.err.toStdString();
+    EXPECT_EQ(r.out, QStringLiteral("fleet is on.\n"));
+
+    // With no permissions, no question.
+    r = pkg({QStringLiteral("enable"), QStringLiteral("tool")});
+    ASSERT_EQ(r.status, 0) << r.err.toStdString();
+    EXPECT_TRUE(states().value(QStringLiteral("tool")).toObject().value(QStringLiteral("enabled")).toBool());
+
+    r = pkg({QStringLiteral("disable"), QStringLiteral("mine")});
+    ASSERT_EQ(r.status, 0) << r.err.toStdString();
+    EXPECT_EQ(states().value(QStringLiteral("mine")).toObject(), (QJsonObject{{QStringLiteral("enabled"), false}}));
+    EXPECT_EQ(row(pkg({QStringLiteral("list")}).out, QStringLiteral("mine")).value(1), QStringLiteral("off"));
+    r = pkg({QStringLiteral("disable"), QStringLiteral("fleet")});
+    ASSERT_EQ(r.status, 0) << r.err.toStdString();
+    EXPECT_FALSE(states().value(QStringLiteral("fleet")).toObject().value(QStringLiteral("enabled")).toBool(true));
+    // The ID of a single-file script, which no package has.
+    r = pkg({QStringLiteral("disable"), QStringLiteral("loose")});
+    ASSERT_EQ(r.status, 0) << r.err.toStdString();
+    EXPECT_TRUE(r.err.contains(QLatin1String("No package has the ID loose"))) << r.err.toStdString();
+    EXPECT_EQ(states().value(QStringLiteral("loose")).toObject(), (QJsonObject{{QStringLiteral("enabled"), false}}));
+    r = pkg({QStringLiteral("enable"), QStringLiteral("loose")});
+    EXPECT_EQ(r.status, 1);
+    EXPECT_TRUE(r.err.contains(QLatin1String("no package has the ID loose"))) << r.err.toStdString();
+
+    r = pkg({QStringLiteral("info"), QStringLiteral("fleet")});
+    ASSERT_EQ(r.status, 0) << r.err.toStdString();
+    for (const char* text :
+         {"fleet 1.0.0\n", "Name: Fleet\n", "Description: Shows the agents\n", "State: off", "Origin: bundled\n",
+          "terminal.read  Reads the text of panes", "process        Runs programs", "Runs git",
+          "This package can send what you type and see to another place."})
+        EXPECT_TRUE(r.out.contains(QLatin1String(text))) << text << "\n" << r.out.toStdString();
+    EXPECT_TRUE(r.out.contains(QStringLiteral("Directory: ") + m_bundled + QStringLiteral("/fleet\n")))
+        << r.out.toStdString();
+    r = pkg({QStringLiteral("path"), QStringLiteral("tool")});
+    ASSERT_EQ(r.status, 0) << r.err.toStdString();
+    EXPECT_EQ(r.out, m_installed + QStringLiteral("/tool\n"));
+    EXPECT_EQ(pkg({QStringLiteral("path"), QStringLiteral("nothing")}).status, 1);
+    EXPECT_EQ(pkg({QStringLiteral("info"), QStringLiteral("nothing")}).status, 1);
+
+    // Another config file has its own scripts directory and its own states.
+    const QString other = m_root.filePath(QStringLiteral("other/config.json"));
+    ASSERT_NO_FATAL_FAILURE(package(m_root.filePath(QStringLiteral("other/scripts")), QStringLiteral("theirs")));
+    r = pkg({QStringLiteral("list"), QStringLiteral("--config"), other});
+    ASSERT_EQ(r.status, 0) << r.err.toStdString();
+    EXPECT_EQ(row(r.out, QStringLiteral("theirs")).value(1), QStringLiteral("on"));
+    EXPECT_TRUE(row(r.out, QStringLiteral("mine")).isEmpty());
+    EXPECT_EQ(row(r.out, QStringLiteral("fleet")).value(1), QStringLiteral("off"));
+    r = pkg({QStringLiteral("enable"), QStringLiteral("fleet"), QStringLiteral("--yes"), QStringLiteral("--config"),
+             other});
+    ASSERT_EQ(r.status, 0) << r.err.toStdString();
+    EXPECT_EQ(
+        row(pkg({QStringLiteral("list"), QStringLiteral("--config"), other}).out, QStringLiteral("fleet")).value(1),
+        QStringLiteral("on"));
+    EXPECT_EQ(row(pkg({QStringLiteral("list")}).out, QStringLiteral("fleet")).value(1), QStringLiteral("off"));
+}
+
+TEST_F(PkgCommandTest, ForkCopiesAPackageToChangeItAndUnforkGoesBack)
+{
+    ASSERT_NO_FATAL_FAILURE(package(m_bundled, QStringLiteral("fleet"), QStringLiteral("1.0.0"), FleetFields));
+    ASSERT_NO_FATAL_FAILURE(put(m_bundled + QStringLiteral("/fleet/hooks/hook.sh"), "#!/bin/sh\n"));
+    ASSERT_NO_FATAL_FAILURE(package(m_scripts, QStringLiteral("mine")));
+    // Read-only, as in the Nix store, with the hook executable.
+    ASSERT_EQ(QProcess::execute(QStringLiteral("chmod"),
+                                {QStringLiteral("-R"), QStringLiteral("a-w"), m_bundled + QStringLiteral("/fleet")}),
+              0);
+    ASSERT_EQ(QProcess::execute(QStringLiteral("chmod"),
+                                {QStringLiteral("a+x"), m_bundled + QStringLiteral("/fleet/hooks/hook.sh")}),
+              0);
+    Result r = pkg({QStringLiteral("fork"), QStringLiteral("fleet")});
+    ASSERT_EQ(r.status, 0) << r.err.toStdString();
+    const QString copy = m_scripts + QStringLiteral("/fleet");
+    EXPECT_EQ(r.out, copy + QLatin1Char('\n'));
+    const QFileInfo manifest(copy + QStringLiteral("/package.json"));
+    EXPECT_TRUE(manifest.isWritable());
+    EXPECT_TRUE(QFileInfo(copy + QStringLiteral("/hooks/hook.sh")).isExecutable());
+    EXPECT_TRUE(QFileInfo(copy + QStringLiteral("/hooks")).isWritable());
+    // No copy in progress is left.
+    EXPECT_EQ(QDir(m_scripts).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot),
+              (QStringList{QStringLiteral("fleet"), QStringLiteral("mine")}));
+    // The package was off, and its copy stays off.
+    EXPECT_EQ(states().value(QStringLiteral("fleet")).toObject(), (QJsonObject{{QStringLiteral("enabled"), false}}));
+    r = pkg({QStringLiteral("list")});
+    EXPECT_EQ(
+        row(r.out, QStringLiteral("fleet")),
+        (QStringList{QStringLiteral("fleet"), QStringLiteral("off"), QStringLiteral("1.0.0"), QStringLiteral("scripts"),
+                     QStringLiteral("overrides"), QStringLiteral("bundled"), QStringLiteral("1.0.0")}));
+    EXPECT_EQ(pkg({QStringLiteral("path"), QStringLiteral("fleet")}).out, copy + QLatin1Char('\n'));
+    r = pkg({QStringLiteral("fork"), QStringLiteral("fleet")});
+    EXPECT_EQ(r.status, 1);
+    EXPECT_TRUE(r.err.contains(QLatin1String("is in a scripts directory already"))) << r.err.toStdString();
+    EXPECT_EQ(pkg({QStringLiteral("fork"), QStringLiteral("mine")}).status, 1);
+
+    // unfork asks, and without a terminal it needs --yes.
+    r = pkg({QStringLiteral("unfork"), QStringLiteral("fleet")});
+    EXPECT_EQ(r.status, 1);
+    EXPECT_TRUE(QFileInfo::exists(copy));
+    // The only copy of a package of the user is never unforked.
+    r = pkg({QStringLiteral("unfork"), QStringLiteral("mine"), QStringLiteral("--yes")});
+    EXPECT_EQ(r.status, 1);
+    EXPECT_TRUE(r.err.contains(QLatin1String("is the only copy"))) << r.err.toStdString();
+    EXPECT_TRUE(QFileInfo::exists(m_scripts + QStringLiteral("/mine/package.json")));
+    r = pkg({QStringLiteral("unfork"), QStringLiteral("fleet"), QStringLiteral("--yes")});
+    ASSERT_EQ(r.status, 0) << r.err.toStdString();
+    EXPECT_FALSE(QFileInfo::exists(copy));
+    EXPECT_TRUE(QFileInfo::exists(m_bundled + QStringLiteral("/fleet/package.json")));
+    EXPECT_EQ(row(pkg({QStringLiteral("list")}).out, QStringLiteral("fleet")).value(3), QStringLiteral("bundled"));
+    r = pkg({QStringLiteral("unfork"), QStringLiteral("fleet"), QStringLiteral("--yes")});
+    EXPECT_EQ(r.status, 1);
+
+    // A package that was on gives a copy that is on, with no entry to write.
+    r = pkg({QStringLiteral("enable"), QStringLiteral("fleet"), QStringLiteral("--yes")});
+    ASSERT_EQ(r.status, 0) << r.err.toStdString();
+    ASSERT_EQ(pkg({QStringLiteral("fork"), QStringLiteral("fleet")}).status, 0);
+    EXPECT_EQ(row(pkg({QStringLiteral("list")}).out, QStringLiteral("fleet")).value(1), QStringLiteral("on"));
+    // A link in the scripts directory goes alone, never what it points to.
+    ASSERT_EQ(pkg({QStringLiteral("unfork"), QStringLiteral("fleet"), QStringLiteral("--yes")}).status, 0);
+    ASSERT_TRUE(QFile::link(m_bundled + QStringLiteral("/fleet"), copy));
+    ASSERT_EQ(pkg({QStringLiteral("unfork"), QStringLiteral("fleet"), QStringLiteral("--yes")}).status, 0);
+    EXPECT_FALSE(QFileInfo(copy).isSymLink());
+    EXPECT_TRUE(QFileInfo::exists(m_bundled + QStringLiteral("/fleet/package.json")));
+}
+
+TEST_F(PkgCommandTest, RefusesWhatItDoesNotKnow)
+{
+    for (const QStringList& args :
+         {QStringList{}, QStringList{QStringLiteral("bogus")}, QStringList{QStringLiteral("info")},
+          QStringList{QStringLiteral("list"), QStringLiteral("x")},
+          QStringList{QStringLiteral("list"), QStringLiteral("--yes")},
+          QStringList{QStringLiteral("disable"), QStringLiteral("x"), QStringLiteral("--yes")},
+          QStringList{QStringLiteral("info"), QStringLiteral("a b")},
+          QStringList{QStringLiteral("info"), QStringLiteral("x"), QStringLiteral("y")},
+          QStringList{QStringLiteral("list"), QStringLiteral("--config")}}) {
+        const Result r = pkg(args);
+        EXPECT_EQ(r.status, 2) << args.join(QLatin1Char(' ')).toStdString() << ": " << r.err.toStdString();
+        EXPECT_TRUE(r.err.contains(QLatin1String("Usage: afterglow pkg"))) << r.err.toStdString();
+    }
+    const Result help = pkg({QStringLiteral("--help")});
+    EXPECT_EQ(help.status, 0);
+    EXPECT_TRUE(help.out.startsWith(QLatin1String("Usage: afterglow pkg"))) << help.out.toStdString();
+    // No package and no config: an empty list, and no config file made.
+    const Result list = pkg({QStringLiteral("list")});
+    EXPECT_EQ(list.status, 0) << list.err.toStdString();
+    EXPECT_EQ(list.out, QStringLiteral("No packages.\n"));
+    EXPECT_FALSE(QFileInfo::exists(m_config));
+}
+
+int main(int argc, char** argv)
+{
+    QCoreApplication app(argc, argv);
+    ::testing::InitGoogleTest(&argc, argv);
+    return RUN_ALL_TESTS();
+}
