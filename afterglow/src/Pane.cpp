@@ -690,6 +690,20 @@ QString Pane::selectedText() const
     return QString::fromStdString(text);
 }
 
+QString Pane::selectedHtml(const QString& fontFamily) const
+{
+    std::string html;
+    {
+        std::lock_guard lock(m_mutex);
+        if (!selectionShown())
+            return {};
+        html = m_terminal.selectionHtml(m_selection, m_terminal.options().wordBoundaries, fontFamily.toStdString(),
+                                        MaxHtmlCopy);
+    }
+    // Converted after the lock, as selectedText() does.
+    return QString::fromStdString(html);
+}
+
 namespace {
 /// Scrolls so absolute row @p abs is shown, near the middle when it was off screen.
 void revealRow(AfterglowVt::Terminal& t, std::size_t abs)

@@ -111,6 +111,7 @@ enum class Action {
     CancelOverlay, ///< ends the focused pane's overlay, whose result is cancelled
     ShowMenu, ///< opens the context menu of the focused pane at its cursor
     ToggleReadOnly,
+    CopyHtml,
     Count, ///< not an action: the number of the values before it, for a test that goes through them
 };
 

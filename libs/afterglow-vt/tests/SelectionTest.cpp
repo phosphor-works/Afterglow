@@ -7,6 +7,8 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdio>
+
 using namespace AfterglowVt;
 using namespace AfterglowVt::Test;
 
@@ -300,4 +302,42 @@ TEST(Selection, HostLearnsWhichRowsAScrollMoved)
     ASSERT_TRUE(sel.followScroll(host.scrolls[2]));
     EXPECT_EQ(sel.anchor.row, base + 1);
     EXPECT_EQ(sel.head.row, base + 2);
+}
+
+namespace {
+std::string hex(Rgb c)
+{
+    char out[8];
+    std::snprintf(out, sizeof out, "#%02x%02x%02x", c.r, c.g, c.b);
+    return out;
+}
+} // namespace
+
+// The HTML of a selection: a <pre> in the font and the default colours, a
+// span for each run of another style, the markup characters escaped, and
+// the rows joined and trimmed as the text joins them.
+TEST(Selection, HtmlKeepsTheColorsAndAttributes)
+{
+    Term t(20, 4);
+    t.t.feed("\x1b[31mred\x1b[0m <&>  \r\n\x1b[1;7mbold\x1b[0m\x1b[4:3;38;2;1;2;3mwavy\x1b[0m");
+    const Selection sel = t.select(0, 0, 1, 19);
+    const std::string fg = hex(t.t.defaultForeground());
+    const std::string bg = hex(t.t.defaultBackground());
+    bool truncated = true;
+    EXPECT_EQ(t.t.selectionHtml(sel, DefaultWordBoundaries, "Mono 'X'<b>", 1 << 20, &truncated),
+              "<pre style=\"font-family:'Mono Xb',monospace;color:" + fg + ";background-color:" + bg + "\">"
+                  + "<span style=\"color:" + hex(t.t.paletteColor(1)) + ";\">red</span> &lt;&amp;&gt;\n"
+                  + "<span style=\"color:" + bg + ";background-color:" + fg + ";font-weight:bold;\">bold</span>"
+                  + "<span style=\"color:#010203;text-decoration:underline;text-decoration-style:wavy;\">wavy</span>"
+                  + "</pre>");
+    EXPECT_FALSE(truncated);
+    // A limit keeps whole lines, and closes what it opened.
+    const std::string cut = t.t.selectionHtml(sel, DefaultWordBoundaries, "", 160, &truncated);
+    EXPECT_TRUE(truncated);
+    EXPECT_LE(cut.size(), 160u);
+    EXPECT_NE(cut.find("red</span>"), std::string::npos) << cut;
+    EXPECT_EQ(cut.find("bold"), std::string::npos) << cut;
+    EXPECT_TRUE(cut.ends_with("</pre>")) << cut;
+    // No selection, no text.
+    EXPECT_EQ(t.t.selectionHtml(Selection{}, DefaultWordBoundaries, "", 1 << 20), "");
 }

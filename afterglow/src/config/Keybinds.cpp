@@ -112,6 +112,7 @@ const ActionInfo Actions[] = {
      {}},
     {Action::CopyMode, "copy_mode", "Keyboard Copy Mode", OfPane, {"Ctrl+Shift+Space"}},
     {Action::Copy, "copy", "Copy", OfPane | ReadsText | ThisComputer, {"Ctrl+Shift+C"}},
+    {Action::CopyHtml, "copy_html", "Copy as HTML", OfPane | ReadsText | ThisComputer, {}},
     {Action::Paste, "paste", "Paste", OfPane | ReadsText | ThisComputer, {"Ctrl+Shift+V"}},
     {Action::SelectAll, "select_all", "Select All", OfPane | ReadsText | ThisComputer, {"Ctrl+Shift+A"}},
     {Action::ClearScreen, "clear_screen", "Clear Screen and Scrollback", OfPane, {"Ctrl+Shift+K"}},

@@ -100,6 +100,7 @@ _afterglow_actions() {
         'show_last_visited_output:view last visited command output in pager'
         'copy_mode:keyboard copy mode'
         'copy:copy'
+        'copy_html:copy the selection as HTML with its colors'
         'paste:paste'
         'select_all:select all'
         'clear_screen:clear screen and scrollback'
