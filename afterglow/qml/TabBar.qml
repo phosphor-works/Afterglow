@@ -123,6 +123,15 @@ QQC.ToolBar {
             bar.revealedCount = count;
             Qt.callLater(bar.revealCurrent);
         }
+        // Show Tab Menu: the menu of the tab, below it, once it is in view.
+        function onTabMenuKeyRequested(index: int) {
+            bar.revealCurrent();
+            const item = tabs.itemAt(index);
+            if (!item)
+                return;
+            const p = item.mapToItem(bar, 0, item.height);
+            bar.controller.tabMenu(index, Math.max(0, p.x), p.y);
+        }
         // A key or a script moved a tab: the press now holds another tab's
         // place, so the drag stops until the next press.
         function onTabsMoved() {
@@ -214,6 +223,7 @@ QQC.ToolBar {
         }
 
         Repeater {
+            id: tabs
             // By count, not titles: tabs keep their items (and hover, clicks
             // under way and animations) when titles or the current tab change.
             model: bar.count

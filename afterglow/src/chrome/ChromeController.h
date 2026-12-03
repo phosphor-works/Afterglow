@@ -456,6 +456,12 @@ public:
         Q_EMIT renameTabRequested(index);
     }
     /// The tab's menu, at @p x, @p y (logical pixels).
+    /// Asks the tab bar to open the menu of tab @p index below its tab: only
+    /// the tab bar knows where the tab is. It answers with tabMenu().
+    void requestTabMenu(int index)
+    {
+        Q_EMIT tabMenuKeyRequested(index);
+    }
     Q_INVOKABLE void tabMenu(int index, qreal x, qreal y)
     {
         Q_EMIT tabMenuRequested(index, QPointF(x, y));
@@ -519,6 +525,7 @@ Q_SIGNALS:
     void moveTabRequested(int from, int to);
     void renameTabRequested(int index);
     void tabMenuRequested(int index, const QPointF& at);
+    void tabMenuKeyRequested(int index);
     void actionRequested(int id);
     void searchRequested(const QString& query, int direction);
 
