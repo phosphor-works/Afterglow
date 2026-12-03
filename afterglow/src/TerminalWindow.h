@@ -137,9 +137,6 @@ public:
     QStringList actionShortcuts(Action action) const;
     /// Switches to @p pane's tab, focuses it and raises the window.
     void revealPane(Pane* pane);
-    /// Shows the window if it is hidden or minimized, raises it and asks for
-    /// the keyboard. A quick terminal slides in.
-    void bringToFront();
     /// The pane beside @p pane on @p direction in its tab, as the focus
     /// actions find it: null at the edge. It lays the tab out first: a pane
     /// that a split just made has its place only from the next layout.
@@ -632,6 +629,9 @@ protected:
     void focusOutEvent(QFocusEvent* e) override;
 
 private:
+    /// Shows the window if it is hidden or minimized, raises it and asks for
+    /// the keyboard. A quick terminal slides in.
+    void bringToFront();
     struct Tab;
     /// Creates a pane and starts its shell sized for @p area (pane rect, pixels).
     /// With @p fallback, a program that fails to start leaves a held pane

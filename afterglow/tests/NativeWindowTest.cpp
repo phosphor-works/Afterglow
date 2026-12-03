@@ -10455,6 +10455,17 @@ TEST_F(NativeWindow, AScriptKeyModeThatEndsOtherwiseSaysWhy)
     ASSERT_TRUE(start(pane).isEmpty());
     ASSERT_TRUE(window->runAction(pane, Action::EndScriptKeyMode));
     EXPECT_EQ(ended, QStringList{in(window, "end_key")});
+    // An owner whose only copy the mode holds: the end key passes the mode's
+    // own owner, which the end of the mode frees. The event still names it.
+    {
+        QString only = QStringLiteral("only-owner-%1@1").arg(QString(64, QLatin1Char('x')));
+        ASSERT_TRUE(window->startScriptKeyMode(only, pane, QStringLiteral("Keys")).isEmpty());
+        only = QString();
+    }
+    ASSERT_TRUE(window->runAction(pane, Action::EndScriptKeyMode));
+    EXPECT_EQ(ended.last(),
+              QStringLiteral("only-owner-%1@1 %2 end_key").arg(QString(64, QLatin1Char('x'))).arg(window->id()));
+    ended.removeLast();
     // A handler error ends it through the failed callback of ScriptControl.
     ASSERT_TRUE(start(pane).isEmpty());
     control.endScriptKeyMode(owner, QStringLiteral("error"));
@@ -10689,6 +10700,11 @@ TEST_F(NativeWindow, AClickWithTheLinkModifierOpensAPathWithOpenFilesWith)
     }));
     EXPECT_EQ(tree.runs(), (QStringList{QStringLiteral("12"), QStringLiteral("12"), QStringLiteral("1")}));
     EXPECT_EQ(tree.openedWith(), (QStringList{tree.file(), QStringLiteral("1"), QStringLiteral("1")}));
+    // A run of the click without the modifier would come late: after the
+    // checks end and a wait, still three runs.
+    ASSERT_TRUE(pathChecksDone(window));
+    drain(500);
+    EXPECT_EQ(tree.runs().size(), 3) << tree.runs().join(QLatin1Char(' ')).toStdString();
 }
 
 TEST_F(NativeWindow, TheContextMenuOpensAndCopiesAPathLink)
@@ -14540,6 +14556,12 @@ TEST_F(NativeWindow, PaneOverviewCloseHasNoBackdropGhosting)
     ASSERT_TRUE(window->scriptOverviewMove(first, second, 0, {}, state).isEmpty());
     ASSERT_TRUE(window->scriptOverview(QStringLiteral("test@1"), first, QStringLiteral("choose"), state).isEmpty());
     ASSERT_FALSE(window->overviewOpen());
+    // Near the start of the close the backdrop hides the window almost
+    // whole, also where the window would show through: the capture waits
+    // until the window shows by at least 40%.
+    ASSERT_TRUE(waitFor([&] {
+        return window->overviewAmount() <= 0.6;
+    }));
     const auto midShot = captureShot(control.control, second, CaptureScope::Window);
     ASSERT_TRUE(midShot.error.isEmpty()) << midShot.error.toStdString();
     ASSERT_FALSE(midShot.image.isNull());
@@ -14762,7 +14784,7 @@ TEST_F(NativeWindow, AWindowThatClosesWithItsOverviewOpenTellsScriptsItClosed)
     EXPECT_TRUE(events.last().value(QStringLiteral("cards")).toList().isEmpty());
 }
 
-TEST_F(NativeWindow, RevealPaneKeepsMaximizedAndFullscreenAndUnminimizes)
+TEST_F(NativeWindow, RevealPaneKeepsMaximizedAndFullscreenAndClearsMinimized)
 {
     // QWindow::show() calls showNormal(), which drops these states at once:
     // revealPane must not call it on a window that shows.
@@ -14787,7 +14809,9 @@ TEST_F(NativeWindow, RevealPaneKeepsMaximizedAndFullscreenAndUnminimizes)
     EXPECT_EQ(window->focusedPane(), second);
     EXPECT_TRUE(window->windowStates().testFlag(Qt::WindowFullScreen));
 
-    // A minimized window shows again, in the state it had.
+    // A minimized window drops its minimized state, and keeps the state it
+    // had. The test checks the window's own states: what the compositor
+    // shows for them is the compositor's.
     window->setWindowStates(window->windowStates() | Qt::WindowMinimized);
     ASSERT_TRUE(window->windowStates().testFlag(Qt::WindowMinimized));
     window->revealPane(first);

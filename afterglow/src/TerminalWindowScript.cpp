@@ -314,10 +314,12 @@ void TerminalWindow::endScriptKeyMode(const QString& owner, const QString& reaso
 {
     if (!m_scriptKeyMode || m_scriptKeyMode->owner != owner)
         return;
+    // A caller can pass the mode's own owner, which the reset destroys.
+    const QString endedOwner = owner;
     m_scriptKeyMode.reset();
     updateKeyMode();
     if (!reason.isEmpty())
-        Q_EMIT scriptKeyModeEnded(owner, id(), reason);
+        Q_EMIT scriptKeyModeEnded(endedOwner, id(), reason);
 }
 
 QVariantMap TerminalWindow::overviewState() const
