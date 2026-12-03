@@ -109,6 +109,7 @@ _afterglow_actions() {
         'notify_on_finish:notify when the next command finishes'
         'monitor_activity:toggle the notice of new output'
         'monitor_silence:toggle the notice of no new output'
+        'toggle_read_only:toggle the input of the focused pane'
         'focus_left:focus pane left'
         'focus_right:focus pane right'
         'focus_up:focus pane above'

@@ -104,6 +104,7 @@ A held key also runs these actions once:
 - `notify_on_finish`
 - `monitor_activity`
 - `monitor_silence`
+- `toggle_read_only`
 
 `toggle_fullscreen` does nothing in a quick terminal. There, its key goes to the program, with the repeats of a held key.
 The other actions, such as focus, resize, scroll and font size, repeat while you hold the key.
@@ -313,6 +314,24 @@ The submenu also holds Notify When the Next Command Finishes. The monitors have 
 
 The monitors stay on when the pane moves to another tab, window or session.
 
+### Read-only pane
+
+Read-Only (`toggle_read_only`) makes the focused pane take no input, as Konsole's Read-only does.
+Use it to watch a program that a stray key must not reach, such as a server log or an agent.
+It is in the Pane submenu of the context menu, with a check mark when it is on, and in the command palette.
+It has no default key.
+
+While a pane is read-only:
+
+- Its program gets no keys, pastes, dropped text, input method text or mouse reports.
+- `afterglow ctl send-text`, `paste` and `send-key`, and the `send_text` effect of scripts, fail for the pane.
+- A press of the mouse selects text, as with Shift.
+- The key bindings, the scrollback, the search and copying work as usual.
+- A badge, "Read-only", shows at the top right while the pane has the focus.
+
+The answers to the queries of the program, such as the cursor position, still go to it.
+The state belongs to the pane and stays when the pane moves to another tab or window.
+
 ## Text hints
 
 Press Ctrl+Shift+H to run `show_hints`.
@@ -515,7 +534,7 @@ The menu has these groups, from the top:
 | Clipboard | Copy, Paste |
 | Text | Select All, Find…, and Search the Web while the pane has a selection |
 | Terminal | Clear Screen and Scrollback, Clear Scrollback, Save Scrollback…, Reset Terminal |
-| Pane submenu | Change Pane Title…, Zoom Pane, the four splits, Equalize Splits, Move Pane to New Tab, Move Pane to New Window, Close Pane, Close Other Panes |
+| Pane submenu | Change Pane Title…, Zoom Pane, Read-Only, the four splits, Equalize Splits, Move Pane to New Tab, Move Pane to New Window, Close Pane, Close Other Panes |
 | Tab submenu | The items of the menu of the current tab |
 | Session submenu, in the window of a mux session | Rename Session…, Detach Session, Switch Session… |
 | Window submenu | New Window, Change Window Title…, Close Window |

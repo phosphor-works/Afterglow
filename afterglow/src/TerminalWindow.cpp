@@ -4318,6 +4318,7 @@ bool TerminalWindow::handleShortcut(QKeyEvent* e)
                                               Action::ReloadConfig,
                                               Action::ToggleFullscreen,
                                               Action::TogglePaneZoom,
+                                              Action::ToggleReadOnly,
                                               Action::NotifyOnFinish};
     const auto heldRepeat = [e](Action action) {
         return e->isAutoRepeat()
@@ -4611,6 +4612,13 @@ bool TerminalWindow::performAction(Action action)
             m_focused->setMonitorSilence(m_focused->monitorsSilence() ? 0
                                                                       : m_settings.settings().silenceSeconds * 1000);
         return true;
+    case Action::ToggleReadOnly:
+        if (!m_focused)
+            return false;
+        m_focused->setReadOnly(!m_focused->readOnly());
+        updateChrome();
+        scheduleRender();
+        return true;
     case Action::ClosePane:
         if (m_focused) {
             const QPointer<Pane> pane = m_focused.data();
@@ -4892,6 +4900,7 @@ void TerminalWindow::updateChrome()
     }
     m_controller->setTabs(titles, m_currentTab, tabBarHeight() > 0 ? m_settings.settings().window.tabBarHeight : 0);
     m_controller->setSyncInput(m_currentTab < int(m_tabs.size()) && m_tabs[std::size_t(m_currentTab)]->syncInput);
+    m_controller->setReadOnly(m_focused && m_focused->readOnly());
     m_controller->setTabStatus(tabStatus);
     m_controller->setTabContexts(tabContexts);
 
@@ -5630,7 +5639,8 @@ void TerminalWindow::openContextMenu(const QPointF& pos, const LinkHover& link)
     items << menuSubmenu(
         QStringLiteral("Pane"), "view-split-left-right",
         {action(Action::RenamePane, "document-edit", pane),
-         action(Action::TogglePaneZoom, "zoom-fit-best", split && !m_overview.open), separator,
+         action(Action::TogglePaneZoom, "zoom-fit-best", split && !m_overview.open),
+         action(Action::ToggleReadOnly, "object-locked", pane), separator,
          action(Action::SplitRight, "view-split-left-right"), action(Action::SplitDown, "view-split-top-bottom"),
          action(Action::SplitLeft, "view-split-left-right"), action(Action::SplitUp, "view-split-top-bottom"),
          action(Action::EqualizeSplits, "distribute-horizontal-equal", split), separator,
@@ -5682,6 +5692,8 @@ std::optional<bool> TerminalWindow::actionChecked(Action action, const Pane* pan
         return pane && pane->monitorsActivity();
     case Action::MonitorSilence:
         return pane && pane->monitorsSilence();
+    case Action::ToggleReadOnly:
+        return pane && pane->readOnly();
     case Action::ToggleSyncInput:
         return syncsInput(pane);
     case Action::TogglePaneZoom: {
@@ -7169,7 +7181,8 @@ void TerminalWindow::paste(QClipboard::Mode mode)
 {
     // An overlay's program gets the paste while one runs over the pane.
     Pane* target = inputPane(m_focused);
-    if (!target) {
+    // Not the paste prompt of a pane that takes no input.
+    if (!target || target->readOnly()) {
         return;
     }
     if (sendPasteEvent(mode)) {
@@ -7312,7 +7325,9 @@ QPoint TerminalWindow::cellOf(Pane* pane, const QPointF& px) const
 
 bool TerminalWindow::sendMouse(Pane* pane, const QPointF& pos, int button, int action, Qt::KeyboardModifiers mods)
 {
-    if (!pane || (mods & Qt::ShiftModifier)) {
+    // A read-only pane's program does not hear of the mouse: the press
+    // selects, as with Shift.
+    if (!pane || (mods & Qt::ShiftModifier) || pane->readOnly()) {
         return false;
     }
     const AfterglowVt::Modes modes = pane->readTerminal([](const Terminal& t) {

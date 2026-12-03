@@ -122,6 +122,7 @@ const ActionInfo Actions[] = {
     {Action::NotifyOnFinish, "notify_on_finish", "Notify When the Next Command Finishes", OfPane, {}},
     {Action::MonitorActivity, "monitor_activity", "Monitor for Activity", OfPane, {}},
     {Action::MonitorSilence, "monitor_silence", "Monitor for Silence", OfPane, {}},
+    {Action::ToggleReadOnly, "toggle_read_only", "Read-Only", OfPane, {}},
     {Action::FocusLeft, "focus_left", "Focus Pane Left", OfPane, {"Ctrl+Shift+Left"}},
     {Action::FocusRight, "focus_right", "Focus Pane Right", OfPane, {"Ctrl+Shift+Right"}},
     {Action::FocusUp, "focus_up", "Focus Pane Above", OfPane, {"Ctrl+Shift+Up"}},

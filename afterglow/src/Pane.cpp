@@ -312,7 +312,8 @@ int Pane::rows() const
 
 bool Pane::sendInput(std::string_view bytes, bool reportFailure)
 {
-    if (bytes.empty() || !hasProgram() || m_held.load()) {
+    // A read-only pane refuses with no notice: the user asked for it.
+    if (bytes.empty() || m_readOnly || !hasProgram() || m_held.load()) {
         return bytes.empty();
     }
     if (m_scrollOnInput) {
@@ -341,7 +342,7 @@ bool Pane::sendInput(std::string_view bytes, bool reportFailure)
 std::optional<bool> Pane::sendInputAtPrompt(std::string_view bytes, AfterglowVt::ShellState& state)
 {
     state = AfterglowVt::ShellState::None;
-    if (m_session || bytes.empty() || !hasProgram() || m_held.load())
+    if (m_session || bytes.empty() || m_readOnly || !hasProgram() || m_held.load())
         return false;
     // The reader thread feeds the terminal under this lock: the shell stays
     // at its prompt until the bytes went, as MuxPane::inputAtPrompt does.
