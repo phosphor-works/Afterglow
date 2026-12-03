@@ -313,6 +313,8 @@ Press Ctrl+Shift and right-click a prompt, a command or its output to open the o
 Write one or more of `ctrl`, `shift`, `alt` and `super`, joined with `+`.
 The click needs these modifiers and no others.
 `Mouse.commandOutputClick` changes this click. `select` selects the output, and `none` makes it a plain right-click.
+A right-click that opens the context menu over the output of a command adds Copy Command Output, Select Command Output
+and Show Command Output in Pager to the menu. Each of them also makes the command the last visited one.
 
 The actions use `Terminal.pager`, which defaults to `less -R`.
 `Terminal.pagerOutputLimit` sets the output limit in KiB, from 1 to 65536. The default is 1024 (1 MiB).
@@ -567,6 +569,7 @@ The menu has these groups, from the top:
 | A link under the pointer | Open Link, Copy Link Address. For a path: Open File or Open Folder, Copy Path |
 | Clipboard | Copy, Paste |
 | Text | Select All, Copy as HTML, Find…, and Search the Web while the pane has a selection |
+| Command output, when the menu opens over the output of a command that shell integration recorded | Copy Command Output, Select Command Output, Show Command Output in Pager |
 | Terminal | Clear Screen and Scrollback, Clear Scrollback, Save Scrollback…, Reset Terminal |
 | Pane submenu | Change Pane Title…, Open File Manager Here, Zoom Pane, Read-Only, the four splits, Equalize Splits, Move Pane to New Tab, Move Pane to New Window, Close Pane, Close Other Panes |
 | Tab submenu | The items of the menu of the current tab |

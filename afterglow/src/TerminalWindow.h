@@ -1164,6 +1164,9 @@ private:
     /// Opens a command output of @p pane in Terminal.pager, in a new tab: the
     /// last output, or output region @p region. A failure is a notice.
     /// Always true: the key or click is handled.
+    /// Copy Command Output, Select Command Output or Show Command Output in
+    /// Pager (@p item, a menu id) of @p output in @p pane.
+    void actOnOutput(Pane* pane, std::uint64_t output, int item);
     bool showOutputInPager(Pane* pane, std::optional<std::uint64_t> region);
     void updateChrome();
     /// The command palette's list: every action but the palette itself and
@@ -2005,6 +2008,8 @@ private:
     LinkHover m_menuLink; ///< the link the menu was opened on
     /// The directory of the pane of the menu for Open File Manager Here, as the menu found it.
     QString m_menuDirectory;
+    /// The command output where the menu opened, for its Command Output items.
+    std::optional<std::uint64_t> m_menuOutput;
     QStringList m_menuCommands; ///< the token of the command that menu id MenuScriptBase + i runs
     /// The pane the context menu was opened on: its items act on it, even
     /// when the focus moved while the menu was open.

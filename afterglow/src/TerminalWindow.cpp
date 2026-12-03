@@ -110,6 +110,9 @@ constexpr int MenuOpenLink = 20000;
 constexpr int MenuCopyLink = 20001;
 constexpr int MenuSearchWeb = 20002;
 constexpr int MenuFileManager = 20003;
+constexpr int MenuCopyOutput = 20010;
+constexpr int MenuSelectOutput = 20011;
+constexpr int MenuPagerOutput = 20012;
 /// The characters of a selection that Search the Web sends, at most.
 constexpr qsizetype MaxWebSearchLength = 1000;
 constexpr int MenuScriptBase = 30000;
@@ -479,6 +482,10 @@ TerminalWindow::TerminalWindow(Services& services, const WindowOptions& options)
             // handler of folders: the file manager.
             if (paneAlive && !m_menuDirectory.isEmpty())
                 QDesktopServices::openUrl(QUrl::fromLocalFile(m_menuDirectory));
+        } else if (id == MenuCopyOutput || id == MenuSelectOutput || id == MenuPagerOutput) {
+            const std::optional<std::uint64_t> output = std::exchange(m_menuOutput, std::nullopt);
+            if (paneAlive && output)
+                actOnOutput(inputPane(pane), *output, id);
         } else if (id >= TabMenuRename) {
             runTabMenuItem(id);
         } else if (id >= MenuScriptBase) {
@@ -5629,6 +5636,42 @@ bool TerminalWindow::openPathWhenFound(Pane* pane, const QPointF& pos)
     return true;
 }
 
+void TerminalWindow::actOnOutput(Pane* pane, std::uint64_t output, int item)
+{
+    // It is the command that the user went to, as for a click on it.
+    pane->setLastVisitedOutput(output);
+    if (item == MenuPagerOutput) {
+        showOutputInPager(pane, output);
+        return;
+    }
+    if (item == MenuSelectOutput) {
+        if (pane->selectOutput(output)) {
+            // A selection as any other: Terminal.copyOnSelect copies it.
+            copyOnSelect(pane);
+            scheduleRender();
+        }
+        return;
+    }
+    const QVariantMap text = pane->readRegion(output, Pane::MaxHtmlCopy);
+    if (!text.value(QStringLiteral("available")).toBool()) {
+        NotificationCenter::instance().showNotice(
+            pane, tr("No command output"),
+            pane->regionArriving(output)
+                ? tr("The output of the command is still on its way from the session. Try again in a moment.")
+                : tr("The output of the command is no longer in the history."));
+        return;
+    }
+    // The lines of the output, as Select Command Output selects them: not the
+    // line breaks at its edges, and no last one that a paste into a shell
+    // would take for Return.
+    QString lines = text.value(QStringLiteral("text")).toString();
+    while (lines.startsWith(QLatin1Char('\n')))
+        lines.remove(0, 1);
+    while (lines.endsWith(QLatin1Char('\n')))
+        lines.chop(1);
+    QGuiApplication::clipboard()->setText(lines, QClipboard::Clipboard);
+}
+
 void TerminalWindow::openContextMenu(const QPointF& pos, const LinkHover& link)
 {
     // The items of actions take the palette's titles: the two say the same.
@@ -5668,6 +5711,16 @@ void TerminalWindow::openContextMenu(const QPointF& pos, const LinkHover& link)
           << separator << action(Action::SelectAll, "edit-select-all", pane)
           << action(Action::CopyHtml, "edit-copy", pane && inputPane(m_focused)->hasSelection())
           << action(Action::Search, "edit-find", pane);
+    // The command whose output is where the menu opens, as a click with
+    // Mouse.commandOutputModifier finds it.
+    m_menuOutput.reset();
+    if (pane && overCells(inputPane(m_focused), pos))
+        m_menuOutput = inputPane(m_focused)->commandOutputAtRow(cellAt(inputPane(m_focused), pos).y());
+    if (m_menuOutput) {
+        items << separator << menuEntry(MenuCopyOutput, QStringLiteral("Copy Command Output"), "edit-copy")
+              << menuEntry(MenuSelectOutput, QStringLiteral("Select Command Output"), "edit-select-all")
+              << menuEntry(MenuPagerOutput, QStringLiteral("Show Command Output in Pager"), "document-preview");
+    }
     // Only with a selection, which is the query.
     if (pane && inputPane(m_focused)->hasSelection() && !m_settings.settings().links.searchUrl.isEmpty())
         items << menuEntry(MenuSearchWeb, QStringLiteral("Search the Web"), "internet-web-browser");
