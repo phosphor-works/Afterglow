@@ -10,7 +10,7 @@ for each terminal. Two sessions of each terminal make a round:
 | Session | Pane program | Measures |
 | --- | --- | --- |
 | Output | pty_workload.py sequence: rows to fill the scrollback, then 64 MiB of ASCII, SGR colors and Unicode | The time from the first byte to the first commit of the window after the terminal answered a cursor report request that follows the output. The PSS of the terminal's processes and their GPU memory: idle after the start, with the scrollback full, and after the output |
-| DOOM-fire | DOOM-fire-zig (doomfire/build.sh), for --doomfire-seconds | The frames that the program wrote, as it counts them |
+| DOOM-fire | doomfire, the C port of DOOM-fire-zig (doomfire/build.sh), for --doomfire-seconds | The frames that the program wrote, as it counts them |
 
 The processes of a terminal are the process that the runner starts and its descendants, the tmux server of a tmux
 variant, and the aglow-mux daemon of a session pane, without the pane program. The PSS is the sum of their
@@ -77,7 +77,7 @@ def terminal_settings(terminal, base, font, size, scrollback):
 
 def tree_memory(roots, skip):
     """The PSS and the GPU memory of the processes of @p roots and their descendants, without the pane programs:
-    those whose first or second command word is one of @p skip (python3 CHILD, or DOOM-fire). The command line of
+    those whose first or second command word is one of @p skip (python3 CHILD, or doomfire). The command line of
     a terminal has them too, after its options. KiB."""
     table = nb.processes()
     pids = set()
@@ -263,7 +263,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('build', type=Path, help='the build directory of Afterglow')
     parser.add_argument('output', type=Path)
-    parser.add_argument('--doomfire', type=Path, required=True, help='DOOM-fire of doomfire/build.sh')
+    parser.add_argument('--doomfire', type=Path, required=True, help='doomfire of doomfire/build.sh')
     parser.add_argument('--terminals', nargs='+', choices=tl.TERMINALS, default=list(tl.TERMINALS))
     parser.add_argument('--rounds', type=int, default=3)
     parser.add_argument('--size', default='1920x1080')
@@ -298,7 +298,7 @@ def main():
         'commit': nb.command(['git', 'rev-parse', 'HEAD'], REPO), 'size': [width, height],
         'font': nb.command(['fc-match', args.font]), 'font_size': args.font_size, 'scrollback': args.scrollback,
         'mib': args.mib, 'rounds': args.rounds, 'doomfire_seconds': args.doomfire_seconds,
-        'zig': nb.command(['zig', 'version'])})
+        'doomfire_commit': nb.command(['git', 'rev-parse', 'HEAD'], doomfire.parent / 'src')})
     results = []
     with tempfile.TemporaryDirectory(prefix='agc-') as temp:
         for repeat in range(1, args.rounds + 1):

@@ -2,22 +2,19 @@
 # SPDX-FileCopyrightText: 2026 Phosphor Works Team
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Builds the DOOM-fire-zig of terminal_compare.py in DIR: the source at the
-# commit of zig-0.17.patch, with the patch, built with the zig of PATH (0.17).
-# The program is DIR/DOOM-fire. Usage: build.sh DIR
+# Builds the doomfire of terminal_compare.py in DIR: the C port of
+# DOOM-fire-zig at COMMIT, built with make and the C compiler of PATH.
+# The program is DIR/doomfire. Usage: build.sh DIR
 set -eu
 DIR=$1
-COMMIT=eb0631b141b5778eefc6f5767bb45f8974c1be71
-PATCH=$(cd "$(dirname "$0")" && pwd)/zig-0.17.patch
+COMMIT=e2d693e9bfd0f747bc3f9b4cb9aa9004a4f2d472
 mkdir -p "$DIR"
-cd "$DIR"
-if [ ! -d src ]; then
-    git init -q src
-    git -C src fetch -q --depth 1 https://github.com/const-void/DOOM-fire-zig.git "$COMMIT"
-    git -C src checkout -q FETCH_HEAD
-    git -C src apply "$PATCH"
+DIR=$(cd "$DIR" && pwd)
+if [ ! -d "$DIR/src" ]; then
+    git init -q "$DIR/src"
+    git -C "$DIR/src" fetch -q --depth 1 https://github.com/phosphor-works/doomfire.git "$COMMIT"
+    git -C "$DIR/src" checkout -q FETCH_HEAD
 fi
-cd src
-ZIG_GLOBAL_CACHE_DIR="$DIR/cache" ZIG_LOCAL_CACHE_DIR="$DIR/cache" \
-    zig build-exe -OReleaseFast -lc src/main.zig -femit-bin="$DIR/DOOM-fire"
-echo "$DIR/DOOM-fire"
+make -s -C "$DIR/src" doomfire >&2
+cp "$DIR/src/doomfire" "$DIR/doomfire"
+echo "$DIR/doomfire"

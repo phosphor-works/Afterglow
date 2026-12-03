@@ -108,6 +108,7 @@ Each frame is one write of 159 to 169 KiB to the terminal.
 The program counts the frames that it writes in 15 seconds.
 As a result, the frame rate shows how fast a terminal reads and parses output. It does not show the frames that the terminal shows on the display.
 The program is commit `eb0631b` with the port of `tools/bench/doomfire`, built with Zig 0.17.1 in `ReleaseFast` mode.
+Later runs use [doomfire](https://github.com/phosphor-works/doomfire), a C port of this program that `tools/bench/doomfire/build.sh` builds. It writes the same frame bytes.
 The cells per second column compares the terminals best, because the font and the window give each terminal a different grid.
 
 | Terminal | Grid | Frames per second (three rounds) | Median | Cells per second |
