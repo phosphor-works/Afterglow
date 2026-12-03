@@ -2784,8 +2784,13 @@ return {
         ASSERT_TRUE(bool(obsoleteReply));
         ASSERT_NO_FATAL_FAILURE(config(generation));
         host->reload();
+        // One read: the new job truncates the file before it writes its pid,
+        // so two reads can see the old pid and then the empty file (0), which
+        // also differs from the old pid. await() then ends on a check that is
+        // false again when it reads the file once more.
         ASSERT_TRUE(await([&] {
-            return pid() > 0 && pid() != previousPid;
+            const auto current = pid();
+            return current > 0 && current != previousPid;
         }));
         ASSERT_TRUE(await([&] {
             return killed(previousPid);
