@@ -356,6 +356,12 @@ QQC.ToolBar {
                     property real grabOffsetY: 0
 
                     onPressed: mouse => {
+                        // The menu opens on the press, as the menu of a pane
+                        // does: a drag to an item and a release choose it.
+                        if (mouse.button === Qt.RightButton) {
+                            const p = mapToItem(bar, mouse.x, mouse.y);
+                            bar.controller.tabMenu(tab.index, p.x, p.y);
+                        }
                         if (mouse.button === Qt.LeftButton) {
                             bar.dragCut = false;
                             pressPosition = mapToItem(bar, mouse.x, mouse.y);
@@ -428,10 +434,6 @@ QQC.ToolBar {
                     onClicked: mouse => {
                         if (mouse.button === Qt.MiddleButton)
                             bar.controller.closeTab(tab.index);
-                        else if (mouse.button === Qt.RightButton) {
-                            const p = mapToItem(bar, mouse.x, mouse.y);
-                            bar.controller.tabMenu(tab.index, p.x, p.y);
-                        }
                     }
                 }
 

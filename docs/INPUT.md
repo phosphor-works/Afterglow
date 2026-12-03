@@ -585,6 +585,9 @@ The menu has these groups, from the top:
 
 Shift and a right click also open the menu when the program in the pane reports the mouse, as in Ghostty.
 `show_menu` has no default key, so the Menu key and Shift+F10 go to the program.
+The menu of a pane and the menu of a tab open when the right button goes down. Hold it, move to an item and release
+it there to choose the item. A release where the button went down keeps the menu open.
+A right press outside an open menu closes it and opens the menu of the place under the pointer.
 The items have the titles of the command palette, and they show the keys of their actions.
 A check item shows a check mark when it is on, in the menu and in the command palette.
 

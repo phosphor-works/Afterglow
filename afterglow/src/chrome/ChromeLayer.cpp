@@ -377,6 +377,25 @@ bool ChromeLayer::wantsPointer(const QPointF& pos, const QEvent* event) const
     return result;
 }
 
+bool ChromeLayer::menuOverPanel(const QPointF& pos) const
+{
+    bool result = false;
+    // Chrome.qml declares menuOverPanel(x: real, y: real): bool.
+    if (m_root)
+        QMetaObject::invokeMethod(m_root.get(), "menuOverPanel", Q_RETURN_ARG(bool, result), Q_ARG(double, pos.x()),
+                                  Q_ARG(double, pos.y()));
+    return result;
+}
+
+bool ChromeLayer::menuReleaseAt(const QPointF& pos)
+{
+    bool result = false;
+    if (m_root)
+        QMetaObject::invokeMethod(m_root.get(), "menuReleaseAt", Q_RETURN_ARG(bool, result), Q_ARG(double, pos.x()),
+                                  Q_ARG(double, pos.y()));
+    return result;
+}
+
 void ChromeLayer::deliver(QEvent* event)
 {
     if (event->type() == QEvent::InputMethod && focusedItem()) {
