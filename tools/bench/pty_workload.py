@@ -14,6 +14,10 @@ input. For each acknowledgement, it appends "ACK READ WRITTEN" to
 OUTPUT.acks: when it read the Return key and when it wrote the acknowledgement,
 in CLOCK_MONOTONIC seconds.
 
+input-flood OUTPUT: as input-load, but the output is a full screen of fire
+under the first row (cells of 256-color backgrounds, as DOOM-fire draws) again
+and again, as fast as the terminal reads it.
+
 input OUTPUT DELAY: as input, but it waits DELAY milliseconds after it read the
 Return key before it writes. The frames that a terminal makes for the key itself
 then come before the acknowledgement (terminal_latency.py).
@@ -289,6 +293,23 @@ def transfer(result_path, aglow, mib, password, data):
         write_result(result_path, {'mib': mib, 'data': data, 'transfer_ms': times})
 
 
+def fire_frames(width, height, count=8):
+    """Full screens of fire under the first row: each cell a space on a
+    background of the fire's 256-color palette, which the frames change."""
+    palette = (16, 52, 88, 124, 160, 196, 202, 208, 214, 220, 226, 227, 228, 229, 230, 231)
+    generator = random.Random(1)
+    frames = []
+    for _ in range(count):
+        rows = []
+        for y in range(2, height + 1):
+            heat = (y - 1) * len(palette) // max(1, height)
+            cells = ''.join(f'\x1b[48;5;{palette[min(len(palette) - 1, max(0, heat + generator.randint(-2, 2)))]}m '
+                            for _ in range(width))
+            rows.append(f'\x1b[{y};1H{cells}')
+        frames.append((''.join(rows) + '\x1b[0m').encode())
+    return frames
+
+
 def main():
     if sys.argv[1:2] == ['image']:
         return image(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))
@@ -302,7 +323,7 @@ def main():
         return stream(int(sys.argv[2]), sys.argv[3:4] == ['away'])
     mode, result_path, *rest = sys.argv[1:]
     delay = float(rest[0]) / 1000 if rest else 0.0
-    if mode not in ('input', 'input-load') or len(rest) > 1 or (delay and mode != 'input'):
+    if mode not in ('input', 'input-load', 'input-flood') or len(rest) > 1 or (delay and mode != 'input'):
         raise ValueError('Unknown workload')
     original = termios.tcgetattr(0)
     tty.setraw(0)
@@ -314,6 +335,8 @@ def main():
     row = b'\x1b[32moutput-load\x1b[0m ' + b'0123456789' * 5 + b'\r\n'
     chunk = row * 256
     rate = 4194304 if mode == 'input-load' else 0
+    flood = mode == 'input-flood'
+    fire = []
     credit = 0.0
     previous = time.monotonic()
     first_ack = None
@@ -334,13 +357,20 @@ def main():
             if not pending:
                 if replies:
                     pending, replies = replies, b''
+                elif flood:
+                    width, height = os.get_terminal_size(1)
+                    if not fire or fire[0] != (width, height):
+                        fire = [(width, height), fire_frames(width, height), 0]
+                    frames = fire[1]
+                    pending = frames[fire[2] % len(frames)]
+                    fire[2] += 1
                 elif rate and credit >= len(chunk):
                     height = os.get_terminal_size(1).lines
                     pending = f'\x1b[2;{height}r\x1b[{height};1H'.encode() + chunk
                     credit -= len(pending)
             # With nothing to write and no output rate, sleep until input arrives
             # instead of waking the measured machine 500 times a second.
-            idle = not pending and not rate
+            idle = not pending and not rate and not flood
             readable, writable, _ = select.select([0], [1] if pending else [], [], None if idle else .002)
             if readable:
                 data = os.read(0, 4096)

@@ -266,11 +266,12 @@ int main(int argc, char** argv)
     };
     try {
         const QString mode = str("case"), out = str("output");
-        const QStringList modes{QStringLiteral("idle"),     QStringLiteral("idle-blink"), QStringLiteral("scroll"),
-                                QStringLiteral("wheel"),    QStringLiteral("resize"),     QStringLiteral("history"),
-                                QStringLiteral("input"),    QStringLiteral("input-load"), QStringLiteral("scripts"),
-                                QStringLiteral("attach"),   QStringLiteral("shader"),     QStringLiteral("panes"),
-                                QStringLiteral("overview"), QStringLiteral("image"),      QStringLiteral("transfer")};
+        const QStringList modes{QStringLiteral("idle"),    QStringLiteral("idle-blink"), QStringLiteral("scroll"),
+                                QStringLiteral("wheel"),   QStringLiteral("resize"),     QStringLiteral("history"),
+                                QStringLiteral("input"),   QStringLiteral("input-load"), QStringLiteral("input-flood"),
+                                QStringLiteral("scripts"), QStringLiteral("attach"),     QStringLiteral("shader"),
+                                QStringLiteral("panes"),   QStringLiteral("overview"),   QStringLiteral("image"),
+                                QStringLiteral("transfer")};
         if (!modes.contains(mode) || out.isEmpty() || str("config").isEmpty())
             throw std::runtime_error("Missing or invalid case/output/config");
         // The way to the pane's terminal: its own PTY (local), a session of
@@ -893,7 +894,9 @@ int main(int argc, char** argv)
             result.insert(QStringLiteral("input_content_since_frame"), distribution(sinceFrame));
             result.insert(QStringLiteral("frame_interval_nominal_ms"), frameInterval);
             result.insert(QStringLiteral("output_target_bytes_per_second"),
-                          mode == QLatin1String("input-load") ? 4194304 : 0);
+                          mode == QLatin1String("input-load")        ? 4194304
+                              : mode == QLatin1String("input-flood") ? -1
+                                                                     : 0);
         } else if (mode == QLatin1String("scripts")) {
             const QString scriptDir = QFileInfo(str("config")).absolutePath() + QStringLiteral("/benchmark-scripts");
             QDir().mkpath(scriptDir);
