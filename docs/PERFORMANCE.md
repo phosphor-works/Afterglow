@@ -72,16 +72,20 @@ The runner types the Return key through KWin's emulated input, as a keyboard doe
 The pane program writes an acknowledgment 50 ms after it reads the key.
 A sample is the time from the key to the first commit of the terminal's window after the acknowledgment, without the 50 ms.
 Each terminal had three runs of 300 samples. The 1-minute load average was between 0.9 and 3.8.
+The Afterglow rows come from a later build of the same day, on the same machine and in the same conditions.
+For these runs, the 1-minute load average was between 0.5 and 1.5.
+The other terminals keep their runs.
+The field `afterglow_rows` of the environment record names the commit.
 
 | Terminal | p50 (ms) | p95 (ms) | p99 (ms) | Maximum (ms) | Key to program p50 (ms) | Program to commit p50 (ms) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | kitty | 0.48 | 0.75 | 0.83 | 1.01 | 0.19 | 0.25 |
 | tmux in kitty | 0.57 | 0.87 | 1.00 | 3.45 | 0.22 | 0.30 |
 | Alacritty | 0.66 | 0.94 | 1.02 | 1.51 | 0.29 | 0.34 |
+| Afterglow | 0.79 | 1.04 | 1.12 | 2.50 | 0.33 | 0.41 |
 | foot | 0.81 | 0.96 | 1.07 | 6.30 | 0.13 | 0.67 |
+| Afterglow, session pane | 0.85 | 1.15 | 1.24 | 2.74 | 0.36 | 0.49 |
 | tmux in foot | 0.89 | 1.07 | 1.21 | 7.63 | 0.15 | 0.74 |
-| Afterglow | 0.90 | 1.24 | 1.38 | 2.48 | 0.32 | 0.54 |
-| Afterglow, session pane | 1.00 | 1.37 | 1.46 | 4.65 | 0.36 | 0.63 |
 | Ghostty | 1.59 | 2.17 | 2.33 | 8.99 | 0.91 | 0.69 |
 | Konsole | 10.79 | 11.08 | 11.17 | 12.55 | 0.43 | 10.34 |
 
