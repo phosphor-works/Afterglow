@@ -72,7 +72,10 @@ TEST(MuxProtocol, SessionNames)
 // protocol: this list and ProtocolVersion change together.
 TEST(MuxProtocol, TheKeysBelongToTheProtocolVersion)
 {
-    ASSERT_EQ(ProtocolVersion, 43) << "a new protocol version: update the key lists and the calls of this test";
+    ASSERT_EQ(ProtocolVersion, 44) << "a new protocol version: update the key lists and the calls of this test";
+    // Version 44 added the Credit input: the daemon makes the frames of a
+    // live pane only while the window has credit for them (AttachTest).
+    EXPECT_EQ(int(Attach::InputType::Credit), 19);
     // Version 43 changed the cells of the rows in the state frames: the width
     // and the flags of a cell come before its style id, a screen row leaves
     // out its blank cells at the end, and a history row of text goes as its
@@ -347,11 +350,12 @@ TEST(MuxProtocol, TheKeysBelongToTheProtocolVersion)
     // The Visible input and the Refresh go on the action channel: neither
     // waits behind the input of a program, and nor does the answer to a
     // download, whose program reads no input until it comes, and nor does
-    // the request of a page of history rows. Each of the eighteen input
-    // types is on one channel or the other.
-    for (const auto type :
-         {Attach::InputType::Kill, Attach::InputType::ClosePane, Attach::InputType::Visible, Attach::InputType::Refresh,
-          Attach::InputType::PaneForgotten, Attach::InputType::DownloadAnswer, Attach::InputType::Page})
+    // the request of a page of history rows, and nor does the credit of the
+    // frames. Each of the nineteen input types is on one channel or the
+    // other.
+    for (const auto type : {Attach::InputType::Kill, Attach::InputType::ClosePane, Attach::InputType::Visible,
+                            Attach::InputType::Refresh, Attach::InputType::PaneForgotten,
+                            Attach::InputType::DownloadAnswer, Attach::InputType::Page, Attach::InputType::Credit})
         EXPECT_TRUE(Attach::isAction(type)) << int(type);
     for (const auto type :
          {Attach::InputType::Bytes, Attach::InputType::Resize, Attach::InputType::Reset, Attach::InputType::Clear,
@@ -373,6 +377,23 @@ TEST(MuxProtocol, TheKeysBelongToTheProtocolVersion)
         // Nothing after the row.
         EXPECT_FALSE(Attach::decodeInput(Attach::encode(page) + '\x01')) << row;
     }
+    // Version 44: the credit of frames, a count of at least one.
+    for (const std::uint32_t credit : {1u, Attach::FrameCredit, 0xffffffffu}) {
+        Attach::Input give;
+        give.type = Attach::InputType::Credit;
+        give.pane = 6;
+        give.credit = credit;
+        const auto decoded = Attach::decodeInput(Attach::encode(give));
+        ASSERT_TRUE(decoded) << credit;
+        EXPECT_EQ(decoded->type, Attach::InputType::Credit);
+        EXPECT_EQ(decoded->pane, 6u);
+        EXPECT_EQ(decoded->credit, credit);
+        EXPECT_FALSE(Attach::decodeInput(Attach::encode(give) + '\x01')) << credit;
+    }
+    EXPECT_EQ(Attach::encode(Attach::Input{Attach::InputType::Credit, 6, {}, {}, false, {}, 0, 2}),
+              std::string("\x13\x06\x02", 3));
+    EXPECT_FALSE(Attach::decodeInput(std::string("\x13\x06\x00", 3)));
+    EXPECT_FALSE(Attach::decodeInput(std::string("\x13\x06", 2)));
     // Version 27: the answer to a download's question, or its stop, a byte.
     for (const auto reply :
          {Attach::DownloadReply::Refuse, Attach::DownloadReply::Accept, Attach::DownloadReply::Stop}) {

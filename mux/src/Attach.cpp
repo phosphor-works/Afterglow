@@ -459,6 +459,7 @@ bool Attachment::deliver(Session* session, const Attach::Input& message, bool wi
     case Attach::InputType::Kill:
     case Attach::InputType::ClosePane:
     case Attach::InputType::PaneForgotten:
+    case Attach::InputType::Credit: // readInput()
     case Attach::InputType::Layout:
     case Attach::InputType::ControlReply:
     case Attach::InputType::ControlReplyPart:
@@ -570,6 +571,17 @@ void Attachment::readInput(Session& session)
             }
             if (action->type == Attach::InputType::PaneForgotten) {
                 m_leftPanes.erase(action->pane);
+                continue;
+            }
+            if (action->type == Attach::InputType::Credit) {
+                // The credit of a link that went is nothing. A pane that links
+                // again, after a move away and back, may get the credit of the
+                // frames of its last link: it keeps FrameCredit at most.
+                if (const auto link = m_panes.find(action->pane); link != m_panes.end()) {
+                    std::uint32_t& credit = link->second.credit;
+                    credit = std::uint32_t(
+                        std::min<std::uint64_t>(std::uint64_t(credit) + action->credit, Attach::FrameCredit));
+                }
                 continue;
             }
             if (action->type != Attach::InputType::ClosePane) {
@@ -763,6 +775,7 @@ void Attachment::readLate(Session* session)
         case Attach::InputType::Visible:
         case Attach::InputType::Refresh:
         case Attach::InputType::Page:
+        case Attach::InputType::Credit:
         case Attach::InputType::Kill:
         case Attach::InputType::ClosePane:
         case Attach::InputType::PaneForgotten:
@@ -928,6 +941,15 @@ bool Attachment::sendFrame(PaneLink& l, MuxPane& pane)
         l.waiting.clear();
         ++l.frames;
     }
+    // Without credit, the changes of a live pane wait in its terminal, and
+    // the frame that the next credit lets go carries all of them: the window
+    // gets about as many frames as it draws. Nothing is read here, so the
+    // pane stays changed (takeChanged()), and its host calls wait in it for
+    // the frame that holds the text before them. The last frames of a
+    // program that exited go without credit: the window may be on its way
+    // out (a finished attachment), and they are few.
+    if (l.credit == 0 && !l.closed)
+        return false;
     // The first frame of a pane carries everything; later ones what
     // changed, and the history that waits.
     l.deferred = false;
@@ -968,6 +990,10 @@ bool Attachment::sendFrame(PaneLink& l, MuxPane& pane)
     l.started = true;
     std::string frame = std::move(*next);
     if (!frame.empty()) {
+        // A frame that the channel refuses took its credit too: it goes
+        // before any newer one.
+        if (l.credit > 0)
+            --l.credit;
         const WriteResult result = l.writer->tryWrite(frame);
         if (result == WriteResult::WouldBlock) {
             if (m_stats)
@@ -1165,11 +1191,12 @@ bool Attachment::busy() const
         // A frame that waits for a decode is no work: the pane wakes the
         // daemon when the decode's feed ends. Neither are the history and
         // the images of a pane that the window does not show: they wait for
-        // its screens.
-        if (!l.closed && !m_finish && !l.deferred && l.screens && l.state.pending())
+        // its screens. Nor a frame without credit: the window's Credit
+        // wakes the poll.
+        if (!l.closed && !m_finish && !l.deferred && l.credit > 0 && l.screens && l.state.pending())
             return true;
         // A pane that shows now: its screens catch up.
-        if (!l.closed && !m_finish && !l.deferred && l.shown && l.state.screensHeld())
+        if (!l.closed && !m_finish && !l.deferred && l.credit > 0 && l.shown && l.state.screensHeld())
             return true;
     }
     return false;

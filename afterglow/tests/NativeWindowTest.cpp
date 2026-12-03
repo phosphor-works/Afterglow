@@ -19373,6 +19373,63 @@ TEST_F(NativeWindow, ALaunchOfASessionThatThisProcessShowsOpensNoOtherWindow)
     destroyWindow(shown);
 }
 
+// A window of a session that `afterglow mux attach` opens (--mux-attach,
+// Application::openLaunch) takes a pane's frames as it draws them: the
+// daemon sends at most Attach::FrameCredit frames ahead of the window's
+// frames, and the window still shows all that the program wrote.
+TEST_F(NativeWindow, ASessionWindowTakesFramesAsItDrawsThem)
+{
+    MuxTest::TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    ASSERT_TRUE(shellSession(daemon, "flood")) << daemon.lastError();
+    const DaemonLookup lookup(daemon);
+    const int before = int(TerminalWindow::windows().size());
+    ASSERT_EQ(
+        openLaunchAndWait(*application, directory.path(),
+                          {{QStringLiteral("session"), QStringLiteral("flood")}, {QStringLiteral("takeover"), true}}),
+        QString());
+    ASSERT_EQ(int(TerminalWindow::windows().size()), before + 1);
+    QPointer<TerminalWindow> shown = TerminalWindow::windows().last();
+    QPointer<Pane> pane = shown->focusedPane();
+    ASSERT_TRUE(pane && pane->isSessionPane());
+    ASSERT_TRUE(waitFor(
+        [&] {
+            return pane && screenOf(pane).startsWith(QLatin1Char('$'));
+        },
+        5000))
+        << screenOf(pane).toStdString();
+    // The window draws at each of these (TerminalWindow::renderNow).
+    struct Draws : QObject
+    {
+        int count = 0;
+        bool eventFilter(QObject*, QEvent* e) override
+        {
+            if (e->type() == QEvent::UpdateRequest || e->type() == QEvent::Expose)
+                ++count;
+            return false;
+        }
+    } draws;
+    shown->installEventFilter(&draws);
+    MuxClient::FrameStats stats;
+    auto* const client = const_cast<MuxClient*>(pane->session());
+    client->setStats(&stats);
+    // One write for each line: far more reads of the PTY than draws.
+    ASSERT_TRUE(pane->sendInput("i=0; while [ $i -lt 20000 ]; do echo l$i; i=$((i+1)); done; echo E''ND\n"));
+    ASSERT_TRUE(waitFor(
+        [&] {
+            return pane && screenOf(pane).contains(QStringLiteral("\nEND"));
+        },
+        30000))
+        << screenOf(pane).toStdString();
+    client->setStats(nullptr);
+    shown->removeEventFilter(&draws);
+    EXPECT_GT(draws.count, 0);
+    EXPECT_LE(stats.frames, std::uint64_t(AfterglowMux::Attach::FrameCredit) * std::uint64_t(draws.count + 1))
+        << stats.frames << " frames, " << draws.count << " draws";
+    EXPECT_TRUE(screenOf(pane).contains(QStringLiteral("l19999\nEND"))) << screenOf(pane).toStdString();
+    destroyWindow(shown);
+}
+
 // Input larger than a frame of the attach stream goes in parts, all of them
 // in order.
 TEST_F(NativeWindow, ALargeInputReachesTheProgramOfASessionWhole)

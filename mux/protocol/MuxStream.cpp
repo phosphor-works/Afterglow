@@ -104,6 +104,8 @@ std::string encode(const Input& input)
         out.push_back(char(input.download));
     } else if (input.type == InputType::Page) {
         varint(out, input.row);
+    } else if (input.type == InputType::Credit) {
+        varint(out, input.credit);
     }
     return out;
 }
@@ -153,6 +155,13 @@ std::optional<Input> decodeInput(std::string_view frame)
         input.type = InputType::Page;
         input.row = r.varint(~std::uint64_t(0));
         if (!r.ok() || !r.done())
+            return std::nullopt;
+        return input;
+    }
+    if (type == std::uint8_t(InputType::Credit)) {
+        input.type = InputType::Credit;
+        input.credit = std::uint32_t(r.varint(0xffffffffu));
+        if (!r.ok() || !r.done() || input.credit == 0)
             return std::nullopt;
         return input;
     }

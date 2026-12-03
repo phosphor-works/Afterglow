@@ -226,10 +226,12 @@ struct Window
         std::string frame;
         for (auto& [id, other] : others) {
             auto* state = other->closed ? nullptr : stream->reader(other->channel);
+            std::uint32_t came = 0;
             while (state) {
                 const PhosphorChannel::ReadResult result = state->read(frame);
                 if (result == PhosphorChannel::ReadResult::Frame) {
                     ++other->frames;
+                    ++came;
                     std::string error;
                     if (!other->reader.apply(other->replica, frame, &error))
                         ADD_FAILURE() << "a frame of pane " << id << " does not apply: " << error;
@@ -241,12 +243,15 @@ struct Window
                     other->closed = true;
                 break;
             }
+            took(id, came);
         }
         if (auto* state = channel && !channelClosed ? stream->reader(channel) : nullptr) {
+            std::uint32_t came = 0;
             while (true) {
                 const PhosphorChannel::ReadResult result = state->read(frame);
                 if (result == PhosphorChannel::ReadResult::Frame) {
                     ++frames;
+                    ++came;
                     std::string error;
                     if (!reader.apply(replica, frame, &error))
                         ADD_FAILURE() << "a frame does not apply: " << error;
@@ -263,7 +268,42 @@ struct Window
                 }
                 break;
             }
+            took(pane, came);
         }
+    }
+
+    /// @p came frames of pane @p id came: as a client that draws nothing,
+    /// the window gives their credit back now (Attach::FrameCredit), or
+    /// keeps it in owed while creditOnReceipt is off.
+    void took(std::uint32_t id, std::uint32_t came)
+    {
+        if (came == 0)
+            return;
+        if (!creditOnReceipt) {
+            owed[id] += came;
+            return;
+        }
+        // A window that lost its session, as some tests want, sends nothing
+        // more. A credit that does not go stalls the pane's frames, which
+        // the test then misses.
+        (void)giveCredit(id, came);
+    }
+
+    /// Gives the daemon back the credit of @p count frames of pane @p id.
+    [[nodiscard]] bool giveCredit(std::uint32_t id, std::uint32_t count)
+    {
+        Attach::Input message;
+        message.type = Attach::InputType::Credit;
+        message.pane = id;
+        message.credit = count;
+        return send(message);
+    }
+
+    /// Gives back the credit of the frames of pane @p id that owed holds.
+    [[nodiscard]] bool payOwed(std::uint32_t id)
+    {
+        const std::uint32_t count = std::exchange(owed[id], 0);
+        return count == 0 || giveCredit(id, count);
     }
 
     /// The frames that came of pane @p id.
@@ -532,6 +572,11 @@ struct Window
     /// the default: a small one makes the daemon's events wait sooner.
     std::size_t streamWindow = 0;
     bool answerReports = true;
+    /// Off, the window keeps the credit of the frames that come in owed,
+    /// as a window that has not drawn them yet: the daemon makes no frame
+    /// of a pane past Attach::FrameCredit until payOwed().
+    bool creditOnReceipt = true;
+    std::map<std::uint32_t, std::uint32_t> owed;
     NullHost host;
     AfterglowVt::Terminal replica{20, 5, host};
     AfterglowVt::StateReader reader;
@@ -9269,4 +9314,204 @@ time.sleep(3600)
     EXPECT_FALSE(ended.call("list", {}, AfterglowProto::Run::Target));
     EXPECT_EQ(ended.error.code, Error::NoSuchSession);
     EXPECT_EQ(ended.error.message, "session 'gone' ended");
+}
+
+namespace {
+
+/// A command for the shell of a session that writes @p lines short lines,
+/// one write each, then @p tail, and then makes @p file: the program's
+/// output takes many reads of the PTY, more than Attach::FrameCredit frames.
+std::string floodCommand(int lines, const std::string& tail, const std::string& file)
+{
+    return "i=0; while [ $i -lt " + std::to_string(lines) + " ]; do echo l$i; i=$((i+1)); done; " + tail + "; : > '"
+        + file + "'\n";
+}
+
+} // namespace
+
+// A window that has not given the credit of its frames back gets no more
+// frames of the pane: the program's output waits in the daemon's terminal,
+// and the frame that the next credit lets go carries all of it.
+TEST(MuxAttach, OutputWithoutCreditComesInOneFrameWithTheLastState)
+{
+    TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    ASSERT_TRUE(shellSession(daemon, "sh")) << daemon.lastError();
+    Window w;
+    ASSERT_EQ(w.attach(daemon, "sh"), "");
+    ASSERT_TRUE(w.until([&] {
+        return contains(w.screen(), "$ ");
+    }));
+    // The daemon reads the actions in their order: the credit of the frames
+    // so far came back before the answers.
+    ASSERT_TRUE(w.roundTrip());
+    w.creditOnReceipt = false;
+    const int before = w.frames;
+    const std::string written = daemon.dir() + "/written";
+    ASSERT_TRUE(w.type(floodCommand(5000, "echo E''ND", written)));
+    ASSERT_TRUE(waitFor(
+        [&] {
+            return exists(written);
+        },
+        20s));
+    // Time for a frame on its way: none past the credit comes, and the
+    // window has not seen the end.
+    (void)w.until(
+        [] {
+            return false;
+        },
+        300ms);
+    EXPECT_EQ(w.frames - before, int(Attach::FrameCredit));
+    EXPECT_FALSE(contains(w.screen(), "\nEND")) << w.screen();
+    // The credit back: one frame has all that the program wrote since.
+    w.marker = "END";
+    const int paid = w.frames;
+    ASSERT_TRUE(w.payOwed(w.pane));
+    ASSERT_TRUE(w.until([&] {
+        return contains(w.screen(), "\nEND");
+    })) << w.screen();
+    EXPECT_EQ(w.markerFrame, paid + 1);
+    EXPECT_TRUE(contains(w.screen(), "l4999 ")) << w.screen();
+}
+
+// What changes while the window has no credit comes once it gives credit
+// back: the title, the size that the window measured, and a bell after the
+// text that rang it, in their order.
+TEST(MuxAttach, NoChangeIsLostWhileTheCreditIsOut)
+{
+    TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    ASSERT_TRUE(shellSession(daemon, "sh")) << daemon.lastError();
+    Window w;
+    ASSERT_EQ(w.attach(daemon, "sh"), "");
+    ASSERT_TRUE(w.until([&] {
+        return contains(w.screen(), "$ ");
+    }));
+    ASSERT_TRUE(w.roundTrip());
+    w.creditOnReceipt = false;
+    const std::string written = daemon.dir() + "/written";
+    ASSERT_TRUE(w.type(floodCommand(5000, "printf 'be''fore\\a\\033]2;flooded\\007af''ter\\n'", written)));
+    ASSERT_TRUE(waitFor(
+        [&] {
+            return exists(written);
+        },
+        20s));
+    ASSERT_TRUE(w.resize(30, 6));
+    (void)w.until(
+        [] {
+            return false;
+        },
+        300ms);
+    // The bell waits in the pane for the frame with the text before it.
+    EXPECT_FALSE(hasCall(w, Host::Kind::Bell));
+    EXPECT_NE(w.replica.title(), "flooded");
+    w.marker = "before";
+    ASSERT_TRUE(w.payOwed(w.pane));
+    ASSERT_TRUE(w.until([&] {
+        return w.replica.title() == "flooded" && contains(w.screen(), "beforeafter") && hasCall(w, Host::Kind::Bell)
+            && w.replica.screen().cols() == 30 && w.replica.screen().rows() == 6;
+    })) << w.screen();
+    const std::size_t bell = firstOf(w, Host::Kind::Bell);
+    ASSERT_LT(bell, w.callSentAfter.size());
+    EXPECT_GE(w.callSentAfter[bell], std::uint64_t(w.markerFrame));
+    // The credit flows on: the shell still answers.
+    w.creditOnReceipt = true;
+    ASSERT_TRUE(w.payOwed(w.pane));
+    ASSERT_TRUE(w.type("echo st''ill\n"));
+    ASSERT_TRUE(w.until([&] {
+        return contains(w.screen(), "still");
+    })) << w.screen();
+}
+
+// Each window has its own credit, for each pane: a window that holds the
+// credit of its frames does not slow the frames of another one.
+TEST(MuxAttach, ASlowWindowDoesNotSlowAFastOne)
+{
+    TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    ASSERT_TRUE(shellSession(daemon, "slow")) << daemon.lastError();
+    ASSERT_TRUE(shellSession(daemon, "fast")) << daemon.lastError();
+    Window slow;
+    Window fast;
+    ASSERT_EQ(slow.attach(daemon, "slow"), "");
+    ASSERT_EQ(fast.attach(daemon, "fast"), "");
+    for (Window* w : {&slow, &fast}) {
+        ASSERT_TRUE(w->until([&] {
+            return contains(w->screen(), "$ ");
+        }));
+        ASSERT_TRUE(w->roundTrip());
+    }
+    slow.creditOnReceipt = false;
+    const int before = slow.frames;
+    const std::string slowWritten = daemon.dir() + "/slow";
+    const std::string fastWritten = daemon.dir() + "/fast";
+    ASSERT_TRUE(slow.type(floodCommand(5000, "echo E''ND", slowWritten)));
+    ASSERT_TRUE(fast.type(floodCommand(5000, "echo E''ND", fastWritten)));
+    ASSERT_TRUE(slow.stream->flush(2000));
+    // The fast window gets all of its pane while the slow one reads nothing.
+    ASSERT_TRUE(fast.until(
+        [&] {
+            return contains(fast.screen(), "\nEND");
+        },
+        20s))
+        << fast.screen();
+    ASSERT_TRUE(waitFor(
+        [&] {
+            return exists(slowWritten) && exists(fastWritten);
+        },
+        20s));
+    (void)slow.until(
+        [] {
+            return false;
+        },
+        300ms);
+    EXPECT_EQ(slow.frames - before, int(Attach::FrameCredit));
+    EXPECT_FALSE(contains(slow.screen(), "\nEND")) << slow.screen();
+    ASSERT_TRUE(slow.payOwed(slow.pane));
+    ASSERT_TRUE(slow.until([&] {
+        return contains(slow.screen(), "\nEND");
+    })) << slow.screen();
+}
+
+// A window that goes while frames are on their way, whose credit never comes
+// back, leaves nothing behind: the next window of the session gets the
+// whole state on a credit of its own, and its late credit counts for
+// nothing.
+TEST(MuxAttach, ADetachWhileFramesAreOnTheirWayLeavesTheNextWindowItsCredit)
+{
+    TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    ASSERT_TRUE(shellSession(daemon, "sh")) << daemon.lastError();
+    Window first;
+    ASSERT_EQ(first.attach(daemon, "sh"), "");
+    ASSERT_TRUE(first.until([&] {
+        return contains(first.screen(), "$ ");
+    }));
+    ASSERT_TRUE(first.roundTrip());
+    first.creditOnReceipt = false;
+    const std::string written = daemon.dir() + "/written";
+    ASSERT_TRUE(first.type(floodCommand(5000, "echo E''ND", written)));
+    ASSERT_TRUE(first.stream->flush(2000));
+    ASSERT_TRUE(waitFor(
+        [&] {
+            return exists(written);
+        },
+        20s));
+    ASSERT_TRUE(daemon.call(Fn::Detach, Json::Array{"sh"})) << daemon.lastError();
+    ASSERT_TRUE(first.until([&] {
+        return first.got(Attach::EventType::Detached);
+    }));
+    EXPECT_FALSE(contains(first.screen(), "\nEND")) << first.screen();
+    // Late: the attachment finished.
+    (void)first.payOwed(first.pane);
+    (void)first.stream->flush(500);
+    Window second;
+    ASSERT_EQ(second.attach(daemon, "sh"), "");
+    ASSERT_TRUE(second.until([&] {
+        return contains(second.screen(), "\nEND");
+    })) << second.screen();
+    ASSERT_TRUE(second.type("echo st''ill\n"));
+    ASSERT_TRUE(second.until([&] {
+        return contains(second.screen(), "still");
+    })) << second.screen();
 }

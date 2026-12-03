@@ -396,6 +396,11 @@ public:
     /// until it shows, or until a Refresh (askRefresh()). It goes on the
     /// action channel, past the input that waits for a program.
     void sendVisible(std::uint32_t id, bool visible);
+    /// Gives the daemon back the credit of @p frames frames of pane @p id
+    /// (Attach::FrameCredit): the window drew them, or does not draw them
+    /// (Pane::sessionFramesDrawn). The frames of a pane that no Pane of a
+    /// window takes give theirs back as they come. On the action channel.
+    void giveCredit(std::uint32_t id, std::uint32_t frames);
     /// The input of pane @p id that waits for the channel, in bytes: the
     /// backlog that a file transfer or a drag of that pane holds back for.
     /// Any thread.
@@ -552,6 +557,10 @@ private:
     /// Tells each pane whose Refresh got its answer, and whose frames that
     /// the answer names applied, its newest ticket (Pane::sessionRefreshed).
     void tellRefreshed();
+    /// The GUI thread waits here and draws nothing meanwhile: the panes give
+    /// back the credit of the frames that came (Pane::sessionFramesDrawn),
+    /// or the frames that the wait reads would not come.
+    void releaseHeldCredit();
     /// One call of the daemon's on a connection of its own, while the session
     /// shows: the GUI thread waits for the answer. A failure is logged and
     /// gives nothing, with the daemon's words in @p error, and

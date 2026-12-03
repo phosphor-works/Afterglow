@@ -340,6 +340,65 @@ TEST(MuxClient, AReadOfAHiddenPaneGivesItsCurrentText)
     })) << replica();
 }
 
+// A pane that a window draws gives the credit of its session frames back
+// once the window drew them (Pane::sessionFramesDrawn): the daemon sends at
+// most Attach::FrameCredit frames ahead of the window's frames. A read of
+// the pane's text, which waits for frames while the GUI thread draws
+// nothing, gives the credit back itself.
+TEST(MuxClient, APaneThatAWindowDrawsTakesFramesAsTheWindowDrawsThem)
+{
+    using AfterglowVt::Terminal;
+    MuxTest::TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    Shown shown = show(daemon, "drawn");
+    ASSERT_TRUE(shown.client && shown.first);
+    Pane& pane = *shown.first;
+    const auto replica = [&pane] {
+        return pane.withTerminal([](Terminal& t) {
+            return t.text(Terminal::TextScope::Screen);
+        });
+    };
+    pane.setDrawnByWindow(true);
+    MuxClient::FrameStats stats;
+    shown.client->setStats(&stats);
+    // Lines a few milliseconds apart, each its own output of cat: far more
+    // reads of the PTY than the credit.
+    for (int i = 0; i < 40; ++i) {
+        ASSERT_TRUE(pane.sendInput("l" + std::to_string(i) + "\n"));
+        (void)waitFor(
+            [] {
+                return false;
+            },
+            5);
+    }
+    ASSERT_TRUE(pane.sendInput(std::string("EN") + "D\n"));
+    ASSERT_TRUE(waitFor([&] {
+        return stats.frames >= AfterglowMux::Attach::FrameCredit;
+    })) << stats.frames;
+    // No window drew them: no frame past the credit comes.
+    (void)waitFor(
+        [] {
+            return false;
+        },
+        300);
+    EXPECT_EQ(stats.frames, AfterglowMux::Attach::FrameCredit);
+    EXPECT_EQ(replica().find("END"), std::string::npos) << replica();
+    // A read of the text of a pane whose screens the daemon holds waits for
+    // its Refresh, and gets the text as it is now.
+    pane.setSessionVisible(false);
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_TRUE(pane.text(Terminal::TextScope::Screen).contains(QStringLiteral("END")));
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(MuxClient::RefreshWaitMs));
+    // Shown and drawn again, the frames follow the draws.
+    pane.setSessionVisible(true);
+    ASSERT_TRUE(pane.sendInput(std::string("af") + "ter\n"));
+    EXPECT_TRUE(waitFor([&] {
+        pane.sessionFramesDrawn();
+        return replica().find("after") != std::string::npos;
+    })) << replica();
+    shown.client->setStats(nullptr);
+}
+
 // A window binds its panes before it shows: the daemon hears that the user
 // cannot see them, maybe before their first frame went, then that the user
 // can. The size that the window measured meanwhile reaches the replica with

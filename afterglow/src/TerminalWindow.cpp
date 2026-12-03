@@ -728,6 +728,8 @@ QList<TerminalWindow*> TerminalWindow::windows()
 
 void TerminalWindow::bindPane(Pane* pane)
 {
+    // The credit of its session frames goes back at this window's frames.
+    pane->setDrawnByWindow(true);
     // The program's drag takes the keyboard, as a selection's drag does.
     connect(pane, &Pane::programDragStarting, this, &TerminalWindow::releaseSentKeys);
     connect(pane, &Pane::inputRejected, this, [pane] {
@@ -790,9 +792,14 @@ void TerminalWindow::bindPane(Pane* pane)
             m_inputMethodDirty = true;
         }
         // A pane nobody can see is drawn when it shows: its tab becoming
-        // current or the overview opening asks for that frame.
-        if (paneDrawn(pane))
+        // current or the overview opening asks for that frame. Its session
+        // frames give their credit back now: the daemon sends the next
+        // ones as they come. A hidden window draws nothing either.
+        const bool drawn = paneDrawn(pane);
+        if (drawn)
             scheduleRender();
+        if (!drawn || !isExposed())
+            pane->sessionFramesDrawn();
     });
     connect(pane, &Pane::shaderSignalsChanged, this, [this, pane] {
         if (paneDrawn(pane))
@@ -3294,6 +3301,16 @@ void TerminalWindow::ensureLayout()
 
 void TerminalWindow::renderNow()
 {
+    // The frame callback: what the session panes applied is drawn now, or
+    // never, and the daemon may send the next frames, which the next frame
+    // draws (Attach::FrameCredit). So it follows the display's rate.
+    for (const auto& tab : m_tabs) {
+        if (const SplitTree* tree = tab->splits.get()) {
+            tree->forEachPane([](Pane* p, const QRect&) {
+                p->sessionFramesDrawn();
+            });
+        }
+    }
     if (!m_splits || !isExposed() || !m_renderer->ensureSwapChain()) {
         return;
     }
