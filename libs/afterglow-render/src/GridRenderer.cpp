@@ -31,9 +31,11 @@
 #include <algorithm>
 #include <climits>
 #include <cmath>
+#include <cstring>
 #include <iterator>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -234,7 +236,7 @@ bool isIcon(char32_t cp)
 } // namespace
 
 void FrameBuilder::buildPane(const PaneSnapshot& s, const PaneParams& p, FontSet& fonts, GlyphCache& glyphs,
-                             std::vector<Instance>& out, Ranges& ranges)
+                             std::vector<Instance>& out, Ranges& ranges, Reuse* reuse)
 {
     const FontMetrics& m = fonts.metrics();
     const int cw = m.cellWidth;
@@ -248,8 +250,36 @@ void FrameBuilder::buildPane(const PaneSnapshot& s, const PaneParams& p, FontSet
         out.push_back({x, y, w, h, 0, 0, 0, 0, color, std::uint32_t(InstanceKind::Solid)});
     };
 
+    // With reuse: the instances from base on that are the same as the last
+    // build's, at the same places. A part made again is compared with the
+    // last build; a part copied from it is the same where it did not move.
+    const std::size_t base = out.size();
+    std::size_t same = 0;
+    bool matching = reuse != nullptr;
+    auto account = [&](std::size_t start, std::optional<std::uint32_t> copiedFrom) {
+        if (!matching)
+            return;
+        const std::size_t at = start - base, count = out.size() - start;
+        if (same != at) {
+            matching = false;
+            return;
+        }
+        if (copiedFrom && *copiedFrom == at) {
+            same += count;
+            return;
+        }
+        const std::vector<Instance>& previous = reuse->previous;
+        std::size_t equal = 0;
+        while (equal < count && at + equal < previous.size()
+               && std::memcmp(&out[start + equal], &previous[at + equal], sizeof(Instance)) == 0)
+            ++equal;
+        same += equal;
+        matching = equal == count;
+    };
+
     solid(float(p.rect.x()), float(p.rect.y()), float(p.rect.width()), float(p.rect.height()),
           (s.defaultBg & 0x00FFFFFFu) | (std::uint32_t(p.backgroundAlpha) << 24));
+    account(base, std::nullopt);
 
     // Blinking text (SGR 5) disappears in the off phase; its background stays.
     const bool hideBlinking = !p.textBlinkOn && s.hasBlinkingText;
@@ -397,8 +427,82 @@ void FrameBuilder::buildPane(const PaneSnapshot& s, const PaneParams& p, FontSet
         return cell.backgroundUsesWindowOpacity ? (cell.bg & 0x00ffffffu) | (std::uint32_t(p.backgroundAlpha) << 24)
                                                 : cell.bg;
     };
+
+    // The rows that did not change since the last build, and the cache of
+    // this build's rows. A row keeps its instances while its cells
+    // (rowStamp()) and what else it shows are the same: the pane's place and
+    // fonts (the context), the blink phase of a row with blinking text, the
+    // hovered link of a row with links, and the hover range of the hover
+    // row. The cursor's row under a settled block cursor and rows with extra
+    // block cursors take the cursors' text colour: they build each time.
+    RowCache::Context context{ox, oy, s.cols, cw, ch, m.baseline, dpr, p.allowSubpixel, p.backgroundAlpha};
+    const bool reusing = reuse && reuse->rows.context == context && reuse->rows.rows.size() == std::size_t(drawRows);
+    m_keepRows.assign(std::size_t(drawRows), 0);
+    if (reuse) {
+        RowCache& cache = reuse->rows;
+        cache.context = context;
+        cache.rows.resize(std::size_t(drawRows));
+        for (int y = 0; y < drawRows; ++y) {
+            RowCache::Row& row = cache.rows[std::size_t(y)];
+            const std::uint64_t stamp = s.rowStamp(y);
+            bool volatileRow = recolorUnderCursor && y == s.cursorY;
+            if (!extraBlocks.empty() && y < s.rows) {
+                const std::size_t first = std::size_t(y) * std::size_t(s.cols);
+                const auto it = std::lower_bound(extraBlocks.begin(), extraBlocks.end(), first,
+                                                 [](const auto& entry, std::size_t i) {
+                                                     return entry.first < i;
+                                                 });
+                volatileRow = volatileRow || (it != extraBlocks.end() && it->first < first + std::size_t(s.cols));
+            }
+            const bool hoverRow = y == p.hoverRow;
+            if (reusing && stamp != 0 && !volatileRow && row.stamp == stamp
+                && (!row.blinks || row.hideBlinking == hideBlinking) && (!row.links || row.hoveredLink == p.hoveredLink)
+                && row.hoverRow == hoverRow
+                && (!hoverRow || (row.hoverStart == p.hoverColStart && row.hoverEnd == p.hoverColEnd))) {
+                m_keepRows[std::size_t(y)] = 1;
+                continue;
+            }
+            // Built again below: what it shows now.
+            row.stamp = volatileRow ? 0 : stamp;
+            row.blinks = row.links = false;
+            for (int x = 0; x < s.cols; ++x) {
+                const SnapshotCell& cell = s.at(x, y);
+                row.blinks = row.blinks || (cell.attrs & BlinkAttr);
+                row.links = row.links || cell.link != 0;
+            }
+            row.hideBlinking = hideBlinking;
+            row.hoveredLink = p.hoveredLink;
+            row.hoverRow = hoverRow;
+            row.hoverStart = p.hoverColStart;
+            row.hoverEnd = p.hoverColEnd;
+        }
+    }
+    // One row of one layer (0 backgrounds, 1 text, 2 decorations): copied
+    // from the last build when it did not change, else made by @p make.
+    auto layerRow = [&](int y, int layer, const auto& make) {
+        const std::size_t start = out.size();
+        std::optional<std::uint32_t> copiedFrom;
+        if (m_keepRows[std::size_t(y)]) {
+            if (layer == 0)
+                ++reuse->rowsKept;
+            const RowCache::Row& row = reuse->rows.rows[std::size_t(y)];
+            const auto from = reuse->previous.begin() + std::ptrdiff_t(row.start[std::size_t(layer)]);
+            out.insert(out.end(), from, from + std::ptrdiff_t(row.count[std::size_t(layer)]));
+            copiedFrom = row.start[std::size_t(layer)];
+        } else {
+            if (reuse && layer == 0)
+                ++reuse->rowsBuilt;
+            make(y);
+        }
+        account(start, copiedFrom);
+        if (reuse) {
+            RowCache::Row& row = reuse->rows.rows[std::size_t(y)];
+            row.start[std::size_t(layer)] = std::uint32_t(start - base);
+            row.count[std::size_t(layer)] = std::uint32_t(out.size() - start);
+        }
+    };
     // Backgrounds, merged into horizontal runs.
-    for (int y = 0; y < drawRows; ++y) {
+    auto backgroundRow = [&](int y) {
         const float rowTop = oy + float(y * ch);
         if (s.lineSize(y) != AfterglowVt::LineSize::Single) {
             // Double-size line: the left half of the cells, twice as wide.
@@ -408,7 +512,7 @@ void FrameBuilder::buildPane(const PaneSnapshot& s, const PaneParams& p, FontSet
                     solid(ox + float(2 * x * cw), rowTop, float(2 * cw), float(ch), bg);
                 }
             }
-            continue;
+            return;
         }
         int x = 0;
         while (x < s.cols) {
@@ -425,11 +529,13 @@ void FrameBuilder::buildPane(const PaneSnapshot& s, const PaneParams& p, FontSet
             solid(ox + float(x * cw), rowTop, float((end - x) * cw), float(ch), bg);
             x = end;
         }
-    }
+    };
+    for (int y = 0; y < drawRows; ++y)
+        layerRow(y, 0, backgroundRow);
     ranges.textStart = out.size();
 
     // Text, after every background so overhangs are not covered.
-    for (int y = 0; y < drawRows; ++y) {
+    auto textRow = [&](int y) {
         const float baseline = oy + float(y * ch + m.baseline);
         const float rowTop = oy + float(y * ch);
         const AfterglowVt::LineSize lineSize = s.lineSize(y);
@@ -460,7 +566,7 @@ void FrameBuilder::buildPane(const PaneSnapshot& s, const PaneParams& p, FontSet
                 drawScaled(face, slot, cellText(c), cx, lineBaseline, 32, tall ? 1.0f : 0.5f, c.fg,
                            std::max<int>(1, c.width), rowTop, rowTop + float(ch));
             }
-            continue;
+            return;
         }
         int x = 0;
         while (x < s.cols) {
@@ -641,15 +747,17 @@ void FrameBuilder::buildPane(const PaneSnapshot& s, const PaneParams& p, FontSet
             }
             x = end;
         }
-    }
+    };
+    for (int y = 0; y < drawRows; ++y)
+        layerRow(y, 1, textRow);
 
     // Decorations, in the colour the cell's text is drawn in (a block cursor
     // recolours both), and hidden with blinking text in its off phase.
-    for (int y = 0; y < drawRows; ++y) {
+    auto decorationRow = [&](int y) {
         const float rowTop = oy + float(y * ch);
         const AfterglowVt::LineSize lineSize = s.lineSize(y);
         if (lineSize == AfterglowVt::LineSize::DoubleTop) {
-            continue; // decorations belong to the bottom half
+            return; // decorations belong to the bottom half
         }
         // Double-width lines double horizontally; the bottom half of a
         // double-height line also doubles vertically, measured from the top
@@ -736,7 +844,9 @@ void FrameBuilder::buildPane(const PaneSnapshot& s, const PaneParams& p, FontSet
                 solid(left, lineTop, cellW, th, fg);
             }
         }
-    }
+    };
+    for (int y = 0; y < drawRows; ++y)
+        layerRow(y, 2, decorationRow);
 
     ranges.cursorStart = out.size();
     ranges.cursorBelowText = blockCursor;
@@ -786,6 +896,10 @@ void FrameBuilder::buildPane(const PaneSnapshot& s, const PaneParams& p, FontSet
         for (const auto& c : s.extraCursors)
             if ((c.shape == AfterglowVt::CursorShape::Block) != blockCursor)
                 extraCursor(c);
+    if (reuse) {
+        account(ranges.cursorStart, std::nullopt);
+        reuse->firstChanged = same;
+    }
 }
 
 // --- WindowRenderer --------------------------------------------------------
@@ -1156,6 +1270,7 @@ void WindowRenderer::initResources(FontResources& res)
     if (!m_uniforms->create())
         throw std::runtime_error("grid uniform buffer allocation failed");
     m_instances.reset(rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::VertexBuffer, sizeof(Instance) * 8192));
+    m_frameUploaded = m_lastFrameHeld = false; // the new buffer holds no frame
     if (!m_instances->create())
         throw std::runtime_error("grid instance buffer allocation failed");
     ensureBindings(res);
@@ -1946,10 +2061,28 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
             && cache.allowSubpixel == pp.allowSubpixel && cache.hoveredLink == pp.hoveredLink
             && cache.hoverRow == pp.hoverRow && cache.hoverColStart == pp.hoverColStart
             && cache.hoverColEnd == pp.hoverColEnd;
+        // Of the pane's instances, how many lead the same as at its last build.
+        std::size_t paneSame = cache.instances.size();
         if (!reusable) {
+            // Rows name their glyphs: new fonts or a new glyph cache build
+            // every row again.
+            if (cache.fontEpoch != m_fontEpoch || cache.glyphEpoch != res.glyphs.epoch()
+                || cache.fontIdentity != res.fonts->identity())
+                cache.rows = {};
             m_scratch.clear();
             FrameBuilder::Ranges ranges;
-            m_builder.buildPane(*pane.snapshot, pp, *res.fonts, res.glyphs, m_scratch, ranges);
+            FrameBuilder::Reuse reuse{cache.rows, cache.instances};
+            try {
+                m_builder.buildPane(*pane.snapshot, pp, *res.fonts, res.glyphs, m_scratch, ranges, &reuse);
+            } catch (...) {
+                // The rows may describe the build that failed.
+                cache.rows = {};
+                cache.snapshotVersion = 0;
+                throw;
+            }
+            paneSame = reuse.firstChanged;
+            m_stats.rowsKept += reuse.rowsKept;
+            m_stats.rowsBuilt += reuse.rowsBuilt;
             cache.instances.swap(m_scratch);
             cache.ranges = ranges;
             cache.snapshotVersion = pane.snapshot->version;
@@ -1972,6 +2105,12 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
             cache.hoverColEnd = pp.hoverColEnd;
         }
         cache.seenFrame = m_frameCounter + 1;
+        // Drawn at the same place in the last frame: the instance buffer
+        // holds the leading instances that did not change.
+        if (cache.drawnFrame == m_frameCounter && cache.drawnAt == first)
+            m_sameRanges.push_back({first, std::uint32_t(paneSame), std::uint32_t(cache.instances.size())});
+        cache.drawnFrame = m_frameCounter + 1;
+        cache.drawnAt = first;
         m_frame.insert(m_frame.end(), cache.instances.begin(), cache.instances.end());
         return {first,
                 first + std::uint32_t(cache.ranges.textStart),
@@ -1983,7 +2122,13 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
                 pp.rect,
                 {}};
     };
+    // The last frame's instances, which the instance buffer holds when that
+    // frame uploaded them.
+    m_lastFrame.swap(m_frame);
+    m_lastFrameHeld = std::exchange(m_frameUploaded, false);
+    m_stats = {};
     m_frame.clear();
+    m_sameRanges.clear();
     m_ranges.clear();
     for (std::size_t index = 0; index < drawn.size(); ++index) {
         const Pane& pane = drawn[index];
@@ -2206,14 +2351,38 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
     updates->updateDynamicBuffer(m_uniforms.get(), 0, sizeof uniforms, uniforms);
 
     const auto bytes = quint32(m_frame.size() * sizeof(Instance));
+    // Of this frame's instances, the leading ones that the buffer holds from
+    // the last frame: a key that the shell echoes changes a few at the end.
+    std::size_t same = 0;
+    if (m_lastFrameHeld && bytes <= m_instances->size()) {
+        const std::size_t limit = std::min(m_frame.size(), m_lastFrame.size());
+        auto known = m_sameRanges.cbegin();
+        while (same < limit) {
+            if (known != m_sameRanges.cend() && known->first == same) {
+                // A pane that its builder compared: past its same instances, it differs.
+                same = std::min<std::size_t>(limit, same + known->same);
+                if (known->same < known->count)
+                    break;
+                ++known;
+                continue;
+            }
+            if (std::memcmp(&m_frame[same], &m_lastFrame[same], sizeof(Instance)) != 0)
+                break;
+            ++same;
+        }
+    }
     if (bytes > m_instances->size()) {
         m_instances.reset(rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::VertexBuffer, bytes + bytes / 2));
         if (!m_instances->create())
             throw std::runtime_error("grid instance buffer allocation failed");
     }
-    if (bytes > 0) {
-        updates->updateDynamicBuffer(m_instances.get(), 0, bytes, m_frame.data());
+    if (bytes > same * sizeof(Instance)) {
+        updates->updateDynamicBuffer(m_instances.get(), quint32(same * sizeof(Instance)),
+                                     bytes - quint32(same * sizeof(Instance)), m_frame.data() + same);
     }
+    m_frameUploaded = true;
+    m_stats.instances = m_frame.size();
+    m_stats.instancesUploaded = m_frame.size() - std::min(same, m_frame.size());
 
     // With shaders, the grid goes to an offscreen texture first.
     QRhiRenderTarget* gridTarget = target.renderTarget();

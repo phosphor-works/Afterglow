@@ -161,11 +161,59 @@ public:
         bool cursorBelowText = false;
     };
 
+    /// What the last build of a pane made of each of its rows, so that the
+    /// next build copies a row whose cells did not change
+    /// (PaneSnapshot::rowStamp()) instead of making it again. Clear it when
+    /// the fonts or the glyph cache change: the copies name their glyphs.
+    struct RowCache
+    {
+        struct Row
+        {
+            std::uint64_t stamp = 0; ///< the row's rowStamp(), or 0: build it again
+            bool blinks = false; ///< has blinking text, drawn with hideBlinking
+            bool hideBlinking = false;
+            bool links = false; ///< has links, drawn with hoveredLink
+            std::uint32_t hoveredLink = 0;
+            bool hoverRow = false; ///< was the hover row, drawn with hoverStart and hoverEnd
+            int hoverStart = 0, hoverEnd = -1;
+            /// Its backgrounds, text and decorations: where they start in
+            /// the last build, and how many instances.
+            std::array<std::uint32_t, 3> start{};
+            std::array<std::uint32_t, 3> count{};
+        };
+        std::vector<Row> rows;
+        /// What every row's instances depend on besides the row.
+        struct Context
+        {
+            float ox = 0, oy = 0;
+            int cols = 0;
+            int cellWidth = 0, cellHeight = 0, baseline = 0;
+            float dpr = 1;
+            bool allowSubpixel = true;
+            std::uint8_t backgroundAlpha = 255;
+            bool operator==(const Context&) const = default;
+        } context;
+    };
+
+    /// Lets buildPane() copy rows from the pane's last build.
+    struct Reuse
+    {
+        RowCache& rows;
+        const std::vector<Instance>& previous; ///< the instances of the last build, which @c rows describes
+        /// Set by buildPane(): the instances before it are the same as in
+        /// @c previous, at the same places.
+        std::size_t firstChanged = 0;
+        /// Set by buildPane(): the rows that it copied, and the rows that it made.
+        std::size_t rowsKept = 0;
+        std::size_t rowsBuilt = 0;
+    };
+
     /// Appends the pane's instances. Atlas pages grow with the visible working
     /// set; allocation failures throw before a partial frame can be submitted.
-    /// A glyph the atlas cannot hold is left out.
+    /// A glyph the atlas cannot hold is left out. With @p reuse, a row that
+    /// did not change since the last build is copied from that build.
     void buildPane(const PaneSnapshot& snap, const PaneParams& params, FontSet& fonts, GlyphCache& glyphs,
-                   std::vector<Instance>& out, Ranges& ranges);
+                   std::vector<Instance>& out, Ranges& ranges, Reuse* reuse = nullptr);
 
     void clearShapeCache()
     {
@@ -229,6 +277,7 @@ private:
     std::vector<int> m_runColumns;
     std::vector<int> m_columns;
     std::vector<std::uint32_t> m_clusters;
+    std::vector<char> m_keepRows; ///< buildPane(): the rows that it copies from the last build
     hb_buffer_t* m_hbBuffer = nullptr;
 };
 
@@ -563,6 +612,21 @@ public:
     /// image.
     static QImage readbackImage(QRhiReadbackResult& readback, bool yUp, bool opaque);
 
+    /// What the last frame built and sent to the GPU: the rows of panes
+    /// that it copied from their last build and the rows that it made, and
+    /// of its grid instances, how many it uploaded.
+    struct FrameStats
+    {
+        std::size_t rowsKept = 0;
+        std::size_t rowsBuilt = 0;
+        std::size_t instances = 0;
+        std::size_t instancesUploaded = 0;
+    };
+    const FrameStats& lastFrameStats() const noexcept
+    {
+        return m_stats;
+    }
+
     /// Renders the panes into an image instead of the window, through the
     /// same passes and post-processing. For tests and visual checks.
     QImage renderToImage(const QSize& size, const std::vector<Pane>& panes,
@@ -764,6 +828,22 @@ private:
 
     FrameBuilder m_builder;
     std::vector<Instance> m_frame;
+    /// The last m_frame, which the instance buffer holds when
+    /// m_lastFrameHeld.
+    std::vector<Instance> m_lastFrame;
+    FrameStats m_stats;
+    bool m_frameUploaded = false; ///< the instance buffer holds m_frame
+    bool m_lastFrameHeld = false; ///< the instance buffer holds m_lastFrame
+    /// The panes of m_frame drawn at the same place in m_lastFrame: where
+    /// each starts, how many of its leading instances are the same as there,
+    /// and how many it has.
+    struct SameRange
+    {
+        std::uint32_t first = 0;
+        std::uint32_t same = 0;
+        std::uint32_t count = 0;
+    };
+    std::vector<SameRange> m_sameRanges;
     std::vector<DrawRange> m_ranges;
     std::vector<DrawRange> m_dockRanges;
     /// Of each window dock this frame: its opacity, and the instance of its
@@ -794,7 +874,12 @@ private:
         int hoverColEnd = -1;
         std::vector<Instance> instances;
         FrameBuilder::Ranges ranges;
+        FrameBuilder::RowCache rows;
         std::uint64_t seenFrame = 0;
+        /// The frame (m_frameCounter) that last drew the pane, and where its
+        /// instances started in that frame's m_frame.
+        std::uint64_t drawnFrame = 0;
+        std::uint32_t drawnAt = 0;
     };
     std::unordered_map<std::uint64_t, PaneCache> m_paneCache; ///< by PaneSnapshot::identity
     std::unordered_map<std::uint64_t, PaneCache>
