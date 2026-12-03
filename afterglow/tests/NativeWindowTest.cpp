@@ -25359,6 +25359,56 @@ TEST_F(NativeWindow, TheMenuFocusFollowsTheHighlightedRowForAScreenReader)
     }));
 }
 
+// The text fields of the chrome have the edit menu of Qt Quick Controls. Its
+// items reach beyond the search bar, and still take the clicks: a click on
+// Select All selects the text of the field and closes the menu.
+TEST_F(NativeWindow, TheEditMenuOfTheSearchFieldTakesItsClicks)
+{
+    auto* layer = window->findChild<ChromeLayer*>();
+    ASSERT_NE(layer, nullptr);
+    ASSERT_TRUE(waitFor([&] {
+        return layer->rootItem() != nullptr;
+    }));
+    ASSERT_TRUE(window->runAction(window->focusedPane(), Action::Search));
+    ASSERT_TRUE(waitFor([&] {
+        return chromeFocusReady(layer);
+    }));
+    ASSERT_TRUE(nextFrame(window));
+    QQuickItem* field = nullptr;
+    for (auto* item : visualDescendants(layer->rootItem()))
+        if (item->isVisible() && QByteArray(item->metaObject()->className()).contains("TextField"))
+            field = item;
+    ASSERT_NE(field, nullptr);
+    field->setProperty("text", QStringLiteral("abc"));
+    const QPointF at = field->mapToScene(QPointF(field->width() / 2, field->height() / 2));
+    mouseAt(window, QEvent::MouseButtonPress, at, Qt::RightButton, Qt::RightButton);
+    mouseAt(window, QEvent::MouseButtonRelease, at, Qt::RightButton, Qt::NoButton);
+    // The row of Select All in the menu of the field.
+    QQuickItem* selectAll = nullptr;
+    ASSERT_TRUE(waitFor([&] {
+        for (auto* item : visualDescendants(layer->rootItem()->window()->contentItem()))
+            if (item->isVisible() && item->property("text").toString() == QLatin1String("Select All")
+                && QByteArray(item->metaObject()->className()).startsWith("MenuItem"))
+                selectAll = item;
+        return selectAll != nullptr;
+    }));
+    ASSERT_TRUE(nextFrame(window));
+    const QPointF row = selectAll->mapToScene(QPointF(selectAll->width() / 2, selectAll->height() / 2));
+    // Below the search bar, over a pane.
+    EXPECT_GT(row.y(), field->mapToScene(QPointF(0, field->height())).y());
+    EXPECT_TRUE(layer->wantsPointer(row));
+    mouseAt(window, QEvent::MouseButtonPress, row, Qt::LeftButton, Qt::LeftButton);
+    mouseAt(window, QEvent::MouseButtonRelease, row, Qt::LeftButton, Qt::NoButton);
+    EXPECT_TRUE(waitFor([&] {
+        return field->property("selectedText").toString() == QLatin1String("abc");
+    })) << field->property("selectedText").toString().toStdString();
+    EXPECT_TRUE(waitFor([&] {
+        return !selectAll->isVisible();
+    }));
+    // With the menu closed, the panes have the pointer again.
+    EXPECT_FALSE(layer->wantsPointer(row));
+}
+
 int main(int argc, char** argv)
 {
     // These tests open windows and send desktop-wide D-Bus signals (the

@@ -40,6 +40,11 @@ Item {
     // The history scrollbar does not take the wheel, so the wheel over it still
     // scrolls the pane or reaches the program.
     function wantsPointer(x: real, y: real, wheel: bool): bool {
+        // A popup of Qt Quick Controls is open, such as the edit menu of the
+        // search field, which reaches beyond the field: its items take the
+        // pointer, and a press elsewhere closes it.
+        if (QQC.Overlay.overlay && QQC.Overlay.overlay.visible)
+            return true;
         if (scriptDialog.active)
             return true;
         if (contextMenu.visible || titlePrompt.visible || confirmPrompt.visible)
