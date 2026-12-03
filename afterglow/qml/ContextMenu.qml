@@ -8,7 +8,9 @@ import QtQuick.Controls as QQC
 // itself, then a submenu beside the row that opened it, and so on. Panels
 // keep inside the window, flipping left or up near an edge, and a panel
 // taller than the window scrolls. Clicking outside closes everything; the
-// keyboard works on the innermost panel.
+// keyboard works on the innermost panel. The keyboard focus follows the
+// highlighted row, so that a screen reader reads it; with no row highlighted,
+// the innermost panel has it.
 //
 // Items: { id, title, shortcut, icon, enabled, checked, items (a submenu) }
 // or { separator: true }.
@@ -35,6 +37,7 @@ Item {
             panelModel.remove(panelModel.count - 1);
         while (panelModel.count < levels.length)
             panelModel.append({});
+        Qt.callLater(refocus);
     }
 
     function syncVisibility() {
@@ -61,11 +64,32 @@ Item {
     Component.onCompleted: syncVisibility()
 
     function takeFocus() {
-        keys.forceActiveFocus();
+        refocus();
     }
 
+    // The focus goes to the highlighted row of the innermost panel, else to
+    // that panel. Keys reach `menu` from either: the rows and the panels are
+    // inside it.
+    function refocus() {
+        if (!visible)
+            return;
+        const level = levels.length - 1;
+        const panel = panels.itemAt(level);
+        if (!panel) {
+            keys.forceActiveFocus();
+            return;
+        }
+        const row = panel.rowAt(currents[level]);
+        if (row && row.usable)
+            row.takeFocus();
+        else
+            panel.forceActiveFocus();
+    }
+    // Later: the panels and rows of a new level are made after the change.
+    onCurrentsChanged: Qt.callLater(refocus)
+
     function itemAt(level: int, index: int): var {
-        return level < levels.length ? levels[level].items[index] : undefined;
+        return level >= 0 && level < levels.length ? levels[level].items[index] : undefined;
     }
 
     function selectable(level: int, index: int): bool {
@@ -216,6 +240,9 @@ Item {
             }
 
             z: level
+            Accessible.role: Accessible.PopupMenu
+            Keys.forwardTo: [keys]
+            Accessible.name: level === 0 ? qsTr("Context menu") : (menu.itemAt(level - 1, menu.currents[level - 1]) || {}).title || ""
             width: Math.min(Math.max(spec.root ? 220 : 180, wanted), menu.width - 8)
             height: Math.min(column.implicitHeight + 10, menu.height - 8)
             x: spec.right + width + 4 <= menu.width ? spec.right : Math.max(4, spec.left - width)
@@ -262,6 +289,10 @@ Item {
                             width: column.width
                             height: separator ? divider.implicitHeight : menuItem.implicitHeight
 
+                            function takeFocus() {
+                                menuItem.forceActiveFocus();
+                            }
+
                             QQC.MenuSeparator {
                                 id: divider
                                 visible: entry.separator
@@ -286,6 +317,9 @@ Item {
                                 checked: entry.modelData.checked === true
                                 rightPadding: shortcut.implicitWidth + 24
                                 Accessible.description: entry.modelData.shortcut || ""
+                                // The menu's keys, not the button's: Space and
+                                // Return act on the highlighted row.
+                                Keys.forwardTo: [keys]
                                 onTriggered: menu.activate(panel.level, entry.index)
 
                                 QQC.Label {

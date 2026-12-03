@@ -17545,7 +17545,7 @@ TEST_F(NativeWindow, MonitorsTellOfActivityAndOfSilenceInAPane)
     int notifyMenus = 0;
     for (const QVariant& item : chrome->contextMenu().value(QStringLiteral("items")).toList()) {
         EXPECT_FALSE(titleOf(item).startsWith(QLatin1String("Monitor for"))) << titleOf(item).toStdString();
-        EXPECT_NE(titleOf(item), QLatin1String("Notify on Next Command Finish"));
+        EXPECT_NE(titleOf(item), Keybinds::title(Action::NotifyOnFinish));
         if (titleOf(item) == QLatin1String("Notify")) {
             ++notifyMenus;
             notify = item.toMap().value(QStringLiteral("items")).toList();
@@ -17553,7 +17553,7 @@ TEST_F(NativeWindow, MonitorsTellOfActivityAndOfSilenceInAPane)
     }
     ASSERT_EQ(notifyMenus, 1);
     ASSERT_EQ(notify.size(), 3);
-    EXPECT_EQ(titleOf(notify[0]), QStringLiteral("Notify on Next Command Finish"));
+    EXPECT_EQ(titleOf(notify[0]), QStringLiteral("Notify When the Next Command Finishes"));
     EXPECT_EQ(titleOf(notify[1]), QStringLiteral("Monitor for Activity"));
     EXPECT_EQ(titleOf(notify[2]), QStringLiteral("Monitor for Silence"));
     EXPECT_FALSE(notify[0].toMap().value(QStringLiteral("checked")).toBool());
@@ -24283,6 +24283,277 @@ TEST_F(NativeWindow, RestoreAfterALogoutShowsASessionAgainOrSaysThatItEnded)
         5000))
         << (note->panes().isEmpty() ? std::string() : screenOf(note->panes().first()).toStdString());
     closeAsALogout();
+}
+
+// show_menu opens the context menu of the focused pane at its cursor. It has
+// no key, so that the Menu key and Shift+F10 stay the program's. The
+// palette, afterglow ctl action and scripts reach it.
+TEST_F(NativeWindow, ShowMenuOpensThePaneMenuAndHasNoKey)
+{
+    auto* chrome = window->findChild<ChromeController*>();
+    ASSERT_NE(chrome, nullptr);
+    Pane* first = window->focusedPane();
+    ASSERT_NE(first, nullptr);
+    EXPECT_EQ(Keybinds::fromToken(QStringLiteral("show_menu")), Action::ShowMenu);
+    EXPECT_TRUE(window->actionShortcuts(Action::ShowMenu).isEmpty());
+    PaneLaunchOptions launch;
+    launch.command = catWithoutEcho();
+    QString error;
+    Pane* second = window->splitPane(first, SplitTree::Direction::Right, launch, &error);
+    ASSERT_NE(second, nullptr) << error.toStdString();
+    ASSERT_TRUE(waitFor([&] {
+        return !window->accessiblePaneRect(second).isEmpty();
+    }));
+    ASSERT_TRUE(application->control().runClientAction(first->id(), QStringLiteral("show_menu")).isEmpty());
+    ASSERT_TRUE(chrome->contextMenuOpen());
+    // At the cursor of the pane named, which is in the left half.
+    const QPointF at(chrome->contextMenu().value(QStringLiteral("x")).toDouble(),
+                     chrome->contextMenu().value(QStringLiteral("y")).toDouble());
+    EXPECT_TRUE(QRectF(window->mapFromGlobal(window->accessiblePaneRect(first).topLeft()),
+                       window->accessiblePaneRect(first).size())
+                    .contains(at))
+        << at.x() << "," << at.y();
+    EXPECT_EQ(window->focusedPane(), first);
+    chrome->closeContextMenu();
+    ASSERT_TRUE(waitFor([&] {
+        return !chrome->contextMenuOpen();
+    }));
+    // From the palette, on the focused pane.
+    ASSERT_TRUE(window->runAction(second, Action::CommandPalette));
+    bool listed = false;
+    for (const QVariant& entry : chrome->actions())
+        listed = listed || entry.toMap().value(QStringLiteral("id")).toInt() == int(Action::ShowMenu);
+    EXPECT_TRUE(listed);
+    chrome->runAction(int(Action::ShowMenu));
+    EXPECT_FALSE(chrome->paletteOpen());
+    EXPECT_TRUE(chrome->contextMenuOpen());
+    EXPECT_EQ(window->focusedPane(), second);
+}
+
+// Shift and a right click open the menu whatever Mouse.rightClick does, and
+// also over a program that reports the mouse, as in Ghostty.
+TEST_F(NativeWindow, ShiftAndARightClickOpenTheMenuOverAnyProgramAndSetting)
+{
+    restartApplication(QStringLiteral("right-paste.conf"),
+                       testSettings({{QStringLiteral("Mouse"),
+                                      QJsonObject{{QStringLiteral("rightClick"), QStringLiteral("extend")}}}}),
+                       catWithoutEcho());
+    if (HasFatalFailure())
+        return;
+    Pane* pane = window->focusedPane();
+    ASSERT_NE(pane, nullptr);
+    auto* chrome = window->findChild<ChromeController*>();
+    ASSERT_NE(chrome, nullptr);
+    const QPointF at = cellCentre(window, pane, 2, 1);
+    const auto rightClick = [&](Qt::KeyboardModifiers modifiers) {
+        mouseAt(window, QEvent::MouseButtonPress, at, Qt::RightButton, Qt::RightButton, modifiers);
+        mouseAt(window, QEvent::MouseButtonRelease, at, Qt::RightButton, Qt::NoButton, modifiers);
+        return settleQueued();
+    };
+    const auto closeMenu = [&] {
+        chrome->closeContextMenu();
+        return waitFor([&] {
+            return !chrome->contextMenuOpen();
+        });
+    };
+    for (const bool reports : {false, true}) {
+        SCOPED_TRACE(reports ? "the program reports the mouse" : "the program does not report the mouse");
+        if (reports) {
+            feedFromReader(pane, "\x1b[?1000h");
+            ASSERT_TRUE(settleQueued());
+        }
+        ASSERT_TRUE(rightClick(Qt::NoModifier));
+        EXPECT_FALSE(chrome->contextMenuOpen());
+        ASSERT_TRUE(rightClick(Qt::ShiftModifier));
+        EXPECT_TRUE(chrome->contextMenuOpen());
+        ASSERT_TRUE(closeMenu());
+    }
+}
+
+// The menu says what the palette says, and shows the keys of the actions.
+// The tab bar's menu and the Tab submenu are one list, with the keys too.
+TEST_F(NativeWindow, MenusTakeThePaletteTitlesAndKeysAndShareTheTabItems)
+{
+    auto* chrome = window->findChild<ChromeController*>();
+    ASSERT_NE(chrome, nullptr);
+    Pane* pane = window->focusedPane();
+    ASSERT_NE(pane, nullptr);
+    PaneLaunchOptions launch;
+    launch.command = catWithoutEcho();
+    Pane* other = window->openTab(launch, nullptr);
+    ASSERT_NE(other, nullptr);
+    ASSERT_TRUE(window->runAction(other, Action::PreviousTab));
+    ASSERT_EQ(window->focusedPane(), pane);
+    ASSERT_TRUE(window->runAction(pane, Action::ShowMenu));
+    ASSERT_TRUE(chrome->contextMenuOpen());
+    const QVariantList paneMenu = chrome->contextMenu().value(QStringLiteral("items")).toList();
+    QStringList titles;
+    QVariantList tabSubmenu;
+    std::function<void(const QVariantList&)> walk = [&](const QVariantList& items) {
+        for (const QVariant& item : items) {
+            const QVariantMap entry = item.toMap();
+            if (entry.contains(QStringLiteral("items"))) {
+                if (entry.value(QStringLiteral("title")) == QLatin1String("Tab"))
+                    tabSubmenu = entry.value(QStringLiteral("items")).toList();
+                walk(entry.value(QStringLiteral("items")).toList());
+                continue;
+            }
+            if (!entry.contains(QStringLiteral("id")))
+                continue;
+            const QString title = entry.value(QStringLiteral("title")).toString();
+            titles << title;
+            const int id = entry.value(QStringLiteral("id")).toInt();
+            if (id > int(Action::None) && id < int(Action::Count)) {
+                EXPECT_EQ(title, Keybinds::title(Action(id)));
+                EXPECT_EQ(entry.value(QStringLiteral("shortcut")).toString(),
+                          window->actionShortcuts(Action(id)).value(0))
+                    << title.toStdString();
+            }
+        }
+    };
+    walk(paneMenu);
+    for (const char* expected : {"Clear Screen and Scrollback", "Reset Terminal", "Close Pane", "Close Other Panes",
+                                 "Change Pane Title…", "Find…", "Open Config File"})
+        EXPECT_TRUE(titles.contains(QString::fromUtf8(expected))) << expected;
+    for (const char* gone : {"Clear", "Reset", "Close Split", "Close Other Splits", "Change Title…", "Open Config"})
+        EXPECT_FALSE(titles.contains(QString::fromUtf8(gone))) << gone;
+    chrome->closeContextMenu();
+    ASSERT_TRUE(waitFor([&] {
+        return !chrome->contextMenuOpen();
+    }));
+
+    // The tab bar's menu of the current tab is the Tab submenu.
+    chrome->tabMenu(0, 50, 15);
+    ASSERT_TRUE(chrome->contextMenuOpen());
+    const QVariantList tabMenu = chrome->contextMenu().value(QStringLiteral("items")).toList();
+    EXPECT_EQ(tabMenu, tabSubmenu);
+    QHash<QString, QVariantMap> byTitle;
+    for (const QVariant& item : tabMenu)
+        byTitle.insert(item.toMap().value(QStringLiteral("title")).toString(), item.toMap());
+    EXPECT_EQ(byTitle.value(QStringLiteral("New Tab")).value(QStringLiteral("shortcut")).toString(),
+              window->actionShortcuts(Action::NewTab).value(0));
+    EXPECT_FALSE(window->actionShortcuts(Action::NewTab).isEmpty());
+    EXPECT_EQ(byTitle.value(QStringLiteral("Move Tab Right")).value(QStringLiteral("shortcut")).toString(),
+              window->actionShortcuts(Action::MoveTabRight).value(0));
+    EXPECT_TRUE(byTitle.contains(QStringLiteral("Detach Tab to New Window")));
+    EXPECT_TRUE(byTitle.contains(QStringLiteral("Close Tabs to the Right")));
+    // Input to All Panes of the Tab, of the tab that the menu is of: the
+    // other tab, which does not show.
+    chrome->closeContextMenu();
+    ASSERT_TRUE(waitFor([&] {
+        return !chrome->contextMenuOpen();
+    }));
+    chrome->tabMenu(1, 50, 15);
+    ASSERT_TRUE(chrome->contextMenuOpen());
+    QVariantMap sync;
+    for (const QVariant& item : chrome->contextMenu().value(QStringLiteral("items")).toList())
+        if (item.toMap().value(QStringLiteral("title")) == Keybinds::title(Action::ToggleSyncInput))
+            sync = item.toMap();
+    ASSERT_FALSE(sync.isEmpty());
+    EXPECT_FALSE(sync.value(QStringLiteral("checked")).toBool());
+    chrome->activateMenuItem(sync.value(QStringLiteral("id")).toInt());
+    EXPECT_FALSE(window->syncsInput(pane));
+    EXPECT_TRUE(window->syncsInput(other));
+    EXPECT_EQ(window->focusedPane(), pane);
+}
+
+// The palette shows the state of a check item, as the menu does: its title
+// has no "Toggle".
+TEST_F(NativeWindow, ThePaletteShowsTheStateOfACheckItem)
+{
+    auto* chrome = window->findChild<ChromeController*>();
+    ASSERT_NE(chrome, nullptr);
+    Pane* pane = window->focusedPane();
+    ASSERT_NE(pane, nullptr);
+    const auto entryOf = [&](Action action) {
+        for (const QVariant& entry : chrome->actions())
+            if (entry.toMap().value(QStringLiteral("id")).toInt() == int(action))
+                return entry.toMap();
+        return QVariantMap();
+    };
+    ASSERT_TRUE(window->runAction(pane, Action::CommandPalette));
+    EXPECT_EQ(entryOf(Action::MonitorActivity).value(QStringLiteral("title")).toString(),
+              QStringLiteral("Monitor for Activity"));
+    EXPECT_EQ(entryOf(Action::MonitorActivity).value(QStringLiteral("checked")), QVariant(false));
+    EXPECT_FALSE(entryOf(Action::Copy).contains(QStringLiteral("checked")));
+    chrome->runAction(int(Action::MonitorActivity));
+    ASSERT_TRUE(pane->monitorsActivity());
+    ASSERT_TRUE(window->runAction(pane, Action::CommandPalette));
+    EXPECT_EQ(entryOf(Action::MonitorActivity).value(QStringLiteral("checked")), QVariant(true));
+    EXPECT_EQ(entryOf(Action::ToggleSyncInput).value(QStringLiteral("checked")), QVariant(false));
+    chrome->setPaletteOpen(false);
+}
+
+// Find opens the search when the pane that the menu was opened on closed
+// before the click, as the other items of the window do.
+TEST_F(NativeWindow, FindInTheMenuOpensTheSearchAfterItsPaneClosed)
+{
+    auto* chrome = window->findChild<ChromeController*>();
+    ASSERT_NE(chrome, nullptr);
+    Pane* first = window->focusedPane();
+    ASSERT_NE(first, nullptr);
+    PaneLaunchOptions launch;
+    launch.command = catWithoutEcho();
+    QString error;
+    QPointer<Pane> second = window->splitPane(first, SplitTree::Direction::Right, launch, &error);
+    ASSERT_NE(second, nullptr) << error.toStdString();
+    ASSERT_TRUE(window->runAction(second, Action::ShowMenu));
+    ASSERT_TRUE(chrome->contextMenuOpen());
+    // The pane's program ends while the menu is open.
+    ASSERT_TRUE(second->sendInput("\x04"));
+    ASSERT_TRUE(waitFor([&] {
+        return !second;
+    }));
+    chrome->activateMenuItem(int(Action::Search));
+    EXPECT_TRUE(chrome->searchOpen());
+}
+
+// A screen reader follows the menu: each panel is a popup menu, and the
+// keyboard focus is on the highlighted row.
+TEST_F(NativeWindow, TheMenuFocusFollowsTheHighlightedRowForAScreenReader)
+{
+    auto* chrome = window->findChild<ChromeController*>();
+    ASSERT_NE(chrome, nullptr);
+    auto* layer = window->findChild<ChromeLayer*>();
+    ASSERT_NE(layer, nullptr);
+    Pane* pane = window->focusedPane();
+    ASSERT_NE(pane, nullptr);
+    ASSERT_TRUE(window->runAction(pane, Action::ShowMenu));
+    ASSERT_TRUE(chrome->contextMenuOpen());
+    ASSERT_TRUE(waitFor([&] {
+        return chromeFocusReady(layer);
+    }));
+    const auto focus = [&] {
+        return window->accessibleChromeFocus();
+    };
+    ASSERT_NE(focus(), nullptr);
+    EXPECT_EQ(focus()->role(), QAccessible::PopupMenu);
+    // The first item that is enabled, then the next.
+    QStringList usable;
+    for (const QVariant& item : chrome->contextMenu().value(QStringLiteral("items")).toList()) {
+        const QVariantMap entry = item.toMap();
+        if (!entry.value(QStringLiteral("separator")).toBool() && entry.value(QStringLiteral("enabled"), true).toBool())
+            usable << entry.value(QStringLiteral("title")).toString();
+    }
+    ASSERT_GE(usable.size(), 2);
+    for (int i = 0; i < 2; ++i) {
+        QKeyEvent down(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
+        QCoreApplication::sendEvent(window, &down);
+        ASSERT_TRUE(waitFor([&] {
+            return focus() && focus()->text(QAccessible::Name) == usable[i];
+        })) << (focus() ? focus()->text(QAccessible::Name).toStdString() : std::string("no focus"));
+        EXPECT_EQ(focus()->role(), QAccessible::MenuItem);
+        QAccessibleInterface* panel = focus()->parent();
+        while (panel && panel->role() != QAccessible::PopupMenu)
+            panel = panel->parent();
+        EXPECT_NE(panel, nullptr);
+    }
+    // The keys still reach the menu from the row.
+    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QCoreApplication::sendEvent(window, &escape);
+    EXPECT_TRUE(waitFor([&] {
+        return !chrome->contextMenuOpen();
+    }));
 }
 
 int main(int argc, char** argv)

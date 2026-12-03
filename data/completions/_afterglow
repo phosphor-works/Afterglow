@@ -134,6 +134,7 @@ _afterglow_actions() {
         'jump_prompt_down:jump to next prompt'
         'search:search'
         'command_palette:command palette'
+        'show_menu:open the context menu of the focused pane'
         'reload_config:reload config'
         'open_config:open config file'
         'choose_theme:choose a theme for the config file'
