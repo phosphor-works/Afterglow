@@ -7,10 +7,11 @@
 # when a user turns it on, docs/AGENT-FLEET.md) with its hooks as the
 # programs aglow-agent-hook and aglow-session-start, and the Phosphor libraries
 # it is built with, from the phosphor-libs commit that
-# cmake/AfterglowDependencies.cmake pins. `withTests` builds and runs the test
-# suite in the sandbox, which is what the flake's `checks.<system>.tests` does.
-# The sandbox has no Wayland display, so the tests that draw with Vulkan report
-# Skipped, as docs/TESTING.md says.
+# cmake/AfterglowDependencies.cmake pins. The package builds and runs the test
+# suite in the sandbox, and the flake's `checks.<system>.tests` is the same
+# derivation. `withTests = false` builds it with no tests. The sandbox has no
+# Wayland display, so the tests that draw with Vulkan report Skipped, as
+# docs/TESTING.md says.
 {
   lib,
   stdenv,
@@ -41,7 +42,7 @@
   dejavu_fonts,
   src,
   version,
-  withTests ? false,
+  withTests ? true,
 }:
 
 let
@@ -137,7 +138,7 @@ let
   ];
 in
 stdenv.mkDerivation {
-  pname = if withTests then "afterglow-tests" else "afterglow";
+  pname = "afterglow";
   inherit version src;
 
   nativeBuildInputs = [

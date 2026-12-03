@@ -163,7 +163,7 @@ It fetches the archives that `cmake/AfterglowDependencies.cmake` pins, and the a
 
 | Command | Result |
 | --- | --- |
-| `nix build .#default` | Builds the package into `result` |
+| `nix build .#default` | Builds the package into `result`, and runs the tests in the sandbox while it builds |
 | `nix flake check` | Builds the package and runs the tests in the sandbox. The sandbox has no Wayland display, so the tests that draw with Vulkan report Skipped. It also checks the Home Manager module. |
 | `nix develop` | Opens a shell with the build dependencies, `ccache` and `clang-tools` |
 
