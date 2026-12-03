@@ -55,7 +55,9 @@ std::string differs(const Screen& a, const Screen& b, const char* which)
         if (ra.wrapped != rb.wrapped || ra.promptStart != rb.promptStart || ra.lineSize != rb.lineSize)
             return where(at + " flags");
         // The replica keeps its plain history rows as text too (Row::text).
-        if (ra.hasText() != rb.hasText())
+        // Other rows are rich text once a packer packed them, at its own
+        // time on each side.
+        if ((ra.hasText() && !ra.rich) != (rb.hasText() && !rb.rich))
             return where(at + " storage");
         const std::size_t cells = std::size_t(std::max(ra.size(), rb.size()));
         for (std::size_t x = 0; x < cells; ++x) {
@@ -1889,6 +1891,59 @@ TEST(StateSync, ClearedAndDroppedHistory)
     ASSERT_TRUE(p.sync(&error)) << error;
     EXPECT_EQ(p.replica.primaryScreen().historySize(), 0u);
     EXPECT_EQ(differs(p.source, p.replica), "");
+}
+
+// The packers of the writer and the replica hold history rows while frames
+// come: rows that scroll, a gap, a clear, a resize and history that catches
+// up. The replica gives its rows to its packer at the end of each frame, as
+// the window does. Both sides hold every cell.
+TEST(StateSync, AReplicaPacksItsHistoryWhileFramesCome)
+{
+    for (const std::size_t budget : {std::size_t(2048), std::size_t(1) << 20}) {
+        Pair p(40, 6, 3000, budget, 700);
+        std::mt19937 rng(budget % 7);
+        int line = 0;
+        std::string error;
+        for (int step = 0; step < 60; ++step) {
+            const int op = std::uniform_int_distribution<int>(0, 9)(rng);
+            if (op < 7) {
+                const int count = std::uniform_int_distribution<int>(1, 900)(rng);
+                for (int i = 0; i < count; ++i, ++line)
+                    p.source.feed("\x1b[3" + std::to_string(line % 8) + "m#" + std::to_string(line)
+                                  + " \xe7\x95\x8c\x1b[0m e\xcc\x81\r\n");
+            } else if (op == 7) {
+                p.source.feed("\x1b[3J");
+            } else {
+                p.source.resize(std::uniform_int_distribution<int>(20, 50)(rng), 6, 8, 16);
+            }
+            // Some frames wait: rows scroll out of the writer's history
+            // before they go.
+            if (op % 2 == 0) {
+                for (int guard = 0; guard < 100000; ++guard) {
+                    const std::string frame = p.update();
+                    if (frame.empty() && !p.writer.pending())
+                        break;
+                    ASSERT_TRUE(p.reader.apply(p.replica, frame, &error)) << error;
+                    p.replica.flushHistoryPacking();
+                }
+            }
+        }
+        ASSERT_TRUE(p.sync(&error)) << error;
+        p.source.finishHistoryPacking();
+        p.replica.finishHistoryPacking();
+        const Screen& replica = p.replica.primaryScreen();
+        const Screen& source = p.source.primaryScreen();
+        ASSERT_GT(replica.historySize(), 0u);
+        // The replica keeps the newest rows: each as the writer has it.
+        ASSERT_GE(replica.rowsDropped(), source.rowsDropped());
+        for (std::size_t i = 0; i < replica.totalRows(); ++i) {
+            const std::size_t at = std::size_t(replica.rowsDropped() - source.rowsDropped()) + i;
+            ASSERT_EQ(rowText(replica, replica.absoluteRow(i)), rowText(source, source.absoluteRow(at)))
+                << "budget " << budget << " row " << i;
+            const Row& row = replica.absoluteRow(i);
+            EXPECT_TRUE(i >= replica.historySize() || row.hasText() || row.cells.empty()) << i;
+        }
+    }
 }
 
 TEST(StateSync, AReplicaWithLessHistoryKeepsTheNewestRows)

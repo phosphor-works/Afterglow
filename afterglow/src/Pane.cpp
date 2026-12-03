@@ -2085,6 +2085,7 @@ bool Pane::applySessionFrame(std::string_view frame)
                               << QString::fromStdString(error);
             return false;
         }
+        m_terminal.flushHistoryPacking();
         if (!m_sessionSynced) {
             m_sessionSynced = true;
             // Before the queued statusChanged of this frame reads it.
@@ -2961,6 +2962,14 @@ Pane::NewestStatus Pane::newestStatus() const
         return {};
     const std::string& text = newest->msg.empty() ? newest->title : newest->msg;
     return {newest->state, QString::fromUtf8(text.data(), qsizetype(text.size()))};
+}
+
+void Pane::ptyDataEnd()
+{
+    // The last history rows of the output go to the packer now, not when
+    // more output fills their batch.
+    std::lock_guard lock(m_mutex);
+    m_terminal.flushHistoryPacking();
 }
 
 void Pane::ptyData(std::string_view bytes)

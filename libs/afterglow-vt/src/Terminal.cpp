@@ -419,6 +419,16 @@ void Terminal::feed(std::string_view bytes)
     }
 }
 
+void Terminal::flushHistoryPacking()
+{
+    m_primary->flushPacking();
+}
+
+void Terminal::finishHistoryPacking()
+{
+    m_primary->finishPacking();
+}
+
 void Terminal::parse(std::string_view bytes)
 {
     // The parser stops where a download's question holds the input.

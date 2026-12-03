@@ -262,7 +262,7 @@ TEST(History, RowsAreCompactedAndStillReadable)
 }
 
 // A history row whose cells need no style, width or mark keeps one byte for
-// each cell (Row::text). Every other row keeps its cells.
+// each cell (Row::text). Every other row keeps rich text (Row::rich).
 TEST(History, PlainRowsKeepOneBytePerCell)
 {
     Term t(20, 3);
@@ -274,6 +274,8 @@ TEST(History, PlainRowsKeepOneBytePerCell)
         "e\xcc\x81\r\n" // a grapheme
         "\r\n" // a blank line
         "one\r\ntwo\r\nthree\r\nfour\r\nfive");
+    // The packer makes rich text of the rows that are not plain text.
+    t.t.finishHistoryPacking();
     const Screen& s = t.t.screen();
     ASSERT_EQ(s.historySize(), 8u);
     const Row& plain = s.absoluteRow(0);
@@ -287,10 +289,14 @@ TEST(History, PlainRowsKeepOneBytePerCell)
     EXPECT_EQ(plain.at(6).styleId(), StyleTable::DefaultId);
     EXPECT_TRUE(plain.at(12).isEmpty());
     EXPECT_TRUE(plain.at(-1).isEmpty());
+    EXPECT_FALSE(plain.rich);
     for (std::size_t i = 1; i <= 4; ++i) {
-        EXPECT_FALSE(s.absoluteRow(i).hasText()) << i;
-        EXPECT_FALSE(s.absoluteRow(i).cells.empty()) << i;
+        EXPECT_TRUE(s.absoluteRow(i).hasText()) << i;
+        EXPECT_TRUE(s.absoluteRow(i).rich) << i;
+        EXPECT_TRUE(s.absoluteRow(i).cells.empty()) << i;
     }
+    EXPECT_FALSE(s.absoluteRow(1).plain);
+    EXPECT_TRUE(s.absoluteRow(2).plain);
     EXPECT_EQ(rowText(s, s.absoluteRow(1)), "bold");
     EXPECT_EQ(rowText(s, s.absoluteRow(2)), "wide \xe7\x95\x8c");
     EXPECT_EQ(rowText(s, s.absoluteRow(3)), "\xc4\x80");
@@ -298,6 +304,117 @@ TEST(History, PlainRowsKeepOneBytePerCell)
     EXPECT_EQ(s.absoluteRow(5).size(), 0); // a blank line stores nothing
     EXPECT_TRUE(s.absoluteRow(6).hasText());
     EXPECT_EQ(s.historyCells(), 12u + 4 + 7 + 1 + 1 + 0 + 3 + 3);
+}
+
+// Rich text (Row::rich) keeps every part of each cell: any codepoint of 21
+// bits, every style id, each width, and the grapheme and spacer head marks.
+TEST(RichText, CellsComeBackAsTheyWent)
+{
+    std::mt19937 rng(7);
+    for (int round = 0; round < 200; ++round) {
+        const std::size_t count = std::uniform_int_distribution<std::size_t>(0, 300)(rng);
+        std::vector<Cell> cells(count);
+        for (std::size_t x = 0; x < count; ++x) {
+            const std::uint32_t kind = std::uniform_int_distribution<std::uint32_t>(0, 9)(rng);
+            const std::uint32_t random = std::uniform_int_distribution<std::uint32_t>(0, (1u << 21) - 1)(rng);
+            const std::uint32_t style = std::uniform_int_distribution<std::uint32_t>(0, 3)(rng);
+            Cell c;
+            c.setCodepoint(kind < 3 ? char32_t(U'a' + kind) : kind < 5 ? U'界' : kind == 5 ? 0 : char32_t(random));
+            c.setStyleId(style == 3 ? (1u << 24) - 1 : style);
+            c.setWidth(std::uniform_int_distribution<int>(0, 2)(rng));
+            const std::uint32_t marks = std::uniform_int_distribution<std::uint32_t>(0, 15)(rng);
+            c.setHasGrapheme(marks == 1);
+            c.setSpacerHead(marks == 2);
+            cells[x] = c;
+        }
+        const RichText::Encoded encoded = RichText::encode(cells.data(), count);
+        ASSERT_TRUE(encoded.data);
+        EXPECT_EQ(RichText::size(encoded.data.get()), encoded.bytes);
+        std::vector<Cell> back(count);
+        RichText::decode(encoded.data.get(), count, back.data());
+        for (std::size_t x = 0; x < count; ++x) {
+            ASSERT_EQ(back[x], cells[x]) << "round " << round << " cell " << x;
+            ASSERT_EQ(RichText::cellAt(encoded.data.get(), count, x), cells[x]) << "round " << round << " cell " << x;
+        }
+    }
+    // A row of sized blocks keeps its cells.
+    Cell block;
+    block.setCodepoint(U'A');
+    block.setMulticell(0, 0);
+    EXPECT_FALSE(RichText::encode(&block, 1).data);
+}
+
+// Colored and Unicode history rows keep rich text: the cells, graphemes,
+// links and underline colors that they had on the screen, also after
+// reflow, for search and for selection.
+TEST(History, RichRowsKeepWhatTheScreenShowed)
+{
+    Term t(30, 3);
+    t.t.feed(
+        "\x1b[31mred\x1b[0m \x1b[4:3;58:2::1:2:3mcurl\x1b[0m \xe7\x95\x8c\xe7\x95\x8c e\xcc\x81 "
+        "\x1b]8;;https://example.org\x1b\\link\x1b]8;;\x1b\\ \xf0\x9f\x98\x80");
+    const Screen& s = t.t.screen();
+    const std::vector<Cell> shown = s.row(0).cells;
+    const GraphemeMap graphemes = *s.row(0).graphemes();
+    const std::string text = rowText(s, s.row(0));
+    t.t.feed("\r\n\x1b[44mblue background\x1b[0m\r\n\r\n\r\n");
+    t.t.finishHistoryPacking();
+    ASSERT_EQ(s.historySize(), 2u);
+    const Row& row = s.absoluteRow(0);
+    ASSERT_TRUE(row.rich);
+    EXPECT_TRUE(row.cells.empty());
+    EXPECT_FALSE(row.plain);
+    std::vector<Cell> stored;
+    row.copyCells(stored);
+    ASSERT_LE(stored.size(), shown.size());
+    for (std::size_t x = 0; x < shown.size(); ++x)
+        EXPECT_EQ(row.at(int(x)), shown[x]) << x;
+    for (std::size_t x = 0; x < stored.size(); ++x)
+        EXPECT_EQ(stored[x], shown[x]) << x;
+    ASSERT_TRUE(row.graphemes());
+    EXPECT_EQ(*row.graphemes(), graphemes);
+    EXPECT_EQ(rowText(s, row), text);
+    const Style& curl = s.styles().get(row.at(4).styleId());
+    EXPECT_EQ(curl.underline, UnderlineStyle::Curly);
+    EXPECT_EQ(curl.underlineColor, Color::rgb(1, 2, 3));
+    EXPECT_EQ(s.styles().linkUri(s.styles().get(row.at(17).styleId()).link), "https://example.org");
+    EXPECT_TRUE(s.absoluteRow(1).rich);
+    EXPECT_EQ(rowText(s, s.absoluteRow(1)), "blue background");
+
+    // Search and selection read rich rows.
+    TextSnapshot snapshot;
+    for (std::size_t i = 0; i < s.totalRows(); ++i)
+        appendTextRow(snapshot, s, i);
+    const std::atomic<bool> cancelled{false};
+    EXPECT_EQ(searchText(snapshot, U"界界 é", false, cancelled).matches.size(), 1u);
+    EXPECT_EQ(searchText(snapshot, U"blue", false, cancelled).matches.size(), 1u);
+    Selection sel;
+    sel.anchor = {s.rowsDropped(), 0};
+    sel.head = {s.rowsDropped() + 1, 29};
+    sel.layoutEpoch = s.layoutEpoch();
+    sel.active = true;
+    EXPECT_EQ(sel.text(s), text + "\nblue background");
+
+    // Reflow splits and joins rich rows and keeps their cells.
+    t.t.resize(12, 3, 8, 16);
+    t.t.finishHistoryPacking();
+    ASSERT_GT(s.historySize(), 2u);
+    for (std::size_t i = 0; i < s.historySize(); ++i) {
+        EXPECT_TRUE(s.absoluteRow(i).hasText()) << i;
+        EXPECT_TRUE(s.absoluteRow(i).cells.empty()) << i;
+    }
+    t.t.resize(30, 3, 8, 16);
+    t.t.finishHistoryPacking();
+    ASSERT_GE(s.historySize(), 2u);
+    EXPECT_TRUE(s.absoluteRow(0).rich);
+    EXPECT_EQ(rowText(s, s.absoluteRow(0)), text);
+    for (std::size_t x = 0; x < shown.size(); ++x)
+        EXPECT_EQ(s.absoluteRow(0).at(int(x)), shown[x]) << x;
+
+    // Dropping the history releases the styles of its rich rows.
+    const std::size_t before = s.styles().liveCount();
+    t.t.feed("\x1b[3J");
+    EXPECT_LT(s.styles().liveCount(), before);
 }
 
 // Text rows reflow, lose their cells past a narrower width without reflow,

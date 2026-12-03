@@ -222,12 +222,21 @@ bool appendTextRow(TextSnapshot& out, const Screen& screen, std::size_t index, s
     }
     TextLine& line = out.lines.back();
     const Row& row = screen.absoluteRow(index);
+    // The cells of a rich text row, decoded once: Row::at() looks for them
+    // at each call.
+    thread_local std::vector<Cell> decoded;
+    decoded.clear();
+    if (row.rich)
+        row.copyCells(decoded);
+    const auto cellAt = [&](int x) {
+        return std::size_t(x) < decoded.size() ? decoded[std::size_t(x)] : row.at(x);
+    };
     // A double-width or double-height row shows its left half only.
     const int visible = row.lineSize == LineSize::Single ? screen.cols() : screen.cols() / 2;
     int columns = visible;
     if (!row.wrapped) {
         while (columns > 0) {
-            const Cell& last = row.at(columns - 1);
+            const Cell last = cellAt(columns - 1);
             if ((!last.isEmpty() && last.codepoint() != U' ') || last.isTail()
                 || !screen.graphemeExtra(row, columns - 1).empty()) {
                 break;
@@ -236,12 +245,12 @@ bool appendTextRow(TextSnapshot& out, const Screen& screen, std::size_t index, s
         }
     }
     for (int x = 0; x < columns; ++x) {
-        const Cell& cell = row.at(x);
+        const Cell cell = cellAt(x);
         if (cell.isTail() || cell.isSpacerHead()
             || (cell.isMulticell() && (cell.multicellDx() || cell.multicellDy()))) {
             continue;
         }
-        const auto extra = screen.graphemeExtra(row, x);
+        const std::u32string_view extra = cell.hasGrapheme() ? screen.graphemeExtra(row, x) : std::u32string_view();
         if (out.characters + 1 + extra.size() > maxCharacters) {
             out.truncated = true;
             return false;
@@ -254,7 +263,7 @@ bool appendTextRow(TextSnapshot& out, const Screen& screen, std::size_t index, s
             if (const MulticellParams* params = screen.multicellParams(row, x)) {
                 last = x + params->columns() - 1;
             }
-        } else if (x + 1 < visible && row.at(x + 1).isTail()) {
+        } else if (x + 1 < visible && cellAt(x + 1).isTail()) {
             last = x + 1;
         }
         const TextCell at{id, x, std::min(last, visible - 1)};

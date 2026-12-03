@@ -651,6 +651,12 @@ std::optional<std::string> MuxPane::frame(AfterglowVt::StateWriter& writer, std:
         m_changed.store(true);
         return std::nullopt;
     }
+    // The last history rows of the output go to the packer now, not when
+    // more output fills their batch: a frame comes after each pass of output
+    // (ptyDataEnd()). Here, under the lock that the frame takes anyway: a
+    // lock of its own at the end of each pass made the reader wait for the
+    // frame before it woke the daemon.
+    m_terminal.flushHistoryPacking();
     // The scrolls move what the window keeps on the screens: they wait with
     // them. A call that comes meanwhile changes the pane, and the next frame
     // has the screens for it.

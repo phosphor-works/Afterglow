@@ -3,6 +3,9 @@
 
 #pragma once
 
+#include <AfterglowVt/RichText.h>
+#include <AfterglowVt/afterglowvt_export.h>
+
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -195,12 +198,17 @@ struct Row
     /// The graphemes and sized blocks of the row, or none: one pointer for
     /// both keeps every row small (Row is in each history line).
     std::unique_ptr<RowExtras> extras;
-    /// A history row whose cells need nothing but a character below U+0100
-    /// keeps one byte for each cell instead (Screen::compact()): the
-    /// codepoint, or 0 for an empty cell. Each such cell has the default
-    /// style and width 1, and the row has no graphemes and no sized blocks.
-    std::unique_ptr<std::uint8_t[]> text;
+    /// A history row keeps its cells as text (Screen::compact()). A row whose
+    /// cells need nothing but a character below U+0100 keeps one byte for
+    /// each cell: the codepoint, or 0 for an empty cell. Each such cell has
+    /// the default style and width 1, and the row has no graphemes and no
+    /// sized blocks. Any other row without sized blocks keeps rich text
+    /// (@c rich, RichText.h), and its graphemes stay in @c extras.
+    RichText::TextPtr text;
+    /// The cells of the text.
     std::uint16_t textSize = 0;
+    /// The text is rich text, not one byte for each cell.
+    bool rich = false;
     /// The logical line continues on the next row (soft wrap).
     bool wrapped = false;
     /// A shell prompt starts on this row (OSC 133;A).
@@ -281,11 +289,14 @@ struct Row
     {
         if (std::size_t(x) < cells.size())
             return cells[std::size_t(x)];
-        Cell c;
         if (std::size_t(x) < textSize)
-            c.setCodepoint(text[std::size_t(x)]);
-        return c;
+            return textAt(std::size_t(x));
+        return Cell();
     }
+
+    /// The cell at @p x of the text, below textSize. Not inline: at() stays
+    /// small enough to inline in the loops of the parse.
+    AFTERGLOWVT_EXPORT Cell textAt(std::size_t x) const noexcept;
 
     /// The stored cells, also those of a text row, in @p out.
     void copyCells(std::vector<Cell>& out) const
@@ -295,6 +306,10 @@ struct Row
             return;
         }
         out.resize(textSize);
+        if (rich) {
+            RichText::decode(text.get(), textSize, out.data());
+            return;
+        }
         for (std::size_t x = 0; x < textSize; ++x) {
             out[x] = Cell();
             out[x].setCodepoint(text[x]);

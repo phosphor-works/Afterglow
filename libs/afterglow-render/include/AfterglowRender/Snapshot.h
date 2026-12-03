@@ -273,6 +273,8 @@ private:
     std::vector<int> m_savedSlots;
     std::vector<std::uint8_t> m_oldFlags;
     std::vector<std::uint64_t> m_oldStamps;
+    /// The cells of the rich text row that capture() converts.
+    std::vector<AfterglowVt::Cell> m_richCells;
 };
 
 } // namespace AfterglowRender

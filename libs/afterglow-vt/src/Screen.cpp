@@ -3,7 +3,11 @@
 
 #include <AfterglowVt/Screen.h>
 
+#include "HistoryPacker.h"
+
 #include <algorithm>
+#include <cstring>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <type_traits>
@@ -22,6 +26,9 @@ bool isBlank(const Cell& c)
 
 bool rowIsBlank(const Row& row)
 {
+    // A rich row has a cell that is not blank: else it would be plain text.
+    if (row.rich)
+        return false;
     if (row.hasText())
         return std::all_of(row.text.get(), row.text.get() + row.textSize, [](std::uint8_t b) {
             return b == 0;
@@ -55,8 +62,9 @@ bool fitsText(const Row& row, const Cell* cells, std::size_t count)
 void setText(Row& row, const Cell* cells, std::size_t count)
 {
     row.text.reset();
+    row.rich = false;
     if (count > 0) {
-        row.text = std::make_unique_for_overwrite<std::uint8_t[]>(count);
+        row.text = RichText::allocate(count);
         for (std::size_t x = 0; x < count; ++x)
             row.text[x] = std::uint8_t(cells[x].rawCodepoint());
     }
@@ -70,6 +78,21 @@ void setText(Row& row, const Cell* cells, std::size_t count)
 std::vector<Cell> toText(Row& row, std::size_t keep)
 {
     setText(row, row.cells.data(), keep);
+    return std::exchange(row.cells, {});
+}
+
+// Keeps the first @p keep cells of @p row as rich text and returns its
+// cells, or keeps them as cells and returns none when they hold a sized
+// block. The row keeps its graphemes, and the cells their styles.
+std::vector<Cell> toRichText(Row& row, std::size_t keep)
+{
+    RichText::Encoded encoded = RichText::encode(row.cells.data(), keep);
+    if (!encoded.data)
+        return {};
+    row.text = std::move(encoded.data);
+    row.textSize = std::uint16_t(keep);
+    row.rich = true;
+    row.plain = encoded.plain;
     return std::exchange(row.cells, {});
 }
 
@@ -91,7 +114,14 @@ Screen::Screen(int cols, int rows, std::size_t maxScrollback)
     }
 }
 
-Screen::~Screen() = default;
+Screen::~Screen()
+{
+    // The packer may still read the cells of a job: it stops after its row.
+    if (m_packBusy && !m_packJob->claim()) {
+        m_packJob->cancelled.store(true, std::memory_order_relaxed);
+        m_packJob->wait();
+    }
+}
 
 void Screen::setPen(const Style& style)
 {
@@ -177,7 +207,8 @@ void Screen::appendGrapheme(Row& row, int x, char32_t cp)
 
 std::u32string_view Screen::graphemeExtra(const Row& row, int x) const
 {
-    if (!row.at(x).hasGrapheme() || !row.graphemes()) {
+    // The map first: few rows have one, and Row::at() decodes a rich row.
+    if (!row.graphemes() || row.graphemes()->empty() || !row.at(x).hasGrapheme()) {
         return {};
     }
     auto it = row.graphemes()->find(std::uint16_t(x));
@@ -627,9 +658,10 @@ std::uint64_t Screen::contentHash(const Row& row) noexcept
         return 0;
     static_assert(std::has_unique_object_representations_v<Cell>, "the hash reads the bytes of each cell");
     const std::uint64_t seed = (row.wrapped ? 1u : 0u) | (row.promptStart ? 2u : 0u)
-        | (std::uint64_t(row.lineSize) << 2) | (row.hasText() ? 16u : 0u) | (std::uint64_t(row.size()) << 8);
+        | (std::uint64_t(row.lineSize) << 2) | (row.hasText() ? 16u : 0u) | (row.rich ? 32u : 0u)
+        | (std::uint64_t(row.size()) << 8);
     const std::uint64_t h = row.hasText()
-        ? XXH3_64bits_withSeed(row.text.get(), row.textSize, seed)
+        ? XXH3_64bits_withSeed(row.text.get(), row.rich ? RichText::size(row.text.get()) : row.textSize, seed)
         : XXH3_64bits_withSeed(row.cells.data(), row.cells.size() * sizeof(Cell), seed);
     return h | 1;
 }
@@ -637,7 +669,31 @@ std::uint64_t Screen::contentHash(const Row& row) noexcept
 void Screen::compact(Row& row)
 {
     if (row.hasText()) {
-        row.plain = true;
+        row.plain = row.plain || !row.rich;
+        return;
+    }
+    std::size_t keep = row.cells.size();
+    while (keep > 0 && isDroppableBlank(row.cells[keep - 1])) {
+        --keep;
+    }
+    if (fitsText(row, row.cells.data(), keep)) {
+        toText(row, keep);
+        return;
+    }
+    if (!toRichText(row, keep).empty() || keep == 0)
+        return;
+    if (keep < row.cells.size()) {
+        row.cells.resize(keep);
+        row.cells.shrink_to_fit();
+    }
+    row.plain = hasOnlyDefaultStyle(row);
+}
+
+void Screen::compactLater(std::size_t index)
+{
+    Row& row = m_rows[index];
+    if (row.hasText()) {
+        row.plain = row.plain || !row.rich;
         return;
     }
     std::size_t keep = row.cells.size();
@@ -653,12 +709,15 @@ void Screen::compact(Row& row)
         row.cells.shrink_to_fit();
     }
     row.plain = hasOnlyDefaultStyle(row);
+    if (keep > 0 && !(row.multicell() && !row.multicell()->empty()))
+        m_packPending.push_back(m_rowsDropped + m_absent + index);
 }
 
-std::vector<Cell> Screen::retire(Row& row)
+std::vector<Cell> Screen::retireTopRow()
 {
+    Row& row = m_rows[storedHistory()];
     if (row.hasText()) {
-        row.plain = true;
+        row.plain = row.plain || !row.rich;
         return {};
     }
     std::size_t keep = row.cells.size();
@@ -673,13 +732,161 @@ std::vector<Cell> Screen::retire(Row& row)
     for (std::size_t x = 0; x < keep; ++x) {
         plain &= row.cells[x].styleId() == StyleTable::DefaultId;
     }
+    row.plain = plain;
+    // The packer makes rich text of the kept cells, not this thread. Until
+    // then the row keeps its full-width buffer, which then serves a new
+    // bottom row (m_spareCells): no copy and no allocation for each row. A
+    // row of sized blocks keeps its cells, as rich text cannot hold them.
+    if (keep > 0 && !(row.multicell() && !row.multicell()->empty())) {
+        row.cells.resize(keep);
+        m_packPending.push_back(m_rowsDropped + m_absent + storedHistory());
+        std::vector<Cell> spare;
+        if (!m_spareCells.empty()) {
+            spare = std::move(m_spareCells.back());
+            m_spareCells.pop_back();
+        }
+        return spare;
+    }
     std::vector<Cell> spare;
     if (keep < row.cells.size()) {
         std::vector<Cell> kept(row.cells.begin(), row.cells.begin() + std::ptrdiff_t(keep));
         spare = std::exchange(row.cells, std::move(kept));
     }
-    row.plain = plain;
     return spare;
+}
+
+void Screen::packRetiredRows()
+{
+    if (m_packBusy && m_packJob->done())
+        adoptPacked();
+    if (m_packPending.size() >= PackBatchRows)
+        submitPacking();
+}
+
+void Screen::adoptPacked()
+{
+    m_packBusy = false;
+    detail::PackJob* const job = m_packJob.get();
+    const std::uint64_t base = m_rowsDropped + m_absent;
+    // All texts of the job in one block: no allocation for each row here,
+    // and no free for each row when the history drops it.
+    RichText::TextBlock block(job->packed, job->offsets.empty() ? 0 : job->offsets[job->packed]);
+    for (std::size_t i = 0; i < job->packed; ++i) {
+        const std::uint64_t id = job->ids[i];
+        if (id < base || id - base >= storedHistory())
+            continue;
+        Row& row = m_rows[std::size_t(id - base)];
+        const std::size_t bytes = job->offsets[i + 1] - job->offsets[i];
+        // The row has the cells that the packer read, unless a change that
+        // waited for the job (settlePacking()) gave its place another row.
+        if (bytes == 0 || row.hasText() || row.cells.data() != job->cells[i] || row.cells.size() != job->counts[i])
+            continue;
+        row.text = block.add(job->bytes.data() + job->offsets[i], bytes);
+        row.textSize = job->counts[i];
+        row.rich = true;
+        row.plain = job->plain[i];
+        // The buffer serves a new bottom row, or goes. A new vector frees it:
+        // "= {}" would keep it.
+        if (row.cells.capacity() == std::size_t(m_cols) && m_spareCells.size() < MaxSpareCells)
+            m_spareCells.push_back(std::exchange(row.cells, std::vector<Cell>()));
+        else
+            row.cells = std::vector<Cell>();
+    }
+    // A cancelled job: the rows that it did not pack wait again.
+    if (job->packed < job->ids.size())
+        m_packPending.insert(m_packPending.begin(), job->ids.begin() + std::ptrdiff_t(job->packed), job->ids.end());
+}
+
+void Screen::submitPacking()
+{
+    if (m_packBusy || m_packPending.empty())
+        return;
+    // Rows that came back to the screen and went into the history again
+    // wait twice.
+    if (std::adjacent_find(m_packPending.begin(), m_packPending.end(), std::greater_equal<>()) != m_packPending.end()) {
+        std::sort(m_packPending.begin(), m_packPending.end());
+        m_packPending.erase(std::unique(m_packPending.begin(), m_packPending.end()), m_packPending.end());
+    }
+    // One job for each screen, which keeps its memory: neither thread
+    // allocates for a batch. A batch that each thread allocated and the
+    // other freed slowed the parse by about a tenth: both worked on the heap
+    // of the thread that parses.
+    if (!m_packJob)
+        m_packJob = std::make_shared<detail::PackJob>();
+    detail::PackJob* const job = m_packJob.get();
+    job->ids.clear();
+    job->cells.clear();
+    job->counts.clear();
+    job->bytes.clear();
+    job->offsets.clear();
+    job->plain.clear();
+    job->packed = 0;
+    job->cancelled.store(false, std::memory_order_relaxed);
+    const std::uint64_t base = m_rowsDropped + m_absent;
+    for (const std::uint64_t id : m_packPending) {
+        // Only rows that are still history rows of cells: the others left
+        // the history, came back to the screen, or have text already.
+        if (id < base || id - base >= storedHistory())
+            continue;
+        const Row& row = m_rows[std::size_t(id - base)];
+        if (row.hasText() || row.cells.empty() || (row.multicell() && !row.multicell()->empty()))
+            continue;
+        job->ids.push_back(id);
+        job->cells.push_back(row.cells.data());
+        job->counts.push_back(std::uint16_t(row.cells.size()));
+    }
+    m_packPending.clear();
+    if (job->ids.empty())
+        return;
+    m_packFirst = job->ids.front();
+    m_packBusy = true;
+    // Its rows first: the packer takes only a queued job.
+    job->state.store(detail::PackJob::Queued, std::memory_order_release);
+    if (!m_packer)
+        m_packer = detail::HistoryPacker::shared();
+    m_packer->submit(m_packJob);
+}
+
+void Screen::settlePacking(bool cancel)
+{
+    if (!m_packBusy)
+        return;
+    if (m_packJob->claim()) {
+        // The packer did not start it: this thread packs the rows, or none.
+        if (cancel) {
+            m_packJob->packed = 0;
+            m_packJob->state.store(detail::PackJob::Done, std::memory_order_release);
+        } else {
+            m_packJob->run();
+        }
+    } else {
+        if (cancel)
+            m_packJob->cancelled.store(true, std::memory_order_relaxed);
+        m_packJob->wait();
+    }
+    adoptPacked();
+}
+
+void Screen::flushPacking()
+{
+    if (m_packBusy && m_packJob->done())
+        adoptPacked();
+    submitPacking();
+    // Nothing more to pack: the spare buffers of an output that ended go.
+    if (!m_packBusy && m_packPending.empty())
+        m_spareCells = std::vector<std::vector<Cell>>();
+}
+
+void Screen::finishPacking()
+{
+    settlePacking(false);
+    submitPacking();
+    settlePacking(false);
+}
+
+std::size_t Screen::rowsToPack() const noexcept
+{
+    return m_packPending.size() + (m_packBusy ? m_packJob->ids.size() : 0);
 }
 
 void Screen::expand(Row& row)
@@ -691,6 +898,7 @@ void Screen::expand(Row& row)
         row.copyCells(cells);
         row.text.reset();
         row.textSize = 0;
+        row.rich = false;
         row.cells = std::move(cells);
     }
     if (row.cells.size() < std::size_t(m_cols)) {
@@ -735,6 +943,8 @@ const Row& Screen::absentRow(std::size_t index) const noexcept
 
 void Screen::makeAbsent(std::size_t stored)
 {
+    if (storedHistory() > stored)
+        settlePackingBelow(m_rowsDropped + m_absent + (storedHistory() - stored));
     while (storedHistory() > stored) {
         releaseRow(m_rows.front());
         m_rows.pop_front();
@@ -746,6 +956,8 @@ void Screen::dropOldest(std::size_t n)
 {
     if (n == 0)
         return;
+    // The absent rows go first, then the oldest stored ones.
+    settlePackingBelow(m_rowsDropped + n);
     const std::size_t absent = std::min(n, m_absent);
     m_absent -= absent;
     m_rowsDropped += absent;
@@ -848,6 +1060,12 @@ void Screen::releaseRow(Row& row) noexcept
     if (row.plain) {
         return;
     }
+    if (row.rich) {
+        RichText::forEachStyleRun(row.text.get(), [this](std::uint32_t id, std::uint32_t cells) {
+            m_styles.release(id, cells);
+        });
+        return;
+    }
     for (const Cell& c : row.cells) {
         m_styles.release(c.styleId());
     }
@@ -870,7 +1088,7 @@ bool Screen::scrollUp(const Region& r, int n, std::uint32_t fillStyleId, bool in
             // The top row of the screen is history now. It keeps only its
             // text, and the full-width buffer it gives up, if any, serves
             // the new bottom row: one allocation for each line, not two.
-            std::vector<Cell> spare = retire(m_rows[storedHistory()]);
+            std::vector<Cell> spare = retireTopRow();
             if (historySize() >= m_maxScrollback)
                 dropOldest(1);
             Row& fresh = m_rows.emplace_back();
@@ -891,6 +1109,7 @@ bool Screen::scrollUp(const Region& r, int n, std::uint32_t fillStyleId, bool in
             m_viewportOffset += std::size_t(n);
         }
         trimHistory();
+        packRetiredRows();
         return false;
     }
 
@@ -948,6 +1167,8 @@ int Screen::unscroll(int n)
     if (k == 0) {
         return 0;
     }
+    // The rows that come back take cells of their own again.
+    settlePacking(true);
     ++m_contentSerial;
     for (int i = 0; i < k; ++i) {
         releaseRow(m_rows.back());
@@ -1032,6 +1253,8 @@ void Screen::trimHistory()
 
 void Screen::clearHistory()
 {
+    settlePacking(true);
+    m_packPending.clear();
     if (historySize() > 0)
         ++m_contentSerial;
     m_rowsDropped += m_absent;
@@ -1069,6 +1292,10 @@ void Screen::resize(int cols, int rows, bool reflow, std::optional<std::size_t> 
     if (cols == m_cols && rows == m_rowCount) {
         return;
     }
+    // Every row can move or change. The rows that the packer did not pack
+    // wait again: the reflow below gives them to it.
+    settlePacking(true);
+    m_spareCells = std::vector<std::vector<Cell>>(); // of the old width
     ++m_contentSerial;
     if (m_absent > 0) {
         // A replica resizes after it cleared its history, unless its session
@@ -1138,10 +1365,24 @@ void Screen::resize(int cols, int rows, bool reflow, std::optional<std::size_t> 
 
 void Screen::truncateRow(Row& row, int cols)
 {
+    if (row.rich) {
+        // As a row of cells, which then keeps its text again.
+        if (row.textSize <= cols)
+            return;
+        std::vector<Cell> cells;
+        row.copyCells(cells);
+        row.text.reset();
+        row.textSize = 0;
+        row.rich = false;
+        row.cells = std::move(cells);
+        truncateRow(row, cols);
+        compact(row);
+        return;
+    }
     if (row.hasText()) {
         // Plain cells: nothing to release, and no wide character to cut.
         if (row.textSize > cols) {
-            auto text = std::make_unique_for_overwrite<std::uint8_t[]>(std::size_t(cols));
+            auto text = RichText::allocate(std::size_t(cols));
             std::copy_n(row.text.get(), cols, text.get());
             row.text = std::move(text);
             row.textSize = std::uint16_t(cols);
@@ -1221,8 +1462,9 @@ void Screen::resizeNoReflow(int cols, int rows, std::vector<std::size_t>* tracke
             --m_rowCount;
         }
         for (int k = 0; k < intoHistory; ++k) {
-            compact(m_rows[historySize() + std::size_t(k)]); // top rows become history
+            compactLater(storedHistory() + std::size_t(k)); // top rows become history
         }
+        submitPacking();
         m_rowCount -= intoHistory;
         cursor.y -= intoHistory;
         savedCursor.y -= intoHistory;
@@ -1315,8 +1557,7 @@ void Screen::resizeReflow(int cols, int rows, std::optional<std::size_t> promptS
     std::deque<Row> out;
     std::size_t cursorRow = 0;
     int cursorCol = 0;
-    // Rows that can store blank cells after their content. Only these need
-    // compacting if they end in history.
+    // Rows that store cells. Those that end in history become text there.
     std::vector<std::size_t> loose;
     // The row being written. A finished row does not store the unwritten
     // cells after its content; active rows expand again below.
@@ -1332,9 +1573,7 @@ void Screen::resizeReflow(int cols, int rows, std::optional<std::size_t> promptS
             // screen gets its cells back below (expand()).
             setText(row, pending.data(), std::size_t(n));
         } else {
-            if (n > 0 && isDroppableBlank(pending[n - 1])) {
-                loose.push_back(out.size() - 1);
-            }
+            loose.push_back(out.size() - 1);
             row.cells.assign(pending.begin(), pending.begin() + std::ptrdiff_t(n));
         }
         std::fill(pending.begin(), pending.begin() + std::ptrdiff_t(n), Cell{});
@@ -1602,12 +1841,13 @@ void Screen::resizeReflow(int cols, int rows, std::optional<std::size_t> promptS
     const std::size_t dropped = std::size_t(m_rowsDropped - droppedBefore);
     for (const std::size_t k : loose) {
         if (k >= dropped && k - dropped < historySize()) {
-            compact(m_rows[k - dropped]);
+            compactLater(k - dropped);
         }
     }
     for (std::size_t i = std::max(promptRegionStart, dropped) - dropped; i < historySize(); ++i) {
-        compact(m_rows[i]);
+        compactLater(i);
     }
+    submitPacking();
     // A compact history row can enter the active area when the height grows
     // or preceding lines unwrap. Active rows must always store every column.
     for (std::size_t i = historySize(); i < m_rows.size(); ++i) {

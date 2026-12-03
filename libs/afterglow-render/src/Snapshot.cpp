@@ -376,7 +376,13 @@ void PaneSnapshot::capture(const Terminal& t, const Selection* selection, const 
         // The stored cells read directly: Row::at() checks for text and for
         // the end of a shorter history row at each cell.
         const Cell* stored = row.hasText() ? nullptr : row.cells.data();
-        const int storedCount = stored ? int(row.cells.size()) : 0;
+        int storedCount = stored ? int(row.cells.size()) : 0;
+        if (row.rich) {
+            // Decoded once, not for each cell.
+            row.copyCells(m_richCells);
+            stored = m_richCells.data();
+            storedCount = int(m_richCells.size());
+        }
         for (int x = 0; x < cols; ++x) {
             const Cell c = x < storedCount ? stored[x] : row.at(x);
             const bool selected = hasSelection && range.contains(rowId, x);
