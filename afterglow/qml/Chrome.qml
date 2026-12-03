@@ -383,6 +383,32 @@ Item {
         }
     }
 
+    // Pane::readOnly of the focused pane: it takes no input. Below the
+    // badge of the tab's input when both show.
+    Rectangle {
+        id: readOnlyBadge
+        objectName: "readOnlyBadge"
+        anchors.top: syncInputBadge.visible ? syncInputBadge.bottom : root.top
+        anchors.right: root.right
+        anchors.topMargin: syncInputBadge.visible ? 6 : root.paneArea.y + 12
+        anchors.rightMargin: root.paneRightInset + 12
+        visible: root.controller.readOnly && !root.controller.overviewShowing
+        width: readOnlyLabel.implicitWidth + 16
+        height: readOnlyLabel.implicitHeight + 12
+        color: systemPalette.highlight
+        radius: 4
+        Accessible.role: Accessible.Indicator
+        Accessible.name: readOnlyLabel.text
+        QQC.Label {
+            id: readOnlyLabel
+            anchors.fill: readOnlyBadge
+            anchors.margins: 6
+            horizontalAlignment: Text.AlignHCenter
+            text: qsTr("Read-only")
+            color: systemPalette.highlightedText
+        }
+    }
+
     Rectangle {
         id: scriptStatusBadge
         anchors.bottom: root.bottom

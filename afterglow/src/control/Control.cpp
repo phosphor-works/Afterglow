@@ -59,6 +59,12 @@ Control::Control(SettingsStore& settings, WindowFactory newWindow, QObject* pare
 }
 
 namespace {
+/// Why @p pane, of ID @p id, took no input.
+QString inputRefused(const Pane& pane, quint32 id)
+{
+    return pane.readOnly() ? QStringLiteral("pane %1 is read-only").arg(id)
+                           : QStringLiteral("program closed or input queue full");
+}
 
 using Neighbor = SplitTree::Neighbor;
 
@@ -564,7 +570,7 @@ QString Control::sendText(quint32 id, const QString& text)
         return noPane(id);
     }
     // The caller hears of a refusal; the user gets no notice as well.
-    return p->sendInput(text.toStdString(), false) ? QString() : QStringLiteral("program closed or input queue full");
+    return p->sendInput(text.toStdString(), false) ? QString() : inputRefused(*p, id);
 }
 
 QString Control::paste(quint32 id, const QString& text, QString* code, bool atPrompt, bool enter)
@@ -612,9 +618,9 @@ QString Control::paste(quint32 id, const QString& text, QString* code, bool atPr
                 *code = QLatin1String(AfterglowMux::Error::NotAtPrompt);
             return QString::fromStdString(AfterglowMux::notAtPrompt(id, state));
         }
-        return *written ? QString() : QStringLiteral("program closed or input queue full");
+        return *written ? QString() : inputRefused(*p, id);
     }
-    return p->sendInput(bytes, false) ? QString() : QStringLiteral("program closed or input queue full");
+    return p->sendInput(bytes, false) ? QString() : inputRefused(*p, id);
 }
 
 QString Control::focus(quint32 id)
@@ -718,7 +724,7 @@ QString Control::sendKeys(quint32 id, const QStringList& keys, QString* code)
     });
     if (bytes.empty())
         return {};
-    return p->sendInput(bytes, false) ? QString() : QStringLiteral("program closed or input queue full");
+    return p->sendInput(bytes, false) ? QString() : inputRefused(*p, id);
 }
 
 QString Control::scroll(quint32 id, const QString& unit, double amount)

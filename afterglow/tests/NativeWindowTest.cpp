@@ -2504,6 +2504,7 @@ TEST_F(NativeWindow, AccessiblePaneRunsThePaneActionsOfThePalette)
                                     Action::NotifyOnFinish,
                                     Action::MonitorActivity,
                                     Action::MonitorSilence,
+                                    Action::ToggleReadOnly,
                                     Action::ShowLastOutput,
                                     Action::ShowFirstOutputOnScreen,
                                     Action::ShowLastVisitedOutput,
@@ -2546,7 +2547,7 @@ TEST_F(NativeWindow, AccessiblePaneRunsThePaneActionsOfThePalette)
         if (paneActions.contains(action))
             expected.append(Keybinds::title(action));
     expected.append(QAccessibleActionInterface::setFocusAction());
-    EXPECT_EQ(expected.size(), 51);
+    EXPECT_EQ(expected.size(), 52);
     EXPECT_EQ(actions->actionNames(), expected);
     EXPECT_EQ(actions->keyBindingsForAction(QStringLiteral("Copy")), QStringList{QStringLiteral("Ctrl+Shift+C")});
     // Titles only: the token of a pane action, and the title of an action
@@ -24514,9 +24515,10 @@ TEST_F(NativeWindow, ThePaneMenuGroupsItsItemsIntoSubmenus)
             zoom = item.toMap();
     }
     EXPECT_EQ(paneTitles,
-              (QStringList{QStringLiteral("Change Pane Title…"), QStringLiteral("Zoom Pane"), QStringLiteral("-"),
-                           QStringLiteral("Split Right"), QStringLiteral("Split Down"), QStringLiteral("Split Left"),
-                           QStringLiteral("Split Up"), QStringLiteral("Equalize Splits"), QStringLiteral("-"),
+              (QStringList{QStringLiteral("Change Pane Title…"), QStringLiteral("Zoom Pane"),
+                           QStringLiteral("Read-Only"), QStringLiteral("-"), QStringLiteral("Split Right"),
+                           QStringLiteral("Split Down"), QStringLiteral("Split Left"), QStringLiteral("Split Up"),
+                           QStringLiteral("Equalize Splits"), QStringLiteral("-"),
                            QStringLiteral("Move Pane to New Tab"), QStringLiteral("Move Pane to New Window"),
                            QStringLiteral("-"), QStringLiteral("Close Pane"), QStringLiteral("Close Other Panes")}));
     // Zoom Pane is a check item of the tab.
@@ -24641,6 +24643,72 @@ TEST_F(NativeWindow, SearchTheWebOpensTheSelectionOnlyWhenChosen)
     }));
     EXPECT_EQ(urls.opened.value(1).toString(QUrl::FullyEncoded),
               QStringLiteral("https://duckduckgo.com/?q=") + QString(1000, QLatin1Char('x')));
+}
+
+// Read-Only: the pane's program gets no keys, pastes or text from afterglow
+// ctl, with a badge while the pane has the focus. Another pane, and the
+// pane after the toggle, take input as before.
+TEST_F(NativeWindow, AReadOnlyPaneTakesNoInput)
+{
+    auto* chrome = window->findChild<ChromeController*>();
+    ASSERT_NE(chrome, nullptr);
+    Pane* first = window->focusedPane();
+    ASSERT_NE(first, nullptr);
+    PaneLaunchOptions cat;
+    cat.command = catWithoutEcho();
+    QString error;
+    QPointer<Pane> watched = window->splitPane(first, SplitTree::Direction::Right, cat, &error);
+    ASSERT_NE(watched, nullptr) << error.toStdString();
+    window->revealPane(watched);
+    const auto badge = [&] {
+        auto* layer = window->findChild<ChromeLayer*>();
+        if (!layer || !layer->rootItem())
+            return false;
+        for (QQuickItem* item : visualDescendants(layer->rootItem()))
+            if (item->objectName() == QLatin1String("readOnlyBadge") && item->isVisible())
+                return true;
+        return false;
+    };
+    EXPECT_FALSE(chrome->readOnly());
+    ASSERT_TRUE(application->control().runClientAction(watched->id(), QStringLiteral("toggle_read_only")).isEmpty());
+    EXPECT_TRUE(watched->readOnly());
+    EXPECT_TRUE(chrome->readOnly());
+    EXPECT_TRUE(waitFor(badge));
+    typeText(window, QStringLiteral("typed\r"));
+    QGuiApplication::clipboard()->setText(QStringLiteral("pasted"));
+    ASSERT_TRUE(window->runAction(watched, Action::Paste));
+    Control& control = application->control();
+    EXPECT_EQ(control.sendText(watched->id(), QStringLiteral("sent\n")),
+              QStringLiteral("pane %1 is read-only").arg(watched->id()));
+    EXPECT_FALSE(control.sendKeys(watched->id(), {QStringLiteral("enter")}).isEmpty());
+    // The badge is of the focused pane.
+    ASSERT_TRUE(window->runAction(watched, Action::FocusLeft));
+    EXPECT_FALSE(chrome->readOnly());
+    EXPECT_TRUE(waitFor([&] {
+        return !badge();
+    }));
+    ASSERT_TRUE(window->runAction(first, Action::FocusRight));
+    ASSERT_EQ(window->focusedPane(), watched);
+    // Off again, from the menu: the input that follows arrives, and none of
+    // the input before it.
+    ASSERT_TRUE(window->runAction(watched, Action::ShowMenu));
+    QVariantMap item;
+    for (const QVariant& entry : chrome->contextMenu().value(QStringLiteral("items")).toList())
+        if (entry.toMap().value(QStringLiteral("title")) == QLatin1String("Pane"))
+            for (const QVariant& inner : entry.toMap().value(QStringLiteral("items")).toList())
+                if (inner.toMap().value(QStringLiteral("id")).toInt() == int(Action::ToggleReadOnly))
+                    item = inner.toMap();
+    ASSERT_FALSE(item.isEmpty());
+    EXPECT_EQ(item.value(QStringLiteral("title")).toString(), QStringLiteral("Read-Only"));
+    EXPECT_EQ(item.value(QStringLiteral("checked")), QVariant(true));
+    chrome->activateMenuItem(int(Action::ToggleReadOnly));
+    EXPECT_FALSE(watched->readOnly());
+    EXPECT_EQ(control.sendText(watched->id(), QStringLiteral("after\n")), QString());
+    ASSERT_TRUE(waitFor([&] {
+        return screenOf(watched).contains(QStringLiteral("after"));
+    })) << screenOf(watched).toStdString();
+    for (const char* refused : {"typed", "pasted", "sent"})
+        EXPECT_FALSE(screenOf(watched).contains(QString::fromUtf8(refused))) << refused;
 }
 
 // The palette shows the state of a check item, as the menu does: its title

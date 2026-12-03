@@ -541,6 +541,17 @@ public:
     /// Monitor for Activity (monitor_activity): the window tells of new
     /// text of the pane while the user does not look at it, once until the
     /// user looks at the pane again (activityTold()).
+    /// Read-Only (toggle_read_only): the pane takes no input, so its
+    /// program gets no keys, pastes, drops, mouse reports or text from
+    /// afterglow ctl and scripts. Replies to its queries still go.
+    bool readOnly() const
+    {
+        return m_readOnly;
+    }
+    void setReadOnly(bool on)
+    {
+        m_readOnly = on;
+    }
     bool monitorsActivity() const
     {
         return m_monitorActivity;
@@ -1318,6 +1329,7 @@ private:
     QElapsedTimer m_historyWait;
     QTimer m_animationTimer;
     bool m_monitorActivity = false; ///< monitorsActivity()
+    bool m_readOnly = false; ///< readOnly()
     bool m_activityTold = false; ///< activityTold()
     int m_silenceMs = 0; ///< setMonitorSilence()
     QTimer m_silenceTimer;
