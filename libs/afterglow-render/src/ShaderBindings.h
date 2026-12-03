@@ -16,13 +16,17 @@ namespace AfterglowRender::Bindings {
 inline constexpr int PreviousText = PhosphorShaders::Bindings::kExtraBase;
 /// TerminalScene in terminal_scene.glsl: object matrices for mesh passes.
 inline constexpr int Scene = PreviousText + 1;
+/// TerminalPanes in terminal_panes.glsl: the panes and the overview.
 inline constexpr int Panes = Scene + 1;
 inline constexpr int TabImage = Panes + 1;
 inline constexpr int TabAtlas = TabImage + 1;
+/// TerminalPaneCards in terminal_panes.glsl: a storage buffer of the cards.
+inline constexpr int PaneCards = TabAtlas + 1;
 
 // The headers write these numbers out: a change to Phosphor's table must
 // not move them away from the GLSL.
-static_assert(PreviousText == 17 && Scene == 18 && Panes == 19 && TabImage == 20 && TabAtlas == 21,
+static_assert(PreviousText == 17 && Scene == 18 && Panes == 19 && TabImage == 20 && TabAtlas == 21 && PaneCards == 22
+                  && PaneCards <= PhosphorShaders::Bindings::kMaxBinding,
               "the bindings of terminal_history.glsl, terminal_scene.glsl and terminal_panes.glsl");
 
 } // namespace AfterglowRender::Bindings

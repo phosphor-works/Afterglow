@@ -94,9 +94,20 @@ vec4 closing(vec2 pixel, vec4 color) {
 // not overlap, so the effects below look at that pane alone: a loop over
 // every pane for each effect and each pixel made the pass grow with the
 // number of panes.
+// Two cards for each step, whose rectangles load together: the loop waits for
+// memory once for two cards. A card's tab loads only when the pixel is
+// inside, and not at all while every card is in the current tab. Past the
+// last card, the second card of a step is the last card again.
 int paneUnder(vec2 pixel) {
-    for (int i = 0; i < paneCount(); ++i) {
-        if (paneInCurrentTab(i) && inside(pixel, paneRect(i))) return i;
+    int tab = currentTab();
+    bool oneTab = uTabState.x <= 1;
+    int last = paneCount() - 1;
+    for (int i = 0; i <= last; i += 2) {
+        int j = min(i + 1, last);
+        vec4 a = uPaneCards[i].rect;
+        vec4 b = uPaneCards[j].rect;
+        if (inside(pixel, a) && (oneTab || uPaneCards[i].tab.x == tab)) return i;
+        if (inside(pixel, b) && (oneTab || uPaneCards[j].tab.x == tab)) return j;
     }
     return -1;
 }

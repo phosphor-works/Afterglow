@@ -14,6 +14,7 @@
 #include <rhi/qrhi.h>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -463,6 +464,8 @@ void PostChain::release()
     m_ubos.clear();
     m_sceneUbos.clear();
     m_panesUbo.reset();
+    m_paneCards.reset();
+    m_paneCardsShown.clear();
     m_compositeUbos.clear();
     m_gridPass.reset();
     m_renderPass.reset();
@@ -631,9 +634,61 @@ QRhiBuffer* PostChain::panesBuffer()
     return m_panesUbo.get();
 }
 
-void PostChain::uploadPanes(QRhiResourceUpdateBatch* updates, const TerminalPaneUniforms& panes)
+QRhiBuffer* PostChain::paneCardsBuffer()
+{
+    if (!m_paneCards) {
+        // A storage buffer cannot be Dynamic: uploadPanes() stages the cards
+        // that changed.
+        m_paneCards.reset(m_device.rhi()->newBuffer(QRhiBuffer::Static, QRhiBuffer::StorageBuffer,
+                                                    quint32(sizeof(TerminalPaneCard)) * quint32(m_paneCardCapacity)));
+        if (!m_paneCards->create())
+            throw std::runtime_error("pane card buffer allocation failed");
+        m_paneCardsShown.clear();
+    }
+    return m_paneCards.get();
+}
+
+void PostChain::uploadPanes(QRhiResourceUpdateBatch* updates, const TerminalPaneUniforms& panes,
+                            const std::vector<TerminalPaneCard>& cards)
 {
     updates->updateDynamicBuffer(panesBuffer(), 0, sizeof panes, &panes);
+    if (int(cards.size()) > m_paneCardCapacity) {
+        // Grow by doubling, so a window that gains panes one at a time
+        // makes a new buffer a few times only. Bindings made with the old
+        // buffer pick up the new one.
+        m_paneCardCapacity = int(std::bit_ceil(cards.size()));
+        if (m_paneCards) {
+            m_paneCards->setSize(quint32(sizeof(TerminalPaneCard)) * quint32(m_paneCardCapacity));
+            if (!m_paneCards->create())
+                throw std::runtime_error("pane card buffer allocation failed");
+            m_paneCardsShown.clear();
+        }
+    }
+    QRhiBuffer* buffer = paneCardsBuffer();
+    // The cards past the last one are zeros, as a card that is not there.
+    const auto at = [&cards](std::size_t i) {
+        return i < cards.size() ? cards[i] : TerminalPaneCard{};
+    };
+    const std::size_t capacity = std::size_t(m_paneCardCapacity);
+    std::size_t first = 0, end = capacity;
+    if (m_paneCardsShown.size() == capacity) {
+        const auto same = [&](std::size_t i) {
+            const TerminalPaneCard card = at(i);
+            return std::memcmp(&card, &m_paneCardsShown[i], sizeof card) == 0;
+        };
+        while (first < capacity && same(first))
+            ++first;
+        while (end > first && same(end - 1))
+            --end;
+    } else {
+        m_paneCardsShown.assign(capacity, TerminalPaneCard{});
+    }
+    if (first == end)
+        return;
+    for (std::size_t i = first; i < end; ++i)
+        m_paneCardsShown[i] = at(i);
+    updates->uploadStaticBuffer(buffer, quint32(first * sizeof(TerminalPaneCard)),
+                                quint32((end - first) * sizeof(TerminalPaneCard)), &m_paneCardsShown[first]);
 }
 
 QRhiTextureRenderTarget* PostChain::tabImageTarget()
@@ -844,6 +899,7 @@ QRhiShaderResourceBindings* PostChain::bindings(int ubo, int texture, const Shad
             QRhiShaderResourceBinding::sampledTexture(Bindings::PreviousText, stage, history, m_sampler.get()),
             QRhiShaderResourceBinding::uniformBuffer(Bindings::Scene, stage, sceneBuffer(ubo)),
             QRhiShaderResourceBinding::uniformBuffer(Bindings::Panes, stage, panesBuffer()),
+            QRhiShaderResourceBinding::bufferLoad(Bindings::PaneCards, stage, paneCardsBuffer()),
             // The shrink pass (an explicit source) renders into the atlas, so it binds neither.
             QRhiShaderResourceBinding::sampledTexture(
                 Bindings::TabImage, stage, m_tabImage && !source ? m_tabImage.get() : input, m_sampler.get()),
@@ -939,10 +995,10 @@ QRhiGraphicsPipeline* PostChain::pickPipeline(const ShaderProgram& program)
         {{QRhiShaderStage::Vertex, m_vertex}, {QRhiShaderStage::Fragment, program.overviewCardShader()}});
     slot->setVertexInputLayout({});
     slot->setShaderResourceBindings(bindings(0, 0));
-    // Write only red (the card number): blue holds the pass's canary from the
+    // Write only red and green (the card number): blue holds the pass's canary from the
     // clear color so collectOverviewCardPick() can verify the GPU wrote it.
     QRhiGraphicsPipeline::TargetBlend blend;
-    blend.colorWrite = QRhiGraphicsPipeline::R;
+    blend.colorWrite = QRhiGraphicsPipeline::R | QRhiGraphicsPipeline::G;
     slot->setTargetBlends({blend});
     slot->setRenderPassDescriptor(m_pick->pass.get());
     if (!slot->create()) {
@@ -1010,13 +1066,14 @@ void PostChain::collectOverviewCardPick()
         }
         return;
     }
-    // The stage writes the card, plus one, into red as an 8-bit value, and 0
-    // for none: up to 255 cards fit, and every device can draw into RGBA8.
-    const auto value = static_cast<unsigned char>(data.at(0));
+    // The stage writes the card, plus one, into red (the low 8 bits) and
+    // green (the high 8 bits), and 0 for none: up to 65535 cards fit, and
+    // every device can draw into RGBA8.
+    const int value = int(static_cast<unsigned char>(data.at(0))) | int(static_cast<unsigned char>(data.at(1))) << 8;
     OverviewCardPick pick;
     pick.serial = m_pick->serial;
     pick.point = m_pick->point;
-    pick.card = value != 0 ? int(value) - 1 : -1;
+    pick.card = value != 0 ? value - 1 : -1;
     m_pick->ready = pick;
 }
 

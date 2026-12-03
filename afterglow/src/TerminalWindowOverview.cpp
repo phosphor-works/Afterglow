@@ -96,7 +96,7 @@ std::vector<OverviewCard> TerminalWindow::overviewLayout() const
         if (!tree || (!allTabs && int(tab) != m_currentTab))
             continue;
         tree->forEachPane([&](Pane*, const QRect& rect) {
-            if (!rect.isEmpty() && cards.size() < std::size_t(AfterglowRender::MaxShaderPanes))
+            if (!rect.isEmpty())
                 cards.push_back({rect, int(tab)});
         });
     }
@@ -113,7 +113,7 @@ std::vector<Pane*> TerminalWindow::overviewPanes() const
         if (!tree || (!allTabs && int(tab) != m_currentTab))
             continue;
         tree->forEachPane([&](Pane* pane, const QRect& rect) {
-            if (!rect.isEmpty() && panes.size() < std::size_t(AfterglowRender::MaxShaderPanes))
+            if (!rect.isEmpty())
                 panes.push_back(pane);
         });
     }
@@ -531,10 +531,9 @@ bool TerminalWindow::overviewOpensOn(const Pane* pane) const
     if (m_scriptDialog || m_controller->wantsKeyboard())
         return false;
     // Refused before the unzoom in openOverview, which would snap the panes:
-    // the pane is no card past the card limit or with no room to draw.
+    // the pane is no card with no room to draw.
     if (paneArea().isEmpty())
         return false;
-    std::size_t ahead = 0;
     bool found = false;
     for (std::size_t tab = 0; tab < m_tabs.size() && !found; ++tab) {
         if (!m_tabs[tab]->splits)
@@ -542,11 +541,9 @@ bool TerminalWindow::overviewOpensOn(const Pane* pane) const
         m_tabs[tab]->splits->forEachPane([&](Pane* p, const QRect&) {
             if (p == pane)
                 found = true;
-            else if (!found)
-                ++ahead;
         });
     }
-    return found && ahead < std::size_t(AfterglowRender::MaxShaderPanes);
+    return found;
 }
 
 bool TerminalWindow::openOverview()

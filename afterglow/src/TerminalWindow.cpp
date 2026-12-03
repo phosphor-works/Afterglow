@@ -2146,31 +2146,24 @@ bool TerminalWindow::paneDrawn(const Pane* pane) const
     const int index = tabOf(pane);
     if (index < 0)
         return false;
-    // The overview draws its cards, up to their limit, as paneSeen counts
-    // them: output past the last card draws no frame.
-    // As overviewPanes() takes them, without the list: this runs for each
-    // output of each pane. One captured pointer, which std::function keeps
-    // without an allocation.
+    // The overview draws a card for each pane with room, as paneSeen finds
+    // them. Without the list: this runs for each output of each pane. One
+    // captured pointer, which std::function keeps without an allocation.
     if (overviewShowing()) {
-        struct Count
+        struct Find
         {
             const Pane* pane;
-            std::size_t before = 0;
             bool found = false;
-        } count{pane};
-        for (std::size_t tab = 0; tab < m_tabs.size() && !count.found; ++tab) {
+        } find{pane};
+        for (std::size_t tab = 0; tab < m_tabs.size() && !find.found; ++tab) {
             if (const SplitTree* tree = m_tabs[tab]->splits.get()) {
-                tree->forEachPane([&count](Pane* card, const QRect& rect) {
-                    if (count.found || rect.isEmpty())
-                        return;
-                    if (card == count.pane)
-                        count.found = true;
-                    else
-                        ++count.before;
+                tree->forEachPane([&find](Pane* card, const QRect& rect) {
+                    if (card == find.pane && !rect.isEmpty())
+                        find.found = true;
                 });
             }
         }
-        return count.found && count.before < std::size_t(AfterglowRender::MaxShaderPanes);
+        return find.found;
     }
     if (index == m_currentTab)
         return m_splits && m_splits->isVisible(pane);
@@ -2727,10 +2720,6 @@ void TerminalWindow::closeTab(int index)
             --m_currentTab;
         }
         m_layoutSize = QSize(); // the tab bar may have gone
-        // The overview's cards go in tab order up to their limit: one past
-        // it may come in for the tab's cards that went.
-        if (overviewShowing())
-            updatePaneVisibility();
         Q_EMIT tabsChanged();
         scheduleRender();
         return;
@@ -4166,8 +4155,8 @@ bool TerminalWindow::paneSeen(const Pane* pane, const std::vector<Pane*>& cards)
 {
     if (!pane || !isExposed() || windowState() == Qt::WindowMinimized)
         return false;
-    // The overview draws the panes of every tab as live cards, up to its
-    // limit: those are what the user sees, the current tab's too.
+    // The overview draws the panes of every tab as live cards: those are
+    // what the user sees, the current tab's too.
     if (overviewShowing())
         return std::find(cards.begin(), cards.end(), pane) != cards.end();
     return tabOf(pane) == m_currentTab && m_splits && m_splits->isVisible(pane);

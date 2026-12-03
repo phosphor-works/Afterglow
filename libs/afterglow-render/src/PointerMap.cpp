@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 
 #include "PointerMap.h"
+#include "ShaderBindings.h"
 
 #include <AfterglowRender/GpuDevice.h>
 #include <AfterglowRender/RenderFrame.h>
@@ -118,10 +119,12 @@ bool PointerMaps::ensureResources()
     m_zerosSize = int(std::max(sizeof(TerminalSceneUniforms), sizeof(TerminalPaneUniforms)));
     m_uniforms.reset(rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, quint32(m_uniformStride * Slots)));
     m_zeros.reset(rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::UniformBuffer, quint32(m_zerosSize)));
+    m_zeroCards.reset(rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::StorageBuffer, sizeof(TerminalPaneCard)));
     m_dummy.reset(rhi->newTexture(QRhiTexture::RGBA8, QSize(1, 1)));
     m_sampler.reset(rhi->newSampler(QRhiSampler::Linear, QRhiSampler::Linear, QRhiSampler::None,
                                     QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge));
-    if (!m_uniforms->create() || !m_zeros->create() || !m_dummy->create() || !m_sampler->create())
+    if (!m_uniforms->create() || !m_zeros->create() || !m_zeroCards->create() || !m_dummy->create()
+        || !m_sampler->create())
         return fail("its buffers could not be made");
     m_uploaded = false;
     if (!ensureTarget(MinPoints + 1))
@@ -171,8 +174,11 @@ PointerMaps::Program* PointerMaps::program(const ShaderProgramPtr& shader)
     // transparent pixel for each sampler. A map reads only the canvas size
     // and the parameters.
     const QShaderDescription description = shader->pointerShader().description();
-    if (!description.storageBlocks().isEmpty() || !description.separateImages().isEmpty()
-        || !description.separateSamplers().isEmpty())
+    const auto storage = description.storageBlocks();
+    const bool onlyCards = std::all_of(storage.cbegin(), storage.cend(), [](const auto& block) {
+        return block.binding == Bindings::PaneCards;
+    });
+    if (!onlyCards || !description.separateImages().isEmpty() || !description.separateSamplers().isEmpty())
         return fail("its stage uses resources that a map cannot have");
     const auto stage = QRhiShaderResourceBinding::FragmentStage | QRhiShaderResourceBinding::VertexStage;
     Program result;
@@ -191,6 +197,9 @@ PointerMaps::Program* PointerMaps::program(const ShaderProgramPtr& shader)
                                                                            quint32(block.size)));
             }
         }
+        // The pane cards (terminal_panes.glsl) as one card of zeros.
+        for (const auto& block : storage)
+            entries.push_back(QRhiShaderResourceBinding::bufferLoad(block.binding, stage, m_zeroCards.get()));
         for (const auto& sampler : description.combinedImageSamplers())
             entries.push_back(
                 QRhiShaderResourceBinding::sampledTexture(sampler.binding, stage, m_dummy.get(), m_sampler.get()));
@@ -442,6 +451,8 @@ void PointerMaps::record(RenderFrame& frame)
         pixel.fill(Qt::transparent);
         updates->uploadTexture(m_dummy.get(), pixel);
         updates->uploadStaticBuffer(m_zeros.get(), QByteArray(m_zerosSize, '\0').constData());
+        const TerminalPaneCard zeroCard{};
+        updates->uploadStaticBuffer(m_zeroCards.get(), &zeroCard);
     }
     const QSize targetSize = m_target->pixelSize();
     auto readback = std::make_unique<Readback>();
