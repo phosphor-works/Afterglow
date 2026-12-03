@@ -493,6 +493,22 @@ These open it:
 | `show_menu` (Show Menu), from a key that you bind, the command palette, `afterglow ctl action` or a script | At the text cursor of the focused pane |
 | The accessible action Show Menu of a pane (see [DESKTOP.md](DESKTOP.md#pane-actions)) | At the text cursor of that pane |
 
+The menu has these groups, from the top:
+
+| Group | Items |
+| --- | --- |
+| A link under the pointer | Open Link, Copy Link Address |
+| Clipboard | Copy, Paste |
+| Text | Select All, Find… |
+| Terminal | Clear Screen and Scrollback, Clear Scrollback, Save Scrollback…, Reset Terminal |
+| Pane submenu | Change Pane Title…, Zoom Pane, the four splits, Equalize Splits, Move Pane to New Tab, Move Pane to New Window, Close Pane, Close Other Panes |
+| Tab submenu | The items of the menu of the current tab |
+| Session submenu, in the window of a mux session | Rename Session…, Detach Session, Switch Session… |
+| Window submenu | New Window, Change Window Title…, Close Window |
+| Notify submenu | Notify When the Next Command Finishes, Monitor for Activity, Monitor for Silence |
+| Scripts submenu, when a script command has a palette title | The script commands |
+| Bottom | Command Palette…, and the Config submenu: Open Config File, Reload Config, Choose Theme… |
+
 Shift and a right click also open the menu when the program in the pane reports the mouse, as in Ghostty.
 `show_menu` has no default key, so the Menu key and Shift+F10 go to the program.
 The items have the titles of the command palette, and they show the keys of their actions.

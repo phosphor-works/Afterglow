@@ -128,7 +128,7 @@ const ActionInfo Actions[] = {
     {Action::FocusDown, "focus_down", "Focus Pane Below", OfPane, {"Ctrl+Shift+Down"}},
     // Not Ctrl+Shift+=: on most layouts that chord types "+", so it is Ctrl++ (font_bigger).
     {Action::EqualizeSplits, "equalize_splits", "Equalize Splits", 0, {"Ctrl+Shift+Alt+="}},
-    {Action::TogglePaneZoom, "toggle_pane_zoom", "Toggle Pane Zoom", OfPane, {"Ctrl+Shift+Return"}},
+    {Action::TogglePaneZoom, "toggle_pane_zoom", "Zoom Pane", OfPane, {"Ctrl+Shift+Return"}},
     {Action::ToggleSyncInput, "toggle_sync_input", "Input to All Panes of the Tab", 0, {}},
     {Action::ResizeLeft, "resize_left", "Resize Pane Left", OfPane, {"Ctrl+Shift+Alt+Left"}},
     {Action::ResizeRight, "resize_right", "Resize Pane Right", OfPane, {"Ctrl+Shift+Alt+Right"}},
