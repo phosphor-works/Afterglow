@@ -359,6 +359,9 @@ ScriptHost::Callbacks scriptCallbacks(Control& control)
     c.watchMuxSessions = [&control](bool wanted) {
         control.watchMuxSessions(wanted);
     };
+    c.muxSessions = [&control] {
+        return control.muxSessions();
+    };
     return c;
 }
 

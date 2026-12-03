@@ -99,6 +99,7 @@ struct ScriptHost::Script
     ScriptState::Snapshot storage;
     int stateVersion = 1;
     bool migrateState = false;
+    bool muxListed = false; ///< had its first on_mux_changed (performScan)
     QVariant initialEffects;
     qint64 initialFlowsBefore = 0, initialFlowsAfter = 0; ///< the flows that on_load registered
     std::unique_ptr<LuauEngine> engine;
@@ -1010,6 +1011,16 @@ QStringList ScriptHost::performScan(const QStringList& directories)
     }
     publishPackageShaders(); // an on_load can have failed and disabled its package
     updateMuxWatch();
+    // The watch tells changes only: a script that loads while it is on, by a
+    // reload too, gets the list as it is now once, after its on_load.
+    if (m_muxWatched && m_callbacks.muxSessions) {
+        const QVariantMap event{{QStringLiteral("sessions"), m_callbacks.muxSessions()}};
+        const auto loadedNow = m_scripts; // a call can rescan
+        for (const ScriptPtr& script : loadedNow) {
+            if (!std::exchange(script->muxListed, true))
+                emitOwned(script, QStringLiteral("on_mux_changed"), event, 0);
+        }
+    }
     watched.removeDuplicates();
     return watched;
 }

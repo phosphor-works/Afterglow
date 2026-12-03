@@ -519,6 +519,12 @@ public:
     /// later makes its socket, and the watch connects then. It starts no
     /// daemon. A daemon that goes gives an empty list.
     void watchMuxSessions(bool wanted);
+    /// What muxSessionsChanged() gave last while the watch is on: empty
+    /// before the daemon's first list.
+    const QVariantList& muxSessions() const
+    {
+        return m_muxSessions;
+    }
     /// Whether a window shows mux session @p name of this computer, or
     /// opens to show it: an attach then opens no window.
     bool showsMuxSession(const QString& name) const;

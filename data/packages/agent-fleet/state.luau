@@ -1338,7 +1338,7 @@ local function count(v: any): number
     return math.floor(math.min(n, 1e6))
 end
 
--- The sessions of afterglow.mux_sessions() and on_mux_changed, checked and
+-- The sessions of on_mux_changed, checked and
 -- sorted: attention first, then detached, then by name.
 function M.normalizeMuxSessions(raw: any): { MuxSession }
     local sessions: { MuxSession } = {}
