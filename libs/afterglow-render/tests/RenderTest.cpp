@@ -4646,6 +4646,41 @@ TEST(Snapshot, SearchMatchesKeepConcealmentAndYieldToTheSelection)
     EXPECT_NE(c.snapshot.at(0, 0).bg, packRgba(0, 200, 0));
 }
 
+TEST(Snapshot, EachCellOfAStyleRunTakesItsOwnSelectionAndMatch)
+{
+    // The cells of one style share their resolved colors. A selected cell
+    // or a match in the middle of the run, and the cells after them, keep
+    // their own.
+    AfterglowVt::TerminalOptions o;
+    Captured c(o);
+    c.capture("\x1b[31mfoo bar baz\x1b[32mG\x1b[31mR\r\n\x1b[31mnext");
+    const std::uint32_t red = c.snapshot.at(0, 0).fg;
+    const std::uint32_t green = c.snapshot.at(11, 0).fg;
+    ASSERT_NE(red, green);
+    EXPECT_EQ(c.snapshot.at(12, 0).fg, red);
+    EXPECT_EQ(c.snapshot.at(0, 1).fg, red);
+    const auto matches = AfterglowVt::findAll(c.terminal.screen(), U"ba");
+    ASSERT_EQ(matches.size(), 2u);
+    const SearchHighlight search{&matches, 0, packRgba(200, 0, 0), packRgba(0, 200, 0), packRgba(1, 2, 3)};
+    const AfterglowVt::Selection sel = c.word(4);
+    c.snapshot.capture(c.terminal, &sel, search);
+    for (int x : {4, 5, 6}) {
+        EXPECT_NE(c.snapshot.at(x, 0).bg, 0u) << x;
+        EXPECT_NE(c.snapshot.at(x, 0).bg, packRgba(0, 200, 0)) << x;
+        EXPECT_NE(c.snapshot.at(x, 0).fg, red) << x;
+    }
+    for (int x : {8, 9}) {
+        EXPECT_EQ(c.snapshot.at(x, 0).bg, packRgba(200, 0, 0)) << x;
+        EXPECT_EQ(c.snapshot.at(x, 0).fg, packRgba(1, 2, 3)) << x;
+    }
+    for (int x : {0, 3, 7, 10, 12}) {
+        EXPECT_EQ(c.snapshot.at(x, 0).fg, red) << x;
+        EXPECT_EQ(c.snapshot.at(x, 0).bg, 0u) << x;
+    }
+    EXPECT_EQ(c.snapshot.at(11, 0).fg, green);
+    EXPECT_EQ(c.snapshot.at(0, 1).fg, red);
+}
+
 TEST(Snapshot, UnderlineColourIsConcealedWithItsText)
 {
     AfterglowVt::TerminalOptions o;
