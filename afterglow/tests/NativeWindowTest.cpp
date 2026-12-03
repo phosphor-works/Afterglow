@@ -2493,6 +2493,7 @@ TEST_F(NativeWindow, AccessiblePaneRunsThePaneActionsOfThePalette)
     // The menu first, the palette's pane actions in its order, the focus last.
     // The list is the one docs/DESKTOP.md gives.
     const QList<Action> paneActions{Action::Copy,
+                                    Action::CopyHtml,
                                     Action::Paste,
                                     Action::SelectAll,
                                     Action::Search,
@@ -2547,7 +2548,7 @@ TEST_F(NativeWindow, AccessiblePaneRunsThePaneActionsOfThePalette)
         if (paneActions.contains(action))
             expected.append(Keybinds::title(action));
     expected.append(QAccessibleActionInterface::setFocusAction());
-    EXPECT_EQ(expected.size(), 52);
+    EXPECT_EQ(expected.size(), 53);
     EXPECT_EQ(actions->actionNames(), expected);
     EXPECT_EQ(actions->keyBindingsForAction(QStringLiteral("Copy")), QStringList{QStringLiteral("Ctrl+Shift+C")});
     // Titles only: the token of a pane action, and the title of an action
@@ -24502,11 +24503,11 @@ TEST_F(NativeWindow, ThePaneMenuGroupsItsItemsIntoSubmenus)
     EXPECT_EQ(
         top,
         (QStringList{QStringLiteral("Copy"), QStringLiteral("Paste"), QStringLiteral("-"), QStringLiteral("Select All"),
-                     QStringLiteral("Find…"), QStringLiteral("-"), QStringLiteral("Clear Screen and Scrollback"),
-                     QStringLiteral("Clear Scrollback"), QStringLiteral("Save Scrollback…"),
-                     QStringLiteral("Reset Terminal"), QStringLiteral("-"), QStringLiteral("Pane"),
-                     QStringLiteral("Tab"), QStringLiteral("Window"), QStringLiteral("Notify"), QStringLiteral("-"),
-                     QStringLiteral("Command Palette…"), QStringLiteral("Config")}));
+                     QStringLiteral("Copy as HTML"), QStringLiteral("Find…"), QStringLiteral("-"),
+                     QStringLiteral("Clear Screen and Scrollback"), QStringLiteral("Clear Scrollback"),
+                     QStringLiteral("Save Scrollback…"), QStringLiteral("Reset Terminal"), QStringLiteral("-"),
+                     QStringLiteral("Pane"), QStringLiteral("Tab"), QStringLiteral("Window"), QStringLiteral("Notify"),
+                     QStringLiteral("-"), QStringLiteral("Command Palette…"), QStringLiteral("Config")}));
     QStringList paneTitles;
     QVariantMap zoom;
     for (const QVariant& item : pane) {
@@ -24737,6 +24738,56 @@ TEST_F(NativeWindow, AHeldKeyTurnsEachToggleOnce)
     EXPECT_TRUE(pane->monitorsSilence());
     EXPECT_TRUE(window->syncsInput(pane));
     EXPECT_TRUE(pane->readOnly());
+}
+
+// Copy as HTML puts the selection on the clipboard as HTML with its colours,
+// and as text. The menu offers it while the pane has a selection.
+TEST_F(NativeWindow, CopyAsHtmlPutsTheColorsOnTheClipboard)
+{
+    auto* chrome = window->findChild<ChromeController*>();
+    ASSERT_NE(chrome, nullptr);
+    Pane* pane = window->focusedPane();
+    ASSERT_NE(pane, nullptr);
+    const auto menuItem = [&] {
+        if (chrome->contextMenuOpen()) {
+            chrome->closeContextMenu();
+            if (!waitFor([&] {
+                    return !chrome->contextMenuOpen();
+                }))
+                return QVariantMap();
+        }
+        if (!window->runAction(pane, Action::ShowMenu))
+            return QVariantMap();
+        for (const QVariant& item : chrome->contextMenu().value(QStringLiteral("items")).toList())
+            if (item.toMap().value(QStringLiteral("id")).toInt() == int(Action::CopyHtml))
+                return item.toMap();
+        return QVariantMap();
+    };
+    feedFromReader(pane, "\x1b[31mred\x1b[0m <plain>");
+    ASSERT_TRUE(settleQueued());
+    EXPECT_FALSE(menuItem().value(QStringLiteral("enabled")).toBool());
+    // The menu holds the keys: no action runs while it is open.
+    chrome->closeContextMenu();
+    ASSERT_TRUE(waitFor([&] {
+        return !chrome->contextMenuOpen();
+    }));
+    EXPECT_FALSE(window->runAction(pane, Action::CopyHtml));
+    ASSERT_TRUE(window->runAction(pane, Action::SelectAll));
+    const QVariantMap item = menuItem();
+    EXPECT_EQ(item.value(QStringLiteral("title")).toString(), QStringLiteral("Copy as HTML"));
+    ASSERT_TRUE(item.value(QStringLiteral("enabled")).toBool());
+    QGuiApplication::clipboard()->setText(QStringLiteral("before"));
+    chrome->activateMenuItem(int(Action::CopyHtml));
+    ASSERT_TRUE(waitFor([&] {
+        const QMimeData* data = QGuiApplication::clipboard()->mimeData();
+        return data && data->hasHtml();
+    }));
+    const QMimeData* data = QGuiApplication::clipboard()->mimeData();
+    const QString html = data->html();
+    EXPECT_TRUE(html.startsWith(QLatin1String("<pre style=\""))) << html.toStdString();
+    EXPECT_TRUE(html.contains(QLatin1String("\">red</span> &lt;plain&gt;"))) << html.toStdString();
+    EXPECT_TRUE(html.contains(QLatin1String("<span style=\"color:#"))) << html.toStdString();
+    EXPECT_EQ(data->text(), QStringLiteral("red <plain>"));
 }
 
 // The palette shows the state of a check item, as the menu does: its title

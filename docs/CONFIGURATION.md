@@ -324,6 +324,7 @@ A color in `Colors` and in `Mux.agentColor` has one of the forms of [color value
 | `close_window` | `[]` |
 | `command_palette` | `"Ctrl+Shift+P"` |
 | `copy` | `"Ctrl+Shift+C"` |
+| `copy_html` | `[]` |
 | `copy_mode` | `"Ctrl+Shift+Space"` |
 | `detach_session` | `[]` |
 | `detach_tab` | `[]` |

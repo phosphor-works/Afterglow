@@ -755,6 +755,14 @@ public:
     /// they are drawn. The copy cursor of copy mode is not a selection here.
     bool selectionContains(int col, int row) const;
     QString selectedText() const;
+    /// The selection as HTML with its colours and attributes
+    /// (AfterglowVt::Terminal::selectionHtml), in @p fontFamily, at most
+    /// MaxHtmlCopy bytes of it. The rows of a mux session that the window
+    /// does not keep are blank in it. Empty without a selection.
+    QString selectedHtml(const QString& fontFamily) const;
+    /// The most bytes of selectedHtml(): the copy of a selection that the
+    /// daemon reads holds as much text (MaxSessionCopy).
+    static constexpr std::size_t MaxHtmlCopy = std::size_t(16) << 20;
     QVariantMap readSelection(std::size_t limit) const;
     /// A region is not available while a session pane's rows of it are on
     /// their way (regionArriving), as when it left the history.

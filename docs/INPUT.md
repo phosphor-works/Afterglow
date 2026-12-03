@@ -240,6 +240,22 @@ By default, it shows while the view scrolls or the pointer is over it, then fade
 `Window.scrollbarHideDelay` sets the fade delay in milliseconds. A value of 0 starts the fade at once.
 `Window.scrollbarWidth` sets the width of the bar in logical pixels.
 
+### Copy as HTML
+
+Copy as HTML (`copy_html`) copies the selection with its colors and attributes, as GNOME Terminal's Copy as HTML does.
+Paste it into a mail, a document or a web page that takes rich text.
+It is in the context menu and the command palette while the pane has a selection, and it has no default key.
+
+The clipboard gets two forms of the selection:
+
+| Form | Content |
+| --- | --- |
+| `text/html` | A `<pre>` block in the font of the terminal and its default colors, with a span for each run of another color, bold, faint, italic, underline, strikethrough, overline or inverse |
+| `text/plain` | The text, as Copy gives it |
+
+The HTML holds at most 16 MiB. A selection with more stops at the last whole line that fits.
+In a pane of a mux session, the rows that the window does not keep are blank in the HTML.
+
 ## Search
 
 The `.*` control turns on PCRE2 regular expressions.
@@ -532,7 +548,7 @@ The menu has these groups, from the top:
 | --- | --- |
 | A link under the pointer | Open Link, Copy Link Address |
 | Clipboard | Copy, Paste |
-| Text | Select All, Find…, and Search the Web while the pane has a selection |
+| Text | Select All, Copy as HTML, Find…, and Search the Web while the pane has a selection |
 | Terminal | Clear Screen and Scrollback, Clear Scrollback, Save Scrollback…, Reset Terminal |
 | Pane submenu | Change Pane Title…, Zoom Pane, Read-Only, the four splits, Equalize Splits, Move Pane to New Tab, Move Pane to New Window, Close Pane, Close Other Panes |
 | Tab submenu | The items of the menu of the current tab |

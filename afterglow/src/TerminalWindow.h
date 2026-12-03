@@ -1414,6 +1414,9 @@ private:
     /// when the drop ends. False, with no drag, when the selection has no text.
     bool dragSelectionText(Pane* pane);
     void copySelection(bool toClipboard);
+    /// Copy as HTML (copy_html): the selection as HTML with its colours, and
+    /// as text. False without a selection.
+    bool copySelectionAsHtml();
     /// Copies @p pane's new selection where Terminal.copyOnSelect says.
     void copyOnSelect(Pane* pane);
     bool sendMouse(Pane* pane, const QPointF& pos, int button, int action, Qt::KeyboardModifiers mods);

@@ -4742,6 +4742,8 @@ bool TerminalWindow::performAction(Action action)
     case Action::Copy:
         copySelection(true);
         return true;
+    case Action::CopyHtml:
+        return copySelectionAsHtml();
     case Action::Paste:
         paste(QClipboard::Clipboard);
         return true;
@@ -5630,6 +5632,7 @@ void TerminalWindow::openContextMenu(const QPointF& pos, const LinkHover& link)
                         return data && data->hasText();
                     }())
           << separator << action(Action::SelectAll, "edit-select-all", pane)
+          << action(Action::CopyHtml, "edit-copy", pane && inputPane(m_focused)->hasSelection())
           << action(Action::Search, "edit-find", pane);
     // Only with a selection, which is the query.
     if (pane && inputPane(m_focused)->hasSelection() && !m_settings.settings().links.searchUrl.isEmpty())
@@ -6926,6 +6929,19 @@ void TerminalWindow::copyOnSelect(Pane* pane)
     if (mode == Settings::CopyOnSelect::Clipboard) {
         clipboard->setText(text, QClipboard::Clipboard);
     }
+}
+
+bool TerminalWindow::copySelectionAsHtml()
+{
+    const Pane* target = inputPane(m_focused);
+    if (!target || !target->hasSelection())
+        return false;
+    // Rich text for an editor or a mail, and the text for the rest.
+    auto* data = new QMimeData;
+    data->setHtml(target->selectedHtml(QString::fromStdString(m_settings.settings().font.regular.family)));
+    data->setText(target->selectedText());
+    QGuiApplication::clipboard()->setMimeData(data, QClipboard::Clipboard);
+    return true;
 }
 
 void TerminalWindow::copySelection(bool toClipboard)
