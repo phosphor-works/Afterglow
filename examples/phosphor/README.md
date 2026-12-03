@@ -208,12 +208,12 @@ They do not certify other GPUs or compare Afterglow with other terminals.
 
 | Condition | Value |
 | --- | --- |
-| CPU | Intel Core i7-9700K |
-| GPU | NVIDIA RTX 2080, 8 GiB, driver 615.78.08 |
-| System | CachyOS 7.3.0-4, Qt 6.12.0, KDE/KWin Wayland |
+| CPU | AMD Ryzen 9 9950X3D |
+| GPU | AMD Radeon RX 9070 XT, 16 GiB, Mesa 26.3.1 RADV |
+| System | CachyOS, Linux 7.3.7, Qt 6.12.1, a headless KWin 6.8.3 (virtual backend) |
 | Build type | `RelWithDebInfo` |
 | Font | Monaspace Neon Var at 11 points, DPR 1 |
-| Power | 225 W GPU limit, normal desktop power management, no locked clocks or exclusive GPU access |
+| Power | 340 W GPU limit, normal desktop power management, no locked clocks or exclusive GPU access |
 
 `afterglow_renderpng` rendered exact 1920×1080 and 3840×2160 framebuffers.
 Each scene used the same 120×40 terminal contents, a time of 10 seconds and simulated 30 Hz animation.
@@ -229,26 +229,29 @@ Each case rendered 32 frames and discarded the first timing.
 Times include CPU submission and synchronous GPU readback. They exclude PNG encoding.
 They do not measure GPU-only time, swapchain FPS, input latency or sustained power.
 p95 is an observed short-run percentile, not a long-run guarantee.
-`nvidia-smi` sampled process graphics allocations approximately ten times each second.
+The tool read the VRAM of the process from its DRM fdinfo (`drm-resident-vram`) approximately ten times each second.
 The GPU MiB columns give the largest observed sample, with driver bookkeeping and existing terminal targets.
-The plain 1080p run produced only two memory samples.
-The GPU also drove the desktop, at 21 to 39% utilization before the run.
+The plain 1080p run produced only one memory sample.
+The renderer ran against a headless KWin on a private session bus, with no window on the desktop.
+The GPU also drove the desktop, at 0 to 3% utilization before the run.
+A second run gave p50 values within 15% of the table. Its p95 values differed by up to a factor of 2 in the mesh cases.
 
 | Case | 1080p p50 / p95 (ms) | 1080p GPU MiB | 4K p50 / p95 (ms) | 4K GPU MiB |
 | --- | ---: | ---: | ---: | ---: |
-| No shaders | 5.14 / 6.97 | 51 | 16.20 / 19.76 | 73 |
-| Quiet | 18.17 / 20.85 | 195 | 57.33 / 61.37 | 585 |
-| Balanced | 24.65 / 26.89 | 195 | 81.39 / 86.65 | 585 |
-| Cinematic | 37.89 / 40.22 | 195 | 125.70 / 136.15 | 603 |
-| Balanced + Feedback Glow on text | 25.78 / 28.58 | 207 | 82.35 / 89.04 | 621 |
-| Mesh Reactor alone | 6.77 / 9.04 | 226 | 21.77 / 26.95 | 709 |
-| Mesh scene (`--mesh` launcher chain) | 11.24 / 13.99 | 244 | 34.28 / 38.72 | 773 |
-| Mesh scene, two panes | 11.62 / 16.33 | 308 | 35.22 / 42.52 | 1029 |
+| No shaders | 0.43 / 0.67 | 75 | 2.05 / 12.03 | 107 |
+| Quiet | 4.94 / 5.26 | 267 | 19.19 / 20.38 | 747 |
+| Balanced | 8.22 / 8.44 | 267 | 29.17 / 40.73 | 747 |
+| Cinematic | 14.36 / 14.63 | 267 | 34.46 / 53.32 | 747 |
+| Balanced + Feedback Glow on text | 8.46 / 8.75 | 267 | 29.24 / 40.64 | 747 |
+| Mesh Reactor alone | 1.04 / 1.42 | 280 | 4.92 / 6.25 | 798 |
+| Mesh scene (`--mesh` launcher chain) | 2.15 / 4.99 | 280 | 8.20 / 18.89 | 1054 |
+| Mesh scene, two panes | 2.22 / 2.48 | 536 | 8.77 / 19.49 | 1310 |
 
 Quiet is the lowest-cost ray-marched preset.
 Balanced and Cinematic use more ray samples for higher quality.
-These results do not show a 4K 60 FPS scene on this GPU.
-The mesh scene takes about 60% of the time of Quiet, because rasterized triangles replace per-pixel ray marching.
+On this GPU, no ray-marched preset renders a 4K frame in 16.7 ms, the frame time of 60 FPS.
+The mesh scene does at p50, but not at p95.
+The mesh scene takes about 45% of the time of Quiet, because rasterized triangles replace per-pixel ray marching.
 A second pane adds little time, because the shared background draws the mesh once per window.
 It adds memory for the layer targets of the second pane.
 Intensity changes appearance without reducing the main ray-marching cost.
@@ -262,7 +265,8 @@ python3 tools/render/scene_benchmark.py build/tools/render/afterglow_renderpng /
 ```
 
 With another font, the times are not comparable with the table.
-The NVIDIA memory sampler is optional. Other GPUs give timings, with memory marked unavailable.
+The tool reads GPU memory from `nvidia-smi`, else from the DRM fdinfo of the process (amdgpu, i915, xe and other DRM drivers).
+Without either, it gives timings with memory marked unavailable.
 The tool does not substitute whole-machine GPU memory.
 [Shader scenes](../../docs/TESTING.md#shader-scenes) gives the scene tests and their requirements.
 
