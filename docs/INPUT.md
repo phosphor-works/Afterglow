@@ -570,7 +570,7 @@ The menu has these groups, from the top:
 | Pane submenu | Change Pane Title…, Zoom Pane, Read-Only, the four splits, Equalize Splits, Move Pane to New Tab, Move Pane to New Window, Close Pane, Close Other Panes |
 | Tab submenu | The items of the menu of the current tab |
 | Session submenu, in the window of a mux session | Rename Session…, Detach Session, Switch Session… |
-| Window submenu | New Window, Change Window Title…, Close Window |
+| Window submenu | New Window, Change Window Title…, Toggle Fullscreen, Increase Font Size, Decrease Font Size, Reset Font Size, Close Window |
 | Notify submenu | Notify When the Next Command Finishes, Monitor for Activity, Monitor for Silence |
 | Scripts submenu, when a script command has a palette title | The script commands |
 | Bottom | Command Palette…, and the Config submenu: Open Config File, Reload Config, Choose Theme… |

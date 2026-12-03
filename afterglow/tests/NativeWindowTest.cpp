@@ -24522,6 +24522,16 @@ TEST_F(NativeWindow, ThePaneMenuGroupsItsItemsIntoSubmenus)
                            QStringLiteral("Equalize Splits"), QStringLiteral("-"),
                            QStringLiteral("Move Pane to New Tab"), QStringLiteral("Move Pane to New Window"),
                            QStringLiteral("-"), QStringLiteral("Close Pane"), QStringLiteral("Close Other Panes")}));
+    QStringList windowTitles;
+    for (const QVariant& item : items)
+        if (titleOf(item) == QLatin1String("Window"))
+            for (const QVariant& entry : item.toMap().value(QStringLiteral("items")).toList())
+                windowTitles << titleOf(entry);
+    EXPECT_EQ(windowTitles,
+              (QStringList{QStringLiteral("New Window"), QStringLiteral("Change Window Title…"),
+                           QStringLiteral("Toggle Fullscreen"), QStringLiteral("-"),
+                           QStringLiteral("Increase Font Size"), QStringLiteral("Decrease Font Size"),
+                           QStringLiteral("Reset Font Size"), QStringLiteral("-"), QStringLiteral("Close Window")}));
     // Zoom Pane is a check item of the tab.
     ASSERT_FALSE(zoom.isEmpty());
     EXPECT_TRUE(zoom.value(QStringLiteral("enabled")).toBool());
@@ -24560,6 +24570,32 @@ TEST_F(NativeWindow, ThePaneMenuGroupsItsItemsIntoSubmenus)
             }
         }
     }
+    // The Window submenu changes the font of the window, and checks Toggle
+    // Fullscreen while the window is full screen.
+    const auto fullscreenChecked = [&] {
+        for (const QVariant& item : openMenu())
+            if (titleOf(item) == QLatin1String("Window"))
+                for (const QVariant& entry : item.toMap().value(QStringLiteral("items")).toList())
+                    if (entry.toMap().value(QStringLiteral("id")).toInt() == int(Action::ToggleFullscreen))
+                        return entry.toMap().value(QStringLiteral("checked"));
+        return QVariant();
+    };
+    EXPECT_EQ(fullscreenChecked(), QVariant(false));
+    const int cols = second->cols();
+    chrome->activateMenuItem(int(Action::FontBigger));
+    EXPECT_TRUE(waitFor([&] {
+        return second->cols() < cols;
+    })) << second->cols()
+        << " of " << cols;
+    ASSERT_TRUE(window->runAction(second, Action::FontReset));
+    ASSERT_TRUE(waitFor([&] {
+        return second->cols() == cols;
+    }));
+    window->showFullScreen();
+    ASSERT_TRUE(window->windowStates().testFlag(Qt::WindowFullScreen));
+    EXPECT_EQ(fullscreenChecked(), QVariant(true));
+    chrome->activateMenuItem(int(Action::ToggleFullscreen));
+    EXPECT_FALSE(window->windowStates().testFlag(Qt::WindowFullScreen));
 }
 
 // Takes the https URLs that QDesktopServices opens, in place of the browser.
