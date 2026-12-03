@@ -119,6 +119,12 @@ std::uint64_t PaneSnapshot::Identity::next() noexcept
     return ++counter;
 }
 
+std::uint64_t PaneSnapshot::nextRowStamp() noexcept
+{
+    static std::atomic<std::uint64_t> counter{0};
+    return ++counter;
+}
+
 void PaneSnapshot::capture(const Terminal& t, const Selection* selection, const SearchHighlight& search, int extra,
                            bool reorder)
 {
@@ -233,6 +239,11 @@ void PaneSnapshot::capture(const Terminal& t, const Selection* selection, const 
     m_rowContext = std::move(context);
     m_rowKeys.resize(std::size_t(captureRows));
     m_rowFlags.resize(std::size_t(captureRows));
+    // A row that keeps its cells keeps its stamp only when the stamps are of
+    // the last capture: cells that changed since have no stamp to keep.
+    const bool keepStamps =
+        reuseRows && m_rowStampsVersion == version && m_rowStamps.size() == std::size_t(captureRows);
+    m_rowStamps.resize(std::size_t(captureRows));
     constexpr std::uint8_t RowBlinks = 1, RowTransparent = 2;
     for (int y = 0; y < captureRows; ++y) {
         const Row& row = scr.absoluteRow(top + std::size_t(y));
@@ -245,8 +256,11 @@ void PaneSnapshot::capture(const Terminal& t, const Selection* selection, const 
         if (reuseRows && rowKey != 0 && keptKey == rowKey) {
             hasBlinkingText |= (rowFlags & RowBlinks) != 0;
             hasTransparentBackgrounds |= (rowFlags & RowTransparent) != 0;
+            if (!keepStamps)
+                m_rowStamps[std::size_t(y)] = nextRowStamp();
             continue;
         }
+        m_rowStamps[std::size_t(y)] = nextRowStamp();
         // Rows with what capture() keeps beside the cells (graphemes, links,
         // image slices, sized blocks) convert again each time.
         bool rowKept = keepRows && rowKey != 0;
@@ -451,6 +465,7 @@ void PaneSnapshot::capture(const Terminal& t, const Selection* selection, const 
     });
     generation = t.textGeneration();
     ++version;
+    m_rowStampsVersion = version;
     for (int i = 0; i < 256; ++i) {
         palette[std::size_t(i)] = packRgba(t.paletteColor(i));
     }

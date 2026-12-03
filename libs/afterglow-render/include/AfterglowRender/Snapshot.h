@@ -205,11 +205,26 @@ struct AFTERGLOWRENDER_EXPORT PaneSnapshot
                  const SearchHighlight& search = {}, int extraRows = 0, bool reorder = true);
 
     /// The next capture() converts row @p y again: something other than
-    /// capture() changed its cells (a preedit, a reordering).
+    /// capture() changed its cells (a preedit, a reordering). The row also
+    /// takes a new rowStamp().
     void forgetRow(int y) noexcept
     {
         if (y >= 0 && std::size_t(y) < m_rowKeys.size())
             m_rowKeys[std::size_t(y)] = 0;
+        if (y >= 0 && std::size_t(y) < m_rowStamps.size())
+            m_rowStamps[std::size_t(y)] = nextRowStamp();
+    }
+
+    /// A number for the cells of captured row @p y (lineSize() included): the
+    /// same number means the same cells, in this snapshot or another one, so
+    /// renderers can keep what they made of a row. 0 when the row has no
+    /// number: it was not captured, or the cells changed after the capture
+    /// without forgetRow() (a version that capture() did not set).
+    std::uint64_t rowStamp(int y) const noexcept
+    {
+        return m_rowStampsVersion == version && y >= 0 && std::size_t(y) < m_rowStamps.size()
+            ? m_rowStamps[std::size_t(y)]
+            : 0;
     }
 
 private:
@@ -236,6 +251,11 @@ private:
     std::vector<std::uint64_t> m_rowKeys;
     /// For each captured row: RowBlinks and RowTransparent.
     std::vector<std::uint8_t> m_rowFlags;
+    /// For each captured row: its rowStamp(), valid while version is
+    /// m_rowStampsVersion.
+    std::vector<std::uint64_t> m_rowStamps;
+    std::uint64_t m_rowStampsVersion = 0;
+    static std::uint64_t nextRowStamp() noexcept;
 };
 
 } // namespace AfterglowRender

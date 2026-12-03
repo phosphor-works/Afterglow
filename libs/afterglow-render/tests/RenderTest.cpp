@@ -289,6 +289,50 @@ std::string snapshotsDiffer(const PaneSnapshot& a, const PaneSnapshot& b)
 
 } // namespace
 
+TEST(Snapshot, ARowKeepsItsStampWhileItsCellsStayTheSame)
+{
+    NullHost host;
+    AfterglowVt::Terminal terminal(10, 3, host);
+    PaneSnapshot snapshot;
+    terminal.feed("one\r\ntwo\r\nthree");
+    snapshot.capture(terminal);
+    const std::array<std::uint64_t, 3> first{snapshot.rowStamp(0), snapshot.rowStamp(1), snapshot.rowStamp(2)};
+    for (const std::uint64_t stamp : first)
+        EXPECT_NE(stamp, 0u);
+    EXPECT_NE(first[0], first[1]);
+    // A change to row 1: only it takes a new stamp.
+    terminal.feed("\x1b[2;1HTWO");
+    snapshot.capture(terminal);
+    EXPECT_EQ(snapshot.rowStamp(0), first[0]);
+    EXPECT_NE(snapshot.rowStamp(1), first[1]);
+    EXPECT_EQ(snapshot.rowStamp(2), first[2]);
+    // forgetRow(): a new stamp now.
+    const std::uint64_t before = snapshot.rowStamp(2);
+    snapshot.forgetRow(2);
+    EXPECT_NE(snapshot.rowStamp(2), before);
+    EXPECT_NE(snapshot.rowStamp(2), 0u);
+    // Cells changed under a version that capture() did not set: no stamps,
+    // and the next capture gives every row a new one.
+    const std::uint64_t kept = snapshot.rowStamp(0);
+    ++snapshot.version;
+    EXPECT_EQ(snapshot.rowStamp(0), 0u);
+    snapshot.capture(terminal);
+    EXPECT_NE(snapshot.rowStamp(0), 0u);
+    EXPECT_NE(snapshot.rowStamp(0), kept);
+    // A selection converts every row.
+    const std::uint64_t plain = snapshot.rowStamp(0);
+    AfterglowVt::Selection selection;
+    const AfterglowVt::Screen& screen = terminal.screen();
+    selection.anchor = selection.head = {screen.rowsDropped() + screen.historySize(), 0};
+    selection.layoutEpoch = screen.layoutEpoch();
+    selection.active = true;
+    snapshot.capture(terminal, &selection);
+    EXPECT_NE(snapshot.rowStamp(0), plain);
+    // Rows past the capture have none.
+    EXPECT_EQ(snapshot.rowStamp(3), 0u);
+    EXPECT_EQ(snapshot.rowStamp(-1), 0u);
+}
+
 TEST(Snapshot, AKeptRowTakesTheNewMeaningOfItsColours)
 {
     NullHost host;
@@ -2450,6 +2494,188 @@ TEST_F(Render, TheGridRectLeavesOutThePaneDocks)
         EXPECT_PIXEL(buffered, cellCenter(0, 1), white);
     }
     renderer->setPaneChains(2, {});
+}
+
+// Draws the fixture's pane with the rows that a renderer keeps from its last
+// build, and the same pane built anew by a second renderer, after each step.
+class RowReuse : public Render
+{
+protected:
+    static constexpr int C = 30, R = 8;
+
+    void SetUp() override
+    {
+        Render::SetUp();
+        if (HasFatalFailure() || IsSkipped())
+            return;
+        fresh = std::make_unique<WindowRenderer>(*s_device, nullptr);
+        terminal->resize(C, R, cw, ch);
+        pane.snapshot = &snapshot;
+        pane.params.rect = QRect(QPoint(), QSize(C * cw, R * ch));
+        pane.params.focused = true;
+    }
+
+    /// Captures the terminal (unless @p capture is false), draws it with
+    /// both renderers and expects the same image. Returns what the kept
+    /// frame built.
+    WindowRenderer::FrameStats step(const char* what, bool capture = true)
+    {
+        if (capture)
+            snapshot.capture(*terminal, selection.active ? &selection : nullptr, search);
+        const QSize size = pane.params.rect.size();
+        const QImage kept = renderer->renderToImage(size, {pane}, {}, 0xff000000u);
+        // A copy is another pane to the second renderer: it builds every row.
+        PaneSnapshot copy = snapshot;
+        WindowRenderer::Pane built = pane;
+        built.snapshot = &copy;
+        const QImage whole = fresh->renderToImage(size, {built}, {}, 0xff000000u);
+        int differ = 0;
+        for (int y = 0; y < kept.height() && kept.size() == whole.size(); ++y)
+            for (int x = 0; x < kept.width(); ++x)
+                differ += kept.pixel(x, y) != whole.pixel(x, y);
+        EXPECT_FALSE(kept.isNull()) << what;
+        EXPECT_EQ(kept.size(), whole.size()) << what;
+        EXPECT_EQ(differ, 0) << what;
+        return renderer->lastFrameStats();
+    }
+
+    AfterglowVt::Selection selectionOf(int row, int from, int to) const
+    {
+        const AfterglowVt::Screen& s = terminal->screen();
+        AfterglowVt::Selection sel;
+        sel.anchor = {s.rowsDropped() + s.historySize() + std::uint64_t(row), from};
+        sel.head = {s.rowsDropped() + s.historySize() + std::uint64_t(row), to};
+        sel.mode = AfterglowVt::SelectionMode::Normal;
+        sel.layoutEpoch = s.layoutEpoch();
+        sel.active = true;
+        return sel;
+    }
+
+    std::unique_ptr<WindowRenderer> fresh;
+    WindowRenderer::Pane pane;
+    AfterglowVt::Selection selection;
+    SearchHighlight search;
+};
+
+TEST_F(RowReuse, AKeptRowDrawsAsARowBuiltAgain)
+{
+    // Rows of styles, a wide character, a link, blinking text and an
+    // underline, then the cursor on the last row.
+    terminal->feed(
+        "\x1b[?25l\x1b[1;1Hplain row zero\r\n"
+        "\x1b[31mred\x1b[0m \x1b[1;44mbold on blue\x1b[0m\r\n"
+        "\x1b[4munder\x1b[0m \x1b[4:3mcurly\x1b[0m \x1b[9mstruck\x1b[0m\r\n"
+        "wide \xe4\xb8\xad\xe6\x96\x87 text\r\n"
+        "\x1b]8;;https://example.com\x1b\\a link\x1b]8;;\x1b\\ after\r\n"
+        "\x1b[5mblinks\x1b[0m here\r\n"
+        "\x1b[38;5;100mpalette 100\x1b[0m\r\n"
+        "\x1b[?25h> ");
+    step("first frame");
+    // A key that the shell echoes: its row builds, and the row with a link
+    // (capture() converts it each time), the others are copied, and only the
+    // instances from the first changed row on go to the GPU.
+    terminal->feed("l");
+    auto stats = step("one key");
+    EXPECT_EQ(stats.rowsBuilt, 2u);
+    EXPECT_EQ(stats.rowsKept, std::size_t(R - 2));
+    EXPECT_LT(stats.instancesUploaded, stats.instances);
+    terminal->feed("s");
+    step("another key");
+    // The same frame again (a cursor blink phase): nothing new to upload.
+    stats = step("no change");
+    EXPECT_EQ(stats.instancesUploaded, 0u);
+    // A row in the middle changes, and its instance count with it.
+    terminal->feed("\x1b[s\x1b[2;1H\x1b[32mgreen now and longer\x1b[0m\x1b[u");
+    step("a middle row");
+    // A row that loses its text.
+    terminal->feed("\x1b[s\x1b[3;1H\x1b[2K\x1b[u");
+    step("a cleared row");
+    // The cursor moves to another row without text: under a block cursor
+    // the cell takes the cursor's text colour, on its old row no more.
+    terminal->feed("\x1b[1;3H");
+    step("cursor on row 0");
+    terminal->feed("\x1b[4;2H");
+    step("cursor on the wide row");
+    // Scrolling moves every row.
+    terminal->feed("\x1b[8;1H\r\nscrolled in\r\n");
+    step("scroll by two");
+    // A style that a row uses takes other colours: the palette.
+    terminal->feed("\x1b]4;100;rgb:ff/00/ff\x1b\\");
+    step("palette 100");
+    terminal->feed("\x1b]10;rgb:20/c0/20\x1b\\");
+    step("default foreground");
+    terminal->feed("\x1b]11;rgb:10/10/30\x1b\\");
+    step("default background");
+}
+
+TEST_F(RowReuse, RowsFollowTheSelectionTheMatchesAndTheHover)
+{
+    terminal->feed("\x1b[?25l");
+    for (int y = 0; y < R; ++y)
+        terminal->feed(std::string("line ") + char('a' + y) + " needle " + std::to_string(y)
+                       + (y + 1 < R ? "\r\n" : ""));
+    terminal->feed("\x1b[3;18H\x1b]8;;https://example.com\x1b\\linked\x1b]8;;\x1b\\");
+    step("first frame");
+    // A selection, moved, then gone.
+    selection = selectionOf(1, 2, 10);
+    step("selection on row 1");
+    selection = selectionOf(4, 0, 6);
+    step("selection on row 4");
+    selection = {};
+    step("no selection");
+    // Search matches, and the current one moving between them.
+    const auto matches = AfterglowVt::findAll(terminal->screen(), U"needle");
+    ASSERT_EQ(matches.size(), std::size_t(R));
+    search = {&matches, 0, packRgba(200, 0, 0), packRgba(0, 200, 0), packRgba(1, 2, 3)};
+    step("current match 0");
+    search.current = 5;
+    step("current match 5");
+    search = {};
+    step("no matches");
+    // Hover changes draw without a capture: the link, then a run of a row.
+    pane.params.hoveredLink = 1;
+    step("link hovered", false);
+    pane.params.hoveredLink = 0;
+    step("link left", false);
+    pane.params.hoverRow = 6;
+    pane.params.hoverColStart = 0;
+    pane.params.hoverColEnd = 3;
+    step("row 6 hovered", false);
+    pane.params.hoverColEnd = 8;
+    step("a longer run", false);
+    pane.params.hoverRow = 2;
+    step("row 2 hovered", false);
+    pane.params.hoverRow = -1;
+    step("no hover", false);
+}
+
+TEST_F(RowReuse, BlinkingRowsFollowTheBlinkPhase)
+{
+    terminal->feed("\x1b[?25lstill\r\n\x1b[5mblinking\x1b[0m\r\nstill too");
+    step("visible phase");
+    pane.params.textBlinkOn = false;
+    const auto stats = step("hidden phase", false);
+    // Only the row with blinking text builds again.
+    EXPECT_EQ(stats.rowsBuilt, 1u);
+    pane.params.textBlinkOn = true;
+    step("visible again", false);
+}
+
+TEST_F(RowReuse, AnEditOfTheCellsAfterTheCaptureIsDrawn)
+{
+    // A preedit writes into the cells of a capture and forgets the row; a
+    // writer that does not, changes the version.
+    terminal->feed("\x1b[?25labc\r\ndef");
+    step("first frame");
+    snapshot.capture(*terminal);
+    snapshot.cells[0].cp = U'X';
+    snapshot.forgetRow(0);
+    auto stats = step("row 0 edited after its capture", false);
+    EXPECT_EQ(stats.rowsBuilt, 1u);
+    snapshot.cells[std::size_t(C)].cp = U'Y';
+    ++snapshot.version;
+    stats = step("row 1 edited with a new version", false);
+    EXPECT_EQ(stats.rowsKept, 0u);
 }
 
 TEST_F(Render, PaneDockTextBlinksWithItsPane)
