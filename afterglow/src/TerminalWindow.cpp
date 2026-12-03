@@ -108,6 +108,9 @@ constexpr int ScriptCommandBase = 10000;
 /// Context menu items that are not actions.
 constexpr int MenuOpenLink = 20000;
 constexpr int MenuCopyLink = 20001;
+constexpr int MenuSearchWeb = 20002;
+/// The characters of a selection that Search the Web sends, at most.
+constexpr qsizetype MaxWebSearchLength = 1000;
 constexpr int MenuScriptBase = 30000;
 /// Tab menu items.
 constexpr int TabMenuRename = 40000;
@@ -466,6 +469,9 @@ TerminalWindow::TerminalWindow(Services& services, const WindowOptions& options)
                 openHoveredLink(link);
             else // a path as the shell takes it, not as a URL
                 QGuiApplication::clipboard()->setText(link.file.path.isEmpty() ? link.url : link.file.path);
+        } else if (id == MenuSearchWeb) {
+            if (paneAlive)
+                searchWeb(inputPane(pane));
         } else if (id >= TabMenuRename) {
             runTabMenuItem(id);
         } else if (id >= MenuScriptBase) {
@@ -5099,6 +5105,17 @@ void TerminalWindow::playBellSound()
     }
 }
 
+void TerminalWindow::searchWeb(Pane* pane)
+{
+    // One line of words: a selection over rows or columns has runs of spaces
+    // and line ends that mean nothing to a search.
+    const QString query = pane->selectedText().simplified().left(MaxWebSearchLength);
+    if (query.isEmpty())
+        return;
+    QString url = m_settings.settings().links.searchUrl;
+    openLink(url.replace(QLatin1String("%s"), QString::fromLatin1(QUrl::toPercentEncoding(query))));
+}
+
 void TerminalWindow::openLink(const QString& url)
 {
     // A target comes from the terminal and its text can hide it. It must be
@@ -5601,8 +5618,11 @@ void TerminalWindow::openContextMenu(const QPointF& pos, const LinkHover& link)
                         return data && data->hasText();
                     }())
           << separator << action(Action::SelectAll, "edit-select-all", pane)
-          << action(Action::Search, "edit-find", pane) << separator
-          << action(Action::ClearScreen, "edit-clear-all", pane)
+          << action(Action::Search, "edit-find", pane);
+    // Only with a selection, which is the query.
+    if (pane && inputPane(m_focused)->hasSelection() && !m_settings.settings().links.searchUrl.isEmpty())
+        items << menuEntry(MenuSearchWeb, QStringLiteral("Search the Web"), "internet-web-browser");
+    items << separator << action(Action::ClearScreen, "edit-clear-all", pane)
           << action(Action::ClearScrollback, "edit-clear-history", pane)
           << action(Action::SaveScrollback, "document-save-as", pane)
           << action(Action::ResetTerminal, "view-refresh", pane) << separator;

@@ -45,6 +45,7 @@
 #include <QEventLoop>
 #include <QFutureWatcher>
 #include <QInputMethodEvent>
+#include <QDesktopServices>
 #include <QDrag>
 #include <QPainter>
 #include <QProcess>
@@ -24556,6 +24557,90 @@ TEST_F(NativeWindow, ThePaneMenuGroupsItsItemsIntoSubmenus)
             }
         }
     }
+}
+
+// Takes the https URLs that QDesktopServices opens, in place of the browser.
+class UrlRecorder : public QObject
+{
+    Q_OBJECT
+public:
+    UrlRecorder()
+    {
+        QDesktopServices::setUrlHandler(QStringLiteral("https"), this, "open");
+    }
+    ~UrlRecorder() override
+    {
+        QDesktopServices::unsetUrlHandler(QStringLiteral("https"));
+    }
+    QList<QUrl> opened;
+public Q_SLOTS:
+    void open(const QUrl& url)
+    {
+        opened.append(url);
+    }
+};
+
+// Search the Web shows only over a selection, and opens Links.searchUrl with
+// the selection on one line in place of %s, at most 1,000 characters of it,
+// only when the user chooses it.
+TEST_F(NativeWindow, SearchTheWebOpensTheSelectionOnlyWhenChosen)
+{
+    UrlRecorder urls;
+    auto* chrome = window->findChild<ChromeController*>();
+    ASSERT_NE(chrome, nullptr);
+    Pane* pane = window->focusedPane();
+    ASSERT_NE(pane, nullptr);
+    const auto searchItem = [&] {
+        if (chrome->contextMenuOpen()) {
+            chrome->closeContextMenu();
+            if (!waitFor([&] {
+                    return !chrome->contextMenuOpen();
+                }))
+                return -2;
+        }
+        if (!window->runAction(pane, Action::ShowMenu))
+            return -2;
+        for (const QVariant& item : chrome->contextMenu().value(QStringLiteral("items")).toList())
+            if (item.toMap().value(QStringLiteral("title")) == QLatin1String("Search the Web"))
+                return item.toMap().value(QStringLiteral("id")).toInt();
+        return -1;
+    };
+    feedFromReader(pane, "a  b&c\r\nd");
+    ASSERT_TRUE(settleQueued());
+    EXPECT_EQ(searchItem(), -1);
+    ASSERT_TRUE(settleQueued());
+    EXPECT_TRUE(urls.opened.isEmpty());
+    // The menu holds the keys: no action runs while it is open.
+    chrome->closeContextMenu();
+    ASSERT_TRUE(waitFor([&] {
+        return !chrome->contextMenuOpen();
+    }));
+    ASSERT_TRUE(window->runAction(pane, Action::SelectAll));
+    const int item = searchItem();
+    ASSERT_GE(item, 0);
+    ASSERT_TRUE(settleQueued());
+    EXPECT_TRUE(urls.opened.isEmpty());
+    chrome->activateMenuItem(item);
+    ASSERT_TRUE(waitFor([&] {
+        return !urls.opened.isEmpty();
+    }));
+    EXPECT_EQ(urls.opened.value(0).toString(QUrl::FullyEncoded),
+              QStringLiteral("https://duckduckgo.com/?q=a%20b%26c%20d"));
+    // A long selection: its first 1,000 characters.
+    pane->clearSelection();
+    feedFromReader(pane, "\x1b[2J\x1b[3J\x1b[H");
+    const std::string longText(1200, 'x');
+    feedFromReader(pane, longText);
+    ASSERT_TRUE(settleQueued());
+    ASSERT_TRUE(window->runAction(pane, Action::SelectAll));
+    const int again = searchItem();
+    ASSERT_GE(again, 0);
+    chrome->activateMenuItem(again);
+    ASSERT_TRUE(waitFor([&] {
+        return urls.opened.size() == 2;
+    }));
+    EXPECT_EQ(urls.opened.value(1).toString(QUrl::FullyEncoded),
+              QStringLiteral("https://duckduckgo.com/?q=") + QString(1000, QLatin1Char('x')));
 }
 
 // The palette shows the state of a check item, as the menu does: its title
