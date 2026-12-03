@@ -61,7 +61,62 @@ GpuDevice::~GpuDevice()
     m_audioTexture.reset();
     m_imageSampler.reset();
     m_sampler.reset();
+    releaseWakeMemory();
     m_rhi.reset();
+}
+
+void GpuDevice::createWakeMemory()
+{
+    // An integrated GPU's memory is the system's: the CPU waits for nothing.
+    const auto* handles = static_cast<const QRhiVulkanNativeHandles*>(m_rhi->nativeHandles());
+    if (!handles || !handles->dev || !handles->physDev)
+        return;
+    QVulkanFunctions* functions = m_vulkan.functions();
+    VkPhysicalDeviceProperties properties{};
+    functions->vkGetPhysicalDeviceProperties(handles->physDev, &properties);
+    if (properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
+        return;
+    VkPhysicalDeviceMemoryProperties memory{};
+    functions->vkGetPhysicalDeviceMemoryProperties(handles->physDev, &memory);
+    // The memory that QRhi's dynamic buffers take on such a device.
+    constexpr VkMemoryPropertyFlags wanted = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+        | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    std::uint32_t type = memory.memoryTypeCount;
+    for (std::uint32_t i = 0; i < memory.memoryTypeCount; ++i) {
+        if ((memory.memoryTypes[i].propertyFlags & wanted) == wanted) {
+            type = i;
+            break;
+        }
+    }
+    if (type == memory.memoryTypeCount)
+        return;
+    QVulkanDeviceFunctions* device = m_vulkan.deviceFunctions(handles->dev);
+    // The smallest allocation that a driver hands out is a page.
+    constexpr VkDeviceSize size = 4096;
+    const VkMemoryAllocateInfo info{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, size, type};
+    if (device->vkAllocateMemory(handles->dev, &info, nullptr, &m_wakeMemory) != VK_SUCCESS) {
+        m_wakeMemory = VK_NULL_HANDLE;
+        return;
+    }
+    void* mapped = nullptr;
+    if (device->vkMapMemory(handles->dev, m_wakeMemory, 0, size, 0, &mapped) != VK_SUCCESS) {
+        device->vkFreeMemory(handles->dev, m_wakeMemory, nullptr);
+        m_wakeMemory = VK_NULL_HANDLE;
+        return;
+    }
+    m_wakeWord = static_cast<volatile std::uint32_t*>(mapped);
+}
+
+void GpuDevice::releaseWakeMemory()
+{
+    if (!m_wakeMemory)
+        return;
+    const auto* handles = static_cast<const QRhiVulkanNativeHandles*>(m_rhi->nativeHandles());
+    QVulkanDeviceFunctions* device = m_vulkan.deviceFunctions(handles->dev);
+    device->vkUnmapMemory(handles->dev, m_wakeMemory);
+    device->vkFreeMemory(handles->dev, m_wakeMemory, nullptr);
+    m_wakeMemory = VK_NULL_HANDLE;
+    m_wakeWord = nullptr;
 }
 
 void GpuDevice::setAudioSpectrum(std::span<const float> spectrum)
@@ -120,6 +175,7 @@ QRhi* GpuDevice::rhi(QWindow* window)
         throw std::runtime_error("failed to create the Vulkan device");
     }
     qCInfo(lcGpu) << "Vulkan device:" << m_rhi->driverInfo().deviceName;
+    createWakeMemory();
 
     m_sampler.reset(m_rhi->newSampler(QRhiSampler::Nearest, QRhiSampler::Nearest, QRhiSampler::None,
                                       QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge));

@@ -77,6 +77,23 @@ public:
     {
         return m_sampler.get();
     }
+    /// Starts to wake the memory of a discrete GPU for a frame that is on
+    /// its way. A frame writes its vertices to video memory (QRhi's dynamic
+    /// buffers), and after some idle time the first write of the CPU there
+    /// waits until that memory is awake, about 0.3 ms on a Radeon RX 9070.
+    /// This one write goes as soon as a frame is asked for, so that the
+    /// wake overlaps the frame's preparation. It is a write only: a read
+    /// would wait for the wake. Nothing when the device has no such memory.
+    void wakeMemory() noexcept
+    {
+        if (m_wakeWord)
+            *m_wakeWord = ++m_wakeCount;
+    }
+    /// Whether wakeMemory() writes: a discrete GPU with host-visible video memory.
+    bool wakesMemory() const noexcept
+    {
+        return m_wakeWord != nullptr;
+    }
 
     /// The resources for @p devicePixelRatio at @p sizePoints, the size of
     /// fontSpec() when 0, made on first use: a window with a font size of
@@ -140,6 +157,12 @@ Q_SIGNALS:
     void fontsChanged();
 
 private:
+    void createWakeMemory();
+    void releaseWakeMemory();
+
+    VkDeviceMemory m_wakeMemory = VK_NULL_HANDLE;
+    volatile std::uint32_t* m_wakeWord = nullptr;
+    std::uint32_t m_wakeCount = 0;
     std::array<float, AudioBars> m_audioSpectrum{};
     std::array<float, 4> m_audioLevels{};
     int m_audioSize = 0;
