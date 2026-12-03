@@ -4301,7 +4301,7 @@ TEST_F(Render, AFlatPanesPackTakesTheEffectsOfThePaneUnderEachPixel)
     ShaderChains chains;
     chains.paneEffects = {program};
     renderer->setShaderChains(chains);
-    // Red cells, over the black background that an opening pane starts from.
+    // Red cells. An opening pane starts from the theme's background.
     terminal->feed("\x1b[?25l\x1b[41m\x1b[2J");
     snapshot.capture(*terminal);
     const QSize paneSize(Cols * cw, Rows * ch);
@@ -4324,7 +4324,7 @@ TEST_F(Render, AFlatPanesPackTakesTheEffectsOfThePaneUnderEachPixel)
         EXPECT_PIXEL(image, at(0, x), plain.pixel(at(0, x)));
     // The opening pane shows its background, at its edges too.
     for (const int x : {1, paneSize.width() / 2, paneSize.width() - 2})
-        EXPECT_PIXEL(image, at(1, x), qRgb(0, 0, 0));
+        EXPECT_PIXEL(image, at(1, x), rgb(snapshot.defaultBg));
     // The pane away from here has its line at its edge, and its inside as it is.
     EXPECT_NE(image.pixel(at(2, 1)), plain.pixel(at(2, 1)));
     EXPECT_PIXEL(image, at(2, paneSize.width() / 2), plain.pixel(at(2, paneSize.width() / 2)));
