@@ -264,8 +264,29 @@ The stored data remains available for a later installation.
 ## Bundled packages
 
 Afterglow installs the bundled packages from `data/packages/` into `<datadir>/phosphor-works/afterglow/packages/`.
-That directory is not a scripts directory, so a bundled package does not load until you turn it on.
-To turn one on, link or copy its directory into `~/.config/phosphor-works/afterglow/scripts/`.
+That directory is part of the package library.
+A package of the library does not load until you turn it on in `Scripts.packages` of `config.json`:
+
+```json
+{
+  "Scripts": {
+    "packages": { "agent-fleet": { "enabled": true } }
+  }
+}
+```
+
+The entry names the package by its ID, not by a path, so an upgrade of Afterglow does not break it.
+A change applies at once: the package loads, or stops.
+
+| Directory | Holds |
+| --- | --- |
+| `phosphor-works/afterglow/packages` in each system data directory, such as `/usr/share` | The bundled packages |
+| `~/.local/share/phosphor-works/afterglow/packages` | Packages that you install. A package here wins over a bundled package with the same ID. |
+| A scripts directory, such as `~/.config/phosphor-works/afterglow/scripts` | Scripts and packages that load unless their entry has `"enabled": false` |
+
+A copy of a bundled package in a scripts directory overrides the bundled package.
+`afterglow ctl scripts` shows each package of the library that is off as `available`, a bundled package that a copy overrides as `overridden`, and a script that its entry turns off as `off`.
+It reports an entry of `Scripts.packages` that names no script or package as `unused-package`.
 
 | Package | Function |
 | --- | --- |

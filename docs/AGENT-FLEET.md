@@ -8,8 +8,23 @@ run in Afterglow. It also tells how agents report their state to it.
 
 ## Turn on Agent Fleet
 
-Afterglow installs Agent Fleet in `<datadir>/phosphor-works/afterglow/packages/agent-fleet`, outside the scripts
-directories. It does not load until you put it in your own scripts directory.
+Afterglow installs Agent Fleet in `<datadir>/phosphor-works/afterglow/packages/agent-fleet`, in the package library
+(see [bundled packages](PACKAGES.md#bundled-packages)). It does not load until you turn it on in `config.json`:
+
+```json
+{
+  "Scripts": {
+    "packages": { "agent-fleet": { "enabled": true } }
+  }
+}
+```
+
+The sidebar, the top bar, the footer and the pane headers show. Set `"enabled": false`, or remove the entry, to turn
+Agent Fleet off. Afterglow unloads the package and removes its docks.
+
+The hooks of Claude Code and Antigravity (see [agent hooks](#agent-hooks)) name the package through a link in your scripts
+directory. For the hooks, make that link:
+
 `<datadir>` is `/usr/share` for a distribution package, `/usr/local/share` for a build with the default prefix, and
 the `share` directory of the profile for a Nix install.
 
@@ -45,11 +60,9 @@ the `share` directory of the profile for a Nix install.
    ln -s "$FLEET" ~/.config/phosphor-works/afterglow/scripts/agent-fleet
    ```
 
-Afterglow loads the package when the link appears. The sidebar, the top bar, the footer and the pane headers show.
+A package in a scripts directory loads also without an entry, so the link turns Agent Fleet on too.
 A link follows an update of Afterglow. To keep one version, copy the directory instead of the link.
 Do not link a path in the Nix store: the link breaks when the garbage collector removes that store path.
-
-To turn Agent Fleet off, remove the link. Afterglow unloads the package and removes its docks.
 
 ### Agent sessions
 

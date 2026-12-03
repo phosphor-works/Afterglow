@@ -225,8 +225,20 @@ public:
     /// afterglow/scripts in the system data directories, then
     /// ~/.local/share/phosphor-works/afterglow/scripts, then ~/.config/phosphor-works/afterglow/scripts.
     static QStringList defaultSearchPaths();
+    /// The package library: afterglow/packages in the system data
+    /// directories, then ~/.local/share/phosphor-works/afterglow/packages
+    /// (PhosphorPaths::appPackagesSubdir). Its packages load only when
+    /// setPackageStates() turns them on.
+    static QStringList defaultLibraryPaths();
     void setStateDirectory(const QString& directory);
     void setSearchPaths(const QStringList& dirs);
+    /// The directories of the package library, lowest priority first. A
+    /// script or package of a search path wins an id clash with one of them.
+    void setLibraryPaths(const QStringList& dirs);
+    /// Scripts.packages: for each script or package ID, whether it is on. A
+    /// package of the library loads only when it is on. A script or package
+    /// of a search path loads unless it is off. A change scans again.
+    void setPackageStates(const QHash<QString, bool>& states);
     void setEnabled(bool enabled);
     bool isEnabled() const
     {
@@ -433,6 +445,13 @@ private:
     std::shared_ptr<PhosphorScripting::LuauWatchdog> m_watchdog;
     QByteArray m_prelude;
     QStringList m_searchPaths;
+    QStringList m_libraryPaths;
+    QHash<QString, bool> m_packageStates;
+    /// What the last scan did not load because of Scripts.packages: the
+    /// library packages that are not on (path -> id), and the scripts of the
+    /// search paths that are off (path -> id).
+    QMap<QString, QString> m_available;
+    QMap<QString, QString> m_turnedOff;
     QString m_stateDirectory;
     mutable QMap<QString, QString> m_loadErrors;
     /// What the last scan learned about a source it did not keep: why it

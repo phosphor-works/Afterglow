@@ -262,6 +262,10 @@ Application::Application(InstanceSocket& socket, const QString& configPath, cons
         scriptPaths.last() = ownScripts;
     }
     m_scripts.setSearchPaths(scriptPaths);
+    // The bundled and installed packages, which the user turns on in
+    // Scripts.packages. A test's own directories have none.
+    if (scriptDirectories == ScriptDirectories::System)
+        m_scripts.setLibraryPaths(ScriptHost::defaultLibraryPaths());
     m_scripts.setStateDirectory(QFileInfo(m_settings.path()).absolutePath() + QStringLiteral("/state/scripts"));
     // After the command socket, whose slot for the same settings runs first.
     followScriptSettings(m_scripts, m_settings);

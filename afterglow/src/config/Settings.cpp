@@ -1195,6 +1195,13 @@ PhosphorConfig::Schema buildSchema()
              "ignored, so the package's own value stays. afterglow ctl scripts reports an ID that names no "
              "loaded script.")
              .arg(Settings::MaxScriptConfigBytes / 1024)},
+        {QStringLiteral("packages"), QVariantMap{}, QMetaType::QVariantMap,
+         QStringLiteral(
+             "Turns scripts and packages on and off. Each key is a script or package ID, and its value is an "
+             "object with enabled set to true or false, such as {\"agent-fleet\": {\"enabled\": true}}. A "
+             "bundled or installed package in the package library loads only when its entry is on. A script or "
+             "package in a scripts directory loads unless its entry is off. A change loads or stops the script "
+             "at once. afterglow ctl scripts lists the packages that are off as available.")},
         {QStringLiteral("allowAgentSessions"), d.scriptsAllowAgentSessions, QMetaType::Bool,
          QStringLiteral(
              "Allow Luau scripts to start agent sessions with afterglow.mux_new and agent set to true. The clients "
@@ -2645,6 +2652,18 @@ Settings SettingsStore::read()
     s.scriptCpuBudget = st.read<int>(ScriptsGroup, QStringLiteral("cpuBudget"));
     s.scriptsAllowAgentSessions = st.read<bool>(ScriptsGroup, QStringLiteral("allowAgentSessions"));
     s.scriptConfigs = objectEntries(ScriptsGroup, QStringLiteral("config"), QStringLiteral("option values"));
+    s.scriptPackages.clear();
+    {
+        const QVariantMap packages =
+            objectEntries(ScriptsGroup, QStringLiteral("packages"), QStringLiteral("enabled: true or false"));
+        for (auto it = packages.cbegin(); it != packages.cend(); ++it) {
+            const QVariant enabled = it.value().toMap().value(QStringLiteral("enabled"));
+            if (enabled.typeId() == QMetaType::Bool)
+                s.scriptPackages.insert(it.key(), enabled.toBool());
+            else
+                problem(QStringLiteral("Scripts.packages.%1.enabled must be true or false. Ignoring it").arg(it.key()));
+        }
+    }
     for (auto it = s.scriptConfigs.begin(); it != s.scriptConfigs.end();) {
         QVariantMap options = it.value().toMap();
         // null in JSON, which would reach the script as nil and hide the

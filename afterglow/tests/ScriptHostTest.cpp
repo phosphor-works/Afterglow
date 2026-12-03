@@ -492,6 +492,85 @@ TEST_F(ScriptHostTest, UserScriptReplacesSystemScript)
     EXPECT_EQ(superseded, system.filePath(QStringLiteral("b.luau")));
 }
 
+// A package of the library loads only when Scripts.packages turns it on. A
+// copy in a scripts directory overrides it, and a script of a scripts
+// directory loads unless its entry is off. Each change applies at once.
+TEST_F(ScriptHostTest, LibraryPackagesLoadOnlyWhenTurnedOn)
+{
+    QTemporaryDir library;
+    ASSERT_TRUE(library.isValid());
+    const auto writePackage = [](const QString& root, const QString& command) {
+        ASSERT_TRUE(QDir(root).mkpath(QStringLiteral("bundled")));
+        QFile manifest(root + QStringLiteral("/bundled/package.json"));
+        ASSERT_TRUE(manifest.open(QIODevice::WriteOnly));
+        manifest.write(
+            QStringLiteral(
+                R"({"id": "bundled", "version": "1.0.0", "api_version": 1, "entry": "main", "modules": {"main": "init.luau"},
+            "commands": {"%1": {"summary": "s", "palette": "p"}}})")
+                .arg(command)
+                .toUtf8());
+        manifest.close();
+        QFile entry(root + QStringLiteral("/bundled/init.luau"));
+        ASSERT_TRUE(entry.open(QIODevice::WriteOnly));
+        entry.write("return { run_command = function() end }");
+    };
+    writePackage(library.path(), QStringLiteral("fromlibrary"));
+    if (HasFatalFailure())
+        return;
+    WRITE(user, QStringLiteral("own.luau"), "return {}");
+    host->setLibraryPaths({library.path()});
+    host->setEnabled(true);
+    const auto ids = [&] {
+        return host->scriptIds();
+    };
+    const auto statusOf = [&](const QString& id) {
+        QStringList out;
+        for (const QVariant& d : host->diagnostics())
+            if (d.toMap().value(QStringLiteral("id")) == id)
+                out << d.toMap().value(QStringLiteral("status")).toString();
+        return out;
+    };
+    EXPECT_EQ(ids(), QStringList{QStringLiteral("own")});
+    EXPECT_EQ(statusOf(QStringLiteral("bundled")), QStringList{QStringLiteral("available")});
+
+    host->setPackageStates({{QStringLiteral("bundled"), true}});
+    ASSERT_TRUE(await([&] {
+        return ids().contains(QStringLiteral("bundled"));
+    }));
+    ASSERT_EQ(host->commands().size(), 1);
+    EXPECT_EQ(host->commands()[0].token(), QStringLiteral("bundled.fromlibrary"));
+
+    // The user's copy wins, and the library's says so.
+    writePackage(user.path(), QStringLiteral("fromuser"));
+    if (HasFatalFailure())
+        return;
+    host->reload();
+    ASSERT_TRUE(await([&] {
+        return host->commands().size() == 1 && host->commands()[0].token() == QLatin1String("bundled.fromuser");
+    }));
+    QString overridden;
+    for (const QVariant& d : host->diagnostics())
+        if (d.toMap().value(QStringLiteral("status")) == QLatin1String("overridden"))
+            overridden = d.toMap().value(QStringLiteral("path")).toString();
+    EXPECT_EQ(overridden, library.filePath(QStringLiteral("bundled/package.json")));
+
+    // Off: neither copy loads, and a script of a scripts directory stops.
+    host->setPackageStates({{QStringLiteral("bundled"), false}, {QStringLiteral("own"), false}});
+    ASSERT_TRUE(await([&] {
+        return ids().isEmpty();
+    })) << ids().join(QLatin1Char(',')).toStdString();
+    EXPECT_TRUE(statusOf(QStringLiteral("own")).contains(QStringLiteral("off")));
+    EXPECT_TRUE(statusOf(QStringLiteral("bundled")).contains(QStringLiteral("off")));
+    EXPECT_TRUE(statusOf(QStringLiteral("bundled")).contains(QStringLiteral("available")));
+
+    // An entry that names nothing.
+    host->setPackageStates({{QStringLiteral("missing"), true}});
+    ASSERT_TRUE(await([&] {
+        return ids().contains(QStringLiteral("own"));
+    }));
+    EXPECT_EQ(statusOf(QStringLiteral("missing")), QStringList{QStringLiteral("unused-package")});
+}
+
 TEST_F(ScriptHostTest, BrokenScriptsAreSkipped)
 {
     WRITE(user, QStringLiteral("syntax.luau"), "return {");
