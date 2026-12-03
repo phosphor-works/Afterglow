@@ -7,6 +7,7 @@
 #include <AfterglowVt/afterglowvt_export.h>
 
 #include <AfterglowProto/Graphics.h>
+#include <AfterglowProto/Placeholder.h>
 
 #include <cstdint>
 #include <functional>
@@ -50,6 +51,17 @@ public:
     /// The placeholder at column @p x, or nullopt for any other cell, which
     /// also ends the run. Call it for each cell of a row in order.
     std::optional<PlaceholderCell> next(const Screen& screen, const Row& row, int x);
+    /// The same, for a cell whose @p codepoint the caller has read. Inline: a
+    /// renderer asks for every cell of a frame, and almost none is a
+    /// placeholder.
+    std::optional<PlaceholderCell> next(const Screen& screen, const Row& row, int x, char32_t codepoint)
+    {
+        if (codepoint != AfterglowProto::PlaceholderChar) {
+            m_previous = false;
+            return std::nullopt;
+        }
+        return next(screen, row, x);
+    }
     /// Starts a new row.
     void reset() noexcept
     {
