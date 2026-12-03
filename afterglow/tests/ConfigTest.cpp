@@ -3864,6 +3864,8 @@ TEST_F(ConfigTest, EverySettingReachesTheSettings)
                 value = QStringLiteral("spring:30,1");
             } else if (name == QLatin1String("Links.searchUrl")) {
                 value = QStringLiteral("https://example.org/?q=%s");
+            } else if (name == QLatin1String("Scripts.packages")) {
+                value = QJsonObject{{QStringLiteral("agent-fleet"), QJsonObject{{QStringLiteral("enabled"), true}}}};
             } else if (name == QLatin1String("Hints.alphabet")) {
                 value = QStringLiteral("qwer");
             } else if (name == QLatin1String("Font.features")) {
@@ -4508,6 +4510,21 @@ TEST_F(ConfigTest, ScriptCpuBudgetRemoteReadTextAndAgentSessionsHaveDefaultsOver
             .settings()
             .scriptCpuBudget,
         1000);
+}
+
+// Scripts.packages: an entry is an object with enabled true or false. The
+// others are problems, and name nothing.
+TEST_F(ConfigTest, ScriptsPackagesTurnPackagesOnAndOff)
+{
+    SettingsStore none(write(QStringLiteral("none.json"), "{}"));
+    EXPECT_TRUE(none.settings().scriptPackages.isEmpty());
+    SettingsStore store(write(QStringLiteral("packages.json"), R"({"Scripts": {"packages": {
+        "agent-fleet": {"enabled": true}, "tab-line": {"enabled": false},
+        "yes": {"enabled": "yes"}, "bare": true}}})"));
+    const QHash<QString, bool> expected{{QStringLiteral("agent-fleet"), true}, {QStringLiteral("tab-line"), false}};
+    EXPECT_EQ(store.settings().scriptPackages, expected);
+    EXPECT_TRUE(mentions(store.problems(), QStringLiteral("Scripts.packages.yes.enabled must be true or false")));
+    EXPECT_TRUE(mentions(store.problems(), QStringLiteral("Scripts.packages.bare must be an object")));
 }
 
 TEST_F(ConfigTest, ScriptsConfigKeepsObjectEntriesAndIgnoresTheRestWithAProblem)

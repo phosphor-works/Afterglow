@@ -50,10 +50,10 @@ set(AFTERGLOW_DEPS phosphor-libs zlib-ng xxhash libpng libjpeg-turbo libwebp lcm
 # The phosphor-libs commit (LGPL-2.1-or-later, phosphor-works/phosphor-libs)
 # that the Phosphor libraries are built from (cmake/AfterglowPhosphor.cmake).
 # A commit, not a release, so VERSION is the commit hash.
-set(AFTERGLOW_DEP_phosphor-libs_VERSION "03f78403efbcaf210c7782fd89a7831817b472d4")
-set(AFTERGLOW_DEP_phosphor-libs_URL "https://github.com/phosphor-works/phosphor-libs/archive/03f78403efbcaf210c7782fd89a7831817b472d4.tar.gz")
-set(AFTERGLOW_DEP_phosphor-libs_FILE "phosphor-libs-03f78403efbcaf210c7782fd89a7831817b472d4.tar.gz")
-set(AFTERGLOW_DEP_phosphor-libs_SHA256 "e4067066fa36cb65681f8d9c3d28da44ff8d6f4352c909b70d00c50a4d06fb07")
+set(AFTERGLOW_DEP_phosphor-libs_VERSION "2085021342da01f3725ef28602d64d31d9bf2ba2")
+set(AFTERGLOW_DEP_phosphor-libs_URL "https://github.com/phosphor-works/phosphor-libs/archive/2085021342da01f3725ef28602d64d31d9bf2ba2.tar.gz")
+set(AFTERGLOW_DEP_phosphor-libs_FILE "phosphor-libs-2085021342da01f3725ef28602d64d31d9bf2ba2.tar.gz")
+set(AFTERGLOW_DEP_phosphor-libs_SHA256 "323aa0ee9c9db5c176330d9a9718182ee1132f74e4353df55df7850e41f9fc02")
 
 # zlib-ng (Zlib license), in its zlib-compatible build: o=z images, file
 # transfer compression, and the inflate of the bundled libpng. The hash

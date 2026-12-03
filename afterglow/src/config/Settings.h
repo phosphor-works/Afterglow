@@ -17,6 +17,7 @@
 
 #include <PhosphorFsLoader/WatchedFileSet.h>
 
+#include <QHash>
 #include <QJsonObject>
 #include <QObject>
 #include <QString>
@@ -431,6 +432,11 @@ struct Settings
     /// Scripts.config: an object of options for each script or package ID,
     /// each at most MaxScriptConfigBytes of JSON, with no null option.
     QVariantMap scriptConfigs;
+    /// Scripts.packages: whether each script or package ID is on
+    /// (ScriptHost::setPackageStates). Sparse: an ID that it does not name
+    /// is off for a package of the library and on for a script of a
+    /// scripts directory.
+    QHash<QString, bool> scriptPackages;
     /// The largest entry of Scripts.config, in bytes of compact JSON, as a package's config.json.
     static constexpr qsizetype MaxScriptConfigBytes = 64 * 1024;
     bool scriptsAllowAgentSessions = false; ///< Scripts.allowAgentSessions: mux_new can start agent sessions

@@ -658,6 +658,41 @@ QStringList ScriptHost::defaultSearchPaths()
     return dirs;
 }
 
+QStringList ScriptHost::defaultLibraryPaths()
+{
+    QStringList dirs;
+    const QStringList data = QStandardPaths::standardLocations(QStandardPaths::GenericDataLocation);
+    for (auto it = data.crbegin(); it != data.crend(); ++it)
+        dirs.append(*it + QLatin1Char('/') + PhosphorPaths::appPackagesSubdir());
+    return dirs;
+}
+
+void ScriptHost::setLibraryPaths(const QStringList& dirs)
+{
+    m_libraryPaths = dirs;
+    if (m_directories)
+        m_directories->setDirectories(m_libraryPaths + m_searchPaths, PhosphorFsLoader::LiveReload::On);
+}
+
+void ScriptHost::setPackageStates(const QHash<QString, bool>& states)
+{
+    if (states == m_packageStates)
+        return;
+    m_packageStates = states;
+    // Only a scan knows which packages the change loads or stops. A change
+    // that a scan's own effects made (reload_config in on_load) waits for
+    // that scan to return, as setEnabled does.
+    if (!m_enabled)
+        return;
+    if (m_scanning)
+        QTimer::singleShot(0, this, [this] {
+            if (m_enabled)
+                reload();
+        });
+    else
+        reload();
+}
+
 void ScriptHost::setStateDirectory(const QString& directory)
 {
     if (m_enabled) {
@@ -671,7 +706,7 @@ void ScriptHost::setSearchPaths(const QStringList& dirs)
 {
     m_searchPaths = dirs;
     if (m_directories) {
-        m_directories->setDirectories(m_searchPaths, PhosphorFsLoader::LiveReload::On);
+        m_directories->setDirectories(m_libraryPaths + m_searchPaths, PhosphorFsLoader::LiveReload::On);
     }
 }
 
@@ -703,7 +738,7 @@ void ScriptHost::applyEnabled()
         // for directories that do not exist yet.
         m_directories = std::make_unique<PhosphorFsLoader::WatchedDirectorySet>(
             static_cast<PhosphorFsLoader::IScanStrategy&>(*this));
-        m_directories->setDirectories(m_searchPaths, PhosphorFsLoader::LiveReload::On);
+        m_directories->setDirectories(m_libraryPaths + m_searchPaths, PhosphorFsLoader::LiveReload::On);
     } else {
         m_directories.reset();
         performScan({});
@@ -738,6 +773,8 @@ QStringList ScriptHost::performScan(const QStringList& directories)
     QSet<QString> rereads;
     QHash<QString, QByteArray> stamps; // of the sources that loaded, for a memo of a failed migration
     m_loadErrors.clear();
+    m_available.clear();
+    m_turnedOff.clear();
     const auto wasSuperseded = std::exchange(m_superseded, {});
     m_stateFailures.clear();
     QHash<QString, QString> supersededIds; // path -> the id it lost, for the warning
@@ -764,12 +801,21 @@ QStringList ScriptHost::performScan(const QStringList& directories)
             seen.insert(key);
             dirs.prepend(*it);
         }
+        const auto inLibrary = [this](const QString& dir) {
+            const QString clean = QDir::cleanPath(QFileInfo(dir).absoluteFilePath());
+            return std::any_of(m_libraryPaths.cbegin(), m_libraryPaths.cend(), [&clean](const QString& library) {
+                return QDir::cleanPath(QFileInfo(library).absoluteFilePath()) == clean;
+            });
+        };
         for (const QString& dir : std::as_const(dirs)) {
+            // The library holds packages only, which load when they are on.
+            const bool library = inLibrary(dir);
             // Unreadable files too: their load fails, which diagnostics show,
             // and the watch sees a change of their permissions. System lists
             // a symlink that points to nothing, which fails the same way.
-            const QFileInfoList files =
-                QDir(dir).entryInfoList({QStringLiteral("*.luau")}, QDir::Files | QDir::System, QDir::Name);
+            const QFileInfoList files = library
+                ? QFileInfoList()
+                : QDir(dir).entryInfoList({QStringLiteral("*.luau")}, QDir::Files | QDir::System, QDir::Name);
             for (const QFileInfo& f : files) {
                 if (!f.fileName().endsWith(QLatin1String(".d.luau"))) {
                     watched << f.absoluteFilePath();
@@ -791,7 +837,16 @@ QStringList ScriptHost::performScan(const QStringList& directories)
                     continue;
                 }
                 const auto manifest = folder.absoluteFilePath() + QStringLiteral("/package.json");
-                if (QFileInfo::exists(manifest))
+                if (!QFileInfo::exists(manifest))
+                    continue;
+                // The ID of a package is the name of its folder: a manifest
+                // that names another fails to load.
+                const QString id = folder.fileName();
+                if (library && !m_packageStates.value(id, false))
+                    m_available.insert(manifest, id);
+                else if (!library && !m_packageStates.value(id, true))
+                    m_turnedOff.insert(manifest, id);
+                else
                     candidates << manifest;
             }
         }
@@ -912,6 +967,12 @@ QStringList ScriptHost::performScan(const QStringList& directories)
                 if (old == m_scripts.end())
                     continue;
                 script = *old;
+            }
+            // A file's ID is known once it loaded (metadata.id): one that
+            // Scripts.packages turns off goes before it runs a handler.
+            if (!isPackage && !m_packageStates.value(script->id, true)) {
+                m_turnedOff.insert(path, script->id);
+                continue;
             }
             if (const auto holder = holders.constFind(script->id); holder != holders.cend()) {
                 supersede(path, script->id, *holder);
@@ -1298,10 +1359,58 @@ QVariantList ScriptHost::diagnostics() const
             result << QVariantMap{{QStringLiteral("path"), it.key()},
                                   {QStringLiteral("status"), QStringLiteral("failed")},
                                   {QStringLiteral("error"), it.value()}};
-    for (auto it = m_superseded.begin(); it != m_superseded.end(); ++it)
-        result << QVariantMap{{QStringLiteral("path"), it.key()},
-                              {QStringLiteral("status"), QStringLiteral("superseded")},
-                              {QStringLiteral("error"), QStringLiteral("Its id belongs to %1").arg(it.value())}};
+    // A package of the library: the folder of its manifest is in a library directory.
+    const auto fromLibrary = [this](const QString& path) {
+        const QString parent = QDir::cleanPath(QFileInfo(path).absoluteDir().absolutePath() + QStringLiteral("/.."));
+        return std::any_of(m_libraryPaths.cbegin(), m_libraryPaths.cend(), [&parent](const QString& library) {
+            return QDir::cleanPath(QFileInfo(library).absoluteFilePath()) == parent;
+        });
+    };
+    for (auto it = m_superseded.begin(); it != m_superseded.end(); ++it) {
+        // A copy in a scripts directory overrides a package of the library.
+        const bool overridden = fromLibrary(it.key());
+        result << QVariantMap{
+            {QStringLiteral("path"), it.key()},
+            {QStringLiteral("status"), overridden ? QStringLiteral("overridden") : QStringLiteral("superseded")},
+            {QStringLiteral("error"),
+             overridden ? QStringLiteral("%1 overrides it").arg(it.value())
+                        : QStringLiteral("Its id belongs to %1").arg(it.value())}};
+    }
+    for (auto it = m_available.cbegin(); it != m_available.cend(); ++it)
+        result << QVariantMap{{QStringLiteral("id"), it.value()},
+                              {QStringLiteral("path"), it.key()},
+                              {QStringLiteral("status"), QStringLiteral("available")},
+                              {QStringLiteral("error"), QString()}};
+    for (auto it = m_turnedOff.cbegin(); it != m_turnedOff.cend(); ++it)
+        result << QVariantMap{{QStringLiteral("id"), it.value()},
+                              {QStringLiteral("path"), it.key()},
+                              {QStringLiteral("status"), QStringLiteral("off")},
+                              {QStringLiteral("error"), QString()}};
+    // An entry that turns on a package that no directory has: a misspelled
+    // ID, or a package that an upgrade removed.
+    for (auto it = m_packageStates.cbegin(); m_enabled && it != m_packageStates.cend(); ++it) {
+        const auto named = [&](const QMap<QString, QString>& rows) {
+            return std::find(rows.cbegin(), rows.cend(), it.key()) != rows.cend();
+        };
+        if (named(m_available) || named(m_turnedOff)
+            || std::any_of(m_scripts.cbegin(), m_scripts.cend(),
+                           [&](const ScriptPtr& s) {
+                               return s->id == it.key();
+                           })
+            || std::any_of(m_loadErrors.keyBegin(), m_loadErrors.keyEnd(), [&](const QString& path) {
+                   // A package or a script that failed to load has the ID too.
+                   const QFileInfo info(path);
+                   return (info.fileName() == QLatin1String("package.json") ? info.absoluteDir().dirName()
+                                                                            : info.completeBaseName())
+                       == it.key();
+               }))
+            continue;
+        result << QVariantMap{
+            {QStringLiteral("id"), it.key()},
+            {QStringLiteral("status"), QStringLiteral("unused-package")},
+            {QStringLiteral("error"),
+             QStringLiteral("Scripts.packages names %1, but no script or package has that ID").arg(it.key())}};
+    }
     // A misspelled ID would configure nothing, without a word. While scripts
     // are off, no script loads, and no entry is wrong for it.
     for (auto it = m_scriptConfigs.cbegin(); m_enabled && it != m_scriptConfigs.cend(); ++it) {
