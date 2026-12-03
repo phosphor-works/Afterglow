@@ -1626,9 +1626,87 @@ TEST(StateSync, NothingChangedIsNoFrame)
     EXPECT_EQ(differs(p.source, p.replica), "");
 }
 
+TEST(StateSync, ARowOfShortTextSendsItsTextNotItsBlanks)
+{
+    // A wide screen of short lines, as a flood of output fills it: a row
+    // sends its cells up to the last one that is not blank, and a cell of
+    // the default style takes one byte besides its character.
+    Pair p(212, 59, 0);
+    ASSERT_TRUE(p.sync());
+    for (int i = 0; i < 58; ++i)
+        p.source.feed("line " + std::to_string(i % 10) + "\r\n");
+    p.source.feed("end");
+    const std::string frame = p.update();
+    EXPECT_LT(frame.size(), 59u * 24u);
+    ASSERT_TRUE(p.reader.apply(p.replica, frame, nullptr));
+    EXPECT_EQ(differs(p.source, p.replica), "");
+    // The cells after the text are the screen's blanks in the replica too.
+    EXPECT_EQ(p.replica.screen().row(0).size(), 212);
+}
+
+TEST(StateSync, AHistoryRowOfTextSendsItsBytes)
+{
+    // Rows of plain text that scroll into the history go as their bytes,
+    // one for each cell, and the replica keeps them as text too.
+    Pair p(80, 4, 1000);
+    ASSERT_TRUE(p.sync());
+    std::string text;
+    for (int i = 0; i < 200; ++i)
+        text += "plain history row " + std::to_string(i) + " of text\r\n";
+    p.source.feed(text);
+    std::size_t bytes = 0;
+    for (int guard = 0; guard < 1000; ++guard) {
+        const std::string frame = p.update();
+        if (frame.empty() && !p.writer.pending())
+            break;
+        bytes += frame.size();
+        ASSERT_TRUE(p.reader.apply(p.replica, frame, nullptr));
+    }
+    EXPECT_EQ(differs(p.source, p.replica), "");
+    EXPECT_LT(bytes, text.size() + 200u * 8u);
+    const AfterglowVt::Screen& history = p.replica.primaryScreen();
+    ASSERT_GE(history.historySize(), 190u);
+    EXPECT_TRUE(history.absoluteRow(0).hasText());
+}
+
+TEST(StateSync, AScreenRowKeepsItsColoredBlanksAtTheEnd)
+{
+    // Blanks that an erase gave a background color are not the blanks that
+    // a row leaves out at its end.
+    Pair p(30, 4, 0);
+    p.source.feed("ab\x1b[44m\x1b[K\x1b[0m\r\ncd   \r\n\x1b[41m\x1b[2K\x1b[0m");
+    std::string error;
+    ASSERT_TRUE(p.sync(&error)) << error;
+    EXPECT_EQ(differs(p.source, p.replica), "");
+}
+
+TEST(StateSync, TheCellsOfAStyleRunHoldAReferenceEach)
+{
+    // The replica takes the id of a run's style once, and a reference for
+    // each cell of the run: rows that go again or get cleared release them
+    // all, and no style stays behind or goes too early.
+    Pair p(40, 6, 0);
+    const std::size_t blank = p.replica.screen().styles().liveCount();
+    p.source.feed("\x1b[31mredredred\x1b[32mgreengreen\x1b[31mred\x1b[0m\r\n");
+    p.source.feed("\x1b[1;34mbold blue run of cells\x1b[0m plain\r\n");
+    std::string error;
+    ASSERT_TRUE(p.sync(&error)) << error;
+    EXPECT_EQ(differs(p.source, p.replica), "");
+    EXPECT_EQ(p.replica.screen().styles().liveCount(), p.source.screen().styles().liveCount());
+    // The first row again, with one cell less of each run.
+    p.source.feed("\x1b[1;1H\x1b[31mredred\x1b[32mgreen\x1b[0m\x1b[K");
+    ASSERT_TRUE(p.sync(&error)) << error;
+    EXPECT_EQ(differs(p.source, p.replica), "");
+    EXPECT_EQ(p.replica.screen().styles().liveCount(), p.source.screen().styles().liveCount());
+    p.source.feed("\x1b[2J");
+    ASSERT_TRUE(p.sync(&error)) << error;
+    EXPECT_EQ(differs(p.source, p.replica), "");
+    EXPECT_EQ(p.replica.screen().styles().liveCount(), blank);
+}
+
 TEST(StateSync, ScrollingFillsTheHistoryInSmallFrames)
 {
-    Pair p(40, 10, 500, 2048);
+    Pair p(40, 10, 500, 1024);
     for (int i = 0; i < 300; ++i) {
         p.source.feed("line " + std::to_string(i) + " \x1b[3" + std::to_string(i % 8) + "mcolor\x1b[0m\r\n");
         if (i % 37 == 0) {
@@ -2262,7 +2340,8 @@ TEST(StateSync, AScrolledBackViewStaysOnItsRowsOverAnUnscroll)
 // had come.
 TEST(StateSync, AScrolledBackViewStaysOnItsRowsOverTwoUnscrolls)
 {
-    Pair p(30, 5, 200, 600);
+    // A budget that leaves rows of the first unscroll for later frames.
+    Pair p(30, 5, 200, 200);
     for (int i = 0; i < 50; ++i)
         p.source.feed("line " + std::to_string(i) + "\r\n");
     std::string error;
@@ -3045,8 +3124,8 @@ TEST(StateSync, TheFramesKeepTheirBytes)
         ASSERT_TRUE(p.sync(&error)) << "seed " << seed << ": " << error;
         EXPECT_EQ(differs(p.source, p.replica), "") << "seed " << seed;
     }
-    EXPECT_EQ(bytes, 537345u);
-    EXPECT_EQ(digest, 17133181283757626659u);
+    EXPECT_EQ(bytes, 304426u);
+    EXPECT_EQ(digest, 4195395739757944081u);
 }
 
 TEST(StateSync, ARowThatLostItsGraphemesIsNotSentAgain)

@@ -72,7 +72,11 @@ TEST(MuxProtocol, SessionNames)
 // protocol: this list and ProtocolVersion change together.
 TEST(MuxProtocol, TheKeysBelongToTheProtocolVersion)
 {
-    ASSERT_EQ(ProtocolVersion, 42) << "a new protocol version: update the key lists and the calls of this test";
+    ASSERT_EQ(ProtocolVersion, 43) << "a new protocol version: update the key lists and the calls of this test";
+    // Version 43 changed the cells of the rows in the state frames: the width
+    // and the flags of a cell come before its style id, a screen row leaves
+    // out its blank cells at the end, and a history row of text goes as its
+    // bytes (StateSync).
     // Version 42 added the OSC 7501 status counts blocked, working, done and
     // error, and attentionText, to a session in the list of sessions (the key
     // list below), and the subscription to that list, Signal::SessionsChanged
