@@ -527,6 +527,12 @@ public:
     {
         return m_muxSessions;
     }
+    /// For tests: the failed connects of the watch that wait for a retry,
+    /// since it last worked or found a new socket.
+    int muxWatchFailuresForTest() const
+    {
+        return m_muxWatchFailures;
+    }
     /// Whether a window shows mux session @p name of this computer, or
     /// opens to show it: an attach then opens no window.
     bool showsMuxSession(const QString& name) const;
