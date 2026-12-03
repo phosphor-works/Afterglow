@@ -33,6 +33,10 @@
           inherit version withTests;
           src = self;
         };
+      homeManagerModule = import ./nix/hm-module.nix {
+        inherit version;
+        src = self;
+      };
     in
     {
       packages = forAllSystems (pkgs: {
@@ -44,7 +48,14 @@
       # built with, and runs the test suite.
       checks = forAllSystems (pkgs: {
         tests = package pkgs true;
+        # The Home Manager module, evaluated and its activation run on
+        # config files of the check's own.
+        hm-module = pkgs.callPackage ./nix/hm-module-test.nix { module = homeManagerModule; };
       });
+
+      # programs.afterglow for Home Manager: the package, and the packages
+      # that it turns on in Scripts.packages (nix/hm-module.nix).
+      homeManagerModules.default = homeManagerModule;
 
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
