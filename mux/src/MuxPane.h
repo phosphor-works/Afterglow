@@ -456,6 +456,7 @@ public:
 
     // IPtyListener
     void ptyData(std::string_view bytes) override;
+    void ptyDataEnd() override;
     void ptyClosed(int status) override;
     void ptyWritable() override
     {
@@ -508,6 +509,9 @@ private:
     const std::uint32_t m_id;
     std::function<void()> m_wake;
     std::atomic<bool> m_changed{false};
+    /// Reader thread: a read of this pass changed the pane, and the daemon
+    /// was not woken for it yet (ptyDataEnd()).
+    bool m_wakeAtEnd = false;
     std::atomic<int> m_exitStatus{0};
     std::string m_notificationCapabilities; ///< under m_hostMutex
     ImageDecoder& m_images;

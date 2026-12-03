@@ -1019,6 +1019,75 @@ TEST(Pty, PausedOutputStillWritesInput)
     }
 }
 
+TEST(Pty, TheReadsOfOnePassEndWithOneCall)
+{
+    // The child fills the terminal while its output is paused, so that the
+    // first pass after the pause has many reads to make.
+    struct Passes : Listener
+    {
+        Pty* pty = nullptr;
+        int reads = 0;
+        int ends = 0;
+        bool open = false; ///< a read since the last end
+        bool stray = false; ///< an end with no read before it
+        bool unended = false; ///< the exit came before the end of a read
+        void ptyData(std::string_view bytes) override
+        {
+            {
+                std::lock_guard lock(mutex);
+                if (!bytes.empty())
+                    ++reads;
+                open = true;
+            }
+            Listener::ptyData(bytes);
+            if (bytes.find("READY") != std::string_view::npos)
+                pty->pauseOutput(true);
+        }
+        void ptyDataEnd() override
+        {
+            std::lock_guard lock(mutex);
+            stray |= !open;
+            open = false;
+            ++ends;
+        }
+        void ptyClosed(int exitStatus) override
+        {
+            {
+                std::lock_guard lock(mutex);
+                unended |= open;
+            }
+            Listener::ptyClosed(exitStatus);
+        }
+    } listener;
+    constexpr int Bytes = 256 * 1024;
+    SpawnOptions options =
+        shell("stty raw -echo; printf READY; read x; head -c " + std::to_string(Bytes) + " /dev/zero | tr '\\0' x");
+    options.deferStart = true;
+    auto pty = Pty::spawn(options, listener);
+    ASSERT_TRUE(pty);
+    listener.pty = pty.get();
+    ASSERT_TRUE(pty->start());
+    {
+        std::unique_lock lock(listener.mutex);
+        ASSERT_TRUE(listener.changed.wait_for(lock, 10s, [&] {
+            return listener.terminal.find("READY") != std::string::npos;
+        }));
+    }
+    ASSERT_TRUE(pty->write("go\n"));
+    // The child writes until the terminal holds no more. Nothing tells when
+    // it is full; a pass with fewer reads only makes the check below weaker.
+    std::this_thread::sleep_for(200ms);
+    pty->pauseOutput(false);
+    ASSERT_TRUE(listener.waitClosed());
+    std::lock_guard lock(listener.mutex);
+    EXPECT_EQ(std::count(listener.terminal.begin(), listener.terminal.end(), 'x'), Bytes);
+    EXPECT_FALSE(listener.stray);
+    EXPECT_FALSE(listener.unended);
+    EXPECT_GE(listener.ends, 1);
+    // One end for each pass, not for each read.
+    EXPECT_LT(listener.ends, listener.reads);
+}
+
 namespace {
 
 /// A scope name of this test run: the tests make their own units in the
