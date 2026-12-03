@@ -522,7 +522,7 @@ private:
     /// foreground program that starts or ends in a pane that prints nothing
     /// does not wake the poll: its change of jobs comes with the next wake.
     bool m_sessionsDirty = false;
-    /// When sendSessions() made the list last.
+    /// When sendSessions() started the list last, also one that failed.
     std::optional<std::chrono::steady_clock::time_point> m_sessionsSent;
     /// The list that the subscribers got last, without the times, as JSON.
     std::string m_sessionsSnapshot;
