@@ -744,6 +744,48 @@ The log adds a write to stderr for each Wayland request of the terminal, the sam
 When a program answers a key at once, as a shell's echo does, a frame for the key itself can delay the frame of the answer.
 The 50 ms wait removes that delay from the measurement. The `input` workload of the native benchmark has no wait.
 
+### Throughput and memory in other terminals
+
+`tools/bench/terminal_compare.py` measures the output throughput and the memory of Afterglow and of other terminals in the same way.
+It needs the same programs as `terminal_latency.py`, and DOOM-fire-zig.
+Build DOOM-fire-zig first. The script needs `git`, network access and Zig 0.17 in `PATH`:
+
+```sh
+tools/bench/doomfire/build.sh ~/doomfire
+python3 tools/bench/terminal_compare.py build-relwithdebinfo ~/afterglow-compare --doomfire ~/doomfire/DOOM-fire
+```
+
+`build.sh` fetches DOOM-fire-zig at commit `eb0631b` and applies `zig-0.17.patch`.
+The patch is a port to Zig 0.17 that does the terminal I/O through the C library.
+With `DOOMFIRE_SECONDS`, the program draws its fire for that many seconds, writes its frame count to `DOOMFIRE_RESULT`, and ends.
+DOOM-fire-zig is GPL-3.0-or-later, by const-void. The patch keeps that license.
+
+Each terminal runs as in `terminal_latency.py`, with its default settings but the font, the font size and the scrollback limit.
+These three are the same in each terminal. Each round has two sessions of each terminal:
+
+| Session | Pane program | Measurements |
+| --- | --- | --- |
+| Output | `pty_workload.py sequence`: rows that fill the scrollback, then 64 MiB each of ASCII lines, SGR-colored words and Unicode words | The throughput of each kind of output. The memory idle after the start, with the scrollback full, and after the output |
+| DOOM-fire | DOOM-fire-zig | The frames that the program wrote in 15 seconds |
+
+The throughput of an output is its bytes over a time.
+The time starts at the first byte.
+It ends at the first commit of the window after the terminal answered a cursor report request that follows the output.
+The memory is the PSS of the terminal's processes, from `smaps_rollup`, and their VRAM and GTT, from the DRM `fdinfo`.
+The processes are the process that the runner starts and its descendants, the tmux server of a tmux variant and the `aglow-mux` daemon of `afterglow-mux`.
+The pane program is not one of them.
+
+| Option | Default | Limits |
+| --- | --- | --- |
+| `--doomfire` | None. Required | The program that `build.sh` makes |
+| `--terminals` | All | The terminals of `terminal_latency.py` |
+| `--rounds` | 3 | 1 to 10 |
+| `--size` | `1920x1080` | The size of KWin's output |
+| `--font`, `--font-size` | `Monaspace Neon Var`, 11 | The font of each terminal, in points |
+| `--scrollback` | 100000 | 1,000 to 100,000 lines. Alacritty keeps at most 100,000. Ghostty limits its scrollback in bytes, and keeps its default |
+| `--mib` | 64 | 1 to 1,024 MiB of each kind of output |
+| `--doomfire-seconds` | 15 | The time of each DOOM-fire session |
+
 ## Kitty desktop protocols
 
 Run the file-transfer and drag-and-drop tests of the service and of its clients:

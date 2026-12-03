@@ -1,0 +1,3802 @@
+{
+ "environment": {
+  "cpu": "Architecture:                            x86_64\nCPU op-mode(s):                          32-bit, 64-bit\nAddress sizes:                           48 bits physical, 48 bits virtual\nByte Order:                              Little Endian\nCPU(s):                                  32\nOn-line CPU(s) list:                     0-31\nVendor ID:                               AuthenticAMD\nModel name:                              AMD Ryzen 9 9950X3D 16-Core Processor\nCPU family:                              26\nModel:                                   68\nThread(s) per core:                      2\nCore(s) per socket:                      16\nSocket(s):                               1\nStepping:                                0\nMicrocode version:                       0xb404038\nFrequency boost:                         enabled\nCPU(s) scaling MHz:                      81%\nCPU max MHz:                             5756.4521\nCPU min MHz:                             624.1940\nBogoMIPS:                                8600.30\nFlags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ht syscall nx mmxext fxsr_opt pdpe1gb rdtscp lm constant_tsc rep_good amd_lbr_v2 nopl xtopology nonstop_tsc cpuid extd_apicid aperfmperf rapl pni pclmulqdq monitor ssse3 fma cx16 sse4_1 sse4_2 movbe popcnt aes xsave avx f16c rdrand lahf_lm cmp_legacy svm extapic cr8_legacy abm sse4a misalignsse 3dnowprefetch osvw ibs skinit wdt tce topoext perfctr_core perfctr_nb bpext perfctr_llc mwaitx cpuid_fault cpb cat_l3 cdp_l3 hw_pstate ssbd mba perfmon_v2 ibrs ibpb stibp ibrs_enhanced vmmcall fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid cqm rdt_a avx512f avx512dq rdseed adx smap avx512ifma clflushopt clwb avx512cd sha_ni avx512bw avx512vl xsaveopt xsavec xgetbv1 xsaves cqm_llc cqm_occup_llc cqm_mbm_total cqm_mbm_local user_shstk avx_vnni avx512_bf16 clzero irperf xsaveerptr rdpru wbnoinvd cppc arat npt lbrv svm_lock nrip_save tsc_scale vmcb_clean flushbyasid decodeassists pausefilter pfthreshold avic v_vmsave_vmload vgif x2avic v_spec_ctrl vnmi avx512vbmi umip pku ospke avx512_vbmi2 gfni vaes vpclmulqdq avx512_vnni avx512_bitalg avx512_vpopcntdq rdpid bus_lock_detect movdiri movdir64b overflow_recov succor smca fsrm avx512_vp2intersect flush_l1d amd_lbr_pmc_freeze\nVirtualization:                          AMD-V\nL1d cache:                               768 KiB (16 instances)\nL1i cache:                               512 KiB (16 instances)\nL2 cache:                                16 MiB (16 instances)\nL3 cache:                                128 MiB (2 instances)\nNUMA node(s):                            1\nNUMA node0 CPU(s):                       0-31\nVulnerability Gather data sampling:      Not affected\nVulnerability Ghostwrite:                Not affected\nVulnerability Indirect target selection: Not affected\nVulnerability Itlb multihit:             Not affected\nVulnerability L1tf:                      Not affected\nVulnerability Mds:                       Not affected\nVulnerability Meltdown:                  Not affected\nVulnerability Mmio stale data:           Not affected\nVulnerability Old microcode:             Not affected\nVulnerability Reg file data sampling:    Not affected\nVulnerability Retbleed:                  Not affected\nVulnerability Spec rstack overflow:      Mitigation; IBPB on VMEXIT only\nVulnerability Spec store bypass:         Mitigation; Speculative Store Bypass disabled via prctl\nVulnerability Spectre v1:                Mitigation; usercopy/swapgs barriers and __user pointer sanitization\nVulnerability Spectre v2:                Mitigation; Enhanced / Automatic IBRS; IBPB conditional; STIBP always-on; PBRSB-eIBRS Not affected; BHI Not affected\nVulnerability Srbds:                     Not affected\nVulnerability Tsa:                       Mitigation; Clear CPU buffers\nVulnerability Tsx async abort:           Not affected\nVulnerability Vmscape:                   Mitigation; IBPB on VMEXIT",
+  "gpu_devices": "03:00.0 VGA compatible controller: Advanced Micro Devices, Inc. [AMD/ATI] Navi 48 [Radeon RX 9070/9070 XT/9070 GRE] (rev c0)\n7b:00.0 VGA compatible controller: Advanced Micro Devices, Inc. [AMD/ATI] Granite Ridge [Radeon 610M] (rev c9)",
+  "kernel": "7.3.7-1-cachyos",
+  "compositor": "kwin 6.8.3",
+  "commit": "5c7cd91592ec30543a2909917bc3f9b21fe491ac",
+  "size": [
+   1920,
+   1080
+  ],
+  "font": "Monaspace Neon Var.ttf: \"Monaspace Neon Var\" \"Regular\"",
+  "font_size": 11,
+  "scrollback": 100000,
+  "mib": 64,
+  "rounds": 3,
+  "doomfire_seconds": 15,
+  "zig": "0.17.1"
+ },
+ "results": [
+  {
+   "terminal": "afterglow",
+   "version": "5c7cd915",
+   "repeat": 1,
+   "width": 1920,
+   "height": 1080,
+   "scrollback": 100000,
+   "rows": 102160,
+   "amount_mib": 64,
+   "load_average": 1.3232421875,
+   "throughput": {
+    "rows": {
+     "kind": "rows",
+     "amount": 102160,
+     "bytes": 7662000,
+     "start": 121634.435143904,
+     "written": 121634.469905737,
+     "answered": 121634.470047588,
+     "drawn": 121634.47424983978,
+     "seconds": 0.03910593577893451,
+     "mb_per_s": 195.9293352117493
+    },
+    "ascii": {
+     "kind": "ascii",
+     "amount": 64,
+     "bytes": 67108928,
+     "start": 121641.982419535,
+     "written": 121642.284645466,
+     "answered": 121642.284766377,
+     "drawn": 121642.29347991943,
+     "seconds": 0.31106038443977013,
+     "mb_per_s": 215.74244538038928
+    },
+    "sgr": {
+     "kind": "sgr",
+     "amount": 64,
+     "bytes": 67109072,
+     "start": 121646.2234352,
+     "written": 121646.515627696,
+     "answered": 121646.515749018,
+     "drawn": 121646.5275118351,
+     "seconds": 0.3040766351041384,
+     "mb_per_s": 220.69789077025555
+    },
+    "unicode": {
+     "kind": "unicode",
+     "amount": 64,
+     "bytes": 67108895,
+     "start": 121647.611108118,
+     "written": 121648.226529562,
+     "answered": 121648.226765424,
+     "drawn": 121648.24302577972,
+     "seconds": 0.6319176617253106,
+     "mb_per_s": 106.19879624312776
+    }
+   },
+   "memory": {
+    "idle": {
+     "pss_kib": 90021,
+     "vram_kib": 102992,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 12119,
+       "name": "afterglow",
+       "pss_kib": 90021,
+       "gpu": {
+        "vram_kib": 102992,
+        "gtt_kib": 2056
+       }
+      }
+     ]
+    },
+    "scrollback_full": {
+     "pss_kib": 109373,
+     "vram_kib": 103248,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 12119,
+       "name": "afterglow",
+       "pss_kib": 109373,
+       "gpu": {
+        "vram_kib": 103248,
+        "gtt_kib": 2056
+       }
+      }
+     ]
+    },
+    "after_output": {
+     "pss_kib": 179465,
+     "vram_kib": 103248,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 12119,
+       "name": "afterglow",
+       "pss_kib": 179465,
+       "gpu": {
+        "vram_kib": 103248,
+        "gtt_kib": 2056
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "terminal": "afterglow",
+   "version": "5c7cd915",
+   "repeat": 1,
+   "load_average": 1.37158203125,
+   "frames": 23403,
+   "seconds": 15.0,
+   "cols": 212,
+   "rows": 59,
+   "bytes_avg": 163116,
+   "fps": 1560.2,
+   "cells_per_s": 19514981.6
+  },
+  {
+   "terminal": "afterglow-mux",
+   "version": "5c7cd915",
+   "repeat": 1,
+   "width": 1920,
+   "height": 1080,
+   "scrollback": 100000,
+   "rows": 102160,
+   "amount_mib": 64,
+   "load_average": 1.85205078125,
+   "throughput": {
+    "rows": {
+     "kind": "rows",
+     "amount": 102160,
+     "bytes": 7662000,
+     "start": 121673.060381068,
+     "written": 121673.141141639,
+     "answered": 121673.151436925,
+     "drawn": 121673.15738677979,
+     "seconds": 0.09700571178109385,
+     "mb_per_s": 78.98503973962184
+    },
+    "ascii": {
+     "kind": "ascii",
+     "amount": 64,
+     "bytes": 67108928,
+     "start": 121680.792523184,
+     "written": 121682.223262388,
+     "answered": 121682.223935686,
+     "drawn": 121682.22691583633,
+     "seconds": 1.4343926523288246,
+     "mb_per_s": 46.78560496740173
+    },
+    "sgr": {
+     "kind": "sgr",
+     "amount": 64,
+     "bytes": 67109072,
+     "start": 121686.213815746,
+     "written": 121687.671012452,
+     "answered": 121687.671669248,
+     "drawn": 121687.67686986923,
+     "seconds": 1.4630541232327232,
+     "mb_per_s": 45.86916569546838
+    },
+    "unicode": {
+     "kind": "unicode",
+     "amount": 64,
+     "bytes": 67108895,
+     "start": 121688.77889169,
+     "written": 121690.500806418,
+     "answered": 121690.501568219,
+     "drawn": 121690.51001381874,
+     "seconds": 1.7311221287382068,
+     "mb_per_s": 38.76612394118885
+    }
+   },
+   "memory": {
+    "idle": {
+     "pss_kib": 94250,
+     "vram_kib": 102992,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 12937,
+       "name": "aglow-mux",
+       "pss_kib": 3273,
+       "gpu": null
+      },
+      {
+       "pid": 12938,
+       "name": "afterglow-image",
+       "pss_kib": 953,
+       "gpu": null
+      },
+      {
+       "pid": 12991,
+       "name": "afterglow",
+       "pss_kib": 90024,
+       "gpu": {
+        "vram_kib": 102992,
+        "gtt_kib": 2056
+       }
+      }
+     ]
+    },
+    "scrollback_full": {
+     "pss_kib": 123549,
+     "vram_kib": 103248,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 12937,
+       "name": "aglow-mux",
+       "pss_kib": 21561,
+       "gpu": null
+      },
+      {
+       "pid": 12938,
+       "name": "afterglow-image",
+       "pss_kib": 945,
+       "gpu": null
+      },
+      {
+       "pid": 12991,
+       "name": "afterglow",
+       "pss_kib": 101043,
+       "gpu": {
+        "vram_kib": 103248,
+        "gtt_kib": 2056
+       }
+      }
+     ]
+    },
+    "after_output": {
+     "pss_kib": 209465,
+     "vram_kib": 103248,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 12937,
+       "name": "aglow-mux",
+       "pss_kib": 84320,
+       "gpu": null
+      },
+      {
+       "pid": 12938,
+       "name": "afterglow-image",
+       "pss_kib": 940,
+       "gpu": null
+      },
+      {
+       "pid": 12991,
+       "name": "afterglow",
+       "pss_kib": 124205,
+       "gpu": {
+        "vram_kib": 103248,
+        "gtt_kib": 2056
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "terminal": "afterglow-mux",
+   "version": "5c7cd915",
+   "repeat": 1,
+   "load_average": 1.62744140625,
+   "frames": 2187,
+   "seconds": 15.006,
+   "cols": 212,
+   "rows": 59,
+   "bytes_avg": 172188,
+   "fps": 145.74170331867253,
+   "cells_per_s": 1822937.225109956
+  },
+  {
+   "terminal": "kitty",
+   "version": "kitty 0.51.1 created by Kovid Goyal",
+   "repeat": 1,
+   "width": 1920,
+   "height": 1080,
+   "scrollback": 100000,
+   "rows": 102160,
+   "amount_mib": 64,
+   "load_average": 1.529296875,
+   "throughput": {
+    "rows": {
+     "kind": "rows",
+     "amount": 102160,
+     "bytes": 7662000,
+     "start": 121715.271392078,
+     "written": 121715.341152409,
+     "answered": 121715.346624318,
+     "drawn": 121715.3470056057,
+     "seconds": 0.0756135277042631,
+     "mb_per_s": 101.33107438086128
+    },
+    "ascii": {
+     "kind": "ascii",
+     "amount": 64,
+     "bytes": 67108928,
+     "start": 121722.756682938,
+     "written": 121723.148786985,
+     "answered": 121723.154011125,
+     "drawn": 121723.16066765785,
+     "seconds": 0.403984719858272,
+     "mb_per_s": 166.11749083862256
+    },
+    "sgr": {
+     "kind": "sgr",
+     "amount": 64,
+     "bytes": 67109072,
+     "start": 121727.084125355,
+     "written": 121727.37870155,
+     "answered": 121727.38372653,
+     "drawn": 121727.39250850677,
+     "seconds": 0.30838315177243203,
+     "mb_per_s": 217.61588340442933
+    },
+    "unicode": {
+     "kind": "unicode",
+     "amount": 64,
+     "bytes": 67108895,
+     "start": 121728.490305442,
+     "written": 121728.950299394,
+     "answered": 121728.956417716,
+     "drawn": 121728.9594566822,
+     "seconds": 0.4691512402059743,
+     "mb_per_s": 143.04320067562176
+    }
+   },
+   "memory": {
+    "idle": {
+     "pss_kib": 132189,
+     "vram_kib": 54692,
+     "gtt_kib": 14344,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 13718,
+       "name": "kitty",
+       "pss_kib": 83115,
+       "gpu": {
+        "vram_kib": 54692,
+        "gtt_kib": 14344
+       }
+      },
+      {
+       "pid": 13800,
+       "name": "kitten",
+       "pss_kib": 24199,
+       "gpu": null
+      },
+      {
+       "pid": 13811,
+       "name": "kitten",
+       "pss_kib": 24875,
+       "gpu": null
+      }
+     ]
+    },
+    "scrollback_full": {
+     "pss_kib": 803421,
+     "vram_kib": 54692,
+     "gtt_kib": 14344,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 13718,
+       "name": "kitty",
+       "pss_kib": 754347,
+       "gpu": {
+        "vram_kib": 54692,
+        "gtt_kib": 14344
+       }
+      },
+      {
+       "pid": 13800,
+       "name": "kitten",
+       "pss_kib": 24199,
+       "gpu": null
+      },
+      {
+       "pid": 13811,
+       "name": "kitten",
+       "pss_kib": 24875,
+       "gpu": null
+      }
+     ]
+    },
+    "after_output": {
+     "pss_kib": 809310,
+     "vram_kib": 54692,
+     "gtt_kib": 16392,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 13718,
+       "name": "kitty",
+       "pss_kib": 760236,
+       "gpu": {
+        "vram_kib": 54692,
+        "gtt_kib": 16392
+       }
+      },
+      {
+       "pid": 13800,
+       "name": "kitten",
+       "pss_kib": 24199,
+       "gpu": null
+      },
+      {
+       "pid": 13811,
+       "name": "kitten",
+       "pss_kib": 24875,
+       "gpu": null
+      }
+     ]
+    }
+   }
+  },
+  {
+   "terminal": "kitty",
+   "version": "kitty 0.51.1 created by Kovid Goyal",
+   "repeat": 1,
+   "load_average": 1.61279296875,
+   "frames": 15761,
+   "seconds": 15.0,
+   "cols": 213,
+   "rows": 56,
+   "bytes_avg": 166165,
+   "fps": 1050.7333333333333,
+   "cells_per_s": 12533147.2
+  },
+  {
+   "terminal": "foot",
+   "version": "foot version: 1.28.0 (Sep 08 2026, branch 'makepkg') +pgo +ime +graphemes +toplevel-tag +blur -assertions",
+   "repeat": 1,
+   "width": 1920,
+   "height": 1080,
+   "scrollback": 100000,
+   "rows": 102160,
+   "amount_mib": 64,
+   "load_average": 1.42578125,
+   "throughput": {
+    "rows": {
+     "kind": "rows",
+     "amount": 102160,
+     "bytes": 7662000,
+     "start": 121753.829149674,
+     "written": 121753.910378463,
+     "answered": 121753.910619914,
+     "drawn": 121753.92232751846,
+     "seconds": 0.09317784446466248,
+     "mb_per_s": 82.22984813633244
+    },
+    "ascii": {
+     "kind": "ascii",
+     "amount": 64,
+     "bytes": 67108928,
+     "start": 121761.342775383,
+     "written": 121761.594148164,
+     "answered": 121761.594265665,
+     "drawn": 121761.60651755333,
+     "seconds": 0.26374217032571323,
+     "mb_per_s": 254.44898674005222
+    },
+    "sgr": {
+     "kind": "sgr",
+     "amount": 64,
+     "bytes": 67109072,
+     "start": 121765.541688379,
+     "written": 121765.716228973,
+     "answered": 121765.716318004,
+     "drawn": 121765.72381949425,
+     "seconds": 0.18213111524528358,
+     "mb_per_s": 368.4657171819401
+    },
+    "unicode": {
+     "kind": "unicode",
+     "amount": 64,
+     "bytes": 67108895,
+     "start": 121766.81231625,
+     "written": 121767.254779854,
+     "answered": 121767.254944975,
+     "drawn": 121767.2573184967,
+     "seconds": 0.44500224670628086,
+     "mb_per_s": 150.80574423322975
+    }
+   },
+   "memory": {
+    "idle": {
+     "pss_kib": 25870,
+     "vram_kib": 0,
+     "gtt_kib": 0,
+     "gpu_reported": false,
+     "processes": [
+      {
+       "pid": 14507,
+       "name": "foot",
+       "pss_kib": 25870,
+       "gpu": null
+      }
+     ]
+    },
+    "scrollback_full": {
+     "pss_kib": 288442,
+     "vram_kib": 0,
+     "gtt_kib": 0,
+     "gpu_reported": false,
+     "processes": [
+      {
+       "pid": 14507,
+       "name": "foot",
+       "pss_kib": 288442,
+       "gpu": null
+      }
+     ]
+    },
+    "after_output": {
+     "pss_kib": 366833,
+     "vram_kib": 0,
+     "gtt_kib": 0,
+     "gpu_reported": false,
+     "processes": [
+      {
+       "pid": 14507,
+       "name": "foot",
+       "pss_kib": 366833,
+       "gpu": null
+      }
+     ]
+    }
+   }
+  },
+  {
+   "terminal": "foot",
+   "version": "foot version: 1.28.0 (Sep 08 2026, branch 'makepkg') +pgo +ime +graphemes +toplevel-tag +blur -assertions",
+   "repeat": 1,
+   "load_average": 1.71923828125,
+   "frames": 22904,
+   "seconds": 15.0,
+   "cols": 213,
+   "rows": 60,
+   "bytes_avg": 164868,
+   "fps": 1526.9333333333334,
+   "cells_per_s": 19514208.0
+  },
+  {
+   "terminal": "ghostty",
+   "version": "Ghostty 1.4.0-arch2.1",
+   "repeat": 1,
+   "width": 1920,
+   "height": 1080,
+   "scrollback": 100000,
+   "rows": 102160,
+   "amount_mib": 64,
+   "load_average": 1.73046875,
+   "throughput": {
+    "rows": {
+     "kind": "rows",
+     "amount": 102160,
+     "bytes": 7662000,
+     "start": 121792.287525503,
+     "written": 121792.320093327,
+     "answered": 121792.320417188,
+     "drawn": 121792.32319164276,
+     "seconds": 0.0356661397672724,
+     "mb_per_s": 214.82560349944927
+    },
+    "ascii": {
+     "kind": "ascii",
+     "amount": 64,
+     "bytes": 67108928,
+     "start": 121799.849646135,
+     "written": 121799.950812307,
+     "answered": 121799.951173718,
+     "drawn": 121799.95859861374,
+     "seconds": 0.10895247873850167,
+     "mb_per_s": 615.9467758514155
+    },
+    "sgr": {
+     "kind": "sgr",
+     "amount": 64,
+     "bytes": 67109072,
+     "start": 121803.915361931,
+     "written": 121804.401917219,
+     "answered": 121804.403892825,
+     "drawn": 121804.40872263908,
+     "seconds": 0.49336070808931254,
+     "mb_per_s": 136.02435479691934
+    },
+    "unicode": {
+     "kind": "unicode",
+     "amount": 64,
+     "bytes": 67108895,
+     "start": 121805.499537953,
+     "written": 121805.800358111,
+     "answered": 121805.801476394,
+     "drawn": 121805.80924868584,
+     "seconds": 0.30971073283581063,
+     "mb_per_s": 216.68249719836788
+    }
+   },
+   "memory": {
+    "idle": {
+     "pss_kib": 113876,
+     "vram_kib": 119296,
+     "gtt_kib": 12308,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 15311,
+       "name": "ghostty",
+       "pss_kib": 113876,
+       "gpu": {
+        "vram_kib": 119296,
+        "gtt_kib": 12308
+       }
+      }
+     ]
+    },
+    "scrollback_full": {
+     "pss_kib": 115973,
+     "vram_kib": 114752,
+     "gtt_kib": 14356,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 15311,
+       "name": "ghostty",
+       "pss_kib": 115973,
+       "gpu": {
+        "vram_kib": 114752,
+        "gtt_kib": 14356
+       }
+      }
+     ]
+    },
+    "after_output": {
+     "pss_kib": 123712,
+     "vram_kib": 114752,
+     "gtt_kib": 16404,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 15311,
+       "name": "ghostty",
+       "pss_kib": 123712,
+       "gpu": {
+        "vram_kib": 114752,
+        "gtt_kib": 16404
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "terminal": "ghostty",
+   "version": "Ghostty 1.4.0-arch2.1",
+   "repeat": 1,
+   "load_average": 1.81201171875,
+   "frames": 17926,
+   "seconds": 15.0,
+   "cols": 212,
+   "rows": 56,
+   "bytes_avg": 164052,
+   "fps": 1195.0666666666666,
+   "cells_per_s": 14187831.466666667
+  },
+  {
+   "terminal": "alacritty",
+   "version": "alacritty 0.17.0 (94e7c887)",
+   "repeat": 1,
+   "width": 1920,
+   "height": 1080,
+   "scrollback": 100000,
+   "rows": 102160,
+   "amount_mib": 64,
+   "load_average": 1.51806640625,
+   "throughput": {
+    "rows": {
+     "kind": "rows",
+     "amount": 102160,
+     "bytes": 7662000,
+     "start": 121830.787416148,
+     "written": 121830.986712904,
+     "answered": 121830.986902855,
+     "drawn": 121830.98887085915,
+     "seconds": 0.2014547111466527,
+     "mb_per_s": 38.03336222016821
+    },
+    "ascii": {
+     "kind": "ascii",
+     "amount": 64,
+     "bytes": 67108928,
+     "start": 121838.481078332,
+     "written": 121838.951681922,
+     "answered": 121838.951864703,
+     "drawn": 121838.95612692833,
+     "seconds": 0.4750485963304527,
+     "mb_per_s": 141.26750087967372
+    },
+    "sgr": {
+     "kind": "sgr",
+     "amount": 64,
+     "bytes": 67109072,
+     "start": 121842.945871088,
+     "written": 121843.272697386,
+     "answered": 121843.272833576,
+     "drawn": 121843.27354884148,
+     "seconds": 0.32767775347747374,
+     "mb_per_s": 204.80203885618198
+    },
+    "unicode": {
+     "kind": "unicode",
+     "amount": 64,
+     "bytes": 67108895,
+     "start": 121844.379409765,
+     "written": 121844.906093879,
+     "answered": 121844.90629262,
+     "drawn": 121844.90738272667,
+     "seconds": 0.5279729616740951,
+     "mb_per_s": 127.10668892439361
+    }
+   },
+   "memory": {
+    "idle": {
+     "pss_kib": 60989,
+     "vram_kib": 44464,
+     "gtt_kib": 25352,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 16119,
+       "name": "alacritty",
+       "pss_kib": 60989,
+       "gpu": {
+        "vram_kib": 44464,
+        "gtt_kib": 25352
+       }
+      }
+     ]
+    },
+    "scrollback_full": {
+     "pss_kib": 565469,
+     "vram_kib": 44464,
+     "gtt_kib": 12552,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 16119,
+       "name": "alacritty",
+       "pss_kib": 565469,
+       "gpu": {
+        "vram_kib": 44464,
+        "gtt_kib": 12552
+       }
+      }
+     ]
+    },
+    "after_output": {
+     "pss_kib": 589547,
+     "vram_kib": 44460,
+     "gtt_kib": 16648,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 16119,
+       "name": "alacritty",
+       "pss_kib": 589547,
+       "gpu": {
+        "vram_kib": 44460,
+        "gtt_kib": 16648
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "terminal": "alacritty",
+   "version": "alacritty 0.17.0 (94e7c887)",
+   "repeat": 1,
+   "load_average": 2.43603515625,
+   "frames": 23543,
+   "seconds": 15.0,
+   "cols": 213,
+   "rows": 58,
+   "bytes_avg": 163291,
+   "fps": 1569.5333333333333,
+   "cells_per_s": 19390014.8
+  },
+  {
+   "terminal": "konsole",
+   "version": "konsole 26.08.3",
+   "repeat": 1,
+   "width": 1920,
+   "height": 1080,
+   "scrollback": 100000,
+   "rows": 102160,
+   "amount_mib": 64,
+   "load_average": 2.53369140625,
+   "throughput": {
+    "rows": {
+     "kind": "rows",
+     "amount": 102160,
+     "bytes": 7662000,
+     "start": 121869.82449791,
+     "written": 121870.008168201,
+     "answered": 121870.01062346,
+     "drawn": 121870.0266983509,
+     "seconds": 0.2022004409082001,
+     "mb_per_s": 37.89309244621569
+    },
+    "ascii": {
+     "kind": "ascii",
+     "amount": 64,
+     "bytes": 67108928,
+     "start": 121877.507993916,
+     "written": 121887.04036061,
+     "answered": 121887.042948781,
+     "drawn": 121887.05946540833,
+     "seconds": 9.551471492319251,
+     "mb_per_s": 7.026030287999621
+    },
+    "sgr": {
+     "kind": "sgr",
+     "amount": 64,
+     "bytes": 67109072,
+     "start": 121890.987862044,
+     "written": 121894.584355446,
+     "answered": 121894.585396111,
+     "drawn": 121894.59987831116,
+     "seconds": 3.612016267157742,
+     "mb_per_s": 18.57939362294385
+    },
+    "unicode": {
+     "kind": "unicode",
+     "amount": 64,
+     "bytes": 67108895,
+     "start": 121895.687470084,
+     "written": 121902.700968854,
+     "answered": 121902.703078403,
+     "drawn": 121902.71635532379,
+     "seconds": 7.028885239793453,
+     "mb_per_s": 9.547587236176305
+    }
+   },
+   "memory": {
+    "idle": {
+     "pss_kib": 70691,
+     "vram_kib": 0,
+     "gtt_kib": 0,
+     "gpu_reported": false,
+     "processes": [
+      {
+       "pid": 16906,
+       "name": "konsole",
+       "pss_kib": 70691,
+       "gpu": null
+      }
+     ]
+    },
+    "scrollback_full": {
+     "pss_kib": 191626,
+     "vram_kib": 0,
+     "gtt_kib": 0,
+     "gpu_reported": false,
+     "processes": [
+      {
+       "pid": 16906,
+       "name": "konsole",
+       "pss_kib": 191626,
+       "gpu": null
+      }
+     ]
+    },
+    "after_output": {
+     "pss_kib": 207886,
+     "vram_kib": 0,
+     "gtt_kib": 0,
+     "gpu_reported": false,
+     "processes": [
+      {
+       "pid": 16906,
+       "name": "konsole",
+       "pss_kib": 207886,
+       "gpu": null
+      }
+     ]
+    }
+   }
+  },
+  {
+   "terminal": "konsole",
+   "version": "konsole 26.08.3",
+   "repeat": 1,
+   "load_average": 2.76025390625,
+   "frames": 9322,
+   "seconds": 15.001,
+   "cols": 210,
+   "rows": 60,
+   "bytes_avg": 169024,
+   "fps": 621.4252383174455,
+   "cells_per_s": 7829958.002799814
+  },
+  {
+   "terminal": "tmux-kitty",
+   "version": "tmux 3.8 in kitty 0.51.1 created by Kovid Goyal",
+   "repeat": 1,
+   "width": 1920,
+   "height": 1080,
+   "scrollback": 100000,
+   "rows": 102160,
+   "amount_mib": 64,
+   "load_average": 2.66552734375,
+   "throughput": {
+    "rows": {
+     "kind": "rows",
+     "amount": 102160,
+     "bytes": 7662000,
+     "start": 121927.646908866,
+     "written": 121927.764579977,
+     "answered": 121927.764831188,
+     "drawn": 121927.77348256111,
+     "seconds": 0.12657369511725847,
+     "mb_per_s": 60.53390471773686
+    },
+    "ascii": {
+     "kind": "ascii",
+     "amount": 64,
+     "bytes": 67108928,
+     "start": 121935.266944305,
+     "written": 121936.172810831,
+     "answered": 121936.173087092,
+     "drawn": 121936.17828655243,
+     "seconds": 0.9113422474329127,
+     "mb_per_s": 73.63745967997619
+    },
+    "sgr": {
+     "kind": "sgr",
+     "amount": 64,
+     "bytes": 67109072,
+     "start": 121940.149530343,
+     "written": 121941.799041778,
+     "answered": 121941.799579081,
+     "drawn": 121941.81021356583,
+     "seconds": 1.6606832228280837,
+     "mb_per_s": 40.41051964486982
+    },
+    "unicode": {
+     "kind": "unicode",
+     "amount": 64,
+     "bytes": 67108895,
+     "start": 121942.899847918,
+     "written": 121951.067084511,
+     "answered": 121951.06912814,
+     "drawn": 121951.07629060745,
+     "seconds": 8.176442689451505,
+     "mb_per_s": 8.207590702809881
+    }
+   },
+   "memory": {
+    "idle": {
+     "pss_kib": 139226,
+     "vram_kib": 63336,
+     "gtt_kib": 14344,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 17912,
+       "name": "kitty",
+       "pss_kib": 83512,
+       "gpu": {
+        "vram_kib": 63336,
+        "gtt_kib": 14344
+       }
+      },
+      {
+       "pid": 17995,
+       "name": "kitten",
+       "pss_kib": 24523,
+       "gpu": null
+      },
+      {
+       "pid": 18002,
+       "name": "tmux: client",
+       "pss_kib": 1408,
+       "gpu": null
+      },
+      {
+       "pid": 18006,
+       "name": "kitten",
+       "pss_kib": 26471,
+       "gpu": null
+      },
+      {
+       "pid": 18008,
+       "name": "tmux: server",
+       "pss_kib": 3312,
+       "gpu": null
+      }
+     ]
+    },
+    "scrollback_full": {
+     "pss_kib": 196094,
+     "vram_kib": 54696,
+     "gtt_kib": 14344,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 17912,
+       "name": "kitty",
+       "pss_kib": 83696,
+       "gpu": {
+        "vram_kib": 54696,
+        "gtt_kib": 14344
+       }
+      },
+      {
+       "pid": 17995,
+       "name": "kitten",
+       "pss_kib": 24523,
+       "gpu": null
+      },
+      {
+       "pid": 18002,
+       "name": "tmux: client",
+       "pss_kib": 1408,
+       "gpu": null
+      },
+      {
+       "pid": 18006,
+       "name": "kitten",
+       "pss_kib": 26471,
+       "gpu": null
+      },
+      {
+       "pid": 18008,
+       "name": "tmux: server",
+       "pss_kib": 59996,
+       "gpu": null
+      }
+     ]
+    },
+    "after_output": {
+     "pss_kib": 236161,
+     "vram_kib": 54696,
+     "gtt_kib": 16392,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 17912,
+       "name": "kitty",
+       "pss_kib": 89707,
+       "gpu": {
+        "vram_kib": 54696,
+        "gtt_kib": 16392
+       }
+      },
+      {
+       "pid": 17995,
+       "name": "kitten",
+       "pss_kib": 24523,
+       "gpu": null
+      },
+      {
+       "pid": 18002,
+       "name": "tmux: client",
+       "pss_kib": 1408,
+       "gpu": null
+      },
+      {
+       "pid": 18006,
+       "name": "kitten",
+       "pss_kib": 26471,
+       "gpu": null
+      },
+      {
+       "pid": 18008,
+       "name": "tmux: server",
+       "pss_kib": 94052,
+       "gpu": null
+      }
+     ]
+    }
+   }
+  },
+  {
+   "terminal": "tmux-kitty",
+   "version": "tmux 3.8 in kitty 0.51.1 created by Kovid Goyal",
+   "repeat": 1,
+   "load_average": 2.8173828125,
+   "frames": 1820,
+   "seconds": 15.007,
+   "cols": 213,
+   "rows": 55,
+   "bytes_avg": 170817,
+   "fps": 121.27673752248951,
+   "cells_per_s": 1420756.9800759645
+  },
+  {
+   "terminal": "tmux-foot",
+   "version": "tmux 3.8 in foot version: 1.28.0 (Sep 08 2026, branch 'makepkg') +pgo +ime +graphemes +toplevel-tag +blur -assertions",
+   "repeat": 1,
+   "width": 1920,
+   "height": 1080,
+   "scrollback": 100000,
+   "rows": 102160,
+   "amount_mib": 64,
+   "load_average": 2.8603515625,
+   "throughput": {
+    "rows": {
+     "kind": "rows",
+     "amount": 102160,
+     "bytes": 7662000,
+     "start": 121975.968372193,
+     "written": 121976.086213063,
+     "answered": 121976.086511815,
+     "drawn": 121976.08899450302,
+     "seconds": 0.12062231001618784,
+     "mb_per_s": 63.52058751794539
+    },
+    "ascii": {
+     "kind": "ascii",
+     "amount": 64,
+     "bytes": 67108928,
+     "start": 121983.586715225,
+     "written": 121984.506554149,
+     "answered": 121984.50682622,
+     "drawn": 121984.57593750954,
+     "seconds": 0.9892222845373908,
+     "mb_per_s": 67.84008917811981
+    },
+    "sgr": {
+     "kind": "sgr",
+     "amount": 64,
+     "bytes": 67109072,
+     "start": 121988.428524783,
+     "written": 121990.134966726,
+     "answered": 121990.135526909,
+     "drawn": 121990.1414346695,
+     "seconds": 1.7129098864970729,
+     "mb_per_s": 39.17840192821765
+    },
+    "unicode": {
+     "kind": "unicode",
+     "amount": 64,
+     "bytes": 67108895,
+     "start": 121991.245417147,
+     "written": 121999.480823348,
+     "answered": 121999.483440031,
+     "drawn": 121999.49290466309,
+     "seconds": 8.24748751608422,
+     "mb_per_s": 8.13688955201502
+    }
+   },
+   "memory": {
+    "idle": {
+     "pss_kib": 31109,
+     "vram_kib": 0,
+     "gtt_kib": 0,
+     "gpu_reported": false,
+     "processes": [
+      {
+       "pid": 18835,
+       "name": "foot",
+       "pss_kib": 26330,
+       "gpu": null
+      },
+      {
+       "pid": 18907,
+       "name": "tmux: client",
+       "pss_kib": 1413,
+       "gpu": null
+      },
+      {
+       "pid": 18913,
+       "name": "tmux: server",
+       "pss_kib": 3366,
+       "gpu": null
+      }
+     ]
+    },
+    "scrollback_full": {
+     "pss_kib": 88197,
+     "vram_kib": 0,
+     "gtt_kib": 0,
+     "gpu_reported": false,
+     "processes": [
+      {
+       "pid": 18835,
+       "name": "foot",
+       "pss_kib": 26714,
+       "gpu": null
+      },
+      {
+       "pid": 18907,
+       "name": "tmux: client",
+       "pss_kib": 1413,
+       "gpu": null
+      },
+      {
+       "pid": 18913,
+       "name": "tmux: server",
+       "pss_kib": 60070,
+       "gpu": null
+      }
+     ]
+    },
+    "after_output": {
+     "pss_kib": 122121,
+     "vram_kib": 0,
+     "gtt_kib": 0,
+     "gpu_reported": false,
+     "processes": [
+      {
+       "pid": 18835,
+       "name": "foot",
+       "pss_kib": 26623,
+       "gpu": null
+      },
+      {
+       "pid": 18907,
+       "name": "tmux: client",
+       "pss_kib": 1415,
+       "gpu": null
+      },
+      {
+       "pid": 18913,
+       "name": "tmux: server",
+       "pss_kib": 94083,
+       "gpu": null
+      }
+     ]
+    }
+   }
+  },
+  {
+   "terminal": "tmux-foot",
+   "version": "tmux 3.8 in foot version: 1.28.0 (Sep 08 2026, branch 'makepkg') +pgo +ime +graphemes +toplevel-tag +blur -assertions",
+   "repeat": 1,
+   "load_average": 4.29736328125,
+   "frames": 1683,
+   "seconds": 15.001,
+   "cols": 213,
+   "rows": 59,
+   "bytes_avg": 172820,
+   "fps": 112.19252049863343,
+   "cells_per_s": 1409923.4051063263
+  },
+  {
+   "terminal": "afterglow",
+   "version": "5c7cd915",
+   "repeat": 2,
+   "width": 1920,
+   "height": 1080,
+   "scrollback": 100000,
+   "rows": 102160,
+   "amount_mib": 64,
+   "load_average": 3.79296875,
+   "throughput": {
+    "rows": {
+     "kind": "rows",
+     "amount": 102160,
+     "bytes": 7662000,
+     "start": 122024.383223434,
+     "written": 122024.416803247,
+     "answered": 122024.416940568,
+     "drawn": 122024.42438030243,
+     "seconds": 0.041156868435791694,
+     "mb_per_s": 186.16576749403052
+    },
+    "ascii": {
+     "kind": "ascii",
+     "amount": 64,
+     "bytes": 67108928,
+     "start": 122031.875528017,
+     "written": 122032.180782991,
+     "answered": 122032.180908302,
+     "drawn": 122032.1939444542,
+     "seconds": 0.31841643719235435,
+     "mb_per_s": 210.75836596795946
+    },
+    "sgr": {
+     "kind": "sgr",
+     "amount": 64,
+     "bytes": 67109072,
+     "start": 122036.170839168,
+     "written": 122036.468184649,
+     "answered": 122036.468314719,
+     "drawn": 122036.47673940659,
+     "seconds": 0.3059002385853091,
+     "mb_per_s": 219.38221529462683
+    },
+    "unicode": {
+     "kind": "unicode",
+     "amount": 64,
+     "bytes": 67108895,
+     "start": 122037.558362447,
+     "written": 122038.175769613,
+     "answered": 122038.176041194,
+     "drawn": 122038.1924033165,
+     "seconds": 0.6340408694959478,
+     "mb_per_s": 105.84316915303974
+    }
+   },
+   "memory": {
+    "idle": {
+     "pss_kib": 90399,
+     "vram_kib": 102992,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 19983,
+       "name": "afterglow",
+       "pss_kib": 90399,
+       "gpu": {
+        "vram_kib": 102992,
+        "gtt_kib": 2056
+       }
+      }
+     ]
+    },
+    "scrollback_full": {
+     "pss_kib": 109605,
+     "vram_kib": 103248,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 19983,
+       "name": "afterglow",
+       "pss_kib": 109605,
+       "gpu": {
+        "vram_kib": 103248,
+        "gtt_kib": 2056
+       }
+      }
+     ]
+    },
+    "after_output": {
+     "pss_kib": 177859,
+     "vram_kib": 103248,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 19983,
+       "name": "afterglow",
+       "pss_kib": 177859,
+       "gpu": {
+        "vram_kib": 103248,
+        "gtt_kib": 2056
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "terminal": "afterglow",
+   "version": "5c7cd915",
+   "repeat": 2,
+   "load_average": 4.00927734375,
+   "frames": 21668,
+   "seconds": 15.0,
+   "cols": 212,
+   "rows": 59,
+   "bytes_avg": 164467,
+   "fps": 1444.5333333333333,
+   "cells_per_s": 18068222.933333334
+  },
+  {
+   "terminal": "afterglow-mux",
+   "version": "5c7cd915",
+   "repeat": 2,
+   "width": 1920,
+   "height": 1080,
+   "scrollback": 100000,
+   "rows": 102160,
+   "amount_mib": 64,
+   "load_average": 3.482421875,
+   "throughput": {
+    "rows": {
+     "kind": "rows",
+     "amount": 102160,
+     "bytes": 7662000,
+     "start": 122062.959998013,
+     "written": 122063.025498381,
+     "answered": 122063.038737438,
+     "drawn": 122063.04069161415,
+     "seconds": 0.0806936011504149,
+     "mb_per_s": 94.95176681627878
+    },
+    "ascii": {
+     "kind": "ascii",
+     "amount": 64,
+     "bytes": 67108928,
+     "start": 122070.622830863,
+     "written": 122072.057368203,
+     "answered": 122072.057964086,
+     "drawn": 122072.0601246357,
+     "seconds": 1.4372937727021053,
+     "mb_per_s": 46.69117008267248
+    },
+    "sgr": {
+     "kind": "sgr",
+     "amount": 64,
+     "bytes": 67109072,
+     "start": 122076.03786493,
+     "written": 122077.489785994,
+     "answered": 122077.490441858,
+     "drawn": 122077.49322152138,
+     "seconds": 1.4553565913811326,
+     "mb_per_s": 46.11177246692065
+    },
+    "unicode": {
+     "kind": "unicode",
+     "amount": 64,
+     "bytes": 67108895,
+     "start": 122078.590716603,
+     "written": 122080.313127256,
+     "answered": 122080.31390047,
+     "drawn": 122080.32601356506,
+     "seconds": 1.7352969620696967,
+     "mb_per_s": 38.67285915141516
+    }
+   },
+   "memory": {
+    "idle": {
+     "pss_kib": 93611,
+     "vram_kib": 102992,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 21976,
+       "name": "aglow-mux",
+       "pss_kib": 3319,
+       "gpu": null
+      },
+      {
+       "pid": 21977,
+       "name": "afterglow-image",
+       "pss_kib": 936,
+       "gpu": null
+      },
+      {
+       "pid": 22034,
+       "name": "afterglow",
+       "pss_kib": 89356,
+       "gpu": {
+        "vram_kib": 102992,
+        "gtt_kib": 2056
+       }
+      }
+     ]
+    },
+    "scrollback_full": {
+     "pss_kib": 122391,
+     "vram_kib": 103248,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 21976,
+       "name": "aglow-mux",
+       "pss_kib": 21637,
+       "gpu": null
+      },
+      {
+       "pid": 21977,
+       "name": "afterglow-image",
+       "pss_kib": 936,
+       "gpu": null
+      },
+      {
+       "pid": 22034,
+       "name": "afterglow",
+       "pss_kib": 99818,
+       "gpu": {
+        "vram_kib": 103248,
+        "gtt_kib": 2056
+       }
+      }
+     ]
+    },
+    "after_output": {
+     "pss_kib": 213577,
+     "vram_kib": 103248,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 21976,
+       "name": "aglow-mux",
+       "pss_kib": 88921,
+       "gpu": null
+      },
+      {
+       "pid": 21977,
+       "name": "afterglow-image",
+       "pss_kib": 915,
+       "gpu": null
+      },
+      {
+       "pid": 22034,
+       "name": "afterglow",
+       "pss_kib": 123741,
+       "gpu": {
+        "vram_kib": 103248,
+        "gtt_kib": 2056
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "terminal": "afterglow-mux",
+   "version": "5c7cd915",
+   "repeat": 2,
+   "load_average": 5.9111328125,
+   "frames": 2143,
+   "seconds": 15.0,
+   "cols": 212,
+   "rows": 59,
+   "bytes_avg": 172073,
+   "fps": 142.86666666666667,
+   "cells_per_s": 1786976.2666666666
+  },
+  {
+   "terminal": "kitty",
+   "version": "kitty 0.51.1 created by Kovid Goyal",
+   "repeat": 2,
+   "width": 1920,
+   "height": 1080,
+   "scrollback": 100000,
+   "rows": 102160,
+   "amount_mib": 64,
+   "load_average": 4.3740234375,
+   "throughput": {
+    "rows": {
+     "kind": "rows",
+     "amount": 102160,
+     "bytes": 7662000,
+     "start": 122105.541442045,
+     "written": 122105.611285922,
+     "answered": 122105.616903536,
+     "drawn": 122105.61735367775,
+     "seconds": 0.07591163275355939,
+     "mb_per_s": 100.93314716170084
+    },
+    "ascii": {
+     "kind": "ascii",
+     "amount": 64,
+     "bytes": 67108928,
+     "start": 122113.11147747,
+     "written": 122113.498304814,
+     "answered": 122113.503806808,
+     "drawn": 122113.51012969017,
+     "seconds": 0.3986522201739717,
+     "mb_per_s": 168.3395315614038
+    },
+    "sgr": {
+     "kind": "sgr",
+     "amount": 64,
+     "bytes": 67109072,
+     "start": 122117.451782285,
+     "written": 122117.755657726,
+     "answered": 122117.75945898,
+     "drawn": 122117.76065254211,
+     "seconds": 0.30887025711126626,
+     "mb_per_s": 217.27269121877566
+    },
+    "unicode": {
+     "kind": "unicode",
+     "amount": 64,
+     "bytes": 67108895,
+     "start": 122118.860336406,
+     "written": 122119.322382354,
+     "answered": 122119.328462712,
+     "drawn": 122119.32890248299,
+     "seconds": 0.46856607699010056,
+     "mb_per_s": 143.22183848878547
+    }
+   },
+   "memory": {
+    "idle": {
+     "pss_kib": 130494,
+     "vram_kib": 54692,
+     "gtt_kib": 14344,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 23411,
+       "name": "kitty",
+       "pss_kib": 83428,
+       "gpu": {
+        "vram_kib": 54692,
+        "gtt_kib": 14344
+       }
+      },
+      {
+       "pid": 23493,
+       "name": "kitten",
+       "pss_kib": 21795,
+       "gpu": null
+      },
+      {
+       "pid": 23504,
+       "name": "kitten",
+       "pss_kib": 25271,
+       "gpu": null
+      }
+     ]
+    },
+    "scrollback_full": {
+     "pss_kib": 803068,
+     "vram_kib": 54692,
+     "gtt_kib": 14344,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 23411,
+       "name": "kitty",
+       "pss_kib": 756002,
+       "gpu": {
+        "vram_kib": 54692,
+        "gtt_kib": 14344
+       }
+      },
+      {
+       "pid": 23493,
+       "name": "kitten",
+       "pss_kib": 21795,
+       "gpu": null
+      },
+      {
+       "pid": 23504,
+       "name": "kitten",
+       "pss_kib": 25271,
+       "gpu": null
+      }
+     ]
+    },
+    "after_output": {
+     "pss_kib": 808219,
+     "vram_kib": 54692,
+     "gtt_kib": 16392,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 23411,
+       "name": "kitty",
+       "pss_kib": 761153,
+       "gpu": {
+        "vram_kib": 54692,
+        "gtt_kib": 16392
+       }
+      },
+      {
+       "pid": 23493,
+       "name": "kitten",
+       "pss_kib": 21795,
+       "gpu": null
+      },
+      {
+       "pid": 23504,
+       "name": "kitten",
+       "pss_kib": 25271,
+       "gpu": null
+      }
+     ]
+    }
+   }
+  },
+  {
+   "terminal": "kitty",
+   "version": "kitty 0.51.1 created by Kovid Goyal",
+   "repeat": 2,
+   "load_average": 4.228515625,
+   "frames": 15731,
+   "seconds": 15.003,
+   "cols": 213,
+   "rows": 56,
+   "bytes_avg": 166034,
+   "fps": 1048.5236286076117,
+   "cells_per_s": 12506789.842031594
+  },
+  {
+   "terminal": "foot",
+   "version": "foot version: 1.28.0 (Sep 08 2026, branch 'makepkg') +pgo +ime +graphemes +toplevel-tag +blur -assertions",
+   "repeat": 2,
+   "width": 1920,
+   "height": 1080,
+   "scrollback": 100000,
+   "rows": 102160,
+   "amount_mib": 64,
+   "load_average": 3.70849609375,
+   "throughput": {
+    "rows": {
+     "kind": "rows",
+     "amount": 102160,
+     "bytes": 7662000,
+     "start": 122144.207574328,
+     "written": 122144.288569345,
+     "answered": 122144.288878627,
+     "drawn": 122144.28990674019,
+     "seconds": 0.08233241218840703,
+     "mb_per_s": 93.06176991956106
+    },
+    "ascii": {
+     "kind": "ascii",
+     "amount": 64,
+     "bytes": 67108928,
+     "start": 122151.702074448,
+     "written": 122151.949062168,
+     "answered": 122151.949164089,
+     "drawn": 122151.95642876625,
+     "seconds": 0.2543543182546273,
+     "mb_per_s": 263.84033288878175
+    },
+    "sgr": {
+     "kind": "sgr",
+     "amount": 64,
+     "bytes": 67109072,
+     "start": 122155.884668957,
+     "written": 122156.057712046,
+     "answered": 122156.057801527,
+     "drawn": 122156.05870389938,
+     "seconds": 0.17403494237805717,
+     "mb_per_s": 385.60688493359316
+    },
+    "unicode": {
+     "kind": "unicode",
+     "amount": 64,
+     "bytes": 67108895,
+     "start": 122157.152373688,
+     "written": 122157.587178193,
+     "answered": 122157.587342904,
+     "drawn": 122157.59058880806,
+     "seconds": 0.4382151200552471,
+     "mb_per_s": 153.14144110668607
+    }
+   },
+   "memory": {
+    "idle": {
+     "pss_kib": 26018,
+     "vram_kib": 0,
+     "gtt_kib": 0,
+     "gpu_reported": false,
+     "processes": [
+      {
+       "pid": 24398,
+       "name": "foot",
+       "pss_kib": 26018,
+       "gpu": null
+      }
+     ]
+    },
+    "scrollback_full": {
+     "pss_kib": 288520,
+     "vram_kib": 0,
+     "gtt_kib": 0,
+     "gpu_reported": false,
+     "processes": [
+      {
+       "pid": 24398,
+       "name": "foot",
+       "pss_kib": 288520,
+       "gpu": null
+      }
+     ]
+    },
+    "after_output": {
+     "pss_kib": 366108,
+     "vram_kib": 0,
+     "gtt_kib": 0,
+     "gpu_reported": false,
+     "processes": [
+      {
+       "pid": 24398,
+       "name": "foot",
+       "pss_kib": 366108,
+       "gpu": null
+      }
+     ]
+    }
+   }
+  },
+  {
+   "terminal": "foot",
+   "version": "foot version: 1.28.0 (Sep 08 2026, branch 'makepkg') +pgo +ime +graphemes +toplevel-tag +blur -assertions",
+   "repeat": 2,
+   "load_average": 3.53271484375,
+   "frames": 22910,
+   "seconds": 15.0,
+   "cols": 213,
+   "rows": 60,
+   "bytes_avg": 165216,
+   "fps": 1527.3333333333333,
+   "cells_per_s": 19519320.0
+  },
+  {
+   "terminal": "ghostty",
+   "version": "Ghostty 1.4.0-arch2.1",
+   "repeat": 2,
+   "width": 1920,
+   "height": 1080,
+   "scrollback": 100000,
+   "rows": 102160,
+   "amount_mib": 64,
+   "load_average": 3.0400390625,
+   "throughput": {
+    "rows": {
+     "kind": "rows",
+     "amount": 102160,
+     "bytes": 7662000,
+     "start": 122182.598556945,
+     "written": 122182.631935116,
+     "answered": 122182.632249848,
+     "drawn": 122182.63988161087,
+     "seconds": 0.04132466587179806,
+     "mb_per_s": 185.40984756585573
+    },
+    "ascii": {
+     "kind": "ascii",
+     "amount": 64,
+     "bytes": 67108928,
+     "start": 122190.082562864,
+     "written": 122190.182618783,
+     "answered": 122190.182977296,
+     "drawn": 122190.19199848175,
+     "seconds": 0.10943561774911359,
+     "mb_per_s": 613.2274791361843
+    },
+    "sgr": {
+     "kind": "sgr",
+     "amount": 64,
+     "bytes": 67109072,
+     "start": 122194.11695763,
+     "written": 122194.616065702,
+     "answered": 122194.618006145,
+     "drawn": 122194.6256096363,
+     "seconds": 0.5086520063050557,
+     "mb_per_s": 131.93513673030208
+    },
+    "unicode": {
+     "kind": "unicode",
+     "amount": 64,
+     "bytes": 67108895,
+     "start": 122195.713746738,
+     "written": 122196.013782417,
+     "answered": 122196.014891644,
+     "drawn": 122196.02578449249,
+     "seconds": 0.31203775449830573,
+     "mb_per_s": 215.06658740028965
+    }
+   },
+   "memory": {
+    "idle": {
+     "pss_kib": 112546,
+     "vram_kib": 119296,
+     "gtt_kib": 12308,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 25188,
+       "name": "ghostty",
+       "pss_kib": 112546,
+       "gpu": {
+        "vram_kib": 119296,
+        "gtt_kib": 12308
+       }
+      }
+     ]
+    },
+    "scrollback_full": {
+     "pss_kib": 114944,
+     "vram_kib": 114752,
+     "gtt_kib": 16404,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 25188,
+       "name": "ghostty",
+       "pss_kib": 114944,
+       "gpu": {
+        "vram_kib": 114752,
+        "gtt_kib": 16404
+       }
+      }
+     ]
+    },
+    "after_output": {
+     "pss_kib": 123772,
+     "vram_kib": 114752,
+     "gtt_kib": 16404,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 25188,
+       "name": "ghostty",
+       "pss_kib": 123772,
+       "gpu": {
+        "vram_kib": 114752,
+        "gtt_kib": 16404
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "terminal": "ghostty",
+   "version": "Ghostty 1.4.0-arch2.1",
+   "repeat": 2,
+   "load_average": 2.93994140625,
+   "frames": 17900,
+   "seconds": 15.0,
+   "cols": 212,
+   "rows": 56,
+   "bytes_avg": 164140,
+   "fps": 1193.3333333333333,
+   "cells_per_s": 14167253.333333334
+  },
+  {
+   "terminal": "alacritty",
+   "version": "alacritty 0.17.0 (94e7c887)",
+   "repeat": 2,
+   "width": 1920,
+   "height": 1080,
+   "scrollback": 100000,
+   "rows": 102160,
+   "amount_mib": 64,
+   "load_average": 2.6162109375,
+   "throughput": {
+    "rows": {
+     "kind": "rows",
+     "amount": 102160,
+     "bytes": 7662000,
+     "start": 122221.015840418,
+     "written": 122221.213196636,
+     "answered": 122221.213347757,
+     "drawn": 122221.22197961807,
+     "seconds": 0.20613920007599518,
+     "mb_per_s": 37.169058564190266
+    },
+    "ascii": {
+     "kind": "ascii",
+     "amount": 64,
+     "bytes": 67108928,
+     "start": 122228.709409878,
+     "written": 122229.182426854,
+     "answered": 122229.182583285,
+     "drawn": 122229.18935966492,
+     "seconds": 0.4799497869098559,
+     "mb_per_s": 139.8248938333301
+    },
+    "sgr": {
+     "kind": "sgr",
+     "amount": 64,
+     "bytes": 67109072,
+     "start": 122233.133950153,
+     "written": 122233.460249612,
+     "answered": 122233.460388352,
+     "drawn": 122233.47306966782,
+     "seconds": 0.33911951481422875,
+     "mb_per_s": 197.89209723528492
+    },
+    "unicode": {
+     "kind": "unicode",
+     "amount": 64,
+     "bytes": 67108895,
+     "start": 122234.558769052,
+     "written": 122235.083393774,
+     "answered": 122235.083547865,
+     "drawn": 122235.09050154686,
+     "seconds": 0.5317324948555324,
+     "mb_per_s": 126.20800054401973
+    }
+   },
+   "memory": {
+    "idle": {
+     "pss_kib": 60979,
+     "vram_kib": 44464,
+     "gtt_kib": 25352,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 25938,
+       "name": "alacritty",
+       "pss_kib": 60979,
+       "gpu": {
+        "vram_kib": 44464,
+        "gtt_kib": 25352
+       }
+      }
+     ]
+    },
+    "scrollback_full": {
+     "pss_kib": 564342,
+     "vram_kib": 44464,
+     "gtt_kib": 12552,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 25938,
+       "name": "alacritty",
+       "pss_kib": 564342,
+       "gpu": {
+        "vram_kib": 44464,
+        "gtt_kib": 12552
+       }
+      }
+     ]
+    },
+    "after_output": {
+     "pss_kib": 588415,
+     "vram_kib": 44460,
+     "gtt_kib": 16648,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 25938,
+       "name": "alacritty",
+       "pss_kib": 588415,
+       "gpu": {
+        "vram_kib": 44460,
+        "gtt_kib": 16648
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "terminal": "alacritty",
+   "version": "alacritty 0.17.0 (94e7c887)",
+   "repeat": 2,
+   "load_average": 5.365234375,
+   "frames": 21330,
+   "seconds": 15.0,
+   "cols": 213,
+   "rows": 58,
+   "bytes_avg": 164674,
+   "fps": 1422.0,
+   "cells_per_s": 17567388.0
+  },
+  {
+   "terminal": "konsole",
+   "version": "konsole 26.08.3",
+   "repeat": 2,
+   "width": 1920,
+   "height": 1080,
+   "scrollback": 100000,
+   "rows": 102160,
+   "amount_mib": 64,
+   "load_average": 3.583984375,
+   "throughput": {
+    "rows": {
+     "kind": "rows",
+     "amount": 102160,
+     "bytes": 7662000,
+     "start": 122260.015863873,
+     "written": 122260.200183802,
+     "answered": 122260.20267276,
+     "drawn": 122260.21872925758,
+     "seconds": 0.20286538457730785,
+     "mb_per_s": 37.76888805334933
+    },
+    "ascii": {
+     "kind": "ascii",
+     "amount": 64,
+     "bytes": 67108928,
+     "start": 122267.734280721,
+     "written": 122277.291167666,
+     "answered": 122277.293891376,
+     "drawn": 122277.30641436577,
+     "seconds": 9.572133644775022,
+     "mb_per_s": 7.010864086360893
+    },
+    "sgr": {
+     "kind": "sgr",
+     "amount": 64,
+     "bytes": 67109072,
+     "start": 122281.259923771,
+     "written": 122284.984412221,
+     "answered": 122284.985437309,
+     "drawn": 122285.00104546547,
+     "seconds": 3.741121694474714,
+     "mb_per_s": 17.93822213779194
+    },
+    "unicode": {
+     "kind": "unicode",
+     "amount": 64,
+     "bytes": 67108895,
+     "start": 122286.110740957,
+     "written": 122293.09005461,
+     "answered": 122293.092126865,
+     "drawn": 122293.10553836823,
+     "seconds": 6.994797411229229,
+     "mb_per_s": 9.59411560544491
+    }
+   },
+   "memory": {
+    "idle": {
+     "pss_kib": 61825,
+     "vram_kib": 0,
+     "gtt_kib": 0,
+     "gpu_reported": false,
+     "processes": [
+      {
+       "pid": 27465,
+       "name": "konsole",
+       "pss_kib": 61825,
+       "gpu": null
+      }
+     ]
+    },
+    "scrollback_full": {
+     "pss_kib": 182874,
+     "vram_kib": 0,
+     "gtt_kib": 0,
+     "gpu_reported": false,
+     "processes": [
+      {
+       "pid": 27465,
+       "name": "konsole",
+       "pss_kib": 182874,
+       "gpu": null
+      }
+     ]
+    },
+    "after_output": {
+     "pss_kib": 207790,
+     "vram_kib": 0,
+     "gtt_kib": 0,
+     "gpu_reported": false,
+     "processes": [
+      {
+       "pid": 27465,
+       "name": "konsole",
+       "pss_kib": 207790,
+       "gpu": null
+      }
+     ]
+    }
+   }
+  },
+  {
+   "terminal": "konsole",
+   "version": "konsole 26.08.3",
+   "repeat": 2,
+   "load_average": 3.2626953125,
+   "frames": 9309,
+   "seconds": 15.0,
+   "cols": 210,
+   "rows": 60,
+   "bytes_avg": 168929,
+   "fps": 620.6,
+   "cells_per_s": 7819560.0
+  },
+  {
+   "terminal": "tmux-kitty",
+   "version": "tmux 3.8 in kitty 0.51.1 created by Kovid Goyal",
+   "repeat": 2,
+   "width": 1920,
+   "height": 1080,
+   "scrollback": 100000,
+   "rows": 102160,
+   "amount_mib": 64,
+   "load_average": 2.85888671875,
+   "throughput": {
+    "rows": {
+     "kind": "rows",
+     "amount": 102160,
+     "bytes": 7662000,
+     "start": 122318.049337516,
+     "written": 122318.165801869,
+     "answered": 122318.166101771,
+     "drawn": 122318.17380356789,
+     "seconds": 0.1244660518859746,
+     "mb_per_s": 61.5589543004006
+    },
+    "ascii": {
+     "kind": "ascii",
+     "amount": 64,
+     "bytes": 67108928,
+     "start": 122325.665872479,
+     "written": 122326.573592738,
+     "answered": 122326.573913091,
+     "drawn": 122326.57741260529,
+     "seconds": 0.9115401262824889,
+     "mb_per_s": 73.62147432136493
+    },
+    "sgr": {
+     "kind": "sgr",
+     "amount": 64,
+     "bytes": 67109072,
+     "start": 122330.512947937,
+     "written": 122332.181793125,
+     "answered": 122332.182260918,
+     "drawn": 122332.19407463074,
+     "seconds": 1.6811266937438631,
+     "mb_per_s": 39.919104401672634
+    },
+    "unicode": {
+     "kind": "unicode",
+     "amount": 64,
+     "bytes": 67108895,
+     "start": 122333.291856226,
+     "written": 122341.00549385,
+     "answered": 122341.007930928,
+     "drawn": 122341.01120662689,
+     "seconds": 7.719350400890107,
+     "mb_per_s": 8.693593568736272
+    }
+   },
+   "memory": {
+    "idle": {
+     "pss_kib": 135148,
+     "vram_kib": 63336,
+     "gtt_kib": 14344,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 28627,
+       "name": "kitty",
+       "pss_kib": 83480,
+       "gpu": {
+        "vram_kib": 63336,
+        "gtt_kib": 14344
+       }
+      },
+      {
+       "pid": 28744,
+       "name": "kitten",
+       "pss_kib": 24227,
+       "gpu": null
+      },
+      {
+       "pid": 28751,
+       "name": "tmux: client",
+       "pss_kib": 1381,
+       "gpu": null
+      },
+      {
+       "pid": 28756,
+       "name": "kitten",
+       "pss_kib": 22759,
+       "gpu": null
+      },
+      {
+       "pid": 28758,
+       "name": "tmux: server",
+       "pss_kib": 3301,
+       "gpu": null
+      }
+     ]
+    },
+    "scrollback_full": {
+     "pss_kib": 192016,
+     "vram_kib": 54696,
+     "gtt_kib": 14344,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 28627,
+       "name": "kitty",
+       "pss_kib": 83668,
+       "gpu": {
+        "vram_kib": 54696,
+        "gtt_kib": 14344
+       }
+      },
+      {
+       "pid": 28744,
+       "name": "kitten",
+       "pss_kib": 24227,
+       "gpu": null
+      },
+      {
+       "pid": 28751,
+       "name": "tmux: client",
+       "pss_kib": 1381,
+       "gpu": null
+      },
+      {
+       "pid": 28756,
+       "name": "kitten",
+       "pss_kib": 22759,
+       "gpu": null
+      },
+      {
+       "pid": 28758,
+       "name": "tmux: server",
+       "pss_kib": 59981,
+       "gpu": null
+      }
+     ]
+    },
+    "after_output": {
+     "pss_kib": 231349,
+     "vram_kib": 54696,
+     "gtt_kib": 16392,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 28627,
+       "name": "kitty",
+       "pss_kib": 88913,
+       "gpu": {
+        "vram_kib": 54696,
+        "gtt_kib": 16392
+       }
+      },
+      {
+       "pid": 28744,
+       "name": "kitten",
+       "pss_kib": 24227,
+       "gpu": null
+      },
+      {
+       "pid": 28751,
+       "name": "tmux: client",
+       "pss_kib": 1384,
+       "gpu": null
+      },
+      {
+       "pid": 28756,
+       "name": "kitten",
+       "pss_kib": 22759,
+       "gpu": null
+      },
+      {
+       "pid": 28758,
+       "name": "tmux: server",
+       "pss_kib": 94066,
+       "gpu": null
+      }
+     ]
+    }
+   }
+  },
+  {
+   "terminal": "tmux-kitty",
+   "version": "tmux 3.8 in kitty 0.51.1 created by Kovid Goyal",
+   "repeat": 2,
+   "load_average": 2.478515625,
+   "frames": 1811,
+   "seconds": 15.001,
+   "cols": 213,
+   "rows": 55,
+   "bytes_avg": 170275,
+   "fps": 120.72528498100127,
+   "cells_per_s": 1414296.7135524298
+  },
+  {
+   "terminal": "tmux-foot",
+   "version": "tmux 3.8 in foot version: 1.28.0 (Sep 08 2026, branch 'makepkg') +pgo +ime +graphemes +toplevel-tag +blur -assertions",
+   "repeat": 2,
+   "width": 1920,
+   "height": 1080,
+   "scrollback": 100000,
+   "rows": 102160,
+   "amount_mib": 64,
+   "load_average": 2.16650390625,
+   "throughput": {
+    "rows": {
+     "kind": "rows",
+     "amount": 102160,
+     "bytes": 7662000,
+     "start": 122365.909239847,
+     "written": 122366.015855501,
+     "answered": 122366.016184053,
+     "drawn": 122366.02250266075,
+     "seconds": 0.11326281375659164,
+     "mb_per_s": 67.64797505795752
+    },
+    "ascii": {
+     "kind": "ascii",
+     "amount": 64,
+     "bytes": 67108928,
+     "start": 122373.570345727,
+     "written": 122374.500631911,
+     "answered": 122374.500885993,
+     "drawn": 122374.50693869591,
+     "seconds": 0.9365929689083714,
+     "mb_per_s": 71.65218000538437
+    },
+    "sgr": {
+     "kind": "sgr",
+     "amount": 64,
+     "bytes": 67109072,
+     "start": 122378.539267464,
+     "written": 122380.218977344,
+     "answered": 122380.219525598,
+     "drawn": 122380.22440648079,
+     "seconds": 1.6851390167867066,
+     "mb_per_s": 39.824056847230544
+    },
+    "unicode": {
+     "kind": "unicode",
+     "amount": 64,
+     "bytes": 67108895,
+     "start": 122381.319270784,
+     "written": 122389.605434978,
+     "answered": 122389.607971997,
+     "drawn": 122389.60914254189,
+     "seconds": 8.289871757879155,
+     "mb_per_s": 8.09528747368329
+    }
+   },
+   "memory": {
+    "idle": {
+     "pss_kib": 31160,
+     "vram_kib": 0,
+     "gtt_kib": 0,
+     "gpu_reported": false,
+     "processes": [
+      {
+       "pid": 29589,
+       "name": "foot",
+       "pss_kib": 26231,
+       "gpu": null
+      },
+      {
+       "pid": 29663,
+       "name": "tmux: client",
+       "pss_kib": 1562,
+       "gpu": null
+      },
+      {
+       "pid": 29669,
+       "name": "tmux: server",
+       "pss_kib": 3367,
+       "gpu": null
+      }
+     ]
+    },
+    "scrollback_full": {
+     "pss_kib": 88192,
+     "vram_kib": 0,
+     "gtt_kib": 0,
+     "gpu_reported": false,
+     "processes": [
+      {
+       "pid": 29589,
+       "name": "foot",
+       "pss_kib": 26559,
+       "gpu": null
+      },
+      {
+       "pid": 29663,
+       "name": "tmux: client",
+       "pss_kib": 1562,
+       "gpu": null
+      },
+      {
+       "pid": 29669,
+       "name": "tmux: server",
+       "pss_kib": 60071,
+       "gpu": null
+      }
+     ]
+    },
+    "after_output": {
+     "pss_kib": 126097,
+     "vram_kib": 0,
+     "gtt_kib": 0,
+     "gpu_reported": false,
+     "processes": [
+      {
+       "pid": 29589,
+       "name": "foot",
+       "pss_kib": 30419,
+       "gpu": null
+      },
+      {
+       "pid": 29663,
+       "name": "tmux: client",
+       "pss_kib": 1563,
+       "gpu": null
+      },
+      {
+       "pid": 29669,
+       "name": "tmux: server",
+       "pss_kib": 94115,
+       "gpu": null
+      }
+     ]
+    }
+   }
+  },
+  {
+   "terminal": "tmux-foot",
+   "version": "tmux 3.8 in foot version: 1.28.0 (Sep 08 2026, branch 'makepkg') +pgo +ime +graphemes +toplevel-tag +blur -assertions",
+   "repeat": 2,
+   "load_average": 1.97021484375,
+   "frames": 1709,
+   "seconds": 15.003,
+   "cols": 213,
+   "rows": 59,
+   "bytes_avg": 173316,
+   "fps": 113.91055122308872,
+   "cells_per_s": 1431513.897220556
+  },
+  {
+   "terminal": "afterglow",
+   "version": "5c7cd915",
+   "repeat": 3,
+   "width": 1920,
+   "height": 1080,
+   "scrollback": 100000,
+   "rows": 102160,
+   "amount_mib": 64,
+   "load_average": 1.806640625,
+   "throughput": {
+    "rows": {
+     "kind": "rows",
+     "amount": 102160,
+     "bytes": 7662000,
+     "start": 122414.533025191,
+     "written": 122414.576957515,
+     "answered": 122414.577108896,
+     "drawn": 122414.59098935127,
+     "seconds": 0.057964160267147236,
+     "mb_per_s": 132.18512896050092
+    },
+    "ascii": {
+     "kind": "ascii",
+     "amount": 64,
+     "bytes": 67108928,
+     "start": 122422.072261818,
+     "written": 122422.366976957,
+     "answered": 122422.367105799,
+     "drawn": 122422.37709140778,
+     "seconds": 0.3048295897751814,
+     "mb_per_s": 220.1522760618296
+    },
+    "sgr": {
+     "kind": "sgr",
+     "amount": 64,
+     "bytes": 67109072,
+     "start": 122426.321362479,
+     "written": 122426.614041958,
+     "answered": 122426.614152558,
+     "drawn": 122426.62649345398,
+     "seconds": 0.3051309749862412,
+     "mb_per_s": 219.93529828633768
+    },
+    "unicode": {
+     "kind": "unicode",
+     "amount": 64,
+     "bytes": 67108895,
+     "start": 122427.710021296,
+     "written": 122428.320854539,
+     "answered": 122428.321102591,
+     "drawn": 122428.32609724998,
+     "seconds": 0.6160759539779974,
+     "mb_per_s": 108.92958013809566
+    }
+   },
+   "memory": {
+    "idle": {
+     "pss_kib": 90058,
+     "vram_kib": 102992,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 30554,
+       "name": "afterglow",
+       "pss_kib": 90058,
+       "gpu": {
+        "vram_kib": 102992,
+        "gtt_kib": 2056
+       }
+      }
+     ]
+    },
+    "scrollback_full": {
+     "pss_kib": 109613,
+     "vram_kib": 103248,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 30554,
+       "name": "afterglow",
+       "pss_kib": 109613,
+       "gpu": {
+        "vram_kib": 103248,
+        "gtt_kib": 2056
+       }
+      }
+     ]
+    },
+    "after_output": {
+     "pss_kib": 178567,
+     "vram_kib": 103248,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 30554,
+       "name": "afterglow",
+       "pss_kib": 178567,
+       "gpu": {
+        "vram_kib": 103248,
+        "gtt_kib": 2056
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "terminal": "afterglow",
+   "version": "5c7cd915",
+   "repeat": 3,
+   "load_average": 1.67529296875,
+   "frames": 23555,
+   "seconds": 15.0,
+   "cols": 212,
+   "rows": 59,
+   "bytes_avg": 163135,
+   "fps": 1570.3333333333333,
+   "cells_per_s": 19641729.333333332
+  },
+  {
+   "terminal": "afterglow-mux",
+   "version": "5c7cd915",
+   "repeat": 3,
+   "width": 1920,
+   "height": 1080,
+   "scrollback": 100000,
+   "rows": 102160,
+   "amount_mib": 64,
+   "load_average": 1.69921875,
+   "throughput": {
+    "rows": {
+     "kind": "rows",
+     "amount": 102160,
+     "bytes": 7662000,
+     "start": 122453.158694859,
+     "written": 122453.240676294,
+     "answered": 122453.252471308,
+     "drawn": 122453.2575776577,
+     "seconds": 0.09888279870210681,
+     "mb_per_s": 77.48567092121303
+    },
+    "ascii": {
+     "kind": "ascii",
+     "amount": 64,
+     "bytes": 67108928,
+     "start": 122460.731649474,
+     "written": 122462.158432042,
+     "answered": 122462.161245434,
+     "drawn": 122462.1768887043,
+     "seconds": 1.4452392303064698,
+     "mb_per_s": 46.434477138964205
+    },
+    "sgr": {
+     "kind": "sgr",
+     "amount": 64,
+     "bytes": 67109072,
+     "start": 122466.126595281,
+     "written": 122467.576909977,
+     "answered": 122467.577644003,
+     "drawn": 122467.59320759773,
+     "seconds": 1.4666123167262413,
+     "mb_per_s": 45.757881094166905
+    },
+    "unicode": {
+     "kind": "unicode",
+     "amount": 64,
+     "bytes": 67108895,
+     "start": 122468.675413728,
+     "written": 122470.404474194,
+     "answered": 122470.40522028,
+     "drawn": 122470.40925550461,
+     "seconds": 1.7338417766150087,
+     "mb_per_s": 38.70531665871909
+    }
+   },
+   "memory": {
+    "idle": {
+     "pss_kib": 93605,
+     "vram_kib": 102992,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 31277,
+       "name": "aglow-mux",
+       "pss_kib": 3412,
+       "gpu": null
+      },
+      {
+       "pid": 31278,
+       "name": "afterglow-image",
+       "pss_kib": 960,
+       "gpu": null
+      },
+      {
+       "pid": 31335,
+       "name": "afterglow",
+       "pss_kib": 89233,
+       "gpu": {
+        "vram_kib": 102992,
+        "gtt_kib": 2056
+       }
+      }
+     ]
+    },
+    "scrollback_full": {
+     "pss_kib": 129024,
+     "vram_kib": 103248,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 31277,
+       "name": "aglow-mux",
+       "pss_kib": 27540,
+       "gpu": null
+      },
+      {
+       "pid": 31278,
+       "name": "afterglow-image",
+       "pss_kib": 960,
+       "gpu": null
+      },
+      {
+       "pid": 31335,
+       "name": "afterglow",
+       "pss_kib": 100524,
+       "gpu": {
+        "vram_kib": 103248,
+        "gtt_kib": 2056
+       }
+      }
+     ]
+    },
+    "after_output": {
+     "pss_kib": 212726,
+     "vram_kib": 103248,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 31277,
+       "name": "aglow-mux",
+       "pss_kib": 88128,
+       "gpu": null
+      },
+      {
+       "pid": 31278,
+       "name": "afterglow-image",
+       "pss_kib": 960,
+       "gpu": null
+      },
+      {
+       "pid": 31335,
+       "name": "afterglow",
+       "pss_kib": 123638,
+       "gpu": {
+        "vram_kib": 103248,
+        "gtt_kib": 2056
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "terminal": "afterglow-mux",
+   "version": "5c7cd915",
+   "repeat": 3,
+   "load_average": 1.9306640625,
+   "frames": 2172,
+   "seconds": 15.002,
+   "cols": 212,
+   "rows": 59,
+   "bytes_avg": 172636,
+   "fps": 144.78069590721236,
+   "cells_per_s": 1810916.9444074123
+  },
+  {
+   "terminal": "kitty",
+   "version": "kitty 0.51.1 created by Kovid Goyal",
+   "repeat": 3,
+   "width": 1920,
+   "height": 1080,
+   "scrollback": 100000,
+   "rows": 102160,
+   "amount_mib": 64,
+   "load_average": 1.79541015625,
+   "throughput": {
+    "rows": {
+     "kind": "rows",
+     "amount": 102160,
+     "bytes": 7662000,
+     "start": 122495.14523154,
+     "written": 122495.213417985,
+     "answered": 122495.218751698,
+     "drawn": 122495.21945357323,
+     "seconds": 0.07422203323221765,
+     "mb_per_s": 103.23080177590913
+    },
+    "ascii": {
+     "kind": "ascii",
+     "amount": 64,
+     "bytes": 67108928,
+     "start": 122502.615623646,
+     "written": 122503.012509639,
+     "answered": 122503.019759818,
+     "drawn": 122503.02532458305,
+     "seconds": 0.40970093705982435,
+     "mb_per_s": 163.79979133462606
+    },
+    "sgr": {
+     "kind": "sgr",
+     "amount": 64,
+     "bytes": 67109072,
+     "start": 122506.934218136,
+     "written": 122507.23648009,
+     "answered": 122507.24010156,
+     "drawn": 122507.24328160286,
+     "seconds": 0.30906346686242614,
+     "mb_per_s": 217.13686409229453
+    },
+    "unicode": {
+     "kind": "unicode",
+     "amount": 64,
+     "bytes": 67108895,
+     "start": 122508.346502911,
+     "written": 122508.806447158,
+     "answered": 122508.813058002,
+     "drawn": 122508.81354665756,
+     "seconds": 0.467043746568379,
+     "mb_per_s": 143.68867047912548
+    }
+   },
+   "memory": {
+    "idle": {
+     "pss_kib": 132110,
+     "vram_kib": 54692,
+     "gtt_kib": 14344,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 32213,
+       "name": "kitty",
+       "pss_kib": 83092,
+       "gpu": {
+        "vram_kib": 54692,
+        "gtt_kib": 14344
+       }
+      },
+      {
+       "pid": 32297,
+       "name": "kitten",
+       "pss_kib": 24077,
+       "gpu": null
+      },
+      {
+       "pid": 32305,
+       "name": "kitten",
+       "pss_kib": 24941,
+       "gpu": null
+      }
+     ]
+    },
+    "scrollback_full": {
+     "pss_kib": 804706,
+     "vram_kib": 54692,
+     "gtt_kib": 14344,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 32213,
+       "name": "kitty",
+       "pss_kib": 755688,
+       "gpu": {
+        "vram_kib": 54692,
+        "gtt_kib": 14344
+       }
+      },
+      {
+       "pid": 32297,
+       "name": "kitten",
+       "pss_kib": 24077,
+       "gpu": null
+      },
+      {
+       "pid": 32305,
+       "name": "kitten",
+       "pss_kib": 24941,
+       "gpu": null
+      }
+     ]
+    },
+    "after_output": {
+     "pss_kib": 810025,
+     "vram_kib": 54692,
+     "gtt_kib": 16392,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 32213,
+       "name": "kitty",
+       "pss_kib": 761007,
+       "gpu": {
+        "vram_kib": 54692,
+        "gtt_kib": 16392
+       }
+      },
+      {
+       "pid": 32297,
+       "name": "kitten",
+       "pss_kib": 24077,
+       "gpu": null
+      },
+      {
+       "pid": 32305,
+       "name": "kitten",
+       "pss_kib": 24941,
+       "gpu": null
+      }
+     ]
+    }
+   }
+  },
+  {
+   "terminal": "kitty",
+   "version": "kitty 0.51.1 created by Kovid Goyal",
+   "repeat": 3,
+   "load_average": 1.6552734375,
+   "frames": 15759,
+   "seconds": 15.0,
+   "cols": 213,
+   "rows": 56,
+   "bytes_avg": 166031,
+   "fps": 1050.6,
+   "cells_per_s": 12531556.8
+  },
+  {
+   "terminal": "foot",
+   "version": "foot version: 1.28.0 (Sep 08 2026, branch 'makepkg') +pgo +ime +graphemes +toplevel-tag +blur -assertions",
+   "repeat": 3,
+   "width": 1920,
+   "height": 1080,
+   "scrollback": 100000,
+   "rows": 102160,
+   "amount_mib": 64,
+   "load_average": 1.388671875,
+   "throughput": {
+    "rows": {
+     "kind": "rows",
+     "amount": 102160,
+     "bytes": 7662000,
+     "start": 122533.704422909,
+     "written": 122533.782924819,
+     "answered": 122533.783166271,
+     "drawn": 122533.78799581528,
+     "seconds": 0.0835729062819155,
+     "mb_per_s": 91.68043018815052
+    },
+    "ascii": {
+     "kind": "ascii",
+     "amount": 64,
+     "bytes": 67108928,
+     "start": 122541.265577681,
+     "written": 122541.506382809,
+     "answered": 122541.50648168,
+     "drawn": 122541.50734972954,
+     "seconds": 0.2417720485391328,
+     "mb_per_s": 277.57107740739457
+    },
+    "sgr": {
+     "kind": "sgr",
+     "amount": 64,
+     "bytes": 67109072,
+     "start": 122545.46004209,
+     "written": 122545.630235514,
+     "answered": 122545.630324175,
+     "drawn": 122545.63584280014,
+     "seconds": 0.17580071014526766,
+     "mb_per_s": 381.7337935924515
+    },
+    "unicode": {
+     "kind": "unicode",
+     "amount": 64,
+     "bytes": 67108895,
+     "start": 122546.723361024,
+     "written": 122547.160267258,
+     "answered": 122547.160438589,
+     "drawn": 122547.1716067791,
+     "seconds": 0.44824575510574505,
+     "mb_per_s": 149.7145131562226
+    }
+   },
+   "memory": {
+    "idle": {
+     "pss_kib": 25782,
+     "vram_kib": 0,
+     "gtt_kib": 0,
+     "gpu_reported": false,
+     "processes": [
+      {
+       "pid": 33191,
+       "name": "foot",
+       "pss_kib": 25782,
+       "gpu": null
+      }
+     ]
+    },
+    "scrollback_full": {
+     "pss_kib": 288242,
+     "vram_kib": 0,
+     "gtt_kib": 0,
+     "gpu_reported": false,
+     "processes": [
+      {
+       "pid": 33191,
+       "name": "foot",
+       "pss_kib": 288242,
+       "gpu": null
+      }
+     ]
+    },
+    "after_output": {
+     "pss_kib": 366722,
+     "vram_kib": 0,
+     "gtt_kib": 0,
+     "gpu_reported": false,
+     "processes": [
+      {
+       "pid": 33191,
+       "name": "foot",
+       "pss_kib": 366722,
+       "gpu": null
+      }
+     ]
+    }
+   }
+  },
+  {
+   "terminal": "foot",
+   "version": "foot version: 1.28.0 (Sep 08 2026, branch 'makepkg') +pgo +ime +graphemes +toplevel-tag +blur -assertions",
+   "repeat": 3,
+   "load_average": 1.9130859375,
+   "frames": 22932,
+   "seconds": 15.0,
+   "cols": 213,
+   "rows": 60,
+   "bytes_avg": 165098,
+   "fps": 1528.8,
+   "cells_per_s": 19538064.0
+  },
+  {
+   "terminal": "ghostty",
+   "version": "Ghostty 1.4.0-arch2.1",
+   "repeat": 3,
+   "width": 1920,
+   "height": 1080,
+   "scrollback": 100000,
+   "rows": 102160,
+   "amount_mib": 64,
+   "load_average": 1.951171875,
+   "throughput": {
+    "rows": {
+     "kind": "rows",
+     "amount": 102160,
+     "bytes": 7662000,
+     "start": 122572.185601562,
+     "written": 122572.217112926,
+     "answered": 122572.217427179,
+     "drawn": 122572.22332453728,
+     "seconds": 0.03772297527757473,
+     "mb_per_s": 203.11229280355434
+    },
+    "ascii": {
+     "kind": "ascii",
+     "amount": 64,
+     "bytes": 67108928,
+     "start": 122579.745438592,
+     "written": 122579.84381105,
+     "answered": 122579.844198083,
+     "drawn": 122579.85875368118,
+     "seconds": 0.11331508918374311,
+     "mb_per_s": 592.2329363495561
+    },
+    "sgr": {
+     "kind": "sgr",
+     "amount": 64,
+     "bytes": 67109072,
+     "start": 122583.797386984,
+     "written": 122584.294022311,
+     "answered": 122584.295979778,
+     "drawn": 122584.3089954853,
+     "seconds": 0.5116085012996336,
+     "mb_per_s": 131.17270692242903
+    },
+    "unicode": {
+     "kind": "unicode",
+     "amount": 64,
+     "bytes": 67108895,
+     "start": 122585.392360693,
+     "written": 122585.688084187,
+     "answered": 122585.689177026,
+     "drawn": 122585.69223165512,
+     "seconds": 0.2998709621169837,
+     "mb_per_s": 223.79257573402495
+    }
+   },
+   "memory": {
+    "idle": {
+     "pss_kib": 112809,
+     "vram_kib": 119296,
+     "gtt_kib": 12308,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 35895,
+       "name": "ghostty",
+       "pss_kib": 112809,
+       "gpu": {
+        "vram_kib": 119296,
+        "gtt_kib": 12308
+       }
+      }
+     ]
+    },
+    "scrollback_full": {
+     "pss_kib": 115166,
+     "vram_kib": 114752,
+     "gtt_kib": 16404,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 35895,
+       "name": "ghostty",
+       "pss_kib": 115166,
+       "gpu": {
+        "vram_kib": 114752,
+        "gtt_kib": 16404
+       }
+      }
+     ]
+    },
+    "after_output": {
+     "pss_kib": 124049,
+     "vram_kib": 114752,
+     "gtt_kib": 16404,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 35895,
+       "name": "ghostty",
+       "pss_kib": 124049,
+       "gpu": {
+        "vram_kib": 114752,
+        "gtt_kib": 16404
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "terminal": "ghostty",
+   "version": "Ghostty 1.4.0-arch2.1",
+   "repeat": 3,
+   "load_average": 2.1982421875,
+   "frames": 18705,
+   "seconds": 15.0,
+   "cols": 212,
+   "rows": 56,
+   "bytes_avg": 163746,
+   "fps": 1247.0,
+   "cells_per_s": 14804384.0
+  },
+  {
+   "terminal": "alacritty",
+   "version": "alacritty 0.17.0 (94e7c887)",
+   "repeat": 3,
+   "width": 1920,
+   "height": 1080,
+   "scrollback": 100000,
+   "rows": 102160,
+   "amount_mib": 64,
+   "load_average": 3.09912109375,
+   "throughput": {
+    "rows": {
+     "kind": "rows",
+     "amount": 102160,
+     "bytes": 7662000,
+     "start": 122610.652751804,
+     "written": 122610.843566897,
+     "answered": 122610.843772219,
+     "drawn": 122610.85553455353,
+     "seconds": 0.20278274953307118,
+     "mb_per_s": 37.78427907522986
+    },
+    "ascii": {
+     "kind": "ascii",
+     "amount": 64,
+     "bytes": 67108928,
+     "start": 122618.310140362,
+     "written": 122618.81883975,
+     "answered": 122618.819043792,
+     "drawn": 122618.82293868065,
+     "seconds": 0.5127983186539495,
+     "mb_per_s": 130.86807339024634
+    },
+    "sgr": {
+     "kind": "sgr",
+     "amount": 64,
+     "bytes": 67109072,
+     "start": 122622.911832222,
+     "written": 122623.240883382,
+     "answered": 122623.241027524,
+     "drawn": 122623.25642561913,
+     "seconds": 0.3445933971233899,
+     "mb_per_s": 194.74857196979315
+    },
+    "unicode": {
+     "kind": "unicode",
+     "amount": 64,
+     "bytes": 67108895,
+     "start": 122624.374867609,
+     "written": 122624.942972674,
+     "answered": 122624.943197666,
+     "drawn": 122624.95790052414,
+     "seconds": 0.5830329151358455,
+     "mb_per_s": 115.10309839773585
+    }
+   },
+   "memory": {
+    "idle": {
+     "pss_kib": 60642,
+     "vram_kib": 44464,
+     "gtt_kib": 25352,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 46106,
+       "name": "alacritty",
+       "pss_kib": 60642,
+       "gpu": {
+        "vram_kib": 44464,
+        "gtt_kib": 25352
+       }
+      }
+     ]
+    },
+    "scrollback_full": {
+     "pss_kib": 564006,
+     "vram_kib": 44464,
+     "gtt_kib": 12552,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 46106,
+       "name": "alacritty",
+       "pss_kib": 564006,
+       "gpu": {
+        "vram_kib": 44464,
+        "gtt_kib": 12552
+       }
+      }
+     ]
+    },
+    "after_output": {
+     "pss_kib": 588067,
+     "vram_kib": 44460,
+     "gtt_kib": 16648,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 46106,
+       "name": "alacritty",
+       "pss_kib": 588067,
+       "gpu": {
+        "vram_kib": 44460,
+        "gtt_kib": 16648
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "terminal": "alacritty",
+   "version": "alacritty 0.17.0 (94e7c887)",
+   "repeat": 3,
+   "load_average": 3.56298828125,
+   "frames": 23370,
+   "seconds": 15.0,
+   "cols": 213,
+   "rows": 58,
+   "bytes_avg": 163132,
+   "fps": 1558.0,
+   "cells_per_s": 19247532.0
+  },
+  {
+   "terminal": "konsole",
+   "version": "konsole 26.08.3",
+   "repeat": 3,
+   "width": 1920,
+   "height": 1080,
+   "scrollback": 100000,
+   "rows": 102160,
+   "amount_mib": 64,
+   "load_average": 2.82080078125,
+   "throughput": {
+    "rows": {
+     "kind": "rows",
+     "amount": 102160,
+     "bytes": 7662000,
+     "start": 122649.823119086,
+     "written": 122650.020268924,
+     "answered": 122650.022734795,
+     "drawn": 122650.03821349144,
+     "seconds": 0.21509440544468816,
+     "mb_per_s": 35.62156804664217
+    },
+    "ascii": {
+     "kind": "ascii",
+     "amount": 64,
+     "bytes": 67108928,
+     "start": 122657.448404645,
+     "written": 122666.990035263,
+     "answered": 122666.992587396,
+     "drawn": 122667.00816059113,
+     "seconds": 9.55975594613119,
+     "mb_per_s": 7.019941552708657
+    },
+    "sgr": {
+     "kind": "sgr",
+     "amount": 64,
+     "bytes": 67109072,
+     "start": 122670.940802547,
+     "written": 122674.531002151,
+     "answered": 122674.53200912,
+     "drawn": 122674.54744052887,
+     "seconds": 3.606637981865788,
+     "mb_per_s": 18.607099558487736
+    },
+    "unicode": {
+     "kind": "unicode",
+     "amount": 64,
+     "bytes": 67108895,
+     "start": 122675.618554596,
+     "written": 122682.619781121,
+     "answered": 122682.62193835,
+     "drawn": 122682.63533353806,
+     "seconds": 7.016778942052042,
+     "mb_per_s": 9.564060027288553
+    }
+   },
+   "memory": {
+    "idle": {
+     "pss_kib": 70482,
+     "vram_kib": 0,
+     "gtt_kib": 0,
+     "gpu_reported": false,
+     "processes": [
+      {
+       "pid": 47956,
+       "name": "konsole",
+       "pss_kib": 70482,
+       "gpu": null
+      }
+     ]
+    },
+    "scrollback_full": {
+     "pss_kib": 193580,
+     "vram_kib": 0,
+     "gtt_kib": 0,
+     "gpu_reported": false,
+     "processes": [
+      {
+       "pid": 47956,
+       "name": "konsole",
+       "pss_kib": 193580,
+       "gpu": null
+      }
+     ]
+    },
+    "after_output": {
+     "pss_kib": 208446,
+     "vram_kib": 0,
+     "gtt_kib": 0,
+     "gpu_reported": false,
+     "processes": [
+      {
+       "pid": 47956,
+       "name": "konsole",
+       "pss_kib": 208446,
+       "gpu": null
+      }
+     ]
+    }
+   }
+  },
+  {
+   "terminal": "konsole",
+   "version": "konsole 26.08.3",
+   "repeat": 3,
+   "load_average": 2.57080078125,
+   "frames": 9388,
+   "seconds": 15.005,
+   "cols": 210,
+   "rows": 60,
+   "bytes_avg": 168890,
+   "fps": 625.6581139620126,
+   "cells_per_s": 7883292.235921359
+  },
+  {
+   "terminal": "tmux-kitty",
+   "version": "tmux 3.8 in kitty 0.51.1 created by Kovid Goyal",
+   "repeat": 3,
+   "width": 1920,
+   "height": 1080,
+   "scrollback": 100000,
+   "rows": 102160,
+   "amount_mib": 64,
+   "load_average": 2.08837890625,
+   "throughput": {
+    "rows": {
+     "kind": "rows",
+     "amount": 102160,
+     "bytes": 7662000,
+     "start": 122707.60944166,
+     "written": 122707.725521756,
+     "answered": 122707.725813589,
+     "drawn": 122707.72677564621,
+     "seconds": 0.11733398621436208,
+     "mb_per_s": 65.30077300878528
+    },
+    "ascii": {
+     "kind": "ascii",
+     "amount": 64,
+     "bytes": 67108928,
+     "start": 122715.19174107,
+     "written": 122716.095299235,
+     "answered": 122716.095515097,
+     "drawn": 122716.09768748283,
+     "seconds": 0.9059464128367836,
+     "mb_per_s": 74.07604583350829
+    },
+    "sgr": {
+     "kind": "sgr",
+     "amount": 64,
+     "bytes": 67109072,
+     "start": 122720.060511575,
+     "written": 122721.715917893,
+     "answered": 122721.716484618,
+     "drawn": 122721.72734761238,
+     "seconds": 1.6668360373878386,
+     "mb_per_s": 40.26135174349191
+    },
+    "unicode": {
+     "kind": "unicode",
+     "amount": 64,
+     "bytes": 67108895,
+     "start": 122722.815693196,
+     "written": 122730.427498055,
+     "answered": 122730.429906726,
+     "drawn": 122730.44254469872,
+     "seconds": 7.626851502718637,
+     "mb_per_s": 8.799029976665816
+    }
+   },
+   "memory": {
+    "idle": {
+     "pss_kib": 136237,
+     "vram_kib": 54692,
+     "gtt_kib": 14344,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 49103,
+       "name": "kitty",
+       "pss_kib": 83559,
+       "gpu": {
+        "vram_kib": 54692,
+        "gtt_kib": 14344
+       }
+      },
+      {
+       "pid": 49183,
+       "name": "kitten",
+       "pss_kib": 24071,
+       "gpu": null
+      },
+      {
+       "pid": 49190,
+       "name": "tmux: client",
+       "pss_kib": 1529,
+       "gpu": null
+      },
+      {
+       "pid": 49194,
+       "name": "kitten",
+       "pss_kib": 23855,
+       "gpu": null
+      },
+      {
+       "pid": 49196,
+       "name": "tmux: server",
+       "pss_kib": 3223,
+       "gpu": null
+      }
+     ]
+    },
+    "scrollback_full": {
+     "pss_kib": 193093,
+     "vram_kib": 54692,
+     "gtt_kib": 14344,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 49103,
+       "name": "kitty",
+       "pss_kib": 83731,
+       "gpu": {
+        "vram_kib": 54692,
+        "gtt_kib": 14344
+       }
+      },
+      {
+       "pid": 49183,
+       "name": "kitten",
+       "pss_kib": 24071,
+       "gpu": null
+      },
+      {
+       "pid": 49190,
+       "name": "tmux: client",
+       "pss_kib": 1529,
+       "gpu": null
+      },
+      {
+       "pid": 49194,
+       "name": "kitten",
+       "pss_kib": 23855,
+       "gpu": null
+      },
+      {
+       "pid": 49196,
+       "name": "tmux: server",
+       "pss_kib": 59907,
+       "gpu": null
+      }
+     ]
+    },
+    "after_output": {
+     "pss_kib": 233193,
+     "vram_kib": 54692,
+     "gtt_kib": 16392,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 49103,
+       "name": "kitty",
+       "pss_kib": 89795,
+       "gpu": {
+        "vram_kib": 54692,
+        "gtt_kib": 16392
+       }
+      },
+      {
+       "pid": 49183,
+       "name": "kitten",
+       "pss_kib": 24071,
+       "gpu": null
+      },
+      {
+       "pid": 49190,
+       "name": "tmux: client",
+       "pss_kib": 1529,
+       "gpu": null
+      },
+      {
+       "pid": 49194,
+       "name": "kitten",
+       "pss_kib": 23855,
+       "gpu": null
+      },
+      {
+       "pid": 49196,
+       "name": "tmux: server",
+       "pss_kib": 93943,
+       "gpu": null
+      }
+     ]
+    }
+   }
+  },
+  {
+   "terminal": "tmux-kitty",
+   "version": "tmux 3.8 in kitty 0.51.1 created by Kovid Goyal",
+   "repeat": 3,
+   "load_average": 2.2724609375,
+   "frames": 1835,
+   "seconds": 15.004,
+   "cols": 213,
+   "rows": 55,
+   "bytes_avg": 170457,
+   "fps": 122.30071980805118,
+   "cells_per_s": 1432752.9325513197
+  },
+  {
+   "terminal": "tmux-foot",
+   "version": "tmux 3.8 in foot version: 1.28.0 (Sep 08 2026, branch 'makepkg') +pgo +ime +graphemes +toplevel-tag +blur -assertions",
+   "repeat": 3,
+   "width": 1920,
+   "height": 1080,
+   "scrollback": 100000,
+   "rows": 102160,
+   "amount_mib": 64,
+   "load_average": 2.25,
+   "throughput": {
+    "rows": {
+     "kind": "rows",
+     "amount": 102160,
+     "bytes": 7662000,
+     "start": 122755.324106044,
+     "written": 122755.443571782,
+     "answered": 122755.443873815,
+     "drawn": 122755.45536756516,
+     "seconds": 0.13126152115000878,
+     "mb_per_s": 58.372018950197024
+    },
+    "ascii": {
+     "kind": "ascii",
+     "amount": 64,
+     "bytes": 67108928,
+     "start": 122762.903582409,
+     "written": 122763.840401982,
+     "answered": 122763.840647764,
+     "drawn": 122763.8564414978,
+     "seconds": 0.9528590888075996,
+     "mb_per_s": 70.42901598806135
+    },
+    "sgr": {
+     "kind": "sgr",
+     "amount": 64,
+     "bytes": 67109072,
+     "start": 122767.766607754,
+     "written": 122769.454703113,
+     "answered": 122769.455288318,
+     "drawn": 122769.45666265488,
+     "seconds": 1.6900549008714734,
+     "mb_per_s": 39.70822010894164
+    },
+    "unicode": {
+     "kind": "unicode",
+     "amount": 64,
+     "bytes": 67108895,
+     "start": 122770.54685408,
+     "written": 122779.105833014,
+     "answered": 122779.108509588,
+     "drawn": 122779.10937166214,
+     "seconds": 8.562517582133296,
+     "mb_per_s": 7.837519089015435
+    }
+   },
+   "memory": {
+    "idle": {
+     "pss_kib": 31090,
+     "vram_kib": 0,
+     "gtt_kib": 0,
+     "gpu_reported": false,
+     "processes": [
+      {
+       "pid": 50136,
+       "name": "foot",
+       "pss_kib": 26242,
+       "gpu": null
+      },
+      {
+       "pid": 50208,
+       "name": "tmux: client",
+       "pss_kib": 1586,
+       "gpu": null
+      },
+      {
+       "pid": 50214,
+       "name": "tmux: server",
+       "pss_kib": 3262,
+       "gpu": null
+      }
+     ]
+    },
+    "scrollback_full": {
+     "pss_kib": 88041,
+     "vram_kib": 0,
+     "gtt_kib": 0,
+     "gpu_reported": false,
+     "processes": [
+      {
+       "pid": 50136,
+       "name": "foot",
+       "pss_kib": 26501,
+       "gpu": null
+      },
+      {
+       "pid": 50208,
+       "name": "tmux: client",
+       "pss_kib": 1580,
+       "gpu": null
+      },
+      {
+       "pid": 50214,
+       "name": "tmux: server",
+       "pss_kib": 59960,
+       "gpu": null
+      }
+     ]
+    },
+    "after_output": {
+     "pss_kib": 121707,
+     "vram_kib": 0,
+     "gtt_kib": 0,
+     "gpu_reported": false,
+     "processes": [
+      {
+       "pid": 50136,
+       "name": "foot",
+       "pss_kib": 26132,
+       "gpu": null
+      },
+      {
+       "pid": 50208,
+       "name": "tmux: client",
+       "pss_kib": 1579,
+       "gpu": null
+      },
+      {
+       "pid": 50214,
+       "name": "tmux: server",
+       "pss_kib": 93996,
+       "gpu": null
+      }
+     ]
+    }
+   }
+  },
+  {
+   "terminal": "tmux-foot",
+   "version": "tmux 3.8 in foot version: 1.28.0 (Sep 08 2026, branch 'makepkg') +pgo +ime +graphemes +toplevel-tag +blur -assertions",
+   "repeat": 3,
+   "load_average": 3.65771484375,
+   "frames": 1707,
+   "seconds": 15.006,
+   "cols": 213,
+   "rows": 59,
+   "bytes_avg": 172722,
+   "fps": 113.75449820071971,
+   "cells_per_s": 1429552.7788884446
+  }
+ ]
+}
