@@ -13,5 +13,5 @@ endif()
 afterglow_add_phosphor_libs()
 # The suite folder name and the install functions, in Afterglow's own scope:
 # the tree includes the module only in its own.
-include("${PHOSPHOR_LIBS_CMAKE_DIR}/PhosphorSuite.cmake")
+include("${AFTERGLOW_PHOSPHOR_SUITE_MODULE}")
 include("${CMAKE_CURRENT_LIST_DIR}/AfterglowInstallDirs.cmake")

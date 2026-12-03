@@ -284,9 +284,9 @@ if(BUILD_TESTING AND TARGET afterglow)
     # The private directory under the library directory, which the build alone
     # has too (phosphor-works/afterglow).
     file(RELATIVE_PATH AGLOW_ONLY_PRIVATE_SUBDIR "${CMAKE_INSTALL_FULL_LIBDIR}" "${AFTERGLOW_PRIVATE_LIBDIR_FULL}")
-    # The phosphor-libs tree in use, the pinned one or a local checkout: its
-    # cmake/ directory is the one this build has.
-    get_filename_component(AGLOW_ONLY_PHOSPHOR_LIBS "${PHOSPHOR_LIBS_CMAKE_DIR}" DIRECTORY)
+    # The phosphor-libs tree in use, the pinned one or a local checkout. With
+    # an installed phosphor-libs, the pinned tree (cmake/AfterglowDependencies.cmake).
+    set(AGLOW_ONLY_PHOSPHOR_LIBS "${AFTERGLOW_PHOSPHOR_LIBS_SOURCE_DIR}")
     # The flags of each build type too, as the check of a static link at the
     # top of this file reads them: CONFIGS names the types, and each has its
     # three flags. CONFIG is the type that ctest runs, for a generator with

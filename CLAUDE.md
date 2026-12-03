@@ -192,6 +192,10 @@ The Phosphor libraries are not in this repository. They are built from the phosp
 
 - A change to a library is a pull request in phosphor-libs, then a pin move here: `cmake/AfterglowDependencies.cmake`
   and `nix/package.nix`. Build against a local checkout with `-DCPM_phosphor-libs_SOURCE=<dir>`.
+- The Nix package builds the pinned phosphor-libs as a derivation of its own (`nix/phosphor-libs.nix`) and links it
+  with `-DPHOSPHOR_LIBS_INSTALLED=ON`: no private copy, and the layer-shell plugin comes from Qt's plugin path. Every
+  other build embeds the tree. `AFTERGLOW_PHOSPHOR_PACKAGES` in `cmake/AfterglowDependencies.cmake` lists the
+  packages that the Nix build finds, so a new Phosphor library that Afterglow links goes there too.
 - `${PHOSPHOR_LIBS_CMAKE_DIR}` holds the shared test helpers (`PhosphorTestIsolation`, `PhosphorTestPch`).
 
 ## Where things are

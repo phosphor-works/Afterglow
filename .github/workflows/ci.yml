@@ -30,7 +30,7 @@ concurrency:
 jobs:
   ci:
     name: CI
-    uses: phosphor-works/workspace/.github/workflows/cpp-ci.yml@v4
+    uses: phosphor-works/workspace/.github/workflows/cpp-ci.yml@nix-dep-cache
     with:
       pin-file: cmake/AfterglowDependencies.cmake
       # Run in the suite CI images of the packaging repository.
@@ -45,3 +45,9 @@ jobs:
           test -x "result/bin/$program" || { echo "::error::the package installed no $program"; exit 1; }
         done
         test -e result/share/applications/org.phosphor_works.Afterglow.desktop || { echo "::error::the package installed no .desktop file"; exit 1; }
+        # The Phosphor libraries are a derivation of their own: the wrapper
+        # points Qt at their layer-shell plugin, and afterglow loads them.
+        plugins=$(grep -a -o -E '/nix/store/[a-z0-9]{32}-phosphor-libs-[0-9a-f]{40}/lib/qt-6/plugins' result/bin/afterglow | head -n 1)
+        test -n "$plugins" || { echo "::error::the wrapper of afterglow names no plugin directory of phosphor-libs"; exit 1; }
+        ls "$plugins"/wayland-shell-integration/*phosphorwayland* || { echo "::error::$plugins has no layer-shell plugin"; exit 1; }
+        QT_QPA_PLATFORM=offscreen result/bin/afterglow --version
