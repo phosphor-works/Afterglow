@@ -692,6 +692,21 @@ TEST(Terminal, BatchedPrintingMatchesBytewise)
     }
 }
 
+TEST(Terminal, AnAsciiRunThatWrapsAfterAPrependStartsANewCluster)
+{
+    // U+0600 joins the character after it (GB9b), but the SGR ends the
+    // cluster. The run after it fills the row, and the character that wraps
+    // must go to the next row, not join the last cell of the run.
+    Term t(5, 3);
+    t.feed("\xd8\x80\x1b[mabcdef");
+    EXPECT_EQ(rowText(t.t, 0),
+              "\xd8\x80"
+              "abcd");
+    EXPECT_EQ(rowText(t.t, 1), "ef");
+    EXPECT_EQ(t.t.screen().cursor.x, 2);
+    EXPECT_EQ(t.t.screen().cursor.y, 1);
+}
+
 TEST(Terminal, AmbiguousWidthFollowsTheOption)
 {
     Term narrow(10, 2);

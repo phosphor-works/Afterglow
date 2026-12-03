@@ -1453,6 +1453,7 @@ void Terminal::printAscii(const char* text, std::size_t length)
         const int right = (cur.x <= m_margins.right) ? m_margins.right : scr.cols() - 1;
         Row& row = scr.row(cur.y);
         const std::uint32_t pen = cur.penId;
+        bool wrote = false;
         while (i < length) {
             const auto ch = char32_t(static_cast<unsigned char>(text[i]));
             Cell& c = row.cells[std::size_t(cur.x)];
@@ -1471,12 +1472,20 @@ void Terminal::printAscii(const char* text, std::size_t length)
             }
             m_lastX = cur.x;
             m_lastY = cur.y;
+            wrote = true;
             ++i;
             if (cur.x >= right) {
                 cur.pendingWrap = true;
                 break;
             }
             ++cur.x;
+        }
+        if (wrote && m_modes.graphemeClustering) {
+            // The cluster ends in an ASCII character now: print() of the
+            // character that wraps must not join it to what came before the
+            // run (a Prepend).
+            m_segmenter.reset();
+            m_segmenter.breaksBefore(Unicode::Props{});
         }
     }
     const auto last = char32_t(static_cast<unsigned char>(text[length - 1]));
