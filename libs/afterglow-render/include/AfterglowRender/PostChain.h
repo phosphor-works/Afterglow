@@ -79,6 +79,9 @@ struct ShaderRegionState
     /// A popup over the pane, in framebuffer pixels: the text there is the
     /// popup's. Empty without one, and for the pane under a fading popup.
     QRect popup;
+    /// The pane's grid, without the pane's docks (uGridRect), in
+    /// framebuffer pixels. Empty for a region of no pane: then the region.
+    QRect grid;
     /// The pane's ID, for the chains that it adds (PostChain::setPaneChains).
     /// 0 for a region of no pane, which adds none.
     std::uint32_t pane = 0;

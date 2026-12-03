@@ -2384,6 +2384,8 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
             // Shader inputs must only copy pixels that exist in the target.
             if (st.rect.isEmpty())
                 return st;
+            // The docks are in the layers too: packs that read the grid alone mask by it.
+            st.grid = dockedContent(pane.params.rect, pane.docks).intersected(st.rect);
             st.snapshot = &snap;
             if (const Pane::Overlay* popup = popupOver(pane))
                 st.popup = popup->popup->rect;
@@ -2496,6 +2498,7 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
                 windowState = under && overlayFades[index] < 0.5f ? *under : st;
                 windowState.overlayHost = false;
                 windowState.rect = whole;
+                windowState.grid = QRect();
             }
         }
         if (maps) {

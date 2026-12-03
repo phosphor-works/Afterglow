@@ -2381,6 +2381,77 @@ TEST_F(Render, PaneDocksHideThePanesContentInEveryLayer)
     }
 }
 
+TEST_F(Render, TheGridRectLeavesOutThePaneDocks)
+{
+    // A pane at the right of the window, with a dock on its top row: the dock
+    // is in the text layer, and insideGrid() leaves it out, in the final pass
+    // and in a buffer pass, through the layer and pane chains.
+    terminal->feed("\x1b[?25l\x1b[38;2;255;255;255m\x1b[2;1H\xe2\x96\x88");
+    snapshot.capture(*terminal);
+    AfterglowVt::Terminal dockTerminal(Cols, 1, host);
+    dockTerminal.resize(Cols, 1, cw, ch);
+    dockTerminal.feed("\x1b[?25l\x1b[38;2;255;255;255m\xe2\x96\x88");
+    PaneSnapshot dockSnapshot;
+    dockSnapshot.capture(dockTerminal);
+    PaneSnapshot other = snapshot;
+    const QSize size(Cols * cw, Rows * ch), window(size.width() * 2, size.height());
+    WindowRenderer::Pane left{&other, {}}, right{&snapshot, {}};
+    left.params.id = 1;
+    left.params.rect = QRect(QPoint(), size);
+    right.params.id = 2;
+    right.params.rect = QRect(QPoint(size.width(), 0), size);
+    right.params.contentOrigin = right.params.rect.topLeft() + QPoint(0, ch);
+    right.docks.push_back({&dockSnapshot, QRect(right.params.rect.topLeft(), QSize(size.width(), ch))});
+    const QPoint offset(size.width(), 0);
+    const QPoint inDock = cellCenter(0, 0) + offset, inGrid = cellCenter(0, 2) + offset;
+    const QRgb white = qRgb(255, 255, 255);
+    // Without a mask, the dock's glyph is in the text layer.
+    const ShaderProgramPtr plain = layerShader("grid-plain", "fragColor = c.a > 0.5 ? vec4(0, 1, 0, 1) : vec4(0);");
+    const ShaderProgramPtr masked =
+        layerShader("grid-masked", "fragColor = c.a > 0.5 && insideGrid(uv) ? vec4(0, 1, 0, 1) : vec4(0);");
+    ASSERT_TRUE(compiledShader(plain));
+    ASSERT_TRUE(compiledShader(masked));
+    // A buffer pass: the coverage of the grid alone, which the final pass shows.
+    ShaderProgramSource src;
+    src.id = QStringLiteral("grid-buffer");
+    ShaderBufferSource buffer;
+    buffer.scale = .5f;
+    buffer.code =
+        "vec4 pTerminal(vec2 uv){return terminalTexel(uv).a > 0.5 && insideGrid(uv) ? vec4(0,1,0,1) : "
+        "vec4(0);}";
+    src.buffers = {buffer};
+    src.code = "#include <terminal_multipass.glsl>\nvec4 pTerminal(vec2 uv){return texture(iChannel0,uv);}";
+    QString error;
+    const auto compiled = ShaderProgram::compile(src, &error);
+    ASSERT_TRUE(compiled) << error.toStdString();
+    const QRgb green = qRgb(0, 255, 0);
+    auto run = [&](const ShaderProgramPtr& program, bool layer) {
+        PaneShaderChains chains;
+        (layer ? chains.text : chains.pane).push_back(program->instance(program->id() + QStringLiteral("-pushed")));
+        renderer->setPaneChains(2, chains);
+        return renderer->renderToImage(window, {left, right}, {}, 0xFF000000u);
+    };
+    for (const bool layer : {true, false}) {
+        SCOPED_TRACE(layer ? "text chain" : "pane chain");
+        // The pane chain's input has the background under the text: its glyphs alone are white.
+        const QImage seen = run(plain, layer);
+        if (layer) {
+            EXPECT_PIXEL(seen, inDock, green);
+            EXPECT_PIXEL(seen, inGrid, green);
+        }
+        const QImage image = run(masked, layer);
+        EXPECT_FALSE(image.pixel(inDock) == green);
+        if (layer)
+            EXPECT_PIXEL(image, inGrid, green);
+        const QImage buffered = run(compiled, layer);
+        EXPECT_FALSE(buffered.pixel(inDock) == green);
+        EXPECT_PIXEL_NEAR(buffered, inGrid, green, 8);
+        // The other pane runs none of it.
+        EXPECT_PIXEL(buffered, cellCenter(0, 1), white);
+    }
+    renderer->setPaneChains(2, {});
+}
+
 TEST_F(Render, PaneDockTextBlinksWithItsPane)
 {
     // Blinking text in a pane dock follows the pane's blink phase.

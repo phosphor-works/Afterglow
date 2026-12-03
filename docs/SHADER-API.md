@@ -66,6 +66,7 @@ The uniform block starts with Phosphor's `BaseUniforms` and continues with the t
 | `uWindowMouse` | Pointer in window pixels, for a scene that spans panes. -1 outside the window. |
 | `customParams`, `customColors` | Parameter values. Use the `p_<id>` names. |
 | `uTerminalRect`, `uWindowSize` | The shaded region in window pixels and the window size. Buffer scaling does not change them. |
+| `uGridRect` | The pane's grid in window pixels, without the docks of the pane. Outside a pane, the same as `uTerminalRect`. Buffer scaling does not change it. |
 | `uCellSize` | One character cell in canvas pixels. |
 | `uCursorRect`, `uPreviousCursorRect` | The cursor and its previous position, in canvas pixels. |
 | `uCursorColor`, `uPreviousCursorColor` | The cursor colors as drawn. |
@@ -157,6 +158,9 @@ The window size includes the [docked areas](SCRIPTING.md#docked-areas) of script
 Afterglow draws the window areas (areas with the `window` scope) after every chain, so no shader changes them. Under them, a layer input is transparent, and the first pack of the window chain sees the clear color.
 Later packs and the overview, tab transition and pane effects see what the passes before them drew there.
 A [pane area](SCRIPTING.md#pane-areas) is part of its pane. It is inside `uTerminalRect`, in the layers and in the cards. The layer, pane and window chains and the event packs draw over it.
+`uGridRect` gives the pane's grid without its pane areas.
+`insideGrid(uv)` is true where `uv` is in that grid, and `gridUvRect()` gives the grid in canvas coordinates: left, top, right and bottom.
+A pack that reads only the text of the grid, and not the text of the pane areas, masks its input with `insideGrid(uv)`.
 Buffer `iFrame` starts at zero after reset. Final-pass `iFrame` keeps the window frame counter.
 `iTime` is the shared host clock.
 
