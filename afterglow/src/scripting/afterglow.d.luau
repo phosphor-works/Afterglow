@@ -39,6 +39,18 @@
 -- on_file_changed and results of a handler that had none) such an effect fails: pass
 -- ev.terminal.active_pane instead.
 
+-- A row of afterglow.menu: an item to choose (id, with title, shortcut, enabled and checked), a submenu
+-- (title and items, with enabled), or { separator = true }. title and shortcut show as plain text.
+export type MenuItem = {
+    id: string?,
+    title: string?,
+    shortcut: string?, -- the hint at the right of the row, such as "Ctrl+Shift+D"
+    enabled: boolean?, -- true when absent
+    checked: boolean?, -- a check mark: absent for an item that is not a check item
+    separator: boolean?,
+    items: { MenuItem }?,
+}
+
 export type LaunchOptions = { cwd: string?, env: {[string]: string | false}?, size: number? }
 
 export type Pane = {
@@ -381,6 +393,10 @@ declare afterglow: {
     -- An item without a title shows its id.
     select: (pane: PaneRef, title: string, items: { { id: string, title: string? } }) -> Effect,
     prompt: (pane: PaneRef, title: string, text: string?) -> Effect,
+    -- A menu that looks and works as the context menu: at the last click on an item of a docked area of the
+    -- pane's window, else at the pointer, or at the pane's text cursor with at = "cursor".
+    -- The result is the { id, title } of the chosen item; a dismissed menu fails with cancelled.
+    menu: (pane: PaneRef, items: { MenuItem }, options: { at: ("pointer" | "cursor")? }?) -> Effect,
     -- Runs command over the pane, in its place or as a popup over a part of it, and with its
     -- input, until the program exits.
     -- Result data: {exit_code: number, stdout: string, truncated: boolean}. exit_code is -1

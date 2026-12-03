@@ -745,6 +745,12 @@ QString Control::scriptDialog(const QString& owner, quint32 id, const QVariantMa
     auto* pane = find(id, &window);
     return pane ? window->showScriptDialog(owner, pane, effect, std::move(reply)) : noPane(id);
 }
+QString Control::scriptMenu(const QString& owner, quint32 id, const QVariantMap& effect, ScriptReply reply)
+{
+    TerminalWindow* window = nullptr;
+    auto* pane = find(id, &window);
+    return pane ? window->openScriptMenu(owner, pane, effect, std::move(reply)) : noPane(id);
+}
 QString Control::scriptAppearance(const QString& owner, quint32 id, const QVariantMap& effect)
 {
     TerminalWindow* window = nullptr;

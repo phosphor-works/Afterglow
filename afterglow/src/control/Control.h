@@ -540,6 +540,9 @@ public:
     /// opens to show it: an attach then opens no window.
     bool showsMuxSession(const QString& name) const;
     QString scriptDialog(const QString& owner, quint32 pane, const QVariantMap& effect, ScriptReply reply);
+    /// A script's menu (afterglow.menu) in the window of @p pane. @p reply
+    /// gets the chosen item, or an error when the menu closes without one.
+    QString scriptMenu(const QString& owner, quint32 pane, const QVariantMap& effect, ScriptReply reply);
     QString scriptAppearance(const QString& owner, quint32 pane, const QVariantMap& effect);
     /// A dock effect, in the window of @p pane. An undock acts there too when
     /// that window has the area; else, as when @p pane has moved or closed, in

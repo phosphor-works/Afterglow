@@ -301,6 +301,11 @@ public:
     /// corner. Refused while a prompt, a script dialog or the palette is
     /// open: the menu would answer for the prompt.
     QString openScriptTabMenu(Pane* pane);
+    /// A script's menu (afterglow.menu), drawn by the context menu, at the
+    /// dock click that came before it, else at the pointer, or at @p pane's
+    /// cursor. Refused as openScriptTabMenu is. @p reply gets the chosen
+    /// item's id and title, or an error when the menu closes without one.
+    QString openScriptMenu(const QString& owner, Pane* pane, const QVariantMap& effect, ScriptReply reply);
     /// Moves @p pane's tab to @p index, without showing it.
     QString moveTabOf(Pane* pane, int index);
     /// The cells that fit in the window: a top or bottom dock is as wide.
@@ -976,6 +981,19 @@ private:
     };
     std::optional<ScriptDialog> m_scriptDialog;
     void finishScriptDialog(bool accepted, const QString& value);
+    /// The open script menu: its rows have the ids ScriptMenuBase + i, where
+    /// items[i] is the { id, title } that the script gets.
+    struct ScriptMenu
+    {
+        QString owner;
+        ScriptReply reply;
+        QString request;
+        QVariantList items;
+    };
+    std::optional<ScriptMenu> m_scriptMenu;
+    /// Answers the open script menu with its row @p row (a menu id), or
+    /// with "cancelled" for -1.
+    void finishScriptMenu(int row);
     struct ScriptAppearance
     {
         QString owner;

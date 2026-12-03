@@ -152,6 +152,9 @@ void ChromeController::runAction(int id)
 
 void ChromeController::openContextMenu(const QPointF& at, const QVariantList& items)
 {
+    // The menu that this one replaces closes with nothing chosen.
+    if (contextMenuOpen())
+        Q_EMIT contextMenuDismissed();
     m_contextMenu = {{QStringLiteral("open"), true},
                      {QStringLiteral("x"), at.x()},
                      {QStringLiteral("y"), at.y()},
@@ -161,16 +164,23 @@ void ChromeController::openContextMenu(const QPointF& at, const QVariantList& it
 
 void ChromeController::closeContextMenu()
 {
+    if (hideContextMenu())
+        Q_EMIT contextMenuDismissed();
+}
+
+bool ChromeController::hideContextMenu()
+{
     if (!contextMenuOpen()) {
-        return;
+        return false;
     }
     m_contextMenu.insert(QStringLiteral("open"), false);
     Q_EMIT contextMenuChanged();
+    return true;
 }
 
 void ChromeController::activateMenuItem(int id)
 {
-    closeContextMenu();
+    hideContextMenu();
     Q_EMIT menuItemActivated(id);
 }
 

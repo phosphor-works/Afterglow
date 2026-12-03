@@ -393,8 +393,9 @@ public:
         return m_contextMenu.value(QStringLiteral("open")).toBool();
     }
     void openContextMenu(const QPointF& at, const QVariantList& items);
+    /// Closes the menu with nothing chosen: contextMenuDismissed.
     Q_INVOKABLE void closeContextMenu();
-    /// Runs a menu item and closes the menu.
+    /// Runs a menu item and closes the menu: menuItemActivated.
     Q_INVOKABLE void activateMenuItem(int id);
 
     /// Asks for a title: { open, heading, text (the current one) }.
@@ -515,6 +516,8 @@ Q_SIGNALS:
     void confirmPromptChanged();
     void confirmAnswered(bool accepted);
     void menuItemActivated(int id);
+    /// The open menu closed, or another replaced it, with no item chosen.
+    void contextMenuDismissed();
 
     void activateTabRequested(int index);
     void closeTabRequested(int index);
@@ -530,6 +533,8 @@ Q_SIGNALS:
     void searchRequested(const QString& query, int direction);
 
 private:
+    /// Closes the menu with no signal of its own. False when none was open.
+    bool hideContextMenu();
     QVariantMap m_scriptDialog;
     QString m_scriptStatus;
     QVariantMap m_history;

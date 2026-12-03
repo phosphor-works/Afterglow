@@ -197,6 +197,13 @@ ScriptHost::Callbacks scriptCallbacks(Control& control)
                 });
             return {error, {}, refusal(error), error.isEmpty()};
         }
+        if (kind == QLatin1String("menu")) {
+            const auto error =
+                control.scriptMenu(owner, pane, e, [complete = std::move(complete)](QString error, QVariantMap data) {
+                    complete({error, data, error.isEmpty() ? QString() : QStringLiteral("cancelled")});
+                });
+            return {error, {}, refusal(error), error.isEmpty()};
+        }
         if (kind == QLatin1String("overlay")) {
             // ScriptHost read the spec by OverlaySpec's rules.
             const QVariant spec = e.value(QStringLiteral("spec"));

@@ -9912,6 +9912,190 @@ TEST_F(NativeWindow, TabActionsOfAPaneActOnItsTabWithoutShowingItAndScriptsOpenI
     window->clearScriptOwner(QStringLiteral("a@1"));
 }
 
+// afterglow.menu, through Control as ScriptControl routes it: the context
+// menu at the dock click before it, or at the cursor, with the script's rows.
+// A click and the keys choose an item, and the script gets its id and title.
+// A menu that closes with nothing chosen answers cancelled.
+TEST_F(NativeWindow, AScriptMenuOpensAtTheClickAndGivesTheChosenItem)
+{
+    auto* chrome = window->findChild<ChromeController*>();
+    ASSERT_NE(chrome, nullptr);
+    auto* layer = window->findChild<ChromeLayer*>();
+    ASSERT_NE(layer, nullptr);
+    Pane* pane = window->focusedPane();
+    ASSERT_NE(pane, nullptr);
+    TestControl test(directory, QStringLiteral("script-menu.conf"), window);
+    const auto callbacks = scriptCallbacks(test.control);
+    // The rows as ScriptHost passes them on, after its checks.
+    const auto item = [](const QString& id, const QString& title, bool enabled = true, const QString& shortcut = {}) {
+        return QVariantMap{{QStringLiteral("id"), id},
+                           {QStringLiteral("title"), title},
+                           {QStringLiteral("shortcut"), shortcut},
+                           {QStringLiteral("enabled"), enabled}};
+    };
+    QVariantMap date = item(QStringLiteral("date"), QStringLiteral("Date"));
+    date.insert(QStringLiteral("checked"), false);
+    const QVariantList rows{
+        item(QStringLiteral("open"), QStringLiteral("Open <b>it</b>")),
+        item(QStringLiteral("copy"), QStringLiteral("Copy Path"), true, QStringLiteral("Ctrl+Shift+C")),
+        item(QStringLiteral("gone"), QStringLiteral("Gone"), false),
+        QVariantMap{{QStringLiteral("separator"), true}},
+        QVariantMap{
+            {QStringLiteral("title"), QStringLiteral("Sort By")},
+            {QStringLiteral("enabled"), true},
+            {QStringLiteral("items"), QVariantList{item(QStringLiteral("name"), QStringLiteral("Name")), date}}},
+        item(QStringLiteral("remove"), QStringLiteral("Remove")),
+    };
+    std::optional<ScriptHost::EffectResult> answer;
+    const auto menu = [&](const QString& at, const QString& owner = QStringLiteral("a@1")) {
+        answer.reset();
+        return callbacks.applyOwned(owner,
+                                    {{QStringLiteral("kind"), QStringLiteral("menu")},
+                                     {QStringLiteral("pane"), pane->id()},
+                                     {QStringLiteral("at"), at},
+                                     {QStringLiteral("items"), rows}},
+                                    [&answer](ScriptHost::EffectResult result) {
+                                        answer = std::move(result);
+                                    });
+    };
+    const auto rowAt = [&](const QString& title) -> std::optional<QPointF> {
+        for (auto* row : visualDescendants(layer->rootItem()))
+            if (row->property("literalTitle").toString() == title && row->isVisible())
+                return row->mapToScene(QPointF(row->width() / 2, row->height() / 2));
+        return std::nullopt;
+    };
+    const auto press = [this](int key, const QString& text = {}) {
+        QKeyEvent event(QEvent::KeyPress, key, Qt::NoModifier, text);
+        QCoreApplication::sendEvent(window, &event);
+    };
+    const auto chose = [&](const QString& id, const QString& title) {
+        return waitFor([&] {
+                   return answer.has_value();
+               })
+            && answer->error.isEmpty() && answer->data.value(QStringLiteral("id")) == id
+            && answer->data.value(QStringLiteral("title")) == title && !chrome->contextMenuOpen();
+    };
+
+    // A right click on an item of a docked area, then the pointer moves on
+    // before the script answers: the menu opens at the click.
+    ASSERT_TRUE(window
+                    ->setScriptDock(
+                        QStringLiteral("a@1"),
+                        {{QStringLiteral("kind"), QStringLiteral("dock")},
+                         {QStringLiteral("id"), QStringLiteral("bar")},
+                         {QStringLiteral("edge"), QStringLiteral("bottom")},
+                         {QStringLiteral("lines"),
+                          QVariantList{QVariantList{QVariantMap{{QStringLiteral("text"), QStringLiteral("row")},
+                                                                {QStringLiteral("item"), QStringLiteral("row")}}}}}})
+                    .isEmpty());
+    expectIdle(window);
+    const QPointF onItem(6, window->height() - 4);
+    clickRight(window, onItem);
+    hoverAt(window, QPointF(window->width() / 2.0, window->height() / 2.0));
+    const auto opened = menu(QStringLiteral("pointer"));
+    ASSERT_TRUE(opened.error.isEmpty()) << opened.error.toStdString();
+    EXPECT_TRUE(opened.deferred);
+    ASSERT_TRUE(chrome->contextMenuOpen());
+    EXPECT_NEAR(chrome->contextMenu().value(QStringLiteral("x")).toDouble(), onItem.x(), 1.0);
+    EXPECT_NEAR(chrome->contextMenu().value(QStringLiteral("y")).toDouble(), onItem.y(), 1.0);
+    ASSERT_TRUE(waitFor([&] {
+        return chromeFocusReady(layer) && rowAt(QStringLiteral("Copy Path")).has_value();
+    }));
+    ASSERT_TRUE(nextFrame(window));
+    // The title shows as it is, and the shortcut at the right of its row.
+    EXPECT_TRUE(rowAt(QStringLiteral("Open <b>it</b>")).has_value());
+    bool hint = false;
+    for (auto* label : visualDescendants(layer->rootItem()))
+        hint = hint || (label->isVisible() && label->property("text").toString() == QStringLiteral("Ctrl+Shift+C"));
+    EXPECT_TRUE(hint);
+    // A click on a row that cannot be chosen does nothing.
+    const auto gone = rowAt(QStringLiteral("Gone"));
+    ASSERT_TRUE(gone);
+    clickLeft(window, *gone);
+    EXPECT_FALSE(answer.has_value());
+    EXPECT_TRUE(chrome->contextMenuOpen());
+    // A click chooses an item.
+    const auto copy = rowAt(QStringLiteral("Copy Path"));
+    ASSERT_TRUE(copy);
+    clickLeft(window, *copy);
+    EXPECT_TRUE(chose(QStringLiteral("copy"), QStringLiteral("Copy Path")));
+
+    // At the cursor, and from the keys: End, a letter, a submenu, Return.
+    ASSERT_TRUE(menu(QStringLiteral("cursor")).error.isEmpty());
+    ASSERT_TRUE(chrome->contextMenuOpen());
+    const QRectF grid = gridOf(window, pane);
+    const QPointF at(chrome->contextMenu().value(QStringLiteral("x")).toDouble(),
+                     chrome->contextMenu().value(QStringLiteral("y")).toDouble());
+    EXPECT_TRUE(grid.contains(at)) << at.x() << "," << at.y();
+    ASSERT_TRUE(waitFor([&] {
+        return chromeFocusReady(layer);
+    }));
+    press(Qt::Key_End);
+    press(Qt::Key_S, QStringLiteral("s"));
+    press(Qt::Key_Right);
+    press(Qt::Key_Down);
+    press(Qt::Key_Return);
+    EXPECT_TRUE(chose(QStringLiteral("date"), QStringLiteral("Date")));
+    ASSERT_TRUE(menu(QStringLiteral("cursor")).error.isEmpty());
+    ASSERT_TRUE(waitFor([&] {
+        return chromeFocusReady(layer);
+    }));
+    press(Qt::Key_End);
+    press(Qt::Key_Return);
+    EXPECT_TRUE(chose(QStringLiteral("remove"), QStringLiteral("Remove")));
+
+    // Escape closes it with nothing chosen.
+    const auto cancelled = [&] {
+        return waitFor([&] {
+                   return answer.has_value();
+               })
+            && answer->code == QStringLiteral("cancelled") && answer->data.isEmpty();
+    };
+    ASSERT_TRUE(menu(QStringLiteral("cursor")).error.isEmpty());
+    ASSERT_TRUE(waitFor([&] {
+        return chromeFocusReady(layer);
+    }));
+    press(Qt::Key_Escape);
+    EXPECT_TRUE(cancelled());
+    EXPECT_FALSE(chrome->contextMenuOpen());
+    // A menu that takes its place, the window's or another script's, and the
+    // end of its script close it.
+    ASSERT_TRUE(menu(QStringLiteral("cursor")).error.isEmpty());
+    EXPECT_FALSE(answer.has_value());
+    // menu() forgets the answer before the new menu opens: the answer is
+    // that of the menu it replaced.
+    ASSERT_TRUE(menu(QStringLiteral("cursor"), QStringLiteral("b@1")).error.isEmpty());
+    EXPECT_TRUE(cancelled());
+    ASSERT_TRUE(chrome->contextMenuOpen());
+    answer.reset();
+    window->clearScriptOwner(QStringLiteral("b@1"));
+    EXPECT_TRUE(cancelled());
+    EXPECT_FALSE(chrome->contextMenuOpen());
+    // A right press outside the menu opens the pane's menu there.
+    ASSERT_TRUE(menu(QStringLiteral("cursor")).error.isEmpty());
+    ASSERT_TRUE(nextFrame(window));
+    const QPointF outside(grid.right() - 10, grid.center().y());
+    ASSERT_FALSE(layer->menuOverPanel(outside));
+    clickRight(window, outside);
+    EXPECT_TRUE(cancelled());
+    EXPECT_TRUE(chrome->contextMenuOpen());
+    chrome->closeContextMenu();
+    // Not over the palette, and not for a pane that does not exist.
+    chrome->setPaletteOpen(true);
+    const auto busy = menu(QStringLiteral("pointer"));
+    EXPECT_EQ(busy.code, QStringLiteral("busy"));
+    EXPECT_FALSE(chrome->contextMenuOpen());
+    chrome->setPaletteOpen(false);
+    const auto none = callbacks.applyOwned(QStringLiteral("a@1"),
+                                           {{QStringLiteral("kind"), QStringLiteral("menu")},
+                                            {QStringLiteral("pane"), 999999},
+                                            {QStringLiteral("at"), QStringLiteral("pointer")},
+                                            {QStringLiteral("items"), rows}},
+                                           {});
+    EXPECT_EQ(none.code, QStringLiteral("no_pane"));
+    window->clearScriptOwner(QStringLiteral("a@1"));
+}
+
 TEST_F(NativeWindow, ControlUndocksThroughAPaneThatMovedOrClosed)
 {
     TestControl test(directory, QStringLiteral("undock.conf"), window);

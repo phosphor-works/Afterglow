@@ -550,7 +550,122 @@ const EffectKind Kinds[] = {
     {"mux_detach", false, true, {}, false},
     {"mux_rename", false, false, {}, false},
     {"mux_kill", false, true, {}, false},
+    // Its items and at are checked by checkMenu.
+    {"menu", true, false, {}, false},
 };
+
+constexpr int MaxMenuRows = 256; ///< the rows of a script menu, its submenus and separators included
+constexpr int MaxMenuDepth = 4; ///< the menu and three levels of submenus
+constexpr qsizetype MaxMenuId = 64; ///< UTF-16 units
+constexpr qsizetype MaxMenuTitle = 256; ///< UTF-16 units
+constexpr qsizetype MaxMenuShortcut = 64; ///< UTF-16 units
+
+/// A text of a menu row: a string of at most @p limit UTF-16 units with no
+/// control character, which would break the row's line. Rows show it as
+/// plain text.
+bool menuText(const QVariant& v, qsizetype limit)
+{
+    if (v.typeId() != QMetaType::QString)
+        return false;
+    const QString text = v.toString();
+    return text.size() <= limit && std::none_of(text.cbegin(), text.cend(), [](QChar c) {
+               return c.category() == QChar::Other_Control;
+           });
+}
+
+/// Checks the rows of one level of a script menu, at @p depth (1 for the
+/// menu), into the rows that ContextMenu.qml reads. @p rows counts every row
+/// so far and @p ids the ids. Returns an error, or empty.
+QString checkMenuRows(const QVariant& value, int depth, int& rows, QSet<QString>& ids, QVariantList& out)
+{
+    const auto list = luauArray(value);
+    if (!list)
+        return QStringLiteral("menu: items must be a list");
+    if (list->isEmpty())
+        return QStringLiteral("menu: a menu and each submenu need at least one item");
+    for (const QVariant& entry : *list) {
+        if (++rows > MaxMenuRows)
+            return QStringLiteral("menu: a menu has at most %1 items, its submenus and separators included")
+                .arg(MaxMenuRows);
+        if (entry.typeId() != QMetaType::QVariantMap)
+            return QStringLiteral("menu: an item must be a table");
+        const QVariantMap item = entry.toMap();
+        static const QStringList Fields{QStringLiteral("id"),       QStringLiteral("title"),
+                                        QStringLiteral("shortcut"), QStringLiteral("enabled"),
+                                        QStringLiteral("checked"),  QStringLiteral("separator"),
+                                        QStringLiteral("items")};
+        for (auto it = item.cbegin(); it != item.cend(); ++it)
+            if (!Fields.contains(it.key()))
+                return QStringLiteral("menu: unknown item field %1").arg(it.key().left(MaxMenuId));
+        for (const char* key : {"enabled", "checked", "separator"}) {
+            const QVariant flag = item.value(QLatin1String(key));
+            if (flag.isValid() && flag.typeId() != QMetaType::Bool)
+                return QStringLiteral("menu: %1 must be a boolean").arg(QLatin1String(key));
+        }
+        if (item.value(QStringLiteral("separator")).toBool()) {
+            if (item.size() != 1)
+                return QStringLiteral("menu: a separator has no other fields");
+            out.append(QVariantMap{{QStringLiteral("separator"), true}});
+            continue;
+        }
+        const QVariant title = item.value(QStringLiteral("title"));
+        const QVariant shortcut = item.value(QStringLiteral("shortcut"));
+        if (title.isValid() && (!menuText(title, MaxMenuTitle) || title.toString().isEmpty()))
+            return QStringLiteral("menu: a title is 1 to %1 characters with no control character").arg(MaxMenuTitle);
+        if (shortcut.isValid() && !menuText(shortcut, MaxMenuShortcut))
+            return QStringLiteral("menu: a shortcut is at most %1 characters with no control character")
+                .arg(MaxMenuShortcut);
+        QVariantMap row{{QStringLiteral("enabled"), item.value(QStringLiteral("enabled"), true).toBool()}};
+        if (item.contains(QStringLiteral("items"))) {
+            // A submenu row opens its items: nothing chooses it.
+            if (!title.isValid())
+                return QStringLiteral("menu: a submenu needs a title");
+            if (item.contains(QStringLiteral("id")) || shortcut.isValid() || item.contains(QStringLiteral("checked")))
+                return QStringLiteral("menu: a submenu has no id, shortcut or checked");
+            if (depth >= MaxMenuDepth)
+                return QStringLiteral("menu: submenus go at most %1 levels deep").arg(MaxMenuDepth - 1);
+            QVariantList sub;
+            if (const QString problem = checkMenuRows(item.value(QStringLiteral("items")), depth + 1, rows, ids, sub);
+                !problem.isEmpty())
+                return problem;
+            row.insert(QStringLiteral("title"), title.toString());
+            row.insert(QStringLiteral("items"), sub);
+            out.append(row);
+            continue;
+        }
+        const QVariant id = item.value(QStringLiteral("id"));
+        if (id.typeId() != QMetaType::QString || id.toString().isEmpty() || id.toString().size() > MaxMenuId)
+            return QStringLiteral("menu: an item needs an id of 1 to %1 characters").arg(MaxMenuId);
+        if (ids.contains(id.toString()))
+            return QStringLiteral("menu: the id %1 is in the menu twice").arg(id.toString());
+        ids.insert(id.toString());
+        row.insert(QStringLiteral("id"), id.toString());
+        row.insert(QStringLiteral("title"), title.isValid() ? title.toString() : id.toString());
+        row.insert(QStringLiteral("shortcut"), shortcut.toString());
+        if (item.contains(QStringLiteral("checked")))
+            row.insert(QStringLiteral("checked"), item.value(QStringLiteral("checked")).toBool());
+        out.append(row);
+    }
+    return {};
+}
+
+/// Checks the items and the place of a menu effect, and copies them into
+/// @p effect. Returns an error, or empty.
+QString checkMenu(const QVariantMap& raw, QVariantMap& effect)
+{
+    const QVariant at = raw.value(QStringLiteral("at"), QStringLiteral("pointer"));
+    if (at.typeId() != QMetaType::QString || (at != QLatin1String("pointer") && at != QLatin1String("cursor")))
+        return QStringLiteral("menu: at must be pointer or cursor");
+    effect.insert(QStringLiteral("at"), at.toString());
+    int rows = 0;
+    QSet<QString> ids;
+    QVariantList items;
+    if (const QString problem = checkMenuRows(raw.value(QStringLiteral("items")), 1, rows, ids, items);
+        !problem.isEmpty())
+        return problem;
+    effect.insert(QStringLiteral("items"), items);
+    return {};
+}
 
 /// Checks the fields of a mux_* effect and copies them into @p effect.
 /// Returns an error, or empty. An absent field takes its default.
@@ -2349,6 +2464,9 @@ void ScriptHost::applyEffect(const ScriptPtr& script, const QVariantMap& raw, qu
             if (v.isValid())
                 effect.insert(QLatin1String(key), v.toDouble());
         }
+        if (kind == QLatin1String("menu"))
+            if (const QString problem = checkMenu(raw, effect); !problem.isEmpty())
+                error = problem;
         if (kind.startsWith(QLatin1String("mux_"))) {
             if (const QString problem = checkMux(kind, raw, effect); !problem.isEmpty())
                 error = problem;

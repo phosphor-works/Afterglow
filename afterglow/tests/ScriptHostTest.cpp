@@ -1868,6 +1868,128 @@ end }
     EXPECT_TRUE(rec.results[6].second.isEmpty());
 }
 
+// A menu reaches the window only with rows that ContextMenu.qml can show:
+// each field of its type, each text within its limit and on one line, each
+// id once, and the rows and the depth bounded. The helper passes the items
+// through whole, so the host sees what the script gave.
+TEST_F(ScriptHostTest, MenuItemsAreCheckedBeforeTheyReachTheWindow)
+{
+    WRITE(user, QStringLiteral("menu.luau"), R"(
+local function rows(n)
+    local out = {}
+    for i = 1, n do out[i] = {id = "r" .. i} end
+    return out
+end
+local function deep(levels)
+    local item = {id = "leaf"}
+    for _ = 1, levels do item = {title = "Level", items = {item}} end
+    return {item}
+end
+return { on_bell = function(ev)
+    return {
+        afterglow.menu(ev.pane, {
+            {id = "open", title = "Open <b>&amp;</b>", shortcut = "Ctrl+Shift+O"},
+            {id = "plain"},
+            {separator = true},
+            {title = "Sort", enabled = false, items = {
+                {id = "name", title = "Name", checked = true},
+                {id = "date", title = "Date", checked = false, enabled = false},
+            }},
+        }, {at = "cursor"}),
+        afterglow.menu(ev.pane, deep(3)),
+        afterglow.menu(ev.pane, rows(256)),
+        afterglow.menu(ev.pane, {}),
+        afterglow.menu(ev.pane, "open"),
+        afterglow.menu(ev.pane, {"open"}),
+        afterglow.menu(ev.pane, {{id = "x"}, {title = "Sub", items = {{id = "x"}}}}),
+        afterglow.menu(ev.pane, {{title = "No id"}}),
+        afterglow.menu(ev.pane, {{id = string.rep("i", 65)}}),
+        afterglow.menu(ev.pane, {{id = "a", title = string.rep("t", 257)}}),
+        afterglow.menu(ev.pane, {{id = "a", title = "Two\nlines"}}),
+        afterglow.menu(ev.pane, {{id = "a", shortcut = string.rep("k", 65)}}),
+        afterglow.menu(ev.pane, deep(4)),
+        afterglow.menu(ev.pane, rows(257)),
+        afterglow.menu(ev.pane, {{id = "a", check = true}}),
+        afterglow.menu(ev.pane, {{id = "a", enabled = "yes"}}),
+        afterglow.menu(ev.pane, {{separator = true, id = "a"}}),
+        afterglow.menu(ev.pane, {{id = "a", title = "Sub", items = {{id = "b"}}}}),
+        afterglow.menu(ev.pane, {{title = "Empty", items = {}}}, {at = "middle"}),
+    }
+end }
+)");
+    host->setEnabled(true);
+    host->dispatch(QStringLiteral("on_bell"), 7);
+    ASSERT_EQ(rec.applied.size(), 3);
+    for (const auto& e : rec.applied)
+        EXPECT_EQ(e[QStringLiteral("kind")], QStringLiteral("menu"));
+    const QVariantMap menu = rec.applied[0];
+    EXPECT_EQ(menu[QStringLiteral("pane")].toUInt(), 7u);
+    EXPECT_EQ(menu[QStringLiteral("at")], QStringLiteral("cursor"));
+    EXPECT_EQ(rec.applied[1][QStringLiteral("at")], QStringLiteral("pointer"));
+    const QVariantList items = menu[QStringLiteral("items")].toList();
+    ASSERT_EQ(items.size(), 4);
+    const QVariantMap open = items[0].toMap();
+    // The text stays as the script gave it: the menu shows it as plain text.
+    EXPECT_EQ(open[QStringLiteral("title")], QStringLiteral("Open <b>&amp;</b>"));
+    EXPECT_EQ(open[QStringLiteral("shortcut")], QStringLiteral("Ctrl+Shift+O"));
+    EXPECT_TRUE(open[QStringLiteral("enabled")].toBool());
+    EXPECT_FALSE(open.contains(QStringLiteral("checked")));
+    // An item without a title shows its id.
+    EXPECT_EQ(items[1].toMap()[QStringLiteral("title")], QStringLiteral("plain"));
+    EXPECT_EQ(items[2].toMap(), (QVariantMap{{QStringLiteral("separator"), true}}));
+    const QVariantMap sort = items[3].toMap();
+    EXPECT_FALSE(sort[QStringLiteral("enabled")].toBool());
+    EXPECT_FALSE(sort.contains(QStringLiteral("id")));
+    const QVariantList sub = sort[QStringLiteral("items")].toList();
+    ASSERT_EQ(sub.size(), 2);
+    EXPECT_TRUE(sub[0].toMap()[QStringLiteral("checked")].toBool());
+    EXPECT_FALSE(sub[1].toMap()[QStringLiteral("checked")].toBool());
+    EXPECT_FALSE(sub[1].toMap()[QStringLiteral("enabled")].toBool());
+    EXPECT_EQ(rec.applied[2][QStringLiteral("items")].toList().size(), 256);
+    QStringList refused;
+    for (const auto& result : rec.results)
+        if (!result.second.isEmpty())
+            refused << result.second;
+    const char* const reasons[] = {
+        "menu: a menu and each submenu need at least one item",
+        "menu: items must be a list",
+        "menu: an item must be a table",
+        "menu: the id x is in the menu twice",
+        "menu: an item needs an id of 1 to 64 characters",
+        "menu: an item needs an id of 1 to 64 characters",
+        "menu: a title is 1 to 256 characters with no control character",
+        "menu: a title is 1 to 256 characters with no control character",
+        "menu: a shortcut is at most 64 characters with no control character",
+        "menu: submenus go at most 3 levels deep",
+        "menu: a menu has at most 256 items",
+        "menu: unknown item field check",
+        "menu: enabled must be a boolean",
+        "menu: a separator has no other fields",
+        "menu: a submenu has no id, shortcut or checked",
+        "menu: at must be pointer or cursor",
+    };
+    ASSERT_EQ(refused.size(), qsizetype(std::size(reasons))) << refused.join(QStringLiteral(" | ")).toStdString();
+    for (qsizetype i = 0; i < refused.size(); ++i)
+        EXPECT_TRUE(refused[i].startsWith(QLatin1String(reasons[i]))) << i << ": " << refused[i].toStdString();
+}
+
+// afterglow.menu with options that are not a table is an error of the
+// script, as for mux_new: a string would read as no options.
+TEST_F(ScriptHostTest, MenuRefusesOptionsThatAreNotATable)
+{
+    WRITE(user, QStringLiteral("menu.luau"), R"(
+return { on_bell = function(ev)
+    local ok, err = pcall(afterglow.menu, ev.pane, {{id = "a"}}, "cursor")
+    local refused = not ok and string.find(tostring(err), "afterglow.menu expects a table of options", 1, true)
+    return afterglow.copy(refused and "refused" or tostring(err))
+end }
+)");
+    host->setEnabled(true);
+    host->dispatch(QStringLiteral("on_bell"), 7);
+    ASSERT_EQ(rec.applied.size(), 1);
+    EXPECT_EQ(rec.applied[0][QStringLiteral("text")], QStringLiteral("refused"));
+}
+
 TEST_F(ScriptHostTest, DockEffectsAreCheckedBeforeTheyReachTheWindow)
 {
     WRITE(user, QStringLiteral("docks.luau"), R"(
@@ -9205,6 +9327,87 @@ TEST_F(ScriptHostTest, AgentFleetLoadsRendersDocksAndUsesMuxEffects)
     EXPECT_TRUE(sawPulse);
 }
 
+// A right click on a pane of the Agent Fleet sidebar opens a menu, not a
+// select dialog: the host's context menu, with the key of the diff command
+// beside Show Git Diff. The chosen item acts on the pane of the row.
+TEST_F(ScriptHostTest, AgentFleetOpensTheMenuOfASidebarPaneAsAContextMenu)
+{
+    installPackage(QStringLiteral("agent-fleet"), QStringLiteral(AFTERGLOW_DATA_PACKAGES));
+    if (HasFatalFailure())
+        return;
+    WRITE(user, QStringLiteral("agent-fleet/config.json"), R"({"git":false,"ports":false})");
+    if (HasFatalFailure())
+        return;
+    windows = {QVariantMap{{QStringLiteral("id"), 1},
+                           {QStringLiteral("project"), QStringLiteral("")},
+                           {QStringLiteral("session"), QStringLiteral("")},
+                           {QStringLiteral("agent"), false},
+                           {QStringLiteral("active_pane"), 7},
+                           {QStringLiteral("active_tab"), 10},
+                           {QStringLiteral("cols"), 120}}};
+    tabs = {QVariantMap{{QStringLiteral("id"), 10},
+                        {QStringLiteral("window"), 1},
+                        {QStringLiteral("index"), 0},
+                        {QStringLiteral("title"), QStringLiteral("main")},
+                        {QStringLiteral("active"), true},
+                        {QStringLiteral("active_pane"), 7}}};
+    ScriptHost::KeybindSnapshot kb;
+    kb.leader = QStringLiteral("Ctrl+Space");
+    kb.scripts.insert(QStringLiteral("agent-fleet.diff"), {QStringLiteral("Ctrl+Space, V")});
+    host->setKeybinds(kb);
+    host->setEnabled(true);
+    pump();
+    ASSERT_FALSE(rec.owners.isEmpty());
+    const QString owner = rec.owners.first();
+    // The user chooses Focus Pane.
+    applyHook = [](const QVariantMap& e) {
+        if (e.value(QStringLiteral("kind")) == QLatin1String("menu"))
+            return ScriptHost::EffectResult{{},
+                                            {{QStringLiteral("id"), QStringLiteral("focus")},
+                                             {QStringLiteral("title"), QStringLiteral("Focus Pane")}},
+                                            {}};
+        return ScriptHost::EffectResult{};
+    };
+    rec.applied.clear();
+    host->dispatchTo(owner, QStringLiteral("on_dock_click"), 7,
+                     {{QStringLiteral("dock"), QStringLiteral("fleet_sidebar")},
+                      {QStringLiteral("scope"), QStringLiteral("window")},
+                      {QStringLiteral("item"), QStringLiteral("pane:8")},
+                      {QStringLiteral("button"), QStringLiteral("right")},
+                      {QStringLiteral("window"), 1}});
+    pump();
+    std::optional<QVariantMap> menu;
+    bool focused = false;
+    for (const QVariantMap& e : rec.applied) {
+        const QString kind = e.value(QStringLiteral("kind")).toString();
+        EXPECT_NE(kind, QStringLiteral("select"));
+        if (kind == QLatin1String("menu"))
+            menu = e;
+        if (kind == QLatin1String("focus") && e.value(QStringLiteral("pane")).toUInt() == 8u)
+            focused = true;
+    }
+    ASSERT_TRUE(menu.has_value());
+    EXPECT_EQ(menu->value(QStringLiteral("pane")).toUInt(), 7u);
+    EXPECT_EQ(menu->value(QStringLiteral("at")), QStringLiteral("pointer"));
+    QStringList titles;
+    QString diffKey;
+    for (const QVariant& row : menu->value(QStringLiteral("items")).toList()) {
+        const QVariantMap item = row.toMap();
+        titles << (item.value(QStringLiteral("separator")).toBool() ? QStringLiteral("-")
+                                                                    : item.value(QStringLiteral("title")).toString());
+        if (item.value(QStringLiteral("id")) == QLatin1String("diff"))
+            diffKey = item.value(QStringLiteral("shortcut")).toString();
+    }
+    EXPECT_EQ(
+        titles,
+        (QStringList{QStringLiteral("Focus Pane"), QStringLiteral("Show Git Diff"), QStringLiteral("-"),
+                     QStringLiteral("Interrupt the Agent (Ctrl+C)…"), QStringLiteral("Move to a New Tab"),
+                     QStringLiteral("Move to a New Window"), QStringLiteral("-"), QStringLiteral("Close Pane…")}));
+    EXPECT_EQ(diffKey, QStringLiteral("Ctrl+Space, V"));
+    EXPECT_TRUE(focused);
+    EXPECT_EQ(firstDiagnostic()[QStringLiteral("effect_errors")].toULongLong(), 0u);
+}
+
 TEST_F(ScriptHostTest, AgentFleetTracksSubagentsRollsUpAttentionAndClearsFinished)
 {
     installPackage(QStringLiteral("agent-fleet"), QStringLiteral(AFTERGLOW_DATA_PACKAGES));
@@ -10737,10 +10940,12 @@ TEST_F(ScriptHostTest, AgentFleetMenusAskBeforeTheyCloseAPaneOrEndASession)
         return;
     WRITE(user, QStringLiteral("agent-fleet/config.json"), R"({"git":false,"ports":false,"subagent_scan":false})");
     fleetWindow();
-    // The answers of the chooser, in order: the menu item, then the question.
+    // The answers, in order: the item of the menu, then the question of
+    // the select dialog.
     QStringList answers;
     applyHook = [&](const QVariantMap& e) -> ScriptHost::EffectResult {
-        if (e.value(QStringLiteral("kind")) == QLatin1String("select") && !answers.isEmpty())
+        const QString kind = e.value(QStringLiteral("kind")).toString();
+        if ((kind == QLatin1String("menu") || kind == QLatin1String("select")) && !answers.isEmpty())
             return {{}, {{QStringLiteral("id"), answers.takeFirst()}}, {}};
         return {};
     };
@@ -10767,13 +10972,15 @@ TEST_F(ScriptHostTest, AgentFleetMenusAskBeforeTheyCloseAPaneOrEndASession)
         pump(20);
     };
     rightClick(QStringLiteral("pane:8"), {QStringLiteral("close"), QStringLiteral("no")});
-    EXPECT_EQ(appliedOf(QStringLiteral("select")).size(), 2);
+    EXPECT_EQ(appliedOf(QStringLiteral("menu")).size(), 1);
+    EXPECT_EQ(appliedOf(QStringLiteral("select")).size(), 1);
     EXPECT_TRUE(appliedOf(QStringLiteral("close")).isEmpty());
     rightClick(QStringLiteral("pane:8"), {QStringLiteral("close"), QStringLiteral("yes")});
     ASSERT_EQ(appliedOf(QStringLiteral("close")).size(), 1);
     EXPECT_EQ(appliedOf(QStringLiteral("close"))[0].value(QStringLiteral("pane")).toUInt(), 8u);
     rightClick(QStringLiteral("mux:1"), {QStringLiteral("kill"), QStringLiteral("no")});
-    EXPECT_EQ(appliedOf(QStringLiteral("select")).size(), 2);
+    EXPECT_EQ(appliedOf(QStringLiteral("menu")).size(), 1);
+    EXPECT_EQ(appliedOf(QStringLiteral("select")).size(), 1);
     EXPECT_TRUE(appliedOf(QStringLiteral("mux_kill")).isEmpty());
     rightClick(QStringLiteral("mux:1"), {QStringLiteral("kill"), QStringLiteral("yes")});
     ASSERT_EQ(appliedOf(QStringLiteral("mux_kill")).size(), 1);
