@@ -768,11 +768,20 @@ TEST(MuxImageDecoder, ADecodingProcessHasItsLimitsAndItsFilter)
                     continue;
                 // Until it is stopped, or gone (a zombie or reaped).
                 const auto stopDeadline = Clock::now() + std::chrono::seconds(2);
-                for (std::string state = procLines(process, "status", "State:");
-                     !state.empty() && state.find("T (stopped)") == std::string::npos
+                std::string state = procLines(process, "status", "State:");
+                for (; !state.empty() && state.find("T (stopped)") == std::string::npos
                      && state.find("Z (zombie)") == std::string::npos && Clock::now() < stopDeadline;
                      state = procLines(process, "status", "State:"))
                     std::this_thread::sleep_for(std::chrono::microseconds(100));
+                // Only a process that is stopped. A zombie (the first
+                // decode's process, which the server has not reaped yet,
+                // or one that ended before the stop) still shows its
+                // filter until the server reaps it, and the server can
+                // reap it between the reads: its limits are then gone.
+                if (state.find("T (stopped)") == std::string::npos) {
+                    ::kill(process, SIGCONT);
+                    continue;
+                }
                 const std::string seen =
                     procLines(process, "status", "Seccomp:") + procLines(process, "status", "NoNewPrivs:");
                 // Read once its filter is on: the limits are set before it.
