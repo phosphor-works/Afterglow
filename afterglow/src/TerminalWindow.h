@@ -254,6 +254,7 @@ public:
         quint32 activePane;
         QString title;
         bool syncInput = false; ///< Tab::syncInput
+        QString color; ///< Tab::color
     };
     QList<TabInfo> tabs() const;
     quint32 activeTabId() const;
@@ -866,6 +867,13 @@ private:
     void sessionRenamed(const QString& previous);
     /// The menu of the tab at @p index, at @p pos (logical pixels).
     void openTabMenu(int index, const QPointF& pos);
+    /// Asks for the color of the tab at @p index, from @p pane's place.
+    bool chooseTabColor(int index, Pane* pane);
+    /// Gives the tab with Tab::id @p tabId the tab color @p name (empty for none).
+    void setTabColor(quint32 tabId, const QString& name);
+    /// The color of the tab color @p name in the current palette; invalid
+    /// for none.
+    QColor tabColor(const QString& name) const;
     /// The items of the menu of the tab at @p index: the tab bar's menu, and
     /// the Tab submenu of the context menu for the current tab.
     QVariantList tabMenuItems(int index) const;
@@ -1472,6 +1480,8 @@ private:
         /// What the user types into a pane of the tab goes to every pane of
         /// it (Action::ToggleSyncInput), as tmux's synchronize-panes.
         bool syncInput = false;
+        /// Tab Color (Action::ChooseTabColor): one of TabColors, empty for none.
+        QString color;
     };
     /// What the tab bar, scripts and control clients show for @p tab, whose shown pane
     /// is @p focused: the user's title or the pane's, with script suffixes.

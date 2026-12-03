@@ -28,6 +28,9 @@ public:
     static constexpr qsizetype MaxCommandArgBytes = 4096;
     /// The most UTF-16 units of a tab or pane title that a project keeps.
     static constexpr qsizetype MaxTitle = 256;
+    /// The names that a tab's "color" can have, which are ANSI colors 1 to 6
+    /// in their order: a tab takes the theme's color of its name.
+    static const QStringList& tabColors();
     /// Whether a project keeps @p command as a pane's command: a program
     /// name first, no NUL, and within MaxCommandArgs and MaxCommandArgBytes.
     /// The empty command (the shell) fits.

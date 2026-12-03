@@ -67,10 +67,13 @@ QJsonObject TerminalWindow::projectLayout(QStringList* warnings) const
                                {QStringLiteral("title"), textPrefix(p->userTitle(), ProjectStore::MaxTitle)},
                                {QStringLiteral("command"), QJsonArray::fromStringList(kept ? command : QStringList())}};
         });
-        tabs.append(QJsonObject{{QStringLiteral("id"), QString::number(tab.id)},
-                                {QStringLiteral("title"), textPrefix(tab.title, ProjectStore::MaxTitle)},
-                                {QStringLiteral("active_pane"), QString::number(focused->id())},
-                                {QStringLiteral("tree"), tree}});
+        QJsonObject saved{{QStringLiteral("id"), QString::number(tab.id)},
+                          {QStringLiteral("title"), textPrefix(tab.title, ProjectStore::MaxTitle)},
+                          {QStringLiteral("active_pane"), QString::number(focused->id())},
+                          {QStringLiteral("tree"), tree}};
+        if (!tab.color.isEmpty())
+            saved.insert(QStringLiteral("color"), tab.color);
+        tabs.append(saved);
     }
     QJsonObject document{{QStringLiteral("version"), 1},
                          {QStringLiteral("active_tab"), QString::number(activeTabId())},
@@ -127,6 +130,7 @@ QVariantMap TerminalWindow::restoreProject(const QJsonObject& document, const QL
         const auto saved = tabValue.toObject();
         auto tab = std::make_unique<Tab>();
         tab->title = saved.value(QStringLiteral("title")).toString();
+        tab->color = saved.value(QStringLiteral("color")).toString();
         tab->splits =
             SplitTree::restore(saved.value(QStringLiteral("tree")).toObject(), [&](const QJsonObject& data) -> Pane* {
                 const auto savedId = data.value(QStringLiteral("id")).toString();

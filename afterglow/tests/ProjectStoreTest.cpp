@@ -138,6 +138,29 @@ TEST(ProjectStore, TheSessionOfAProjectIsTrueOrFalse)
     }
 }
 
+// A tab's color is one of the names of ANSI colors 1 to 6, or absent.
+TEST(ProjectStore, ATabColorIsOneOfTheThemeColors)
+{
+    auto doc = project();
+    const auto withColor = [&doc](const QJsonValue& color) {
+        QJsonArray tabs = doc.value(QStringLiteral("tabs")).toArray();
+        QJsonObject tab = tabs[0].toObject();
+        tab[QStringLiteral("color")] = color;
+        tabs[0] = tab;
+        QJsonObject out = doc;
+        out[QStringLiteral("tabs")] = tabs;
+        return out;
+    };
+    EXPECT_TRUE(ProjectStore::validate(doc).isEmpty());
+    for (const QString& name : ProjectStore::tabColors())
+        EXPECT_TRUE(ProjectStore::validate(withColor(name)).isEmpty()) << name.toStdString();
+    EXPECT_EQ(ProjectStore::tabColors().size(), 6);
+    for (const QJsonValue& value : {QJsonValue(QStringLiteral("orange")), QJsonValue(QStringLiteral("#ff0000")),
+                                    QJsonValue(QStringLiteral("")), QJsonValue(1)})
+        EXPECT_EQ(ProjectStore::validate(withColor(value)),
+                  QStringLiteral("A tab color is one of red, green, yellow, blue, magenta, cyan"));
+}
+
 // The first pane that a project starts, which starts its session, and its
 // launch as a window starts it.
 TEST(ProjectStore, TheFirstPaneIsTheFirstLeafOfTheFirstTab)

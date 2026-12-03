@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "TerminalWindow.h"
 #include "KeyMapping.h"
+#include "ProjectStore.h"
 #include "chrome/ChromeController.h"
 #include "app/NotificationCenter.h"
 #include "scripting/ScriptHost.h"
@@ -491,6 +492,63 @@ bool TerminalWindow::chooseTheme(Pane* pane)
     if (!error.isEmpty())
         return fail(pane, error);
     return true;
+}
+
+QColor TerminalWindow::tabColor(const QString& name) const
+{
+    // ANSI colors 1 to 6: each tab color is the theme's.
+    const qsizetype index = ProjectStore::tabColors().indexOf(name);
+    if (index < 0)
+        return {};
+    const auto& color = m_settings.settings().terminal.basePalette[std::size_t(index + 1)];
+    return QColor(color.r, color.g, color.b);
+}
+
+bool TerminalWindow::chooseTabColor(int index, Pane* pane)
+{
+    if (index < 0 || index >= int(m_tabs.size()) || !pane)
+        return false;
+    const Tab& tab = *m_tabs[std::size_t(index)];
+    const auto title = [&tab](const QString& id, const QString& text) {
+        return QVariantMap{
+            {QStringLiteral("id"), id},
+            {QStringLiteral("title"),
+             id == (tab.color.isEmpty() ? QStringLiteral("none") : tab.color) ? tr("%1 (current)").arg(text) : text}};
+    };
+    const QStringList names{tr("Red"), tr("Green"), tr("Yellow"), tr("Blue"), tr("Magenta"), tr("Cyan")};
+    QVariantList items{title(QStringLiteral("none"), tr("None"))};
+    for (qsizetype i = 0; i < ProjectStore::tabColors().size(); ++i)
+        items << title(ProjectStore::tabColors()[i], names[i]);
+    // By id: the tab can move or close while the chooser is open.
+    const quint32 id = tab.id;
+    const QPointer<TerminalWindow> self(this);
+    const QString error =
+        showScriptDialog(QStringLiteral("@tab-color"), pane,
+                         {{QStringLiteral("kind"), QStringLiteral("select")},
+                          {QStringLiteral("title"), tr("Tab color")},
+                          {QStringLiteral("items"), items}},
+                         [self, id](const QString& error, const QVariantMap& data) {
+                             const QString name = data.value(QStringLiteral("id")).toString();
+                             if (self && error.isEmpty() && !name.isEmpty())
+                                 self->setTabColor(id, name == QLatin1String("none") ? QString() : name);
+                         });
+    if (!error.isEmpty()) {
+        NotificationCenter::instance().showNotice(pane, tr("Could not choose a tab color"), error);
+        return false;
+    }
+    return true;
+}
+
+void TerminalWindow::setTabColor(quint32 tabId, const QString& name)
+{
+    for (auto& tab : m_tabs) {
+        if (tab->id == tabId && tab->color != name) {
+            tab->color = name;
+            Q_EMIT tabsChanged();
+            updateChrome();
+            scheduleRender();
+        }
+    }
 }
 
 QString TerminalWindow::pulsePane(Pane* pane, int effect, int durationMs, int color)

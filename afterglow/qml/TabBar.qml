@@ -254,6 +254,21 @@ QQC.ToolBar {
                     onClicked: bar.controller.activateTab(tab.index)
                 }
 
+                // Its Tab Color: a band along the bottom edge.
+                Rectangle {
+                    objectName: "tabColor"
+                    readonly property string tint: bar.controller.tabColors[tab.index] || ""
+                    visible: tint.length > 0
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    anchors.leftMargin: 4
+                    anchors.rightMargin: 4
+                    height: 3
+                    radius: 1
+                    color: visible ? tint : "transparent"
+                }
+
                 // A separator between two tabs that are neither current nor hovered.
                 Rectangle {
                     readonly property int next: tab.index + 1

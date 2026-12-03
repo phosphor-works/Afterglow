@@ -88,6 +88,7 @@ export type Window = { id: number, project: string, project_directory: string, f
 export type Tab = {
     id: number, window: number, index: number, title: string, active: boolean, active_pane: number,
     sync_input: boolean, -- what the user types goes to all of its panes (toggle_sync_input)
+    color: string, -- its Tab Color (choose_tab_color): red, green, yellow, blue, magenta, cyan, or "" for none
 }
 -- Detached metadata, captured before dispatch. Editing it cannot mutate the host.
 -- Zero active IDs mean that no terminal window currently has keyboard focus.

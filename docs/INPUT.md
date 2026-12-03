@@ -204,6 +204,23 @@ See [panes and projects](PROJECTS.md) to move panes between windows.
 | `last_tab` | None | Shows the tab that showed before the current one. Use it again to come back. When that tab closed, it does nothing. |
 
 The command palette, `afterglow ctl action` and Luau can also run these actions.
+
+### Tab color
+
+Tab Color… (`choose_tab_color`) gives the current tab a color, as Konsole and Windows Terminal do.
+The menu of a tab has it too, for that tab.
+It has no default key.
+
+1. Choose Tab Color… in the menu of a tab or in the command palette.
+2. Choose a color, or None to remove the color.
+
+The tab bar shows the color as a band at the bottom of the tab.
+The colors are red, green, yellow, blue, magenta and cyan of the theme, ANSI colors 1 to 6.
+A change of theme changes the color of the band.
+A project keeps the color of each tab (see [PROJECTS.md](PROJECTS.md)), and scripts see it as `color` of the tab.
+A tab keeps its color when you move it to another window.
+The mux daemon does not keep the color: a tab of a mux session that moves through the daemon, or a session that a window shows again, starts with no color.
+
 ### Input to all panes
 
 `toggle_sync_input` (Input to All Panes of the Tab) works as tmux `synchronize-panes`.
