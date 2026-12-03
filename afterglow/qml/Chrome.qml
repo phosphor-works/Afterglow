@@ -39,6 +39,16 @@ Item {
     // Called by the host for every pointer event: true if the chrome takes it.
     // The history scrollbar does not take the wheel, so the wheel over it still
     // scrolls the pane or reaches the program.
+    // Whether @p x, @p y is on a panel of the open context menu.
+    function menuOverPanel(x: real, y: real): bool {
+        return contextMenu.visible && contextMenu.overPanel(x, y);
+    }
+    // A drag from the press that opened the menu ends here: the item under
+    // the release runs. True when one ran.
+    function menuReleaseAt(x: real, y: real): bool {
+        return contextMenu.visible && contextMenu.releaseAt(x, y);
+    }
+
     function wantsPointer(x: real, y: real, wheel: bool): bool {
         // A popup of Qt Quick Controls is open, such as the edit menu of the
         // search field, which reaches beyond the field: its items take the

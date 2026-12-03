@@ -25409,6 +25409,88 @@ TEST_F(NativeWindow, TheEditMenuOfTheSearchFieldTakesItsClicks)
     EXPECT_FALSE(layer->wantsPointer(row));
 }
 
+// The menus open on a right press. A drag from that press to an item and
+// the release choose the item, and a release where the press was keeps the
+// menu open. A right press outside an open menu opens the menu there.
+TEST_F(NativeWindow, ARightPressOpensTheMenuAndADragAndReleaseChooseAnItem)
+{
+    auto* chrome = window->findChild<ChromeController*>();
+    ASSERT_NE(chrome, nullptr);
+    auto* layer = window->findChild<ChromeLayer*>();
+    ASSERT_NE(layer, nullptr);
+    Pane* pane = window->focusedPane();
+    ASSERT_NE(pane, nullptr);
+    showPaneText(pane, "", "some text to select");
+    ASSERT_TRUE(waitFor([&] {
+        return layer->rootItem() != nullptr;
+    }));
+    const QPointF at = cellCentre(window, pane, 3, 1);
+    // A press and a release where it was: the menu stays.
+    clickRight(window, at);
+    ASSERT_TRUE(waitFor([&] {
+        return chrome->contextMenuOpen() && chromeFocusReady(layer);
+    }));
+    // The middle of the row of @p title, in the window.
+    const auto rowAt = [&](const QString& title) -> std::optional<QPointF> {
+        for (auto* item : visualDescendants(layer->rootItem()))
+            if (item->property("literalTitle").toString() == title && item->isVisible())
+                return item->mapToScene(QPointF(item->width() / 2, item->height() / 2));
+        return std::nullopt;
+    };
+    ASSERT_TRUE(nextFrame(window));
+    // A right press outside the menu opens the menu at the press: at the
+    // corner of the window that the menu at the top left does not reach.
+    const QPointF other(window->width() - 20, window->height() - 20);
+    ASSERT_FALSE(layer->menuOverPanel(other));
+    mouseAt(window, QEvent::MouseButtonPress, other, Qt::RightButton, Qt::RightButton);
+    ASSERT_TRUE(chrome->contextMenuOpen());
+    EXPECT_EQ(QPointF(chrome->contextMenu().value(QStringLiteral("x")).toDouble(),
+                      chrome->contextMenu().value(QStringLiteral("y")).toDouble()),
+              other);
+    mouseAt(window, QEvent::MouseButtonRelease, other, Qt::RightButton, Qt::NoButton);
+    EXPECT_TRUE(chrome->contextMenuOpen());
+    chrome->closeContextMenu();
+    ASSERT_TRUE(waitFor([&] {
+        return !chrome->contextMenuOpen();
+    }));
+
+    // Press, drag to Select All, release: it runs.
+    mouseAt(window, QEvent::MouseButtonPress, at, Qt::RightButton, Qt::RightButton);
+    ASSERT_TRUE(chrome->contextMenuOpen());
+    std::optional<QPointF> selectAll;
+    ASSERT_TRUE(waitFor([&] {
+        selectAll = rowAt(Keybinds::title(Action::SelectAll));
+        return selectAll.has_value();
+    }));
+    ASSERT_TRUE(nextFrame(window));
+    selectAll = rowAt(Keybinds::title(Action::SelectAll));
+    ASSERT_TRUE(selectAll);
+    mouseAt(window, QEvent::MouseMove, *selectAll, Qt::NoButton, Qt::RightButton);
+    mouseAt(window, QEvent::MouseButtonRelease, *selectAll, Qt::RightButton, Qt::NoButton);
+    EXPECT_TRUE(waitFor([&] {
+        return !chrome->contextMenuOpen();
+    }));
+    EXPECT_TRUE(pane->hasSelection());
+
+    // The menu of a tab opens on the press too.
+    ASSERT_TRUE(window->runAction(pane, Action::NewTab));
+    ASSERT_TRUE(waitFor([&] {
+        return chrome->tabBarHeight() > 0;
+    }));
+    ASSERT_TRUE(nextFrame(window));
+    const QPointF tab(20, chrome->tabBarHeight() / 2.0);
+    mouseAt(window, QEvent::MouseButtonPress, tab, Qt::RightButton, Qt::RightButton);
+    EXPECT_TRUE(waitFor([&] {
+        return chrome->contextMenuOpen();
+    }));
+    EXPECT_EQ(
+        chrome->contextMenu().value(QStringLiteral("items")).toList().value(0).toMap().value(QStringLiteral("title")),
+        Keybinds::title(Action::RenameTab));
+    mouseAt(window, QEvent::MouseButtonRelease, tab, Qt::RightButton, Qt::NoButton);
+    EXPECT_TRUE(chrome->contextMenuOpen());
+    chrome->closeContextMenu();
+}
+
 int main(int argc, char** argv)
 {
     // These tests open windows and send desktop-wide D-Bus signals (the

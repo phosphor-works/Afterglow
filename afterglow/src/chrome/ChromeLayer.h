@@ -75,6 +75,11 @@ public:
     /// @p event, when given, lets the chrome leave wheel events to the panes
     /// where it takes only presses (the history scrollbar).
     bool wantsPointer(const QPointF& pos, const QEvent* event = nullptr) const;
+    /// Whether @p pos is on a panel of the open context menu.
+    bool menuOverPanel(const QPointF& pos) const;
+    /// Runs the menu item under @p pos, for the release that ends a drag
+    /// from the press that opened the menu. True when an item ran.
+    bool menuReleaseAt(const QPointF& pos);
     /// Sends an input event to the QML scene.
     void deliver(QEvent* event);
     void queryInputMethod(QInputMethodQueryEvent* event) const;

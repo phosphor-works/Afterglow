@@ -181,6 +181,44 @@ Item {
         return false;
     }
 
+    // The level and the row at @p x, @p y of the menu, the innermost panel
+    // first; index -1 between rows. Null outside every panel.
+    function hitRow(x: real, y: real): var {
+        for (let level = levels.length - 1; level >= 0; --level) {
+            const panel = panels.itemAt(level);
+            if (!panel || !panel.contains(panel.mapFromItem(menu, x, y)))
+                continue;
+            for (let i = 0; i < levels[level].items.length; ++i) {
+                const row = panel.rowAt(i);
+                if (row && row.contains(row.mapFromItem(menu, x, y)))
+                    return {
+                        level: level,
+                        index: i
+                    };
+            }
+            return {
+                level: level,
+                index: -1
+            };
+        }
+        return null;
+    }
+
+    function overPanel(x: real, y: real): bool {
+        return hitRow(x, y) !== null;
+    }
+
+    // The release of the button whose press opened the menu, after a drag:
+    // it chooses the item under it, as in Qt, GTK and Konsole. A submenu row
+    // stays open. True when an item ran.
+    function releaseAt(x: real, y: real): bool {
+        const hit = hitRow(x, y);
+        if (!hit || !selectable(hit.level, hit.index) || itemAt(hit.level, hit.index).items)
+            return false;
+        activate(hit.level, hit.index);
+        return true;
+    }
+
     function activate(level: int, index: int) {
         if (!selectable(level, index))
             return;

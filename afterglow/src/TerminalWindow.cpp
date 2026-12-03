@@ -3038,6 +3038,7 @@ void TerminalWindow::openTabMenu(int index, const QPointF& pos)
     }
     m_menuTab = m_tabs[std::size_t(index)]->id;
     m_menuPane = nullptr; // a tab menu has no pane items
+    m_menuFromPress = m_rightPressAt.has_value();
     m_controller->openContextMenu(pos, tabMenuItems(index));
 }
 
@@ -5687,6 +5688,8 @@ void TerminalWindow::actOnOutput(Pane* pane, std::uint64_t output, int item)
 
 void TerminalWindow::openContextMenu(const QPointF& pos, const LinkHover& link)
 {
+    // Opened by the right press that is down: its release can choose an item.
+    m_menuFromPress = m_rightPressAt.has_value();
     // The items of actions take the palette's titles: the two say the same.
     auto action = [this](Action a, const char* icon, bool enabled = true) {
         return menuEntry(int(a), Keybinds::title(a), icon, actionShortcuts(a).value(0), enabled,
@@ -7618,6 +7621,15 @@ void TerminalWindow::mousePressEvent(QMouseEvent* e)
         m_autoScroll.stop();
         // A dock click is where a tab menu opens only until the next click.
         m_dockClickAt.reset();
+        m_rightPressAt.reset();
+        m_menuFromPress = false;
+    }
+    if (e->button() == Qt::RightButton) {
+        m_rightPressAt = e->position();
+        // A right press outside an open menu opens the menu of where it is,
+        // as in KDE and GTK, not only closes the open one.
+        if (m_controller->contextMenuOpen() && m_chrome && !m_chrome->menuOverPanel(e->position()))
+            m_controller->closeContextMenu();
     }
     // A prompt that opened over the overview takes the pointer first, as
     // outside it.
@@ -7928,6 +7940,17 @@ void TerminalWindow::mouseReleaseEvent(QMouseEvent* e)
         if (e->button() == Qt::LeftButton)
             endDockDrag(true, e->position());
         return;
+    }
+    // The right press that opened a menu and a drag to one of its items: the
+    // release chooses the item. Its release is the menu's, unless the chrome
+    // holds the press (the tab bar), which must see it end.
+    if (e->button() == Qt::RightButton) {
+        const std::optional<QPointF> pressedAt = std::exchange(m_rightPressAt, std::nullopt);
+        const bool fromPress = std::exchange(m_menuFromPress, false);
+        if (pressedAt && fromPress && m_controller->contextMenuOpen() && m_chrome
+            && (e->position() - *pressedAt).manhattanLength() >= QGuiApplication::styleHints()->startDragDistance()
+            && m_chrome->menuReleaseAt(e->position()) && !m_chromeGrab)
+            return;
     }
     // An overlay's program may hold the press as well: its drag ends too.
     if (e->button() == Qt::LeftButton)
