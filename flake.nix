@@ -28,9 +28,9 @@
         if m == null then throw "no project(Afterglow VERSION ...) in CMakeLists.txt" else builtins.head m;
 
       package =
-        pkgs: withTests:
+        pkgs:
         pkgs.callPackage ./nix/package.nix {
-          inherit version withTests;
+          inherit version;
           src = self;
         };
       homeManagerModule = import ./nix/hm-module.nix {
@@ -40,14 +40,17 @@
     in
     {
       packages = forAllSystems (pkgs: {
-        afterglow = package pkgs false;
-        default = package pkgs false;
+        afterglow = package pkgs;
+        default = package pkgs;
       });
 
       # `nix flake check` builds Afterglow and the Phosphor libraries it is
       # built with, and runs the test suite.
+      # The check is the package: the package runs the tests when it builds.
+      # Then `nix build` installs the build that passed them, and CI builds
+      # it once, not twice.
       checks = forAllSystems (pkgs: {
-        tests = package pkgs true;
+        tests = package pkgs;
         # The Home Manager module, evaluated and its activation run on
         # config files of the check's own.
         hm-module = pkgs.callPackage ./nix/hm-module-test.nix { module = homeManagerModule; };
@@ -59,7 +62,7 @@
 
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
-          inputsFrom = [ (package pkgs true) ];
+          inputsFrom = [ (package pkgs) ];
           packages = [
             pkgs.ccache
             pkgs.clang-tools
