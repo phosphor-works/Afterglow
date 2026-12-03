@@ -29,6 +29,13 @@ the top left, each time when the answer to the last one came. It writes the
 time of each round trip (the write of the first byte to the answer) to
 OUTPUT.child.json.
 
+sequence OUTPUT STEP...: makes OUTPUT.ready, then for each STEP N in turn waits
+for the file OUTPUT.go.N, writes the output of the step, asks for a cursor
+report, and writes OUTPUT.step.N.json when the answer comes: the bytes, and
+the CLOCK_MONOTONIC times of the first write, of the last write and of the
+answer. A step is KIND:AMOUNT (output()). Then it reads its input until the
+end (terminal_compare.py).
+
 transfer OUTPUT AGLOW MIB PASSWORD DATA: waits for OUTPUT.go, then sends a file
 of MIB MiB to OUTPUT.received with `AGLOW transfer --permissions-bypass
 PASSWORD`, again and again, and writes the time of each transfer to
@@ -58,6 +65,68 @@ def write_all(data):
     while view:
         select.select([], [1], [])
         view = view[os.write(1, view):]
+
+
+# The words of the unicode kind: Japanese, Chinese and Korean words, emoji, a
+# ZWJ family sequence and accented Latin words, as afterglow_vtbench has them.
+UNICODE_WORDS = ['日本語', 'テキスト', '中文字符', '한국어', '😀', '🚀', '👨‍👩‍👧‍👦', 'café', 'naïve', 'Ångström',
+                 'über', 'señor']
+
+
+def output(kind, amount):
+    """The output of a sequence step, the same for each run. rows: AMOUNT rows of 73 ASCII characters, each with
+    its number. ascii: lines of 20 to 119 random printable ASCII characters. sgr: words of six letters, each in a
+    256-color SGR color. unicode: lines of the UNICODE_WORDS. The last three are AMOUNT MiB, cut at a line end."""
+    if kind == 'rows':
+        return b''.join(b'%08d' % n + ROW[10:] for n in range(amount))
+    rng = random.Random(1)
+    lines = []
+    size, limit = 0, amount << 20
+    while size < limit:
+        if kind == 'ascii':
+            line = bytes(rng.randrange(32, 127) for _ in range(rng.randrange(20, 120)))
+        elif kind == 'sgr':
+            line = b''.join(b'\x1b[38;5;%dm%s ' % (rng.randrange(256), bytes(rng.randrange(97, 123) for _ in range(6)))
+                            for _ in range(12)) + b'\x1b[0m'
+        elif kind == 'unicode':
+            line = ' '.join(rng.choice(UNICODE_WORDS) for _ in range(rng.randrange(4, 16))).encode()
+        else:
+            raise ValueError(f'Unknown output kind {kind}')
+        lines.append(line + b'\r\n')
+        size += len(lines[-1])
+    return b''.join(lines)
+
+
+def sequence(result_path, steps):
+    original = termios.tcgetattr(0)
+    tty.setraw(0)
+    try:
+        Path(result_path + '.ready').touch()
+        for index, step in enumerate(steps):
+            kind, amount = step.split(':')
+            data = output(kind, int(amount))
+            go = Path(f'{result_path}.go.{index}')
+            while not go.exists():
+                time.sleep(.01)
+            start = time.monotonic()
+            write_all(data)
+            written = time.monotonic()
+            write_all(b'\x1b[6n')
+            answer = b''
+            while not answer.endswith(b'R'):
+                part = os.read(0, 64)
+                if not part:
+                    return
+                answer += part
+            path = Path(f'{result_path}.step.{index}.json')
+            temporary = path.with_suffix('.tmp')
+            temporary.write_text(json.dumps({'kind': kind, 'amount': int(amount), 'bytes': len(data), 'start': start,
+                                             'written': written, 'answered': time.monotonic()}))
+            temporary.replace(path)
+        while os.read(0, 4096):
+            pass
+    finally:
+        termios.tcsetattr(0, termios.TCSANOW, original)
 
 
 def fill(result_path, history):
@@ -227,6 +296,8 @@ def main():
         return transfer(sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5], sys.argv[6])
     if sys.argv[1:2] == ['fill']:
         return fill(sys.argv[2], int(sys.argv[3]))
+    if sys.argv[1:2] == ['sequence']:
+        return sequence(sys.argv[2], sys.argv[3:])
     if sys.argv[1:2] == ['stream']:
         return stream(int(sys.argv[2]), sys.argv[3:4] == ['away'])
     mode, result_path, *rest = sys.argv[1:]
