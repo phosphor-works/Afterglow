@@ -4319,6 +4319,9 @@ bool TerminalWindow::handleShortcut(QKeyEvent* e)
                                               Action::ToggleFullscreen,
                                               Action::TogglePaneZoom,
                                               Action::ToggleReadOnly,
+                                              Action::ToggleSyncInput,
+                                              Action::MonitorActivity,
+                                              Action::MonitorSilence,
                                               Action::NotifyOnFinish};
     const auto heldRepeat = [e](Action action) {
         return e->isAutoRepeat()
