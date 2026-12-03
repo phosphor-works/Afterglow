@@ -196,6 +196,40 @@ TEST_F(ScriptMuxTest, MuxNewDetachedThenMuxKill)
     EXPECT_TRUE(again->data.isEmpty());
 }
 
+// mux_rename gives a session a free name: the daemon lists it by the new
+// name. A name that another session has is refused with the daemon's error.
+TEST_F(ScriptMuxTest, MuxRenameGivesASessionANewName)
+{
+    ASSERT_TRUE(m_daemon.start()) << m_daemon.errors();
+    const QStringList cat{QString::fromStdString(MuxTest::programInPath("cat"))};
+    for (const char* name : {"work", "other"}) {
+        const auto made = apply(effect("mux_new",
+                                       {{QStringLiteral("name"), QString::fromLatin1(name)},
+                                        {QStringLiteral("command"), cat},
+                                        {QStringLiteral("detach"), true}}));
+        ASSERT_TRUE(made);
+        ASSERT_TRUE(made->error.isEmpty()) << made->error.toStdString() << m_daemon.errors();
+    }
+    const auto renamed = apply(effect(
+        "mux_rename",
+        {{QStringLiteral("name"), QStringLiteral("work")}, {QStringLiteral("new_name"), QStringLiteral("play")}}));
+    ASSERT_TRUE(renamed);
+    EXPECT_TRUE(renamed->error.isEmpty()) << renamed->error.toStdString();
+    EXPECT_EQ(renamed->data.value(QStringLiteral("name")).toString(), QStringLiteral("play"));
+    EXPECT_TRUE(MuxTest::waitFor([&] {
+        return listed("play") && !listed("work");
+    }));
+    const auto taken = apply(effect(
+        "mux_rename",
+        {{QStringLiteral("name"), QStringLiteral("play")}, {QStringLiteral("new_name"), QStringLiteral("other")}}));
+    ASSERT_TRUE(taken);
+    EXPECT_FALSE(taken->error.isEmpty());
+    EXPECT_EQ(taken->code, QStringLiteral("operation_failed"));
+    EXPECT_TRUE(listed("play"));
+    for (const char* name : {"play", "other"})
+        apply(effect("mux_kill", {{QStringLiteral("name"), QString::fromLatin1(name)}}));
+}
+
 // An attach that no window can show fails. A mux_new that must show its
 // session and cannot ends the session again, so that no session that the
 // script did not get runs on.

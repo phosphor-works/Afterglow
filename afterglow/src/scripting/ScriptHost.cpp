@@ -548,6 +548,7 @@ const EffectKind Kinds[] = {
     {"mux_new", false, true, {}, true},
     {"mux_attach", false, true, {}, false},
     {"mux_detach", false, true, {}, false},
+    {"mux_rename", false, false, {}, false},
     {"mux_kill", false, true, {}, false},
 };
 
@@ -565,6 +566,14 @@ QString checkMux(const QString& kind, const QVariantMap& raw, QVariantMap& effec
     if ((named || !name.toString().isEmpty()) && !AfterglowMux::validSessionName(name.toString().toStdString()))
         return QStringLiteral("%1: a session name is %2").arg(kind, QLatin1String(AfterglowMux::SessionNameRule));
     effect.insert(QStringLiteral("name"), name.toString());
+    if (kind == QLatin1String("mux_rename")) {
+        const QVariant to = raw.value(QStringLiteral("new_name"));
+        if (to.typeId() != QMetaType::QString)
+            return QStringLiteral("mux_rename: new_name must be a string");
+        if (!AfterglowMux::validSessionName(to.toString().toStdString()))
+            return QStringLiteral("mux_rename: a session name is %1").arg(QLatin1String(AfterglowMux::SessionNameRule));
+        effect.insert(QStringLiteral("new_name"), to.toString());
+    }
     if (named)
         return {};
     const QVariant cwd = raw.value(QStringLiteral("cwd"));

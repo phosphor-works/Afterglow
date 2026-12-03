@@ -1396,6 +1396,7 @@ They do not reach a daemon of another host.
 | `afterglow.mux_new` with `detach = false` | Also `window_id`, `reused`, and `pane_id`: the ID of the first pane in the window that shows the session. |
 | `afterglow.mux_attach(name)` | `name`, `window_id` and `reused`. `reused` is true when a window showed the session before the call, or opened for an earlier call that had not ended. |
 | `afterglow.mux_detach(name)` | `name`. The session continues to run. |
+| `afterglow.mux_rename(name, new_name)` | `name`: the new name. The windows of the session and `afterglow ctl --session` follow it. A name that another session has gives the daemon's error. |
 | `afterglow.mux_kill(name)` | `name`. For a session that does not exist, the error is the daemon's. |
 
 `afterglow.mux_new` takes these options. Each option can be absent, which gives its default:
@@ -1419,7 +1420,7 @@ A directory that does not exist, a daemon that cannot start and an error of the 
 
 `mux_new`, `mux_detach` and `mux_kill` are [structural effects](#execution-limits). `mux_detach` closes the windows that show the session.
 `mux_attach` is structural only when it opens a window. When a window shows the session, it focuses that window and uses the budget of other effects only.
-`mux_sessions` is not structural.
+`mux_sessions` and `mux_rename` are not structural.
 
 Each session in `sessions`, and in `ev.sessions` of `on_mux_changed`, has these fields:
 
@@ -1514,6 +1515,7 @@ The [typed declarations](../afterglow/src/scripting/afterglow.d.luau) give the s
 | `afterglow.mux_new` | `(options: { name: string?, cwd: string?, command: (string \| { string })?, agent: boolean?, detach: boolean? }?) -> Effect` |
 | `afterglow.mux_attach` | `(name: string) -> Effect` |
 | `afterglow.mux_detach` | `(name: string) -> Effect` |
+| `afterglow.mux_rename` | `(name: string, new_name: string) -> Effect` |
 | `afterglow.mux_kill` | `(name: string) -> Effect` |
 
 ## See also

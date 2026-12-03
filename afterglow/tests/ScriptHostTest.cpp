@@ -9551,6 +9551,9 @@ return { on_bell = function(ev)
         afterglow.mux_kill("bad name"),
         afterglow.mux_new({name = "work", cwd = "/tmp", command = {"htop"}, detach = false}),
         afterglow.mux_detach("work"),
+        afterglow.mux_rename("work", 5),
+        afterglow.mux_rename("work", "bad name"),
+        afterglow.mux_rename("work", "next"),
     }
 end }
 )");
@@ -9562,8 +9565,10 @@ end }
     // Three structural slots: the refused effects used none.
     EXPECT_EQ(kinds,
               (QStringList{QStringLiteral("mux_sessions"), QStringLiteral("mux_new"), QStringLiteral("mux_new"),
-                           QStringLiteral("mux_detach")}));
-    ASSERT_EQ(rec.applied.size(), 4);
+                           QStringLiteral("mux_detach"), QStringLiteral("mux_rename")}));
+    ASSERT_EQ(rec.applied.size(), 5);
+    EXPECT_EQ(rec.applied[4][QStringLiteral("name")], QStringLiteral("work"));
+    EXPECT_EQ(rec.applied[4][QStringLiteral("new_name")], QStringLiteral("next"));
     // Absent fields take their defaults: the daemon names the session, it
     // starts in the home directory, and it runs detached.
     const QVariantMap defaults = rec.applied[1];
@@ -9582,10 +9587,11 @@ end }
             refused << result.second;
     // The rule of a name is the daemon's (AfterglowMux::SessionNameRule).
     const char* const reasons[] = {
-        "mux_new: name must be a string",    "mux_new: a session name is 1 to 64 ASCII letters",
-        "cwd must be a string without NUL",  "mux_new: agent must be a boolean",
-        "mux_new: detach must be a boolean", "mux_attach: a session name is 1 to 64 ASCII letters",
-        "mux_attach: name must be a string", "mux_kill: a session name is 1 to 64 ASCII letters"};
+        "mux_new: name must be a string",        "mux_new: a session name is 1 to 64 ASCII letters",
+        "cwd must be a string without NUL",      "mux_new: agent must be a boolean",
+        "mux_new: detach must be a boolean",     "mux_attach: a session name is 1 to 64 ASCII letters",
+        "mux_attach: name must be a string",     "mux_kill: a session name is 1 to 64 ASCII letters",
+        "mux_rename: new_name must be a string", "mux_rename: a session name is 1 to 64 ASCII letters"};
     ASSERT_EQ(refused.size(), qsizetype(std::size(reasons))) << refused.join(QStringLiteral(" | ")).toStdString();
     for (qsizetype i = 0; i < refused.size(); ++i)
         EXPECT_TRUE(refused[i].startsWith(QLatin1String(reasons[i]))) << i << ": " << refused[i].toStdString();
