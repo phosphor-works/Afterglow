@@ -12,6 +12,7 @@
 #include <array>
 #include <climits>
 #include <cmath>
+#include <cstring>
 #include <deque>
 #include <map>
 #include <optional>
@@ -82,6 +83,10 @@ constexpr std::uint8_t ShellContinuation = 8;
 constexpr std::uint8_t RowWrapped = 1;
 constexpr std::uint8_t RowPromptStart = 2;
 constexpr int RowLineSizeShift = 2;
+/// A row of text: characters below U+0100 in the default style, width 1, as
+/// a text row of the history keeps them (Row::text). Its bytes follow its
+/// count, one for each cell, in place of the two varints of each cell.
+constexpr std::uint8_t RowText = 16;
 
 class Out
 {
@@ -267,16 +272,6 @@ void sendIfChanged(std::string& out, Tag tag, std::string& payload, std::string&
     sent = std::move(payload);
 }
 
-/// FNV-1a of @p bytes, going on from @p h for more than one piece.
-std::uint64_t fnv(std::string_view bytes, std::uint64_t h = 1469598103934665603ull)
-{
-    for (const char c : bytes) {
-        h ^= std::uint8_t(c);
-        h *= 1099511628211ull;
-    }
-    return h;
-}
-
 // The longest strings that a reader takes: the title, which the writer cuts
 // at a character, the directory as the terminal bounds it, and an OSC 8
 // link. The fields of a status record and of a context have the bounds of
@@ -337,16 +332,31 @@ std::size_t varintSize(std::uint64_t v)
 using StyleDefinitions = std::unordered_map<std::uint32_t, Style>;
 using LinkDefinitions = std::unordered_map<std::uint32_t, std::pair<std::string, std::string>>;
 
+/// Adds the style ids of @p row's cells to @p styles, once for each run of
+/// a style, unsorted: neighbors mostly share one, and a sort of one id for
+/// each column took most of a frame of colored output.
+void addStyleRuns(const Row& row, std::vector<std::uint32_t>& styles)
+{
+    std::uint32_t last = StyleTable::DefaultId;
+    for (const Cell& c : row.cells) {
+        const std::uint32_t id = c.styleId();
+        if (id == last)
+            continue;
+        last = id;
+        if (id != StyleTable::DefaultId)
+            styles.push_back(id);
+    }
+}
+
 /// The style ids that the cells of @p row use, in @p styles, sorted and each
 /// once.
 void collectStyles(const Row& row, std::vector<std::uint32_t>& styles)
 {
-    for (const Cell& c : row.cells) {
-        if (c.styleId() != StyleTable::DefaultId)
-            styles.push_back(c.styleId());
+    addStyleRuns(row, styles);
+    if (styles.size() > 1) {
+        std::sort(styles.begin(), styles.end());
+        styles.erase(std::unique(styles.begin(), styles.end()), styles.end());
     }
-    std::sort(styles.begin(), styles.end());
-    styles.erase(std::unique(styles.begin(), styles.end()), styles.end());
 }
 
 /// The first byte of an encoded row.
@@ -394,18 +404,82 @@ void encodeRowExtras(Out& o, const Row& row)
 }
 
 /// Encodes @p row for a rows or history section.
-void encodeRow(std::string& out, const Row& row)
+/// The bits of Cell::rawPacked() above its style id: the width and the flags.
+constexpr int PackedFlagsShift = 24;
+constexpr std::uint32_t PackedStyleMask = (1u << PackedFlagsShift) - 1;
+static_assert(Cell().rawPacked() == 1u << PackedFlagsShift, "a blank cell has width 1 and style 0");
+
+/// Cell::rawPacked() as a row carries it: the width and the flags first, then
+/// the style id, so that a cell of the default style takes one byte, not four.
+constexpr std::uint32_t wirePacked(std::uint32_t packed)
+{
+    return (packed >> PackedFlagsShift) | ((packed & PackedStyleMask) << 4);
+}
+
+/// The inverse of wirePacked(), for a value below 2^28.
+constexpr std::uint32_t unwirePacked(std::uint32_t wire)
+{
+    return (wire >> 4) | ((wire & 0xf) << PackedFlagsShift);
+}
+
+/// The cells of @p row that its bytes carry. A screen row leaves out its
+/// blank cells at the end, which the reader puts back: a flood of short lines
+/// sent most of each row as blanks.
+int encodedCells(const Row& row, bool screen)
+{
+    int count = row.size();
+    if (screen) {
+        constexpr Cell blank;
+        while (count > 0 && row.at(count - 1).rawCodepoint() == blank.rawCodepoint()
+               && row.at(count - 1).rawPacked() == blank.rawPacked())
+            --count;
+    }
+    return count;
+}
+
+/// Whether the first @p count cells of @p row could be a text row
+/// (Row::text): characters below U+0100 in the default style, width 1, with
+/// no graphemes and no sized blocks.
+bool encodesAsText(const Row& row, int count)
+{
+    if (row.hasText())
+        return true;
+    if ((row.graphemes() && !row.graphemes()->empty()) || (row.multicell() && !row.multicell()->empty()))
+        return false;
+    constexpr Cell blank;
+    for (int x = 0; x < count; ++x) {
+        const Cell& c = row.cells[std::size_t(x)];
+        if (c.rawPacked() != blank.rawPacked() || c.rawCodepoint() > 0xff)
+            return false;
+    }
+    return true;
+}
+
+void encodeRow(std::string& out, const Row& row, bool screen)
 {
     Out o(out);
+    const int count = encodedCells(row, screen);
+    if (encodesAsText(row, count)) {
+        // One byte for each cell. A text row has no graphemes and no sized
+        // blocks, which a reader of a text row takes as none.
+        o.byte(rowFlags(row) | RowText);
+        o.varint(std::size_t(count));
+        if (row.hasText()) {
+            out.append(reinterpret_cast<const char*>(row.text.get()), std::size_t(count));
+        } else {
+            for (int x = 0; x < count; ++x)
+                out.push_back(char(row.cells[std::size_t(x)].rawCodepoint()));
+        }
+        return;
+    }
     o.byte(rowFlags(row));
     // A text row (Row::text) encodes as the cells that it stands for.
-    const int count = row.size();
     o.varint(std::size_t(count));
     for (int x = 0; x < count; ++x) {
         const Cell c = row.at(x);
         // The raw fields: the reader checks each part and maps the style id.
         o.varint(c.rawCodepoint());
-        o.varint(c.rawPacked());
+        o.varint(wirePacked(c.rawPacked()));
     }
     encodeRowExtras(o, row);
 }
@@ -449,24 +523,29 @@ std::size_t styleSize(const Style& s)
 /// What the styles @p ids of a row mean in @p table, for the hash of the row,
 /// or 0 for a row with no style. Between two frames a style id can be freed
 /// and taken again by another style, and a row rewritten with the same
-/// characters and that id. Inline: each row of each frame takes it.
+/// characters and that id. Inline: each row of each frame takes it, so it
+/// hashes the fields of each style as words, not its encoding byte by byte.
 [[gnu::always_inline]] inline std::uint64_t stylesHash(const StyleTable& table, const std::vector<std::uint32_t>& ids,
                                                        std::string& scratch)
 {
     if (ids.empty())
         return 0;
-    std::uint64_t h = fnv({});
+    std::uint64_t h = 0;
     for (const std::uint32_t id : ids) {
         const Style& definition = table.get(id);
-        scratch.clear();
-        encodeStyle(scratch, definition);
-        h = fnv(scratch, h);
+        const std::uint64_t words[3] = {
+            std::uint64_t(definition.fg.bits()) | (std::uint64_t(definition.bg.bits()) << 32),
+            std::uint64_t(definition.underlineColor.bits()) | (std::uint64_t(definition.attrs) << 32)
+                | (std::uint64_t(std::uint8_t(definition.underline)) << 48),
+            definition.link,
+        };
+        h = XXH3_64bits_withSeed(words, sizeof words, h);
         if (definition.link) {
             // Each string with its length, so that no two links hash as one.
             scratch.clear();
             Out(scratch).string(table.linkUri(definition.link));
             Out(scratch).string(table.linkId(definition.link));
-            h = fnv(scratch, h);
+            h = XXH3_64bits_withSeed(scratch.data(), scratch.size(), h);
         }
     }
     return h;
@@ -1277,7 +1356,7 @@ bool StateWriter::writeRows(std::string& out, const Terminal& t, int which, Scre
             continue;
         }
         row.clear();
-        encodeRow(row, source);
+        encodeRow(row, source, true);
         const std::size_t used = out.size() + definitions.bytes() + rows.size() + moves.size();
         // A row that does not fit by its own bytes waits without a look at
         // its definitions, which can be many.
@@ -1365,7 +1444,7 @@ void StateWriter::writeHistory(std::string& out, const Terminal& t, int which, S
         rowBytes.clear();
         rowStyles.clear();
         collectStyles(row, rowStyles);
-        encodeRow(rowBytes, row);
+        encodeRow(rowBytes, row, false);
         const std::size_t used = out.size() + definitions.bytes() + appends.size() + prepends.size() + 64;
         if (budget.anyRow && used + rowBytes.size() + 10 > budget.max)
             return false;
@@ -1452,9 +1531,9 @@ void StateWriter::writePages(std::string& out, const Terminal& t, Budget& budget
         for (std::uint64_t id = from; id < to; ++id) {
             const Row& row = s.absoluteRow(std::size_t(id - oldest));
             rowBytes.clear();
-            encodeRow(rowBytes, row);
+            encodeRow(rowBytes, row, false);
             rows += rowBytes;
-            collectStyles(row, pageStyles);
+            addStyleRuns(row, pageStyles);
         }
         std::sort(pageStyles.begin(), pageStyles.end());
         pageStyles.erase(std::unique(pageStyles.begin(), pageStyles.end()), pageStyles.end());
@@ -1971,20 +2050,50 @@ bool StateReader::apply(Terminal& t, std::string_view frame, std::string* error)
     // A row from the frame, its styles taken in the replica's table.
     const auto decodeRow = [&](In& r, Screen& s, ScreenState& st, Row& row, bool history) {
         const std::uint8_t flags = r.byte();
-        if (flags >> 4)
+        if (flags >> 5)
             return r.fail();
         row.wrapped = flags & RowWrapped;
         row.promptStart = flags & RowPromptStart;
         row.lineSize = LineSize((flags >> RowLineSizeShift) & 3);
-        // A history row can be shorter: it drops its trailing blank cells.
+        if (flags & RowText) {
+            // One byte for each cell: the codepoint, or 0 for an empty cell,
+            // in the default style (Row::text).
+            const std::uint64_t count = r.bounded(std::uint64_t(s.cols()));
+            const std::string_view bytes = r.bytes(std::size_t(count));
+            if (!r.ok())
+                return false;
+            if (!history) {
+                // A screen row keeps cells, with the blanks after its text.
+                row.cells.resize(std::size_t(s.cols()));
+                for (std::size_t x = 0; x < bytes.size(); ++x)
+                    row.cells[x].setCodepoint(std::uint8_t(bytes[x]));
+                return true;
+            }
+            if (bytes.empty()) {
+                Screen::compact(row);
+                return true;
+            }
+            row.text = std::make_unique<std::uint8_t[]>(bytes.size());
+            std::memcpy(row.text.get(), bytes.data(), bytes.size());
+            row.textSize = std::uint16_t(bytes.size());
+            row.plain = true;
+            return true;
+        }
+        // A row can be shorter: a history row drops its trailing blank cells,
+        // and a screen row has them back after its own (encodedCells()).
         const std::uint64_t count = r.bounded(std::uint64_t(s.cols()));
-        if (!r.ok() || (!history && count != std::uint64_t(s.cols())))
+        if (!r.ok())
             return r.fail();
         row.cells.resize(std::size_t(count));
         bool plain = true;
+        // The last style of the row, which the next cells mostly share: they
+        // take a reference to the id that it got, without a lookup of their
+        // own in each table.
+        std::uint32_t lastTheirs = StyleTable::DefaultId;
+        std::uint32_t lastOurs = StyleTable::DefaultId;
         for (Cell& c : row.cells) {
             const std::uint32_t cp = std::uint32_t(r.bounded(0xffffffffu));
-            const std::uint32_t packed = std::uint32_t(r.bounded(0xffffffffu));
+            const std::uint32_t packed = unwirePacked(std::uint32_t(r.bounded((1u << 28) - 1)));
             if (!r.ok())
                 return false;
             c = Cell::fromRaw(cp, packed);
@@ -1996,7 +2105,10 @@ bool StateReader::apply(Terminal& t, std::string_view frame, std::string* error)
             if (c.codepoint() > 0x10FFFF || c.width() > 2 || (packed >> 28) != 0)
                 return r.fail();
             std::uint32_t ours = StyleTable::DefaultId;
-            if (theirs != StyleTable::DefaultId) {
+            if (theirs != StyleTable::DefaultId && theirs == lastTheirs) {
+                s.m_styles.retain(lastOurs);
+                ours = lastOurs;
+            } else if (theirs != StyleTable::DefaultId) {
                 const auto def = st.styles.find(theirs);
                 if (def == st.styles.end())
                     return r.fail();
@@ -2028,6 +2140,8 @@ bool StateReader::apply(Terminal& t, std::string_view frame, std::string* error)
                 }
                 ours = s.m_styles.acquire(style);
                 plain = false;
+                lastTheirs = theirs;
+                lastOurs = ours;
             }
             c.setStyleId(ours);
         }
@@ -2073,6 +2187,8 @@ bool StateReader::apply(Terminal& t, std::string_view frame, std::string* error)
         row.plain = history && plain;
         if (history && r.ok())
             Screen::compact(row);
+        else if (r.ok())
+            row.cells.resize(std::size_t(s.cols()));
         return r.ok();
     };
     // Whether two rows of the screen read as the same text.
