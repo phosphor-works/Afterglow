@@ -7,7 +7,8 @@ The Phosphor and plain packs of Shaders.overview, tabTransition and paneEffects 
 only while their event shows. At the ends of an event the window must show
 as it does with no effect, pixel for pixel, or the picture jumps when the
 pack stops. In the middle of an event the picture must differ, or the pack draws
-nothing. afterglow_renderpng draws with Vulkan, which needs a Wayland
+nothing. A window dock that hides in the overview fades by the overview's
+amount, from the dock to what is under it. afterglow_renderpng draws with Vulkan, which needs a Wayland
 display: without a display or a Vulkan device the test exits with 77, which
 CTest reports as skipped. It runs on the wayland platform with the generic
 platform theme, so that the desktop's theme plugin is not loaded.
@@ -186,6 +187,32 @@ def main():
             check(halfway != render(*there, "--overview-position", "1"),
                   "a highlight on its way does not light the card between")
             print(family + "-overview: passed", flush=True)
+
+        # A window dock with hide_in_overview fades out by the overview's
+        # amount: whole at 0, gone at 1, and between, the mix of the two in
+        # each premultiplied channel, also where the window is translucent.
+        text = ("--dock", "bottom:2:\x1b[41m red \x1b[0m dock text")
+        dock = (*text, "--overview", "through", "--hide-docks")
+        for opacity in ("1", "0.6"):
+            whole = render(*text, "--opacity", opacity)
+            ends = [render(*dock, "--opacity", opacity, "--overview-amount", amount) for amount in ("0", "1")]
+            half = render(*dock, "--opacity", opacity, "--overview-amount", "0.5")
+            width, height, channels, _ = half
+            check(channels == 4, "an RGBA picture")
+            # The dock is the bottom 2 of 14 rows: the bottom eighth is in it.
+            bottom = slice((height - height // 8) * width * 4, None)
+            check(ends[0][3][bottom] == whole[3][bottom], "a dock shows whole while the overview is shut", opacity)
+            check(ends[1][3][bottom] != whole[3][bottom], "a dock does not show while the overview is open", opacity)
+
+            def premultiplied(picture, at):
+                data = picture[3]
+                return [data[at + c] * (data[at + 3] / 255 if c < 3 else 1) for c in range(4)]
+            worst = 0.0
+            for at in range(0, width * height * 4, 4):
+                low, high, mid = premultiplied(ends[0], at), premultiplied(ends[1], at), premultiplied(half, at)
+                worst = max(worst, *(abs(mid[c] - (low[c] + high[c]) / 2) for c in range(4)))
+            check(worst <= 2, "a dock half faded is the mix of the two ends", opacity, worst)
+        print("docks that fade in the overview: passed", flush=True)
 
         # The two families differ in their look, not only in their names.
         for options in (("--tab-transition", "{}-tabs", "--transition-progress", "0.5"),

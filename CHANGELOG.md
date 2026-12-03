@@ -196,7 +196,7 @@ Native desktop tests use KDE Plasma and KWin. Other compositors and screen reade
 - `on_overview_changed` tells scripts when an overview opens and closes. `overview_move` also takes a direction: left, right, up or down.
 - In the pane overview, a finished key chord whose target is a script command runs that command for the highlighted pane.
 - `on_key_mode_ended` tells a script that its key mode ended for another reason than its own `end_key_mode`: the end key, an error, the overview that closed, a key mode in another window, or a closed window.
-- A docked area of a window can hide while the pane overview shows (`hide_in_overview`).
+- A docked area of a window can fade out while the pane overview shows (`hide_in_overview`).
 - A script's pane records give the program status of OSC 7501 (`status`, `status_text`), the shell state, whether the prompt has typed text, the last exit code, and the mux session of the pane.
 - Scripts list and control the sessions of the mux daemon of this computer: `mux_sessions`, `mux_new`, `mux_attach`, `mux_detach` and `mux_kill`. `on_mux_changed` tells them when a session starts, ends or changes its state. A script starts an agent session only while `Scripts.allowAgentSessions` is on, which is off by default.
 - `Scripts.config.<id>` sets the options of a script or package in `config.json`, and `ev.config` gives them in `on_load` and `on_config_changed`. `ev.keybinds` gives the leader key and the keys of the script's commands.

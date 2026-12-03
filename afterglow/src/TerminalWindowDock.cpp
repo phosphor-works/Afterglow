@@ -812,7 +812,7 @@ bool TerminalWindow::showsDock(const DockArea* dock) const
 
 bool TerminalWindow::hiddenByOverview(const DockArea& dock) const
 {
-    // Until the close has eased out, as the frame draws it (renderNow).
+    // Until the close has eased out: the frame fades it in by then (renderNow).
     return dock.hidesInOverview() && overviewShowing();
 }
 

@@ -321,8 +321,8 @@ int run(QGuiApplication& app)
                         "overview for its bottom badges, in logical px (default 0)."),
          QStringLiteral("px")});
     parser.addOption({QStringLiteral("hide-docks"),
-                      QStringLiteral("With --overview: the --dock docks hide in the overview, as hide_in_overview "
-                                     "makes them, and the cards can go where they were.")});
+                      QStringLiteral("With --overview: the --dock docks fade out by --overview-amount, as "
+                                     "hide_in_overview makes them, and the cards can go where they are.")});
     parser.addOption({QStringLiteral("highlight-from"),
                       QStringLiteral("The pane that the overview's highlight left, counting every tab (default none): "
                                      "with --overview-position, how far the highlight has gone from it."),
@@ -1393,8 +1393,14 @@ int run(QGuiApplication& app)
         const int badges = int(std::lround(parser.value(QStringLiteral("overview-badges")).toDouble()
                                            * parser.value(QStringLiteral("dpr")).toDouble()));
         overview->cardArea.setBottom(std::max(overview->cardArea.top(), overview->cardArea.bottom() - badges));
-        if (parser.isSet(QStringLiteral("hide-docks")))
-            docks.clear();
+        // As the window fades them: by how far the overview is open.
+        if (parser.isSet(QStringLiteral("hide-docks"))) {
+            for (auto& dock : docks)
+                dock.opacity = 1.0f - std::clamp(overview->amount, 0.0f, 1.0f);
+            std::erase_if(docks, [](const auto& dock) {
+                return dock.opacity <= 0.0f;
+            });
+        }
         for (int tab = 0; tab < tabCount; ++tab) {
             if (tab == currentTab)
                 continue;
