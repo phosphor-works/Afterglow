@@ -331,6 +331,9 @@ It reports an entry of `Scripts.packages` that names no script or package as `un
 | `afterglow pkg fork ID` | Copies a bundled or installed package into the scripts directory beside `config.json`, and prints the directory of the copy. Change the copy there. It overrides the package, and it is on or off as the package was. |
 | `afterglow pkg unfork ID` | Removes the copy that `fork` made, after a question, and the bundled or installed package is used again. `--yes` does not ask. It refuses a package that has no bundled or installed copy. |
 
+With Home Manager, `programs.afterglow.packages.<id>.enable` sets the same entries (see
+[Home Manager](BUILD.md#home-manager)).
+
 Each command takes `--config FILE`, the config file to read and write. The scripts directory is beside that file.
 `afterglow pkg list` reads the manifests only. `afterglow ctl scripts` shows what a running Afterglow loaded, and the errors of a load.
 

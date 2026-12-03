@@ -164,8 +164,34 @@ It fetches the archives that `cmake/AfterglowDependencies.cmake` pins, and the a
 | Command | Result |
 | --- | --- |
 | `nix build .#default` | Builds the package into `result` |
-| `nix flake check` | Builds the package and runs the tests in the sandbox. The sandbox has no Wayland display, so the tests that draw with Vulkan report Skipped. |
+| `nix flake check` | Builds the package and runs the tests in the sandbox. The sandbox has no Wayland display, so the tests that draw with Vulkan report Skipped. It also checks the Home Manager module. |
 | `nix develop` | Opens a shell with the build dependencies, `ccache` and `clang-tools` |
+
+### Home Manager
+
+The flake has a Home Manager module, `homeManagerModules.default`, with the options `programs.afterglow`:
+
+```nix
+{ inputs, ... }:
+{
+  imports = [ inputs.afterglow.homeManagerModules.default ];
+  programs.afterglow = {
+    enable = true;
+    packages.agent-fleet.enable = true;
+  };
+}
+```
+
+| Option | Value |
+| --- | --- |
+| `enable` | Installs Afterglow |
+| `package` | The package to install. The default is the package of the flake, built against the `pkgs` of Home Manager. |
+| `packages.<id>.enable` | Turns the script or package `<id>` on (`true`, the default of the option) or off, as `afterglow pkg enable` and `disable` do |
+
+Afterglow writes `config.json` itself, so the module does not own that file.
+At each activation, it writes `Scripts.packages.<id>.enabled` for each package that `packages` names, and keeps the rest of the file.
+A package that `packages` does not name keeps its state in the file.
+When `config.json` is a link into the Nix store, the file is read-only: the activation changes nothing and prints a message.
 
 ## Build aglow and aglow-mux alone
 
