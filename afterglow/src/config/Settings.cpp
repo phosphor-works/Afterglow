@@ -937,6 +937,10 @@ PhosphorConfig::Schema buildSchema()
                       "Command for opening links. Afterglow splits it into words, adds the URL as the last "
                       "argument and runs it without a shell. Quotes keep spaces in one word. An empty value uses the "
                       "desktop browser.")),
+        stringKey(QStringLiteral("searchUrl"), d.links.searchUrl,
+                  QStringLiteral("The web search that Search the Web in the context menu opens for the selected text. "
+                                 "%s stands for the text, encoded for a URL. Afterglow opens it as other links open, "
+                                 "only when you choose the item. An empty value removes the item.")),
         {QStringLiteral("openFilesWith"), stringList(d.links.openFilesWith), QMetaType::QVariantList,
          QStringLiteral(
              "Program and arguments that open a file link, a list of 1 to %1 strings such as [\"kate\", \"--line\", "
@@ -2489,6 +2493,16 @@ Settings SettingsStore::read()
     s.links.detectPaths = st.read<bool>(LinksGroup, QStringLiteral("detectPaths"));
     s.links.openWith = st.read<QString>(LinksGroup, QStringLiteral("openWith")).trimmed();
     s.links.remoteClients = strings(LinksGroup, QStringLiteral("remoteClients"));
+    s.links.searchUrl = st.read<QString>(LinksGroup, QStringLiteral("searchUrl")).trimmed();
+    if (!s.links.searchUrl.isEmpty()) {
+        // A URL with a scheme once the text is in it, as openLink needs.
+        const QUrl example(QString(s.links.searchUrl).replace(QLatin1String("%s"), QLatin1String("text")));
+        if (!s.links.searchUrl.contains(QLatin1String("%s")) || !example.isValid() || example.scheme().isEmpty()) {
+            problem(QStringLiteral("Links.searchUrl \"%1\" must be a URL with a scheme and %s for the text. Using %2")
+                        .arg(s.links.searchUrl, LinkSettings{}.searchUrl));
+            s.links.searchUrl = LinkSettings{}.searchUrl;
+        }
+    }
     // Each argument as it is: an empty or spaced one can be what the program wants.
     s.links.openFilesWith.clear();
     if (const QVariantList arguments = st.read<QVariantList>(LinksGroup, QStringLiteral("openFilesWith"));

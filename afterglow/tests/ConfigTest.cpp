@@ -1431,6 +1431,27 @@ TEST_F(ConfigTest, PathLinksDefaultOnAndOpenFilesWithIsChecked)
     EXPECT_TRUE(mentions(capped.problems(), QStringLiteral("1 to %1 strings").arg(MaxHintCommandArguments)));
 }
 
+// Links.searchUrl is a URL with a scheme and %s, or empty for no Search
+// the Web item. Another value is a problem, and the default stays.
+TEST_F(ConfigTest, TheWebSearchIsAUrlWithAPlaceForTheText)
+{
+    const QString fallback = QStringLiteral("https://duckduckgo.com/?q=%s");
+    SettingsStore defaults(write(QStringLiteral("default.json"), "{}"));
+    EXPECT_EQ(defaults.settings().links.searchUrl, fallback);
+    SettingsStore google(
+        write(QStringLiteral("google.json"), R"({"Links": {"searchUrl": " https://www.google.com/search?q=%s "}})"));
+    EXPECT_EQ(google.settings().links.searchUrl, QStringLiteral("https://www.google.com/search?q=%s"));
+    EXPECT_TRUE(google.problems().isEmpty()) << google.problems().join(QLatin1Char('\n')).toStdString();
+    SettingsStore none(write(QStringLiteral("none.json"), R"({"Links": {"searchUrl": ""}})"));
+    EXPECT_TRUE(none.settings().links.searchUrl.isEmpty());
+    for (const char* value : {"https://www.google.com/search", "duckduckgo.com/?q=%s", "%s"}) {
+        const QString config = QStringLiteral(R"({"Links": {"searchUrl": "%1"}})").arg(QString::fromUtf8(value));
+        SettingsStore store(write(QStringLiteral("config.json"), config.toUtf8()));
+        EXPECT_EQ(store.settings().links.searchUrl, fallback) << value;
+        EXPECT_TRUE(mentions(store.problems(), QStringLiteral("Links.searchUrl"))) << value;
+    }
+}
+
 TEST_F(ConfigTest, TheLinkModifierCanBeSuper)
 {
     SettingsStore store(write(QStringLiteral("links.json"), R"({"Links": {"modifier": "super"}})"));
@@ -3841,6 +3862,8 @@ TEST_F(ConfigTest, EverySettingReachesTheSettings)
                 value = QStringLiteral("#123456");
             } else if (def.key.endsWith(QLatin1String("Curve")) || name == QLatin1String("QuickTerminal.curve")) {
                 value = QStringLiteral("spring:30,1");
+            } else if (name == QLatin1String("Links.searchUrl")) {
+                value = QStringLiteral("https://example.org/?q=%s");
             } else if (name == QLatin1String("Hints.alphabet")) {
                 value = QStringLiteral("qwer");
             } else if (name == QLatin1String("Font.features")) {

@@ -381,9 +381,23 @@ Afterglow opens OSC 8 links, plain-text URLs and file paths with a click while y
 | `Links.openFilesWith` | empty | Program and arguments that open a file path. Empty opens the path as a `file://` URL. |
 | `Links.remoteClients` | `ssh`, `mosh-client`, `et`, `telnet`, `rlogin` | Programs that connect to another host. While one of them runs in a pane, the pane has no path links. |
 | `Links.schemes` | `http`, `https`, `mailto`, `ftp`, `file` | Schemes that open without a prompt. Other schemes ask first. |
+| `Links.searchUrl` | `https://duckduckgo.com/?q=%s` | The web search of Search the Web in the context menu. `%s` is the selected text. Empty removes the item. |
 | `Hints.alphabet` | `asdfjklghqweruiopzxcvbnmty` | Letters that label hints and URL hints |
 | `show_urls_open` | Ctrl+Shift+G | Labels the URLs on screen and opens the selected URL |
 | `show_urls_copy` | Ctrl+Shift+Y | Labels the URLs on screen and copies the selected URL |
+
+### Search the web
+
+When a pane has a selection, the context menu has the item Search the Web.
+It opens `Links.searchUrl` with the selected text in place of `%s`, as Afterglow opens other links.
+Nothing goes to the search before you choose the item.
+
+| Limit | Value | At the limit |
+| --- | --- | --- |
+| Query | 1,000 characters | Afterglow sends the first 1,000 characters |
+
+The query is the selection on one line: each run of spaces and line ends becomes one space.
+For example, set `"searchUrl": "https://www.google.com/search?q=%s"` in the `Links` group to search with Google.
 
 ### File paths
 
@@ -499,7 +513,7 @@ The menu has these groups, from the top:
 | --- | --- |
 | A link under the pointer | Open Link, Copy Link Address |
 | Clipboard | Copy, Paste |
-| Text | Select All, Find… |
+| Text | Select All, Find…, and Search the Web while the pane has a selection |
 | Terminal | Clear Screen and Scrollback, Clear Scrollback, Save Scrollback…, Reset Terminal |
 | Pane submenu | Change Pane Title…, Zoom Pane, the four splits, Equalize Splits, Move Pane to New Tab, Move Pane to New Window, Close Pane, Close Other Panes |
 | Tab submenu | The items of the menu of the current tab |
