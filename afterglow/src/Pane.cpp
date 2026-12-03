@@ -1074,6 +1074,9 @@ void Pane::applyPreedit()
     if (m_preedit.empty() || !s.cursorVisible || s.cursorY >= s.rows) {
         return;
     }
+    // The composition is not the terminal's: the next capture converts the
+    // row again.
+    s.forgetRow(s.cursorY);
     std::vector<std::pair<std::u32string, int>> cells;
     int total = 0;
     int caretCol = -1;

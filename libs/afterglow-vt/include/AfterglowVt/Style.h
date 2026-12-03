@@ -206,6 +206,12 @@ public:
     {
         return m_linkBytes;
     }
+    /// Changes when an id takes another style, and is never the same for two
+    /// tables: what a cache keeps for style ids holds while it stays.
+    std::uint64_t epoch() const noexcept
+    {
+        return m_epoch;
+    }
 
 private:
     struct Link
@@ -264,6 +270,9 @@ private:
     std::unordered_map<std::string, std::uint32_t> m_linkLookup;
     std::size_t m_linkBytes = 0;
 
+    static std::uint64_t nextEpoch() noexcept;
+
+    std::uint64_t m_epoch = nextEpoch();
     std::vector<Style> m_styles;
     std::vector<std::uint32_t> m_refs;
     std::vector<std::uint32_t> m_free;

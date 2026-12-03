@@ -178,6 +178,8 @@ void PaneSnapshot::applyBidi(const AfterglowVt::Terminal& terminal)
             if (reordered.size() == std::size_t(cols)) {
                 std::copy(reordered.begin(), reordered.end(), cells.begin() + offset);
                 std::copy(rowMap.begin(), rowMap.end(), logicalToVisual.begin() + offset);
+                // Cells in visual order: the next capture converts the row again.
+                forgetRow(int(line.row - top));
             }
         }
     }

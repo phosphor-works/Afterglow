@@ -209,11 +209,49 @@ void PaneSnapshot::capture(const Terminal& t, const Selection* selection, const 
         AfterglowVt::UnderlineStyle underline = AfterglowVt::UnderlineStyle::None;
         bool backgroundOverride = false, backgroundUsesWindowOpacity = false, blinks = false;
     } byStyle;
+    // A row that is the same as at the last capture, under the same context,
+    // keeps its cells: a frame for a key changes one row of the screen, and
+    // converting every row of every frame took most of capture(). A
+    // selection or a match paints by position, so then every row converts.
+    RowContext context;
+    context.screen = &scr;
+    context.styles = scr.styles().epoch();
+    context.cols = cols;
+    context.rows = captureRows;
+    context.fg = defaultFg;
+    context.bg = defaultBg;
+    context.boldIsBright = options.boldIsBright;
+    context.minimumContrast = options.minimumContrast;
+    for (int i = 0; i < 256; ++i)
+        context.palette[std::size_t(i)] = packRgba(t.paletteColor(i));
+    for (const auto& transparent : t.transparentColors()) {
+        if (transparent)
+            context.transparent.emplace_back(packRgba(transparent->color), transparent->opacity);
+    }
+    const bool keepRows = !hasSelection && visibleMatches.empty();
+    const bool reuseRows = keepRows && context == m_rowContext && m_rowKeys.size() == std::size_t(captureRows);
+    m_rowContext = std::move(context);
+    m_rowKeys.resize(std::size_t(captureRows));
+    m_rowFlags.resize(std::size_t(captureRows));
+    constexpr std::uint8_t RowBlinks = 1, RowTransparent = 2;
     for (int y = 0; y < captureRows; ++y) {
         const Row& row = scr.absoluteRow(top + std::size_t(y));
         lineSizes[std::size_t(y)] = row.lineSize;
         const std::uint64_t rowId = scr.rowsDropped() + top + std::size_t(y);
         placeholders.reset();
+        const std::uint64_t rowKey = Screen::contentHash(row);
+        std::uint64_t& keptKey = m_rowKeys[std::size_t(y)];
+        std::uint8_t& rowFlags = m_rowFlags[std::size_t(y)];
+        if (reuseRows && rowKey != 0 && keptKey == rowKey) {
+            hasBlinkingText |= (rowFlags & RowBlinks) != 0;
+            hasTransparentBackgrounds |= (rowFlags & RowTransparent) != 0;
+            continue;
+        }
+        // Rows with what capture() keeps beside the cells (graphemes, links,
+        // image slices, sized blocks) convert again each time.
+        bool rowKept = keepRows && rowKey != 0;
+        bool rowBlinks = false;
+        bool rowTransparent = false;
         // A slice's pixel position is an int; rows beyond it show no image.
         const std::int64_t sliceY = std::int64_t(y) * ch;
         if (!rowHighlight.empty()) {
@@ -251,7 +289,7 @@ void PaneSnapshot::capture(const Terminal& t, const Selection* selection, const 
                 out.attrs = byStyle.attrs;
                 out.underline = byStyle.underline;
                 out.link = byStyle.link;
-                hasBlinkingText |= byStyle.blinks && !c.isEmpty();
+                rowBlinks |= byStyle.blinks && !c.isEmpty();
             } else {
                 const Style& st = scr.styles().get(c.styleId());
                 auto [fg, bg] = resolveColors(st);
@@ -268,7 +306,7 @@ void PaneSnapshot::capture(const Terminal& t, const Selection* selection, const 
                 if (adjustContrast) {
                     fg = contrastFor(fg, bg);
                 }
-                hasBlinkingText |= st.has(Attr::Blink) && !c.isEmpty();
+                rowBlinks |= st.has(Attr::Blink) && !c.isEmpty();
                 std::uint8_t fgAlpha = 255;
                 if (st.has(Attr::Faint)) {
                     fgAlpha = 128;
@@ -287,7 +325,7 @@ void PaneSnapshot::capture(const Terminal& t, const Selection* selection, const 
                         out.backgroundOverride = true;
                         out.backgroundUsesWindowOpacity = transparent->opacity < 0;
                         out.bg = packRgba(bg, std::uint8_t(std::lround(std::max(0.0, transparent->opacity) * 255.0)));
-                        hasTransparentBackgrounds = true;
+                        rowTransparent = true;
                         break;
                     }
                 }
@@ -351,6 +389,7 @@ void PaneSnapshot::capture(const Terminal& t, const Selection* selection, const 
                     }
                 }
                 out.cp = 0;
+                rowKept = false;
                 continue;
             }
             if (c.hasGrapheme()) {
@@ -360,7 +399,12 @@ void PaneSnapshot::capture(const Terminal& t, const Selection* selection, const 
                     out.grapheme = std::uint32_t(graphemes.size());
                 }
             }
+            rowKept = rowKept && out.link == 0 && out.mcScale == 0 && out.grapheme == 0;
         }
+        hasBlinkingText |= rowBlinks;
+        hasTransparentBackgrounds |= rowTransparent;
+        keptKey = rowKept ? rowKey : 0;
+        rowFlags = std::uint8_t((rowBlinks ? RowBlinks : 0) | (rowTransparent ? RowTransparent : 0));
     }
 
     cursorVisible = modes.cursorVisible && scr.viewportOffset() == 0;

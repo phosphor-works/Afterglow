@@ -108,6 +108,11 @@ public:
     {
         return m_rows[storedHistory() + std::size_t(y)];
     }
+    /// A hash of what @p row holds: its cells or its text, its size and its
+    /// flags. Rows with the same hash hold the same cells with the same style
+    /// ids. 0 for a row with graphemes or sized blocks, which a hash leaves
+    /// out: no other row is the same as it. Never 0 for any other row.
+    static std::uint64_t contentHash(const Row& row) noexcept;
     /// Row by absolute index: 0 is the oldest history row. An absent row
     /// (absentRows()) that no page holds reads as a blank row.
     const Row& absoluteRow(std::size_t index) const noexcept
