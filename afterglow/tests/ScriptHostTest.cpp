@@ -10467,6 +10467,53 @@ TEST_F(ScriptHostTest, AgentFleetKeepsRoomForBackgroundWorkWhileEventsStream)
     EXPECT_EQ(firstDiagnostic()[QStringLiteral("effect_errors")].toULongLong(), 0u);
 }
 
+// Docks that the dock budget holds back keep the draw timer running: its
+// calls cost no budget. A cancel at each such call needed a new timer, an
+// effect of the budget, at each later event.
+TEST_F(ScriptHostTest, AgentFleetKeepsTheDrawTimerWhileTheDockBudgetIsSpent)
+{
+    installPackage(QStringLiteral("agent-fleet"), QStringLiteral(AFTERGLOW_DATA_PACKAGES));
+    if (HasFatalFailure())
+        return;
+    WRITE(user, QStringLiteral("agent-fleet/config.json"), R"({"git":false,"ports":false,"subagent_scan":false})");
+    // Few panes: the load leaves room in the effect budget for timers.
+    for (quint32 pane = 100; pane < 104; ++pane) {
+        paneState.insert(pane,
+                         {{QStringLiteral("id"), pane},
+                          {QStringLiteral("window"), 1},
+                          {QStringLiteral("tab_id"), 10},
+                          {QStringLiteral("tab"), 0},
+                          {QStringLiteral("focused"), false},
+                          {QStringLiteral("command"), QStringLiteral("make")},
+                          {QStringLiteral("title"), QStringLiteral("build")}});
+    }
+    fleetWindow();
+    host->setEnabled(true);
+    pump();
+
+    rec.applied.clear();
+    rec.results.clear();
+    // Each event changes the header of another pane and the sidebar, and the
+    // draw timer's call follows it. The docks spend the dock budget before the
+    // stream ends. No tick comes: the host's budgets count real seconds.
+    for (int i = 0; i < 40; ++i) {
+        const quint32 pane = 100 + quint32(i % 4);
+        paneState[pane][QStringLiteral("title")] = QStringLiteral("t%1").arg(i);
+        host->dispatch(QStringLiteral("on_title"), pane, {{QStringLiteral("title"), QStringLiteral("t%1").arg(i)}});
+        host->dispatch(QStringLiteral("on_timer"), 0, {{QStringLiteral("name"), QStringLiteral("draw")}});
+    }
+    // The host applies timers itself: they show only in the results.
+    int timers = 0;
+    for (const auto& [effect, error] : std::as_const(rec.results)) {
+        if (effect.value(QStringLiteral("kind")) == QLatin1String("timer")
+            && effect.value(QStringLiteral("name")) == QLatin1String("draw"))
+            ++timers;
+    }
+    // The budget held docks back: the stream tested what it must.
+    EXPECT_LT(appliedOf(QStringLiteral("dock")).size(), 80) << appliedOf(QStringLiteral("dock")).size();
+    EXPECT_LE(timers, 1);
+}
+
 // A save of the toggles that fails for another cause than a conflict reads
 // and writes again a bounded number of times, and then stops, instead of a
 // loop that uses up the effect budget.
@@ -10484,20 +10531,32 @@ TEST_F(ScriptHostTest, AgentFleetStopsSavingAfterAWriteThatKeepsFailing)
     host->setEnabled(true);
     pump();
     int writes = 0;
+    int reads = 0;
     QObject context;
     QObject::connect(host.get(), &ScriptHost::effectApplied, &context,
-                     [&writes](const QString&, const QVariantMap& effect, const QString&) {
+                     [&writes, &reads](const QString&, const QVariantMap& effect, const QString&) {
                          if (effect.value(QStringLiteral("kind")) == QLatin1String("state_write"))
                              ++writes;
+                         else if (effect.value(QStringLiteral("kind")) == QLatin1String("state_read"))
+                             ++reads;
                      });
     EXPECT_EQ(fleetRun(QStringLiteral("toggle-sidebar"), {}).status.value_or(-1), 0);
-    await(
-        [] {
-            return false;
-        },
-        1500);
     // The write, and one after each of the two reads that follow a failure.
+    ASSERT_TRUE(await([&] {
+        return writes >= 3;
+    }));
+    // The result of the last write comes in the next turn of the event loop:
+    // a read after it would come in the same turn.
+    pump();
     EXPECT_EQ(writes, 3);
+    EXPECT_EQ(reads, 2);
+
+    // The save that gave up waits for nothing: the next change writes once.
+    ASSERT_TRUE(QFile::remove(stateDir.filePath(QStringLiteral("blocker"))));
+    writes = 0;
+    EXPECT_EQ(fleetRun(QStringLiteral("toggle-sidebar"), {}).status.value_or(-1), 0);
+    pump();
+    EXPECT_EQ(writes, 1);
 }
 
 // A change of the mux sessions waits for the draw timer, with the changes
