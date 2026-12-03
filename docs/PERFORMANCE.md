@@ -97,6 +97,11 @@ A commit is not the time that the display shows the frame.
 
 `terminal_compare.py` gives each terminal Monaspace Neon Var at 11 points and a scrollback limit of 100,000 lines. Its other settings are the defaults.
 It ran three rounds. In each round, the terminals ran in turn. The 1-minute load average was between 1.3 and 5.9.
+The Afterglow rows come from a later build, on 2026-12-03, on the same machine and in the same conditions.
+For these runs, the 1-minute load average was between 1.8 and 3.8.
+The other terminals keep their runs.
+The field `afterglow_rows` of the environment record names the commit.
+Afterglow's grid in these runs is 182×56, not the 212×59 of the first runs, with the same font file and the same settings.
 
 [DOOM-fire-zig](https://github.com/const-void/DOOM-fire-zig) draws a full-screen fire with 256-color SGR sequences and the `▀` character.
 Each frame is one write of 159 to 169 KiB to the terminal.
@@ -107,13 +112,13 @@ The cells per second column compares the terminals best, because the font and th
 
 | Terminal | Grid | Frames per second (three rounds) | Median | Cells per second |
 | --- | --- | --- | ---: | ---: |
-| Afterglow | 212×59 | 1,445, 1,560, 1,570 | 1,560 | 19.5 M |
+| Afterglow | 182×56 | 1,871, 1,876, 1,874 | 1,874 | 19.1 M |
 | Alacritty | 213×58 | 1,422, 1,558, 1,570 | 1,558 | 19.2 M |
 | foot | 213×60 | 1,527, 1,527, 1,529 | 1,527 | 19.5 M |
 | Ghostty | 212×56 | 1,193, 1,195, 1,247 | 1,195 | 14.2 M |
 | kitty | 213×56 | 1,049, 1,051, 1,051 | 1,051 | 12.5 M |
+| Afterglow, session pane | 182×56 | 1,013, 986, 1,007 | 1,007 | 10.3 M |
 | Konsole | 210×60 | 621, 621, 626 | 621 | 7.8 M |
-| Afterglow, session pane | 212×59 | 143, 145, 146 | 145 | 1.8 M |
 | tmux in kitty | 213×55 | 121, 121, 122 | 121 | 1.4 M |
 | tmux in foot | 213×59 | 112, 114, 114 | 114 | 1.4 M |
 
@@ -126,12 +131,12 @@ The table gives the median of the three rounds.
 | --- | ---: | ---: | ---: |
 | Ghostty | 613 | 132 | 217 |
 | foot | 264 | 382 | 151 |
-| Afterglow | 216 | 220 | 106 |
+| Afterglow | 234 | 232 | 109 |
 | kitty | 166 | 217 | 143 |
 | Alacritty | 140 | 198 | 126 |
+| Afterglow, session pane | 131 | 106 | 59 |
 | tmux in kitty | 74 | 40 | 9 |
 | tmux in foot | 70 | 40 | 8 |
-| Afterglow, session pane | 47 | 46 | 39 |
 | Konsole | 7 | 19 | 10 |
 
 ASCII lines have 20 to 119 random printable characters.
@@ -146,15 +151,17 @@ Idle is 3 seconds after the start.
 Scrollback full is after 102,160 rows of 73 characters, which fill the scrollback of 100,000 lines and the screen.
 After the output is after the 64 MiB of each kind of output.
 The PSS is the sum of the PSS of the terminal's processes, from `smaps_rollup`.
+PSS divides each shared page between the processes that map it.
+As a result, the PSS of a terminal also changes with the other programs that use the same libraries.
 The processes are those that the terminal runs, the tmux server of the tmux variants, and the `aglow-mux` daemon of the session pane. The pane program is not one of them.
 The GPU memory is the resident VRAM and GTT of the DRM clients of these processes, from their `fdinfo`.
 
 | Terminal | Idle PSS (MiB) | Scrollback full PSS (MiB) | After the output PSS (MiB) | VRAM (MiB) | GTT (MiB) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | tmux in foot | 30.4 | 86.1 | 119.3 | Not reported | Not reported |
-| Afterglow | 87.9 | 107.0 | 174.4 | 100.8 | 2.0 |
 | Ghostty | 110.2 | 112.5 | 120.9 | 112.1 | 16.0 |
-| Afterglow, session pane | 91.4 | 120.7 | 207.7 | 100.8 | 2.0 |
+| Afterglow | 96.4 | 115.4 | 182.7 | 100.8 | 2.0 |
+| Afterglow, session pane | 98.4 | 120.2 | 194.9 | 100.8 | 2.0 |
 | Konsole | 68.8 | 187.1 | 203.0 | Not reported | Not reported |
 | tmux in kitty | 133.0 | 188.6 | 227.7 | 53.4 | 16.0 |
 | foot | 25.3 | 281.7 | 358.1 | Not reported | Not reported |
@@ -270,17 +277,20 @@ The panes case draws 1, 4, 16 or 32 panes in one tab. Each pane program writes 6
 Each pane program first reports a shell on another host. As a result, `Shaders.paneEffects` marks every pane, and its pass runs in each frame.
 The variant with no pane effects draws the same panes without the pass.
 The table gives the GPU time of the whole frame, p50 / p95 in ms.
+The panes case ran again on 2026-12-03 with a later build, on the same machine and in the same conditions.
+In that build, the pass looks only at the pane under each pixel.
+The field `later_cases` of the environment record names the commit.
 
 | Panes | Size | No pane effects | `plain-panes` | `phosphor-panes` | Frame p95, `phosphor-panes` (ms) |
 | ---: | --- | ---: | ---: | ---: | ---: |
-| 1 | 1080p | 0.054 / 0.066 | 0.092 / 0.113 | 0.098 / 0.120 | 1.19 |
-| 4 | 1080p | 0.078 / 0.097 | 0.153 / 0.190 | 0.160 / 0.198 | 1.48 |
-| 16 | 1080p | 0.082 / 0.102 | 0.309 / 0.384 | 0.315 / 0.391 | 1.38 |
-| 32 | 1080p | 0.084 / 0.103 | 0.512 / 0.637 | 0.518 / 0.645 | 1.31 |
-| 1 | 4K | 0.184 / 0.228 | 0.317 / 0.391 | 0.340 / 0.420 | 1.83 |
-| 4 | 4K | 0.268 / 0.332 | 0.549 / 0.551 | 0.575 / 0.583 | 2.20 |
-| 16 | 4K | 0.312 / 0.314 | 1.183 / 1.185 | 1.209 / 1.210 | 3.03 |
-| 32 | 4K | 0.315 / 0.319 | 1.973 / 1.975 | 1.999 / 2.002 | 3.05 |
+| 1 | 1080p | 0.065 / 0.065 | 0.116 / 0.117 | 0.121 / 0.122 | 1.06 |
+| 4 | 1080p | 0.094 / 0.095 | 0.148 / 0.149 | 0.153 / 0.154 | 1.38 |
+| 16 | 1080p | 0.099 / 0.100 | 0.179 / 0.181 | 0.185 / 0.186 | 1.31 |
+| 32 | 1080p | 0.101 / 0.101 | 0.227 / 0.228 | 0.232 / 0.233 | 1.23 |
+| 1 | 4K | 0.223 / 0.227 | 0.406 / 0.414 | 0.425 / 0.433 | 1.65 |
+| 4 | 4K | 0.331 / 0.332 | 0.525 / 0.526 | 0.544 / 0.546 | 2.33 |
+| 16 | 4K | 0.311 / 0.389 | 0.547 / 0.548 | 0.563 / 0.564 | 2.84 |
+| 32 | 4K | 0.314 / 0.394 | 0.680 / 0.682 | 0.696 / 0.697 | 2.77 |
 
 The overview case puts 4 or 16 panes in 4 tabs. It opens the overview, moves the highlight, and closes it, again and again.
 The GPU column has only the frames that the overview was open for.
@@ -306,18 +316,22 @@ The table gives medians at 1080p.
 
 | Measurement | Local | Session | ssh |
 | --- | ---: | ---: | ---: |
-| Window start (ms) | 28.74 | 7.32 | 7.90 |
-| Start to first frame (ms) | 127.15 | 69.35 | 178.53 |
-| Daemon start (ms) | — | 20.36 | 20.39 |
-| Session start (ms) | — | 31.46 | 31.50 |
+| Window start (ms) | 25.88 | 7.96 | 9.16 |
+| Start to first frame (ms) | 87.50 | 65.66 | 207.71 |
+| Daemon start (ms) | — | 20.35 | 20.34 |
+| Session start (ms) | — | 63.55 | 31.49 |
 | Attach call p50 (ms) | — | 0.27 | 99.66 |
 | Attach to screen p50, 0 rows (ms) | — | 0.45 | 99.86 |
 | Attach to screen p50, 100,000 rows (ms) | — | 5.08 | 106.79 |
 | Attach to screen p50, 1,000,000 rows (ms) | — | 4.82 | 101.57 |
 
 These values come from the idle case, the first case of each repeat.
-In the other cases, the local window starts in 16 to 26 ms.
-Its first frame comes 80 to 113 ms after its process starts.
+The idle case ran again on 2026-12-03 with a later build, after a change that scans the folders of shader packs once at the start.
+The attach rows come from the first run.
+In each run of both data sets, the session start takes 31.5 or 63.6 ms. A median of three runs can be either value.
+In the panes cases of the later run, the local window starts in 15 to 30 ms.
+Its first frame comes 71 to 101 ms after its process starts.
+The first case of each size starts with empty caches and takes longer: up to 230 ms to its first frame.
 Each attach on the ssh path makes a new ssh connection. The connection takes most of its time.
 The attach to screen time does not grow with the history, because the window gets only the rows that it keeps.
 
@@ -474,12 +488,24 @@ The time is the process CPU time of the frames only, the best of three runs.
 | `one row of a full screen` | 20,000 | The first row written again, as the reply of the `input` workload |
 | `same rows scroll` | 20,000 | Eight equal rows that scroll a region, as the `input-load` workload writes |
 | `new rows scroll` | 5,000 | Eight rows of new colored words that scroll the screen |
+| `ascii flood, 4 KiB reads` | 2,000 | The next 4 KiB of lines of 20 to 119 random ASCII characters, one read of the daemon's PTY while a program writes fast |
+| `sgr flood, 4 KiB reads` | 2,000 | The next 4 KiB of words of six letters, each in a 256-color SGR color |
+| `unicode flood, 4 KiB reads` | 2,000 | The next 4 KiB of Japanese, Chinese and Korean words, emoji and accented Latin words |
 
 | Case name | CPU time of a frame (µs) | Bytes of a frame |
 | --- | ---: | ---: |
-| `one row of a full screen` | 32.07 | 1,076 |
-| `same rows scroll` | 16.74 | 6 |
-| `new rows scroll` | 44.67 | 8,553 |
+| `one row of a full screen` | 18.40 | 21 |
+| `same rows scroll` | 15.26 | 5 |
+| `new rows scroll` | 24.49 | 1,970 |
+| `ascii flood, 4 KiB reads` | 29.21 | 4,235 |
+| `sgr flood, 4 KiB reads` | 30.66 | 3,968 |
+| `unicode flood, 4 KiB reads` | 41.97 | 7,141 |
+
+These values come from a later build, on 2026-12-03, with the same machine and conditions.
+A row of text, in the default style with characters below U+0100, takes one byte for each cell.
+Other cells take a varint for the character and a varint for the width, the flags and the style.
+A screen row leaves out its blank cells at the end.
+The daemon makes a frame after each pass of its PTY reader, at most 16 reads, not after each read.
 
 ## Workloads
 

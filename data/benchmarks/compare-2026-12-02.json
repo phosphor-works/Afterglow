@@ -15,291 +15,13 @@
   "mib": 64,
   "rounds": 3,
   "doomfire_seconds": 15,
-  "zig": "0.17.1"
+  "zig": "0.17.1",
+  "afterglow_rows": {
+   "commit": "3a2cce0bf5aa9e446d2b699915cfe757d1e851f9",
+   "note": "The Afterglow and Afterglow session pane results come from a later build of 2026-12-03, on the same machine and in the same conditions. The other terminals keep their runs."
+  }
  },
  "results": [
-  {
-   "terminal": "afterglow",
-   "version": "5c7cd915",
-   "repeat": 1,
-   "width": 1920,
-   "height": 1080,
-   "scrollback": 100000,
-   "rows": 102160,
-   "amount_mib": 64,
-   "load_average": 1.3232421875,
-   "throughput": {
-    "rows": {
-     "kind": "rows",
-     "amount": 102160,
-     "bytes": 7662000,
-     "start": 121634.435143904,
-     "written": 121634.469905737,
-     "answered": 121634.470047588,
-     "drawn": 121634.47424983978,
-     "seconds": 0.03910593577893451,
-     "mb_per_s": 195.9293352117493
-    },
-    "ascii": {
-     "kind": "ascii",
-     "amount": 64,
-     "bytes": 67108928,
-     "start": 121641.982419535,
-     "written": 121642.284645466,
-     "answered": 121642.284766377,
-     "drawn": 121642.29347991943,
-     "seconds": 0.31106038443977013,
-     "mb_per_s": 215.74244538038928
-    },
-    "sgr": {
-     "kind": "sgr",
-     "amount": 64,
-     "bytes": 67109072,
-     "start": 121646.2234352,
-     "written": 121646.515627696,
-     "answered": 121646.515749018,
-     "drawn": 121646.5275118351,
-     "seconds": 0.3040766351041384,
-     "mb_per_s": 220.69789077025555
-    },
-    "unicode": {
-     "kind": "unicode",
-     "amount": 64,
-     "bytes": 67108895,
-     "start": 121647.611108118,
-     "written": 121648.226529562,
-     "answered": 121648.226765424,
-     "drawn": 121648.24302577972,
-     "seconds": 0.6319176617253106,
-     "mb_per_s": 106.19879624312776
-    }
-   },
-   "memory": {
-    "idle": {
-     "pss_kib": 90021,
-     "vram_kib": 102992,
-     "gtt_kib": 2056,
-     "gpu_reported": true,
-     "processes": [
-      {
-       "pid": 12119,
-       "name": "afterglow",
-       "pss_kib": 90021,
-       "gpu": {
-        "vram_kib": 102992,
-        "gtt_kib": 2056
-       }
-      }
-     ]
-    },
-    "scrollback_full": {
-     "pss_kib": 109373,
-     "vram_kib": 103248,
-     "gtt_kib": 2056,
-     "gpu_reported": true,
-     "processes": [
-      {
-       "pid": 12119,
-       "name": "afterglow",
-       "pss_kib": 109373,
-       "gpu": {
-        "vram_kib": 103248,
-        "gtt_kib": 2056
-       }
-      }
-     ]
-    },
-    "after_output": {
-     "pss_kib": 179465,
-     "vram_kib": 103248,
-     "gtt_kib": 2056,
-     "gpu_reported": true,
-     "processes": [
-      {
-       "pid": 12119,
-       "name": "afterglow",
-       "pss_kib": 179465,
-       "gpu": {
-        "vram_kib": 103248,
-        "gtt_kib": 2056
-       }
-      }
-     ]
-    }
-   }
-  },
-  {
-   "terminal": "afterglow",
-   "version": "5c7cd915",
-   "repeat": 1,
-   "load_average": 1.37158203125,
-   "frames": 23403,
-   "seconds": 15.0,
-   "cols": 212,
-   "rows": 59,
-   "bytes_avg": 163116,
-   "fps": 1560.2,
-   "cells_per_s": 19514981.6
-  },
-  {
-   "terminal": "afterglow-mux",
-   "version": "5c7cd915",
-   "repeat": 1,
-   "width": 1920,
-   "height": 1080,
-   "scrollback": 100000,
-   "rows": 102160,
-   "amount_mib": 64,
-   "load_average": 1.85205078125,
-   "throughput": {
-    "rows": {
-     "kind": "rows",
-     "amount": 102160,
-     "bytes": 7662000,
-     "start": 121673.060381068,
-     "written": 121673.141141639,
-     "answered": 121673.151436925,
-     "drawn": 121673.15738677979,
-     "seconds": 0.09700571178109385,
-     "mb_per_s": 78.98503973962184
-    },
-    "ascii": {
-     "kind": "ascii",
-     "amount": 64,
-     "bytes": 67108928,
-     "start": 121680.792523184,
-     "written": 121682.223262388,
-     "answered": 121682.223935686,
-     "drawn": 121682.22691583633,
-     "seconds": 1.4343926523288246,
-     "mb_per_s": 46.78560496740173
-    },
-    "sgr": {
-     "kind": "sgr",
-     "amount": 64,
-     "bytes": 67109072,
-     "start": 121686.213815746,
-     "written": 121687.671012452,
-     "answered": 121687.671669248,
-     "drawn": 121687.67686986923,
-     "seconds": 1.4630541232327232,
-     "mb_per_s": 45.86916569546838
-    },
-    "unicode": {
-     "kind": "unicode",
-     "amount": 64,
-     "bytes": 67108895,
-     "start": 121688.77889169,
-     "written": 121690.500806418,
-     "answered": 121690.501568219,
-     "drawn": 121690.51001381874,
-     "seconds": 1.7311221287382068,
-     "mb_per_s": 38.76612394118885
-    }
-   },
-   "memory": {
-    "idle": {
-     "pss_kib": 94250,
-     "vram_kib": 102992,
-     "gtt_kib": 2056,
-     "gpu_reported": true,
-     "processes": [
-      {
-       "pid": 12937,
-       "name": "aglow-mux",
-       "pss_kib": 3273,
-       "gpu": null
-      },
-      {
-       "pid": 12938,
-       "name": "afterglow-image",
-       "pss_kib": 953,
-       "gpu": null
-      },
-      {
-       "pid": 12991,
-       "name": "afterglow",
-       "pss_kib": 90024,
-       "gpu": {
-        "vram_kib": 102992,
-        "gtt_kib": 2056
-       }
-      }
-     ]
-    },
-    "scrollback_full": {
-     "pss_kib": 123549,
-     "vram_kib": 103248,
-     "gtt_kib": 2056,
-     "gpu_reported": true,
-     "processes": [
-      {
-       "pid": 12937,
-       "name": "aglow-mux",
-       "pss_kib": 21561,
-       "gpu": null
-      },
-      {
-       "pid": 12938,
-       "name": "afterglow-image",
-       "pss_kib": 945,
-       "gpu": null
-      },
-      {
-       "pid": 12991,
-       "name": "afterglow",
-       "pss_kib": 101043,
-       "gpu": {
-        "vram_kib": 103248,
-        "gtt_kib": 2056
-       }
-      }
-     ]
-    },
-    "after_output": {
-     "pss_kib": 209465,
-     "vram_kib": 103248,
-     "gtt_kib": 2056,
-     "gpu_reported": true,
-     "processes": [
-      {
-       "pid": 12937,
-       "name": "aglow-mux",
-       "pss_kib": 84320,
-       "gpu": null
-      },
-      {
-       "pid": 12938,
-       "name": "afterglow-image",
-       "pss_kib": 940,
-       "gpu": null
-      },
-      {
-       "pid": 12991,
-       "name": "afterglow",
-       "pss_kib": 124205,
-       "gpu": {
-        "vram_kib": 103248,
-        "gtt_kib": 2056
-       }
-      }
-     ]
-    }
-   }
-  },
-  {
-   "terminal": "afterglow-mux",
-   "version": "5c7cd915",
-   "repeat": 1,
-   "load_average": 1.62744140625,
-   "frames": 2187,
-   "seconds": 15.006,
-   "cols": 212,
-   "rows": 59,
-   "bytes_avg": 172188,
-   "fps": 145.74170331867253,
-   "cells_per_s": 1822937.225109956
-  },
   {
    "terminal": "kitty",
    "version": "kitty 0.51.1 created by Kovid Goyal",
@@ -1277,288 +999,6 @@
    "bytes_avg": 172820,
    "fps": 112.19252049863343,
    "cells_per_s": 1409923.4051063263
-  },
-  {
-   "terminal": "afterglow",
-   "version": "5c7cd915",
-   "repeat": 2,
-   "width": 1920,
-   "height": 1080,
-   "scrollback": 100000,
-   "rows": 102160,
-   "amount_mib": 64,
-   "load_average": 3.79296875,
-   "throughput": {
-    "rows": {
-     "kind": "rows",
-     "amount": 102160,
-     "bytes": 7662000,
-     "start": 122024.383223434,
-     "written": 122024.416803247,
-     "answered": 122024.416940568,
-     "drawn": 122024.42438030243,
-     "seconds": 0.041156868435791694,
-     "mb_per_s": 186.16576749403052
-    },
-    "ascii": {
-     "kind": "ascii",
-     "amount": 64,
-     "bytes": 67108928,
-     "start": 122031.875528017,
-     "written": 122032.180782991,
-     "answered": 122032.180908302,
-     "drawn": 122032.1939444542,
-     "seconds": 0.31841643719235435,
-     "mb_per_s": 210.75836596795946
-    },
-    "sgr": {
-     "kind": "sgr",
-     "amount": 64,
-     "bytes": 67109072,
-     "start": 122036.170839168,
-     "written": 122036.468184649,
-     "answered": 122036.468314719,
-     "drawn": 122036.47673940659,
-     "seconds": 0.3059002385853091,
-     "mb_per_s": 219.38221529462683
-    },
-    "unicode": {
-     "kind": "unicode",
-     "amount": 64,
-     "bytes": 67108895,
-     "start": 122037.558362447,
-     "written": 122038.175769613,
-     "answered": 122038.176041194,
-     "drawn": 122038.1924033165,
-     "seconds": 0.6340408694959478,
-     "mb_per_s": 105.84316915303974
-    }
-   },
-   "memory": {
-    "idle": {
-     "pss_kib": 90399,
-     "vram_kib": 102992,
-     "gtt_kib": 2056,
-     "gpu_reported": true,
-     "processes": [
-      {
-       "pid": 19983,
-       "name": "afterglow",
-       "pss_kib": 90399,
-       "gpu": {
-        "vram_kib": 102992,
-        "gtt_kib": 2056
-       }
-      }
-     ]
-    },
-    "scrollback_full": {
-     "pss_kib": 109605,
-     "vram_kib": 103248,
-     "gtt_kib": 2056,
-     "gpu_reported": true,
-     "processes": [
-      {
-       "pid": 19983,
-       "name": "afterglow",
-       "pss_kib": 109605,
-       "gpu": {
-        "vram_kib": 103248,
-        "gtt_kib": 2056
-       }
-      }
-     ]
-    },
-    "after_output": {
-     "pss_kib": 177859,
-     "vram_kib": 103248,
-     "gtt_kib": 2056,
-     "gpu_reported": true,
-     "processes": [
-      {
-       "pid": 19983,
-       "name": "afterglow",
-       "pss_kib": 177859,
-       "gpu": {
-        "vram_kib": 103248,
-        "gtt_kib": 2056
-       }
-      }
-     ]
-    }
-   }
-  },
-  {
-   "terminal": "afterglow",
-   "version": "5c7cd915",
-   "repeat": 2,
-   "load_average": 4.00927734375,
-   "frames": 21668,
-   "seconds": 15.0,
-   "cols": 212,
-   "rows": 59,
-   "bytes_avg": 164467,
-   "fps": 1444.5333333333333,
-   "cells_per_s": 18068222.933333334
-  },
-  {
-   "terminal": "afterglow-mux",
-   "version": "5c7cd915",
-   "repeat": 2,
-   "width": 1920,
-   "height": 1080,
-   "scrollback": 100000,
-   "rows": 102160,
-   "amount_mib": 64,
-   "load_average": 3.482421875,
-   "throughput": {
-    "rows": {
-     "kind": "rows",
-     "amount": 102160,
-     "bytes": 7662000,
-     "start": 122062.959998013,
-     "written": 122063.025498381,
-     "answered": 122063.038737438,
-     "drawn": 122063.04069161415,
-     "seconds": 0.0806936011504149,
-     "mb_per_s": 94.95176681627878
-    },
-    "ascii": {
-     "kind": "ascii",
-     "amount": 64,
-     "bytes": 67108928,
-     "start": 122070.622830863,
-     "written": 122072.057368203,
-     "answered": 122072.057964086,
-     "drawn": 122072.0601246357,
-     "seconds": 1.4372937727021053,
-     "mb_per_s": 46.69117008267248
-    },
-    "sgr": {
-     "kind": "sgr",
-     "amount": 64,
-     "bytes": 67109072,
-     "start": 122076.03786493,
-     "written": 122077.489785994,
-     "answered": 122077.490441858,
-     "drawn": 122077.49322152138,
-     "seconds": 1.4553565913811326,
-     "mb_per_s": 46.11177246692065
-    },
-    "unicode": {
-     "kind": "unicode",
-     "amount": 64,
-     "bytes": 67108895,
-     "start": 122078.590716603,
-     "written": 122080.313127256,
-     "answered": 122080.31390047,
-     "drawn": 122080.32601356506,
-     "seconds": 1.7352969620696967,
-     "mb_per_s": 38.67285915141516
-    }
-   },
-   "memory": {
-    "idle": {
-     "pss_kib": 93611,
-     "vram_kib": 102992,
-     "gtt_kib": 2056,
-     "gpu_reported": true,
-     "processes": [
-      {
-       "pid": 21976,
-       "name": "aglow-mux",
-       "pss_kib": 3319,
-       "gpu": null
-      },
-      {
-       "pid": 21977,
-       "name": "afterglow-image",
-       "pss_kib": 936,
-       "gpu": null
-      },
-      {
-       "pid": 22034,
-       "name": "afterglow",
-       "pss_kib": 89356,
-       "gpu": {
-        "vram_kib": 102992,
-        "gtt_kib": 2056
-       }
-      }
-     ]
-    },
-    "scrollback_full": {
-     "pss_kib": 122391,
-     "vram_kib": 103248,
-     "gtt_kib": 2056,
-     "gpu_reported": true,
-     "processes": [
-      {
-       "pid": 21976,
-       "name": "aglow-mux",
-       "pss_kib": 21637,
-       "gpu": null
-      },
-      {
-       "pid": 21977,
-       "name": "afterglow-image",
-       "pss_kib": 936,
-       "gpu": null
-      },
-      {
-       "pid": 22034,
-       "name": "afterglow",
-       "pss_kib": 99818,
-       "gpu": {
-        "vram_kib": 103248,
-        "gtt_kib": 2056
-       }
-      }
-     ]
-    },
-    "after_output": {
-     "pss_kib": 213577,
-     "vram_kib": 103248,
-     "gtt_kib": 2056,
-     "gpu_reported": true,
-     "processes": [
-      {
-       "pid": 21976,
-       "name": "aglow-mux",
-       "pss_kib": 88921,
-       "gpu": null
-      },
-      {
-       "pid": 21977,
-       "name": "afterglow-image",
-       "pss_kib": 915,
-       "gpu": null
-      },
-      {
-       "pid": 22034,
-       "name": "afterglow",
-       "pss_kib": 123741,
-       "gpu": {
-        "vram_kib": 103248,
-        "gtt_kib": 2056
-       }
-      }
-     ]
-    }
-   }
-  },
-  {
-   "terminal": "afterglow-mux",
-   "version": "5c7cd915",
-   "repeat": 2,
-   "load_average": 5.9111328125,
-   "frames": 2143,
-   "seconds": 15.0,
-   "cols": 212,
-   "rows": 59,
-   "bytes_avg": 172073,
-   "fps": 142.86666666666667,
-   "cells_per_s": 1786976.2666666666
   },
   {
    "terminal": "kitty",
@@ -2539,288 +1979,6 @@
    "cells_per_s": 1431513.897220556
   },
   {
-   "terminal": "afterglow",
-   "version": "5c7cd915",
-   "repeat": 3,
-   "width": 1920,
-   "height": 1080,
-   "scrollback": 100000,
-   "rows": 102160,
-   "amount_mib": 64,
-   "load_average": 1.806640625,
-   "throughput": {
-    "rows": {
-     "kind": "rows",
-     "amount": 102160,
-     "bytes": 7662000,
-     "start": 122414.533025191,
-     "written": 122414.576957515,
-     "answered": 122414.577108896,
-     "drawn": 122414.59098935127,
-     "seconds": 0.057964160267147236,
-     "mb_per_s": 132.18512896050092
-    },
-    "ascii": {
-     "kind": "ascii",
-     "amount": 64,
-     "bytes": 67108928,
-     "start": 122422.072261818,
-     "written": 122422.366976957,
-     "answered": 122422.367105799,
-     "drawn": 122422.37709140778,
-     "seconds": 0.3048295897751814,
-     "mb_per_s": 220.1522760618296
-    },
-    "sgr": {
-     "kind": "sgr",
-     "amount": 64,
-     "bytes": 67109072,
-     "start": 122426.321362479,
-     "written": 122426.614041958,
-     "answered": 122426.614152558,
-     "drawn": 122426.62649345398,
-     "seconds": 0.3051309749862412,
-     "mb_per_s": 219.93529828633768
-    },
-    "unicode": {
-     "kind": "unicode",
-     "amount": 64,
-     "bytes": 67108895,
-     "start": 122427.710021296,
-     "written": 122428.320854539,
-     "answered": 122428.321102591,
-     "drawn": 122428.32609724998,
-     "seconds": 0.6160759539779974,
-     "mb_per_s": 108.92958013809566
-    }
-   },
-   "memory": {
-    "idle": {
-     "pss_kib": 90058,
-     "vram_kib": 102992,
-     "gtt_kib": 2056,
-     "gpu_reported": true,
-     "processes": [
-      {
-       "pid": 30554,
-       "name": "afterglow",
-       "pss_kib": 90058,
-       "gpu": {
-        "vram_kib": 102992,
-        "gtt_kib": 2056
-       }
-      }
-     ]
-    },
-    "scrollback_full": {
-     "pss_kib": 109613,
-     "vram_kib": 103248,
-     "gtt_kib": 2056,
-     "gpu_reported": true,
-     "processes": [
-      {
-       "pid": 30554,
-       "name": "afterglow",
-       "pss_kib": 109613,
-       "gpu": {
-        "vram_kib": 103248,
-        "gtt_kib": 2056
-       }
-      }
-     ]
-    },
-    "after_output": {
-     "pss_kib": 178567,
-     "vram_kib": 103248,
-     "gtt_kib": 2056,
-     "gpu_reported": true,
-     "processes": [
-      {
-       "pid": 30554,
-       "name": "afterglow",
-       "pss_kib": 178567,
-       "gpu": {
-        "vram_kib": 103248,
-        "gtt_kib": 2056
-       }
-      }
-     ]
-    }
-   }
-  },
-  {
-   "terminal": "afterglow",
-   "version": "5c7cd915",
-   "repeat": 3,
-   "load_average": 1.67529296875,
-   "frames": 23555,
-   "seconds": 15.0,
-   "cols": 212,
-   "rows": 59,
-   "bytes_avg": 163135,
-   "fps": 1570.3333333333333,
-   "cells_per_s": 19641729.333333332
-  },
-  {
-   "terminal": "afterglow-mux",
-   "version": "5c7cd915",
-   "repeat": 3,
-   "width": 1920,
-   "height": 1080,
-   "scrollback": 100000,
-   "rows": 102160,
-   "amount_mib": 64,
-   "load_average": 1.69921875,
-   "throughput": {
-    "rows": {
-     "kind": "rows",
-     "amount": 102160,
-     "bytes": 7662000,
-     "start": 122453.158694859,
-     "written": 122453.240676294,
-     "answered": 122453.252471308,
-     "drawn": 122453.2575776577,
-     "seconds": 0.09888279870210681,
-     "mb_per_s": 77.48567092121303
-    },
-    "ascii": {
-     "kind": "ascii",
-     "amount": 64,
-     "bytes": 67108928,
-     "start": 122460.731649474,
-     "written": 122462.158432042,
-     "answered": 122462.161245434,
-     "drawn": 122462.1768887043,
-     "seconds": 1.4452392303064698,
-     "mb_per_s": 46.434477138964205
-    },
-    "sgr": {
-     "kind": "sgr",
-     "amount": 64,
-     "bytes": 67109072,
-     "start": 122466.126595281,
-     "written": 122467.576909977,
-     "answered": 122467.577644003,
-     "drawn": 122467.59320759773,
-     "seconds": 1.4666123167262413,
-     "mb_per_s": 45.757881094166905
-    },
-    "unicode": {
-     "kind": "unicode",
-     "amount": 64,
-     "bytes": 67108895,
-     "start": 122468.675413728,
-     "written": 122470.404474194,
-     "answered": 122470.40522028,
-     "drawn": 122470.40925550461,
-     "seconds": 1.7338417766150087,
-     "mb_per_s": 38.70531665871909
-    }
-   },
-   "memory": {
-    "idle": {
-     "pss_kib": 93605,
-     "vram_kib": 102992,
-     "gtt_kib": 2056,
-     "gpu_reported": true,
-     "processes": [
-      {
-       "pid": 31277,
-       "name": "aglow-mux",
-       "pss_kib": 3412,
-       "gpu": null
-      },
-      {
-       "pid": 31278,
-       "name": "afterglow-image",
-       "pss_kib": 960,
-       "gpu": null
-      },
-      {
-       "pid": 31335,
-       "name": "afterglow",
-       "pss_kib": 89233,
-       "gpu": {
-        "vram_kib": 102992,
-        "gtt_kib": 2056
-       }
-      }
-     ]
-    },
-    "scrollback_full": {
-     "pss_kib": 129024,
-     "vram_kib": 103248,
-     "gtt_kib": 2056,
-     "gpu_reported": true,
-     "processes": [
-      {
-       "pid": 31277,
-       "name": "aglow-mux",
-       "pss_kib": 27540,
-       "gpu": null
-      },
-      {
-       "pid": 31278,
-       "name": "afterglow-image",
-       "pss_kib": 960,
-       "gpu": null
-      },
-      {
-       "pid": 31335,
-       "name": "afterglow",
-       "pss_kib": 100524,
-       "gpu": {
-        "vram_kib": 103248,
-        "gtt_kib": 2056
-       }
-      }
-     ]
-    },
-    "after_output": {
-     "pss_kib": 212726,
-     "vram_kib": 103248,
-     "gtt_kib": 2056,
-     "gpu_reported": true,
-     "processes": [
-      {
-       "pid": 31277,
-       "name": "aglow-mux",
-       "pss_kib": 88128,
-       "gpu": null
-      },
-      {
-       "pid": 31278,
-       "name": "afterglow-image",
-       "pss_kib": 960,
-       "gpu": null
-      },
-      {
-       "pid": 31335,
-       "name": "afterglow",
-       "pss_kib": 123638,
-       "gpu": {
-        "vram_kib": 103248,
-        "gtt_kib": 2056
-       }
-      }
-     ]
-    }
-   }
-  },
-  {
-   "terminal": "afterglow-mux",
-   "version": "5c7cd915",
-   "repeat": 3,
-   "load_average": 1.9306640625,
-   "frames": 2172,
-   "seconds": 15.002,
-   "cols": 212,
-   "rows": 59,
-   "bytes_avg": 172636,
-   "fps": 144.78069590721236,
-   "cells_per_s": 1810916.9444074123
-  },
-  {
    "terminal": "kitty",
    "version": "kitty 0.51.1 created by Kovid Goyal",
    "repeat": 3,
@@ -3797,6 +2955,858 @@
    "bytes_avg": 172722,
    "fps": 113.75449820071971,
    "cells_per_s": 1429552.7788884446
+  },
+  {
+   "terminal": "afterglow",
+   "version": "3a2cce0b",
+   "repeat": 1,
+   "load_average": 3.0927734375,
+   "frames": 28064,
+   "seconds": 15.0,
+   "cols": 182,
+   "rows": 56,
+   "bytes_avg": 134714,
+   "fps": 1870.9333333333334,
+   "cells_per_s": 19068552.533333335
+  },
+  {
+   "terminal": "afterglow",
+   "version": "3a2cce0b",
+   "repeat": 2,
+   "load_average": 2.09033203125,
+   "frames": 28135,
+   "seconds": 15.0,
+   "cols": 182,
+   "rows": 56,
+   "bytes_avg": 134757,
+   "fps": 1875.6666666666667,
+   "cells_per_s": 19116794.666666668
+  },
+  {
+   "terminal": "afterglow",
+   "version": "3a2cce0b",
+   "repeat": 3,
+   "load_average": 2.24755859375,
+   "frames": 28108,
+   "seconds": 15.0,
+   "cols": 182,
+   "rows": 56,
+   "bytes_avg": 134778,
+   "fps": 1873.8666666666666,
+   "cells_per_s": 19098449.066666666
+  },
+  {
+   "terminal": "afterglow-mux",
+   "version": "3a2cce0b",
+   "repeat": 1,
+   "load_average": 2.48486328125,
+   "frames": 15195,
+   "seconds": 15.001,
+   "cols": 182,
+   "rows": 56,
+   "bytes_avg": 141108,
+   "fps": 1012.9324711685888,
+   "cells_per_s": 10323807.746150257
+  },
+  {
+   "terminal": "afterglow-mux",
+   "version": "3a2cce0b",
+   "repeat": 2,
+   "load_average": 1.89013671875,
+   "frames": 14785,
+   "seconds": 15.001,
+   "cols": 182,
+   "rows": 56,
+   "bytes_avg": 141225,
+   "fps": 985.6009599360043,
+   "cells_per_s": 10045244.983667755
+  },
+  {
+   "terminal": "afterglow-mux",
+   "version": "3a2cce0b",
+   "repeat": 3,
+   "load_average": 1.81298828125,
+   "frames": 15111,
+   "seconds": 15.0,
+   "cols": 182,
+   "rows": 56,
+   "bytes_avg": 141157,
+   "fps": 1007.4,
+   "cells_per_s": 10267420.8
+  },
+  {
+   "terminal": "afterglow-mux",
+   "version": "3a2cce0b",
+   "repeat": 1,
+   "width": 1920,
+   "height": 1080,
+   "scrollback": 100000,
+   "rows": 102160,
+   "amount_mib": 64,
+   "load_average": 2.91748046875,
+   "throughput": {
+    "rows": {
+     "kind": "rows",
+     "amount": 102160,
+     "bytes": 7662000,
+     "start": 161816.062328866,
+     "written": 161816.107375072,
+     "answered": 161816.247818036,
+     "drawn": 161816.2547404766,
+     "seconds": 0.19241161059471779,
+     "mb_per_s": 39.82088178731945
+    },
+    "ascii": {
+     "kind": "ascii",
+     "amount": 64,
+     "bytes": 67108928,
+     "start": 161823.702707877,
+     "written": 161824.219717148,
+     "answered": 161824.220058361,
+     "drawn": 161824.22494149208,
+     "seconds": 0.5222336150764022,
+     "mb_per_s": 128.50365442328342
+    },
+    "sgr": {
+     "kind": "sgr",
+     "amount": 64,
+     "bytes": 67109072,
+     "start": 161828.149258471,
+     "written": 161828.777390299,
+     "answered": 161828.777690691,
+     "drawn": 161828.79249954224,
+     "seconds": 0.6432410712295678,
+     "mb_per_s": 104.32958186534904
+    },
+    "unicode": {
+     "kind": "unicode",
+     "amount": 64,
+     "bytes": 67108895,
+     "start": 161829.876072272,
+     "written": 161830.989086712,
+     "answered": 161830.989981569,
+     "drawn": 161830.9909105301,
+     "seconds": 1.114838258101372,
+     "mb_per_s": 60.1960818193394
+    }
+   },
+   "memory": {
+    "idle": {
+     "pss_kib": 102690,
+     "vram_kib": 102996,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 1469105,
+       "name": "aglow-mux",
+       "pss_kib": 3461,
+       "gpu": null
+      },
+      {
+       "pid": 1469106,
+       "name": "afterglow-image",
+       "pss_kib": 1086,
+       "gpu": null
+      },
+      {
+       "pid": 1469166,
+       "name": "afterglow",
+       "pss_kib": 98143,
+       "gpu": {
+        "vram_kib": 102996,
+        "gtt_kib": 2056
+       }
+      }
+     ]
+    },
+    "scrollback_full": {
+     "pss_kib": 132005,
+     "vram_kib": 103252,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 1469105,
+       "name": "aglow-mux",
+       "pss_kib": 21909,
+       "gpu": null
+      },
+      {
+       "pid": 1469106,
+       "name": "afterglow-image",
+       "pss_kib": 1086,
+       "gpu": null
+      },
+      {
+       "pid": 1469166,
+       "name": "afterglow",
+       "pss_kib": 109010,
+       "gpu": {
+        "vram_kib": 103252,
+        "gtt_kib": 2056
+       }
+      }
+     ]
+    },
+    "after_output": {
+     "pss_kib": 206617,
+     "vram_kib": 103252,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 1469105,
+       "name": "aglow-mux",
+       "pss_kib": 82496,
+       "gpu": null
+      },
+      {
+       "pid": 1469106,
+       "name": "afterglow-image",
+       "pss_kib": 1085,
+       "gpu": null
+      },
+      {
+       "pid": 1469166,
+       "name": "afterglow",
+       "pss_kib": 121670,
+       "gpu": {
+        "vram_kib": 103252,
+        "gtt_kib": 2056
+       }
+      },
+      {
+       "pid": 1469558,
+       "name": "ss",
+       "pss_kib": 1366,
+       "gpu": null
+      }
+     ]
+    }
+   }
+  },
+  {
+   "terminal": "afterglow-mux",
+   "version": "3a2cce0b",
+   "repeat": 2,
+   "width": 1920,
+   "height": 1080,
+   "scrollback": 100000,
+   "rows": 102160,
+   "amount_mib": 64,
+   "load_average": 1.94580078125,
+   "throughput": {
+    "rows": {
+     "kind": "rows",
+     "amount": 102160,
+     "bytes": 7662000,
+     "start": 161894.620645439,
+     "written": 161894.672628624,
+     "answered": 161894.674148087,
+     "drawn": 161894.68955469131,
+     "seconds": 0.06890925232437439,
+     "mb_per_s": 111.18971315974964
+    },
+    "ascii": {
+     "kind": "ascii",
+     "amount": 64,
+     "bytes": 67108928,
+     "start": 161902.14533175,
+     "written": 161902.646830549,
+     "answered": 161902.647149101,
+     "drawn": 161902.65837049484,
+     "seconds": 0.5130387448298279,
+     "mb_per_s": 130.80674447357706
+    },
+    "sgr": {
+     "kind": "sgr",
+     "amount": 64,
+     "bytes": 67109072,
+     "start": 161906.588979951,
+     "written": 161907.210591805,
+     "answered": 161907.210904388,
+     "drawn": 161907.2252035141,
+     "seconds": 0.6362235631095245,
+     "mb_per_s": 105.48033095788897
+    },
+    "unicode": {
+     "kind": "unicode",
+     "amount": 64,
+     "bytes": 67108895,
+     "start": 161908.310997474,
+     "written": 161909.449214443,
+     "answered": 161909.450134591,
+     "drawn": 161909.45772767067,
+     "seconds": 1.1467301966622472,
+     "mb_per_s": 58.521956773556525
+    }
+   },
+   "memory": {
+    "idle": {
+     "pss_kib": 100725,
+     "vram_kib": 102996,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 1470752,
+       "name": "aglow-mux",
+       "pss_kib": 3466,
+       "gpu": null
+      },
+      {
+       "pid": 1470753,
+       "name": "afterglow-image",
+       "pss_kib": 1100,
+       "gpu": null
+      },
+      {
+       "pid": 1470807,
+       "name": "afterglow",
+       "pss_kib": 96159,
+       "gpu": {
+        "vram_kib": 102996,
+        "gtt_kib": 2056
+       }
+      }
+     ]
+    },
+    "scrollback_full": {
+     "pss_kib": 120790,
+     "vram_kib": 103252,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 1470752,
+       "name": "aglow-mux",
+       "pss_kib": 18434,
+       "gpu": null
+      },
+      {
+       "pid": 1470753,
+       "name": "afterglow-image",
+       "pss_kib": 1086,
+       "gpu": null
+      },
+      {
+       "pid": 1470807,
+       "name": "afterglow",
+       "pss_kib": 101270,
+       "gpu": {
+        "vram_kib": 103252,
+        "gtt_kib": 2056
+       }
+      }
+     ]
+    },
+    "after_output": {
+     "pss_kib": 199114,
+     "vram_kib": 103252,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 1470752,
+       "name": "aglow-mux",
+       "pss_kib": 79070,
+       "gpu": null
+      },
+      {
+       "pid": 1470753,
+       "name": "afterglow-image",
+       "pss_kib": 1100,
+       "gpu": null
+      },
+      {
+       "pid": 1470807,
+       "name": "afterglow",
+       "pss_kib": 118944,
+       "gpu": {
+        "vram_kib": 103252,
+        "gtt_kib": 2056
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "terminal": "afterglow-mux",
+   "version": "3a2cce0b",
+   "repeat": 3,
+   "width": 1920,
+   "height": 1080,
+   "scrollback": 100000,
+   "rows": 102160,
+   "amount_mib": 64,
+   "load_average": 2.03369140625,
+   "throughput": {
+    "rows": {
+     "kind": "rows",
+     "amount": 102160,
+     "bytes": 7662000,
+     "start": 161972.925228622,
+     "written": 161972.980003363,
+     "answered": 161972.980359196,
+     "drawn": 161972.98882460594,
+     "seconds": 0.06359598392737098,
+     "mb_per_s": 120.47930587488503
+    },
+    "ascii": {
+     "kind": "ascii",
+     "amount": 64,
+     "bytes": 67108928,
+     "start": 161980.484114774,
+     "written": 161980.976257836,
+     "answered": 161980.977611018,
+     "drawn": 161980.99219965935,
+     "seconds": 0.5080848853394855,
+     "mb_per_s": 132.08211843412747
+    },
+    "sgr": {
+     "kind": "sgr",
+     "amount": 64,
+     "bytes": 67109072,
+     "start": 161984.966551785,
+     "written": 161985.562319482,
+     "answered": 161985.562884987,
+     "drawn": 161985.57489562035,
+     "seconds": 0.6083438353380188,
+     "mb_per_s": 110.31437831980604
+    },
+    "unicode": {
+     "kind": "unicode",
+     "amount": 64,
+     "bytes": 67108895,
+     "start": 161986.648102315,
+     "written": 161987.78147404,
+     "answered": 161987.782410628,
+     "drawn": 161987.79110264778,
+     "seconds": 1.1430003327841405,
+     "mb_per_s": 58.712926912746354
+    }
+   },
+   "memory": {
+    "idle": {
+     "pss_kib": 100724,
+     "vram_kib": 102996,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 1472243,
+       "name": "aglow-mux",
+       "pss_kib": 3423,
+       "gpu": null
+      },
+      {
+       "pid": 1472244,
+       "name": "afterglow-image",
+       "pss_kib": 1053,
+       "gpu": null
+      },
+      {
+       "pid": 1472301,
+       "name": "afterglow",
+       "pss_kib": 96248,
+       "gpu": {
+        "vram_kib": 102996,
+        "gtt_kib": 2056
+       }
+      }
+     ]
+    },
+    "scrollback_full": {
+     "pss_kib": 123045,
+     "vram_kib": 103252,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 1472243,
+       "name": "aglow-mux",
+       "pss_kib": 18231,
+       "gpu": null
+      },
+      {
+       "pid": 1472244,
+       "name": "afterglow-image",
+       "pss_kib": 1053,
+       "gpu": null
+      },
+      {
+       "pid": 1472301,
+       "name": "afterglow",
+       "pss_kib": 103761,
+       "gpu": {
+        "vram_kib": 103252,
+        "gtt_kib": 2056
+       }
+      }
+     ]
+    },
+    "after_output": {
+     "pss_kib": 199616,
+     "vram_kib": 103252,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 1472243,
+       "name": "aglow-mux",
+       "pss_kib": 79050,
+       "gpu": null
+      },
+      {
+       "pid": 1472244,
+       "name": "afterglow-image",
+       "pss_kib": 1055,
+       "gpu": null
+      },
+      {
+       "pid": 1472301,
+       "name": "afterglow",
+       "pss_kib": 119511,
+       "gpu": {
+        "vram_kib": 103252,
+        "gtt_kib": 2056
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "terminal": "afterglow",
+   "version": "3a2cce0b",
+   "repeat": 1,
+   "width": 1920,
+   "height": 1080,
+   "scrollback": 100000,
+   "rows": 102160,
+   "amount_mib": 64,
+   "load_average": 3.2705078125,
+   "throughput": {
+    "rows": {
+     "kind": "rows",
+     "amount": 102160,
+     "bytes": 7662000,
+     "start": 161777.455286275,
+     "written": 161777.495786844,
+     "answered": 161777.495937375,
+     "drawn": 161777.50593042374,
+     "seconds": 0.050644148723222315,
+     "mb_per_s": 151.29092290353128
+    },
+    "ascii": {
+     "kind": "ascii",
+     "amount": 64,
+     "bytes": 67108928,
+     "start": 161785.021753734,
+     "written": 161785.298610902,
+     "answered": 161785.298742183,
+     "drawn": 161785.3088452816,
+     "seconds": 0.2870915475941729,
+     "mb_per_s": 233.75445415364126
+    },
+    "sgr": {
+     "kind": "sgr",
+     "amount": 64,
+     "bytes": 67109072,
+     "start": 161789.218961356,
+     "written": 161789.504740387,
+     "answered": 161789.504860688,
+     "drawn": 161789.50842428207,
+     "seconds": 0.28946292606997304,
+     "mb_per_s": 231.83995584905216
+    },
+    "unicode": {
+     "kind": "unicode",
+     "amount": 64,
+     "bytes": 67108895,
+     "start": 161790.595842419,
+     "written": 161791.189520412,
+     "answered": 161791.189748543,
+     "drawn": 161791.19076037407,
+     "seconds": 0.5949179550807457,
+     "mb_per_s": 112.80361338378431
+    }
+   },
+   "memory": {
+    "idle": {
+     "pss_kib": 98803,
+     "vram_kib": 102996,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 1468410,
+       "name": "afterglow",
+       "pss_kib": 98803,
+       "gpu": {
+        "vram_kib": 102996,
+        "gtt_kib": 2056
+       }
+      }
+     ]
+    },
+    "scrollback_full": {
+     "pss_kib": 118249,
+     "vram_kib": 103252,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 1468410,
+       "name": "afterglow",
+       "pss_kib": 118249,
+       "gpu": {
+        "vram_kib": 103252,
+        "gtt_kib": 2056
+       }
+      }
+     ]
+    },
+    "after_output": {
+     "pss_kib": 187696,
+     "vram_kib": 103252,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 1468410,
+       "name": "afterglow",
+       "pss_kib": 187696,
+       "gpu": {
+        "vram_kib": 103252,
+        "gtt_kib": 2056
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "terminal": "afterglow",
+   "version": "3a2cce0b",
+   "repeat": 2,
+   "width": 1920,
+   "height": 1080,
+   "scrollback": 100000,
+   "rows": 102160,
+   "amount_mib": 64,
+   "load_average": 2.2041015625,
+   "throughput": {
+    "rows": {
+     "kind": "rows",
+     "amount": 102160,
+     "bytes": 7662000,
+     "start": 161855.829169338,
+     "written": 161855.869099444,
+     "answered": 161855.869248426,
+     "drawn": 161855.87251758575,
+     "seconds": 0.043348247767426074,
+     "mb_per_s": 176.75454936745078
+    },
+    "ascii": {
+     "kind": "ascii",
+     "amount": 64,
+     "bytes": 67108928,
+     "start": 161863.508398341,
+     "written": 161863.780365843,
+     "answered": 161863.780469814,
+     "drawn": 161863.79153561592,
+     "seconds": 0.28313727493514307,
+     "mb_per_s": 237.01905026589074
+    },
+    "sgr": {
+     "kind": "sgr",
+     "amount": 64,
+     "bytes": 67109072,
+     "start": 161867.769959294,
+     "written": 161868.057368243,
+     "answered": 161868.057483064,
+     "drawn": 161868.05818653107,
+     "seconds": 0.28822723706252873,
+     "mb_per_s": 232.83390107035996
+    },
+    "unicode": {
+     "kind": "unicode",
+     "amount": 64,
+     "bytes": 67108895,
+     "start": 161869.156083923,
+     "written": 161869.762451469,
+     "answered": 161869.762676441,
+     "drawn": 161869.77403569221,
+     "seconds": 0.6179517692071386,
+     "mb_per_s": 108.5989204078239
+    }
+   },
+   "memory": {
+    "idle": {
+     "pss_kib": 98663,
+     "vram_kib": 102996,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 1469948,
+       "name": "afterglow",
+       "pss_kib": 98663,
+       "gpu": {
+        "vram_kib": 102996,
+        "gtt_kib": 2056
+       }
+      }
+     ]
+    },
+    "scrollback_full": {
+     "pss_kib": 118214,
+     "vram_kib": 103252,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 1469948,
+       "name": "afterglow",
+       "pss_kib": 118214,
+       "gpu": {
+        "vram_kib": 103252,
+        "gtt_kib": 2056
+       }
+      }
+     ]
+    },
+    "after_output": {
+     "pss_kib": 187069,
+     "vram_kib": 103252,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 1469948,
+       "name": "afterglow",
+       "pss_kib": 187069,
+       "gpu": {
+        "vram_kib": 103252,
+        "gtt_kib": 2056
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "terminal": "afterglow",
+   "version": "3a2cce0b",
+   "repeat": 3,
+   "width": 1920,
+   "height": 1080,
+   "scrollback": 100000,
+   "rows": 102160,
+   "amount_mib": 64,
+   "load_average": 1.970703125,
+   "throughput": {
+    "rows": {
+     "kind": "rows",
+     "amount": 102160,
+     "bytes": 7662000,
+     "start": 161934.290400488,
+     "written": 161934.330454397,
+     "answered": 161934.330603808,
+     "drawn": 161934.33961963654,
+     "seconds": 0.04921914852457121,
+     "mb_per_s": 155.67112048220363
+    },
+    "ascii": {
+     "kind": "ascii",
+     "amount": 64,
+     "bytes": 67108928,
+     "start": 161941.833758206,
+     "written": 161942.113421753,
+     "answered": 161942.113552634,
+     "drawn": 161942.12553453445,
+     "seconds": 0.29177632846403867,
+     "mb_per_s": 230.00127650270008
+    },
+    "sgr": {
+     "kind": "sgr",
+     "amount": 64,
+     "bytes": 67109072,
+     "start": 161946.066506089,
+     "written": 161946.354706457,
+     "answered": 161946.354831078,
+     "drawn": 161946.35811448097,
+     "seconds": 0.2916083919699304,
+     "mb_per_s": 230.13422743650003
+    },
+    "unicode": {
+     "kind": "unicode",
+     "amount": 64,
+     "bytes": 67108895,
+     "start": 161947.455668493,
+     "written": 161948.061741693,
+     "answered": 161948.061970455,
+     "drawn": 161948.07442355156,
+     "seconds": 0.6187550585600547,
+     "mb_per_s": 108.45793350954331
+    }
+   },
+   "memory": {
+    "idle": {
+     "pss_kib": 97842,
+     "vram_kib": 102996,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 1471537,
+       "name": "afterglow",
+       "pss_kib": 97842,
+       "gpu": {
+        "vram_kib": 102996,
+        "gtt_kib": 2056
+       }
+      }
+     ]
+    },
+    "scrollback_full": {
+     "pss_kib": 117453,
+     "vram_kib": 103252,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 1471537,
+       "name": "afterglow",
+       "pss_kib": 117453,
+       "gpu": {
+        "vram_kib": 103252,
+        "gtt_kib": 2056
+       }
+      }
+     ]
+    },
+    "after_output": {
+     "pss_kib": 186329,
+     "vram_kib": 103252,
+     "gtt_kib": 2056,
+     "gpu_reported": true,
+     "processes": [
+      {
+       "pid": 1471537,
+       "name": "afterglow",
+       "pss_kib": 186329,
+       "gpu": {
+        "vram_kib": 103252,
+        "gtt_kib": 2056
+       }
+      }
+     ]
+    }
+   }
   }
  ]
 }
