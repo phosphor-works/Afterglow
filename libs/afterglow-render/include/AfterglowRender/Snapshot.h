@@ -204,8 +204,38 @@ struct AFTERGLOWRENDER_EXPORT PaneSnapshot
     void capture(const AfterglowVt::Terminal& terminal, const AfterglowVt::Selection* selection = nullptr,
                  const SearchHighlight& search = {}, int extraRows = 0, bool reorder = true);
 
+    /// The next capture() converts row @p y again: something other than
+    /// capture() changed its cells (a preedit, a reordering).
+    void forgetRow(int y) noexcept
+    {
+        if (y >= 0 && std::size_t(y) < m_rowKeys.size())
+            m_rowKeys[std::size_t(y)] = 0;
+    }
+
 private:
     void colorIndexedImages();
+
+    /// What the cells of every row depend on besides the row itself: a row
+    /// with the same content under the same context converts to the same
+    /// cells, which capture() then keeps from the last capture.
+    struct RowContext
+    {
+        const void* screen = nullptr;
+        std::uint64_t styles = 0; ///< StyleTable::epoch()
+        int cols = 0, rows = 0;
+        std::uint32_t fg = 0, bg = 0;
+        bool boldIsBright = false;
+        double minimumContrast = 1.0;
+        std::array<std::uint32_t, 256> palette{};
+        std::vector<std::pair<std::uint32_t, double>> transparent;
+        bool operator==(const RowContext&) const = default;
+    };
+    RowContext m_rowContext;
+    /// For each captured row: Screen::contentHash() of the row that it was
+    /// converted from, or 0 when the next capture converts it again.
+    std::vector<std::uint64_t> m_rowKeys;
+    /// For each captured row: RowBlinks and RowTransparent.
+    std::vector<std::uint8_t> m_rowFlags;
 };
 
 } // namespace AfterglowRender

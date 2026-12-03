@@ -6,8 +6,11 @@
 #include <algorithm>
 #include <limits>
 #include <memory>
+#include <type_traits>
 #include <utility>
 #include <vector>
+
+#include <xxhash.h>
 
 namespace AfterglowVt {
 
@@ -616,6 +619,19 @@ void Screen::copyRowSpan(Row& dst, const Row& src, int left, int right)
         && !dst.cells[std::size_t(right + 1)].isTail()) {
         clearCell(dst, right, StyleTable::DefaultId);
     }
+}
+
+std::uint64_t Screen::contentHash(const Row& row) noexcept
+{
+    if ((row.graphemes() && !row.graphemes()->empty()) || (row.multicell() && !row.multicell()->empty()))
+        return 0;
+    static_assert(std::has_unique_object_representations_v<Cell>, "the hash reads the bytes of each cell");
+    const std::uint64_t seed = (row.wrapped ? 1u : 0u) | (row.promptStart ? 2u : 0u)
+        | (std::uint64_t(row.lineSize) << 2) | (row.hasText() ? 16u : 0u) | (std::uint64_t(row.size()) << 8);
+    const std::uint64_t h = row.hasText()
+        ? XXH3_64bits_withSeed(row.text.get(), row.textSize, seed)
+        : XXH3_64bits_withSeed(row.cells.data(), row.cells.size() * sizeof(Cell), seed);
+    return h | 1;
 }
 
 void Screen::compact(Row& row)

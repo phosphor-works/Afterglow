@@ -36,6 +36,8 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <tuple>
+#include <random>
 #include <span>
 #include <string>
 #include <string_view>
@@ -255,6 +257,143 @@ TEST(Snapshot, ScrollbackCountsRetainedPrimaryRows)
     EXPECT_EQ(pane.snapshot.scrollbackLines, 0u);
     pane.capture("\x1b[?1049l");
     EXPECT_EQ(pane.snapshot.scrollbackLines, 0u);
+}
+
+namespace {
+
+/// Where the cells of two snapshots differ, or "" when they are the same.
+std::string snapshotsDiffer(const PaneSnapshot& a, const PaneSnapshot& b)
+{
+    if (a.cols != b.cols || a.rows != b.rows || a.cells.size() != b.cells.size())
+        return "size";
+    if (a.hasBlinkingText != b.hasBlinkingText)
+        return "blinking text";
+    if (a.hasTransparentBackgrounds != b.hasTransparentBackgrounds)
+        return "transparent backgrounds";
+    if (a.graphemes != b.graphemes || a.links != b.links || a.logicalToVisual != b.logicalToVisual)
+        return "graphemes, links or the visual order";
+    for (std::size_t i = 0; i < a.cells.size(); ++i) {
+        const SnapshotCell& x = a.cells[i];
+        const SnapshotCell& y = b.cells[i];
+        if (std::tie(x.logicalColumn, x.bidiLevel, x.cp, x.fg, x.bg, x.backgroundOverride,
+                     x.backgroundUsesWindowOpacity, x.underlineColor, x.grapheme, x.link, x.attrs, x.underline, x.width,
+                     x.mcScale, x.mcWidth, x.mcFraction, x.mcAlign, x.mcDx, x.mcDy)
+            != std::tie(y.logicalColumn, y.bidiLevel, y.cp, y.fg, y.bg, y.backgroundOverride,
+                        y.backgroundUsesWindowOpacity, y.underlineColor, y.grapheme, y.link, y.attrs, y.underline,
+                        y.width, y.mcScale, y.mcWidth, y.mcFraction, y.mcAlign, y.mcDx, y.mcDy))
+            return "cell " + std::to_string(i % std::size_t(a.cols)) + "," + std::to_string(i / std::size_t(a.cols));
+    }
+    return "";
+}
+
+} // namespace
+
+TEST(Snapshot, AKeptRowTakesTheNewMeaningOfItsColours)
+{
+    NullHost host;
+    {
+        // A palette colour that changes under a row that does not.
+        AfterglowVt::Terminal t(24, 4, host);
+        PaneSnapshot kept;
+        t.feed("\x1b[31mred\x1b[0m");
+        kept.capture(t);
+        t.feed("\x1b]4;1;rgb:10/20/30\x1b\\");
+        kept.capture(t);
+        PaneSnapshot fresh;
+        fresh.capture(t);
+        EXPECT_EQ(snapshotsDiffer(kept, fresh), "");
+    }
+    {
+        // A style id that another style takes, under a cell that ends with
+        // the same character and id: 1,024 idle styles (StyleTable::MaxIdle)
+        // and the red one, idle last, go together, and the next new style
+        // takes its id.
+        AfterglowVt::Terminal t(24, 4, host);
+        PaneSnapshot kept;
+        t.feed("\x1b[38;2;200;0;0mX\x1b[0m");
+        kept.capture(t);
+        const std::uint32_t before = t.screen().row(0).at(0).styleId();
+        std::string churn = "\x1b[2;1H";
+        for (int i = 0; i <= 1024; ++i)
+            churn += "\x1b[38;2;" + std::to_string(i & 0xff) + ";" + std::to_string(i >> 8) + ";77mZ\b";
+        churn += "\x1b[0m\x1b[1;1HY\x1b[1;1H\x1b[38;2;0;200;0mX\x1b[0m";
+        t.feed(churn);
+        ASSERT_EQ(t.screen().row(0).at(0).styleId(), before) << "the test no longer takes the same id again";
+        kept.capture(t);
+        PaneSnapshot fresh;
+        fresh.capture(t);
+        EXPECT_EQ(snapshotsDiffer(kept, fresh), "");
+    }
+}
+
+TEST(Snapshot, AKeptRowIsTheRowThatANewCaptureMakes)
+{
+    // A snapshot keeps the rows that did not change since its last capture.
+    // After each step of random output, colour changes, selections and
+    // scrolling, it must equal a snapshot that converts every row.
+    NullHost host;
+    AfterglowVt::TerminalOptions options;
+    options.maxScrollback = 40;
+    options.bidi = AfterglowVt::BidiMode::Auto;
+    AfterglowVt::Terminal t(24, 6, host, options);
+    PaneSnapshot kept;
+    std::mt19937 rng(11);
+    const std::vector<std::string> pieces = {
+        "plain ",
+        "\x1b[31mred\x1b[0m ",
+        "\r\n",
+        "\x1b[2;3H",
+        "\x1b[K",
+        "\x1b[H",
+        "\x1b[2J",
+        "\x1b]4;1;rgb:10/20/30\x1b\\",
+        "\x1b]104\x1b\\",
+        "\x1b]10;rgb:ff/ff/00\x1b\\",
+        "\x1b]110\x1b\\",
+        "\x1b[5mblink\x1b[0m",
+        "\x1b[7minv\x1b[0m",
+        "wide \xe4\xb8\xad\xe6\x96\x87",
+        "e\xcc\x81",
+        "\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\",
+        "\xd7\xa9\xd7\x9c\xd7\x95\xd7\x9d ",
+        "\x1b[?5h",
+        "\x1b[?5l",
+        "\x1b[44m\x1b[K\x1b[0m",
+        "\x1b[1;31mbold\x1b[0m",
+    };
+    for (int step = 0; step < 600; ++step) {
+        const std::uint32_t pick = rng();
+        if (pick % 7 == 0) {
+            // A burst of distinct colours that frees the ids of old styles,
+            // which new styles then take.
+            std::string burst = "\x1b[6;1H";
+            for (int i = 0; i < 300; ++i) {
+                const std::uint32_t rgb = rng();
+                burst += "\x1b[38;2;" + std::to_string(rgb & 0xff) + ";" + std::to_string((rgb >> 8) & 0xff) + ";"
+                    + std::to_string((rgb >> 16) & 0xff) + "mX\b";
+            }
+            t.feed(burst + "\x1b[0m");
+        } else {
+            t.feed(pieces[pick % pieces.size()]);
+        }
+        if (step % 50 == 25)
+            t.setViewportOffset(2);
+        if (step % 50 == 30)
+            t.setViewportOffset(0);
+        AfterglowVt::Selection selection;
+        const bool selecting = step % 23 < 3;
+        if (selecting) {
+            const AfterglowVt::Screen& screen = t.screen();
+            selection.anchor = {screen.rowsDropped() + screen.historySize(), 1};
+            selection.head = {screen.rowsDropped() + screen.historySize() + 1, 5};
+            selection.layoutEpoch = screen.layoutEpoch();
+            selection.active = true;
+        }
+        kept.capture(t, selecting ? &selection : nullptr);
+        PaneSnapshot fresh;
+        fresh.capture(t, selecting ? &selection : nullptr);
+        ASSERT_EQ(snapshotsDiffer(kept, fresh), "") << "step " << step;
+    }
 }
 
 TEST(Snapshot, BoldIsBrightUsesTheBrightColours)

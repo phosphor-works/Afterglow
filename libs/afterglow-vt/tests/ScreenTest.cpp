@@ -11,6 +11,7 @@
 #include <atomic>
 #include <numeric>
 #include <random>
+#include <set>
 
 using namespace AfterglowVt;
 using namespace AfterglowVt::Test;
@@ -833,6 +834,40 @@ TEST(StyleTable, AnIdleStyleComesBackWithItsIdUntilEnoughOthersGo)
     }
     EXPECT_EQ(styles.liveCount(), 1u);
     EXPECT_LT(highest, 4000u);
+}
+
+TEST(StyleTable, TheEpochChangesWhenAnIdTakesAnotherStyle)
+{
+    StyleTable styles;
+    StyleTable other;
+    EXPECT_NE(styles.epoch(), other.epoch());
+    Style red;
+    red.fg = Color::palette(1);
+    // A new id, and an idle style that comes back: no id means another style.
+    const std::uint64_t first = styles.epoch();
+    const std::uint32_t id = styles.acquire(red);
+    styles.release(id);
+    EXPECT_EQ(styles.acquire(red), id);
+    styles.release(id);
+    EXPECT_EQ(styles.epoch(), first);
+    // Enough idle styles free the ids, which then serve other styles: the
+    // epoch changes with each such id, and with no other.
+    std::set<std::uint32_t> seen{id};
+    int reused = 0;
+    for (int i = 0; i < 4000; ++i) {
+        Style s;
+        s.fg = Color::rgb(std::uint8_t(i), std::uint8_t(i >> 8), 2);
+        const std::uint64_t before = styles.epoch();
+        const std::uint32_t got = styles.acquire(s);
+        if (seen.insert(got).second) {
+            EXPECT_EQ(styles.epoch(), before) << i;
+        } else {
+            EXPECT_NE(styles.epoch(), before) << i;
+            ++reused;
+        }
+        styles.release(got);
+    }
+    EXPECT_GT(reused, 0);
 }
 
 TEST(StyleTable, EveryHeldStyleKeepsItsIdThroughInsertsAndErasures)

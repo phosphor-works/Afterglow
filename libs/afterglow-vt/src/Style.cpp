@@ -3,10 +3,17 @@
 
 #include <AfterglowVt/Style.h>
 
+#include <atomic>
 #include <bit>
 #include <utility>
 
 namespace AfterglowVt {
+
+std::uint64_t StyleTable::nextEpoch() noexcept
+{
+    static std::atomic<std::uint64_t> epochs{0};
+    return ++epochs;
+}
 
 StyleTable::StyleTable()
 {
@@ -116,6 +123,7 @@ std::uint32_t StyleTable::acquire(const Style& style)
         id = m_free.back();
         m_free.pop_back();
         m_styles[id] = style;
+        m_epoch = nextEpoch();
         m_refs[id] = 1;
     } else {
         if (m_styles.size() > MaxId) {
