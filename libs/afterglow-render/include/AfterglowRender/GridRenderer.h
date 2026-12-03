@@ -278,7 +278,8 @@ public:
         std::optional<Overlay> overlay = {};
         /// Read for a window's dock only (setDocks): how much of it shows,
         /// from 0 to 1. Below 1 the dock is drawn whole into a texture of its
-        /// own first, then mixed by it with what the window has under it.
+        /// own first, then mixed by it with what the window has under it. At
+        /// 0 it is not drawn.
         float opacity = 1;
     };
 
@@ -664,7 +665,9 @@ private:
     std::unique_ptr<QRhiTextureRenderTarget> m_offscreenTarget;
     std::unique_ptr<QRhiRenderPassDescriptor> m_offscreenPass;
     /// The window docks that fade (Pane::opacity), drawn whole into a
-    /// transparent texture that the window pass blends. Kept while one fades.
+    /// transparent texture that the window pass blends. Kept while a dock
+    /// shows less than whole, also while none shows: an overview that opens,
+    /// stays open and closes makes it once.
     PipelineSet m_dockFadePipelines;
     std::unique_ptr<QRhiTexture> m_dockFadeTexture;
     std::unique_ptr<QRhiTextureRenderTarget> m_dockFadeTarget;
@@ -730,6 +733,10 @@ private:
     std::vector<Instance> m_frame;
     std::vector<DrawRange> m_ranges;
     std::vector<DrawRange> m_dockRanges;
+    /// Of each window dock this frame: its opacity, and the instance of its
+    /// quad in the dock fade texture when it fades. Kept to reuse their memory.
+    std::vector<float> m_dockOpacity;
+    std::vector<std::optional<std::uint32_t>> m_dockFadeQuads;
 
     /// Each pane's built instances, reused while nothing that shapes them changed.
     struct PaneCache
