@@ -16,6 +16,7 @@
 
 #include <QIcon>
 #include <QStandardPaths>
+#include "../scripting/PackageCatalog.h"
 #include "../scripting/ScriptControl.h"
 
 #include <PhosphorShortcuts/Factory.h>
@@ -269,6 +270,23 @@ Application::Application(InstanceSocket& socket, const QString& configPath, cons
     m_scripts.setStateDirectory(QFileInfo(m_settings.path()).absolutePath() + QStringLiteral("/state/scripts"));
     // After the command socket, whose slot for the same settings runs first.
     followScriptSettings(m_scripts, m_settings);
+    // One notice for the bundled packages that this install or upgrade
+    // brings, which are off (workspace#121, D2).
+    if (scriptDirectories == ScriptDirectories::System) {
+        const QList<PackageEntry> fresh = newBundledPackages(
+            scanPackages(scriptPaths, m_scripts.libraryPaths(), installedLibraryPath(),
+                         m_settings.settings().scriptPackages),
+            QFileInfo(m_settings.path()).absolutePath() + QStringLiteral("/state/bundled-packages.json"));
+        QStringList names;
+        for (const PackageEntry& entry : fresh)
+            names << (entry.package.name.isEmpty() ? entry.id : entry.package.name);
+        if (!names.isEmpty())
+            NotificationCenter::instance().showNotice(
+                nullptr, tr("New bundled packages"),
+                tr("Afterglow now bundles %1. Turn a package on with Packages… in the command palette, or with "
+                   "afterglow pkg enable.")
+                    .arg(names.join(QStringLiteral(", "))));
+    }
 
     connect(&m_settings, &SettingsStore::changed, this, [this](const Settings& previous) {
         if (m_settings.settings().font != previous.font) {

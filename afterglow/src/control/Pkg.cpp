@@ -8,13 +8,10 @@
 #include "scripting/ScriptHost.h"
 #include "scripting/ScriptNames.h"
 
-#include <PhosphorPaths/SuiteDirectories.h>
-
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QStandardPaths>
 
 #include <algorithm>
 #include <cstdio>
@@ -120,10 +117,8 @@ public:
         // file has the highest priority.
         QStringList scripts = ScriptHost::defaultSearchPaths();
         scripts.last() = m_scriptsDirectory;
-        const QString installed = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
-            + QLatin1Char('/') + PhosphorPaths::appPackagesSubdir();
-        m_packages =
-            scanPackages(scripts, ScriptHost::defaultLibraryPaths(), installed, m_store->settings().scriptPackages);
+        m_packages = scanPackages(scripts, ScriptHost::defaultLibraryPaths(), installedLibraryPath(),
+                                  m_store->settings().scriptPackages);
     }
 
     const QList<PackageEntry>& all() const
@@ -153,11 +148,7 @@ public:
     /// the entry.
     bool setOn(const QString& id, bool on)
     {
-        QVariantMap all = m_store->persisted(QStringLiteral("Scripts"), QStringLiteral("packages")).toMap();
-        QVariantMap entry = all.value(id).toMap();
-        entry.insert(QStringLiteral("enabled"), on);
-        all.insert(id, entry);
-        return m_store->write(QStringLiteral("Scripts"), QStringLiteral("packages"), all);
+        return m_store->setPackageEnabled(id, on);
     }
 
 private:

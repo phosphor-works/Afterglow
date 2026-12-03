@@ -232,9 +232,17 @@ public:
     static QStringList defaultLibraryPaths();
     void setStateDirectory(const QString& directory);
     void setSearchPaths(const QStringList& dirs);
+    QStringList searchPaths() const
+    {
+        return m_searchPaths;
+    }
     /// The directories of the package library, lowest priority first. A
     /// script or package of a search path wins an id clash with one of them.
     void setLibraryPaths(const QStringList& dirs);
+    QStringList libraryPaths() const
+    {
+        return m_libraryPaths;
+    }
     /// Scripts.packages: for each script or package ID, whether it is on. A
     /// package of the library loads only when it is on. A script or package
     /// of a search path loads unless it is off. A change scans again.

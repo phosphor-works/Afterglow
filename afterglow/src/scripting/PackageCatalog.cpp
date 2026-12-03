@@ -1,13 +1,27 @@
 // SPDX-FileCopyrightText: 2026 Phosphor Works Team
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "PackageCatalog.h"
+#include <PhosphorPaths/SuiteDirectories.h>
+
 #include <QDir>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
+#include <QStandardPaths>
 #include <QFileInfo>
 #include <QMap>
 #include <QSet>
 #include <algorithm>
 
 namespace Afterglow {
+
+QString installedLibraryPath()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QLatin1Char('/')
+        + PhosphorPaths::appPackagesSubdir();
+}
 
 QString originName(PackageEntry::Origin origin)
 {
@@ -82,6 +96,48 @@ QList<PackageEntry> scanPackages(const QStringList& scripts, const QStringList& 
         result.append(winner);
     }
     return result;
+}
+
+QList<PackageEntry> newBundledPackages(const QList<PackageEntry>& packages, const QString& stateFile)
+{
+    QStringList known;
+    if (QFile file(stateFile); file.open(QIODevice::ReadOnly)) {
+        const QJsonArray seen =
+            QJsonDocument::fromJson(file.read(64 * 1024)).object().value(QStringLiteral("seen")).toArray();
+        for (const QJsonValue& id : seen)
+            known << id.toString();
+    }
+    QStringList bundled;
+    QList<PackageEntry> fresh;
+    for (const PackageEntry& entry : packages) {
+        // Overridden or not: the bundled copy is what Afterglow brings.
+        bool isBundled = entry.origin == PackageEntry::Origin::Bundled;
+        for (const PackageEntry& copy : entry.overrides)
+            isBundled = isBundled || copy.origin == PackageEntry::Origin::Bundled;
+        if (!isBundled)
+            continue;
+        bundled << entry.id;
+        if (!known.contains(entry.id) && !entry.on)
+            fresh << entry;
+    }
+    // The IDs that an upgrade removed stay: a downgrade and an upgrade
+    // again does not tell about a package twice.
+    for (const QString& id : std::as_const(known))
+        if (!bundled.contains(id))
+            bundled << id;
+    bundled.sort();
+    known.sort();
+    if (bundled == known)
+        return fresh;
+    QDir().mkpath(QFileInfo(stateFile).absolutePath());
+    QSaveFile file(stateFile);
+    if (!file.open(QIODevice::WriteOnly)
+        || file.write(
+               QJsonDocument(QJsonObject{{QStringLiteral("seen"), QJsonArray::fromStringList(bundled)}}).toJson())
+            < 0
+        || !file.commit())
+        return {};
+    return fresh;
 }
 
 QString permissionSummary(const QString& permission)

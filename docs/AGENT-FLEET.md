@@ -15,8 +15,8 @@ Afterglow installs Agent Fleet in `<datadir>/phosphor-works/afterglow/packages/a
 afterglow pkg enable agent-fleet
 ```
 
-The command lists the permissions of Agent Fleet and asks first. It writes this entry in `config.json`, which you can
-also write yourself:
+The command lists the permissions of Agent Fleet and asks first. **Packages…** in the command palette does the same.
+Both write this entry in `config.json`, which you can also write yourself:
 
 ```json
 {

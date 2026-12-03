@@ -34,6 +34,10 @@ struct PackageEntry
     QList<PackageEntry> overrides;
 };
 
+/// The directory of the package library in the user's data directory, where
+/// the user installs packages: ~/.local/share/phosphor-works/afterglow/packages.
+QString installedLibraryPath();
+
 /// The word for @p origin in lists: "bundled", "installed" or "scripts".
 QString originName(PackageEntry::Origin origin);
 
@@ -44,6 +48,13 @@ QString originName(PackageEntry::Origin origin);
 /// packages, the others bundled ones. Sorted by ID.
 QList<PackageEntry> scanPackages(const QStringList& scripts, const QStringList& library, const QString& installed,
                                  const QHash<QString, bool>& states);
+
+/// The bundled packages of @p packages that are off and that @p stateFile
+/// does not name yet: those that the user has not been told about. The file
+/// then names every bundled package, so each one is told once, after the
+/// install or the upgrade that brings it. Empty when the file cannot be
+/// written: a notice that would come at each start is worse than none.
+QList<PackageEntry> newBundledPackages(const QList<PackageEntry>& packages, const QString& stateFile);
 
 /// What a permission lets a package do, in a few words for a list.
 QString permissionSummary(const QString& permission);

@@ -490,11 +490,11 @@ TerminalWindow::TerminalWindow(Services& services, const WindowOptions& options)
         } else {
             // The items of the window, which do not need the pane. Find
             // opens the search of the pane that has the focus now.
-            constexpr std::array windowItems{Action::CommandPalette, Action::Search,        Action::NewWindow,
-                                             Action::CloseWindow,    Action::OpenConfig,    Action::ReloadConfig,
-                                             Action::RenameSession,  Action::DetachSession, Action::SwitchSession,
-                                             Action::RenameWindow,   Action::ChooseTheme,   Action::ToggleFullscreen,
-                                             Action::FontBigger,     Action::FontSmaller,   Action::FontReset};
+            constexpr std::array windowItems{
+                Action::CommandPalette, Action::Search,       Action::NewWindow,     Action::CloseWindow,
+                Action::OpenConfig,     Action::ReloadConfig, Action::RenameSession, Action::DetachSession,
+                Action::SwitchSession,  Action::RenameWindow, Action::ChooseTheme,   Action::ToggleFullscreen,
+                Action::FontBigger,     Action::FontSmaller,  Action::FontReset,     Action::ManagePackages};
             if (std::find(windowItems.begin(), windowItems.end(), Action(id)) != windowItems.end())
                 performAction(Action(id));
         }
@@ -4332,6 +4332,7 @@ bool TerminalWindow::handleShortcut(QKeyEvent* e)
                                               Action::SaveScrollback,
                                               Action::OpenConfig,
                                               Action::ChooseTheme,
+                                              Action::ManagePackages,
                                               Action::ReloadConfig,
                                               Action::ToggleFullscreen,
                                               Action::TogglePaneZoom,
@@ -4840,6 +4841,8 @@ bool TerminalWindow::performAction(Action action)
         return true;
     case Action::ChooseTheme:
         return m_focused && chooseTheme(m_focused);
+    case Action::ManagePackages:
+        return m_focused && managePackages(m_focused);
     case Action::ChooseTabColor:
         return m_focused && m_currentTab < int(m_tabs.size()) && chooseTabColor(m_currentTab, m_focused);
     case Action::ReloadConfig: {
@@ -5727,7 +5730,8 @@ void TerminalWindow::openContextMenu(const QPointF& pos, const LinkHover& link)
     items << separator << action(Action::CommandPalette, "system-run")
           << menuSubmenu(QStringLiteral("Config"), "configure",
                          {action(Action::OpenConfig, "document-open"), action(Action::ReloadConfig, "view-refresh"),
-                          action(Action::ChooseTheme, "color-management")});
+                          action(Action::ChooseTheme, "color-management"),
+                          action(Action::ManagePackages, "preferences-plugin")});
     m_controller->openContextMenu(pos, items);
 }
 
