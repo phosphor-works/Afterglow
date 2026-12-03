@@ -89,6 +89,7 @@ void Control::listMuxSessions(MuxReply done)
     {
         QString error;
         std::vector<AfterglowMux::SessionInfo> sessions;
+        bool reached = false;
     };
     const QString unstarted = offThread<Listed>(
         [daemon] {
@@ -100,6 +101,7 @@ void Control::listMuxSessions(MuxReply done)
                 out.error = QString::fromStdString(error);
                 return out;
             }
+            out.reached = true;
             if (auto list = daemonSessions(*reached.connection, &error))
                 out.sessions = std::move(*list);
             else
@@ -112,7 +114,8 @@ void Control::listMuxSessions(MuxReply done)
             QVariantList sessions;
             for (const AfterglowMux::SessionInfo& session : listed.sessions)
                 sessions.append(muxSessionMap(session));
-            refreshMuxWatch(sockets);
+            if (listed.reached)
+                refreshMuxWatch(sockets);
             done({}, {{QStringLiteral("sessions"), sessions}});
         });
     if (!unstarted.isEmpty())
@@ -231,15 +234,19 @@ void Control::attachMuxSession(const QString& name, MuxReply done)
 {
     if (const QString refused = badSessionName(name); !refused.isEmpty())
         return done(refused, {});
-    showMuxSession(name, [this, name, done](const QString& error, TerminalWindow* window, bool reused) {
-        if (!error.isEmpty())
-            return done(error, {});
-        refreshMuxWatch(localDaemon(m_settings.settings()).sockets);
-        done({},
-             {{QStringLiteral("name"), name},
-              {QStringLiteral("window_id"), window->id()},
-              {QStringLiteral("reused"), reused}});
-    });
+    // The sockets that the window's attach looks up now: the settings can
+    // change while it waits for the daemon.
+    showMuxSession(name,
+                   [this, sockets = localDaemon(m_settings.settings()).sockets, name,
+                    done](const QString& error, TerminalWindow* window, bool reused) {
+                       if (!error.isEmpty())
+                           return done(error, {});
+                       refreshMuxWatch(sockets);
+                       done({},
+                            {{QStringLiteral("name"), name},
+                             {QStringLiteral("window_id"), window->id()},
+                             {QStringLiteral("reused"), reused}});
+                   });
 }
 
 void Control::detachMuxSession(const QString& name, MuxReply done)
@@ -290,12 +297,18 @@ void Control::watchMuxSessions(bool wanted)
     if (!wanted) {
         m_muxWatchWanted = false;
         // Its answer, and the connect that runs, find it unwanted.
-        if (m_muxLink)
+        if (m_muxLink) {
+            disconnect(m_muxLink, nullptr, this, nullptr);
             m_muxLink->deleteLater();
+        }
         m_muxLink = nullptr;
-        if (m_muxSocketWatch)
+        if (m_muxSocketWatch) {
+            disconnect(m_muxSocketWatch, nullptr, this, nullptr);
             m_muxSocketWatch->deleteLater();
+        }
         m_muxSocketWatch = nullptr;
+        m_muxWatchRetry.stop();
+        m_muxWatchFailures = 0;
         m_muxSessions.clear();
         return;
     }
@@ -310,12 +323,24 @@ void Control::refreshMuxWatch(const AfterglowProto::MuxSockets& sockets)
     // The sockets of the newest call that reached a daemon: a later lookup
     // could find others (a test that looks up its own daemon, and ends).
     m_muxWatchSockets = sockets;
+    m_muxWatchFailures = 0;
     followMuxSockets();
     connectMuxWatch();
 }
 
+bool Control::muxSocketThere() const
+{
+    for (const AfterglowProto::MuxSocket& socket : m_muxWatchSockets.candidates) {
+        if (QFileInfo::exists(QString::fromStdString(socket.path)))
+            return true;
+    }
+    return false;
+}
+
 void Control::followMuxSockets()
 {
+    if (!m_muxWatchWanted)
+        return;
     // The directory of each socket, once a daemon made it, else the
     // directory above it: a daemon that starts makes its socket there.
     QStringList paths;
@@ -329,7 +354,14 @@ void Control::followMuxSockets()
     if (!m_muxSocketWatch) {
         m_muxSocketWatch = new QFileSystemWatcher(this);
         connect(m_muxSocketWatch, &QFileSystemWatcher::directoryChanged, this, [this] {
+            if (!m_muxWatchWanted)
+                return;
             followMuxSockets();
+            // Other programs change the directory above the sockets too:
+            // only a socket that is there gets a connect.
+            if (!muxSocketThere())
+                return;
+            m_muxWatchFailures = 0;
             connectMuxWatch();
         });
     }
@@ -356,32 +388,61 @@ void Control::connectMuxWatch()
     }
     m_muxWatchConnecting = true;
     m_muxWatchAgain = false;
+    m_muxWatchRetry.stop();
+    struct Connected
+    {
+        AfterglowProto::UniqueFd fd;
+        /// Empty when no daemon listens.
+        QString error;
+    };
     // The version call of connectAny() checks the daemon's protocol, which
-    // the list of sessions follows. It starts no daemon.
-    const QString unstarted = offThread<AfterglowProto::UniqueFd>(
+    // the list of sessions follows. It starts no daemon. It has the waits
+    // of every other client: a daemon that starts can be slow to answer.
+    const QString unstarted = offThread<Connected>(
         [sockets = m_muxWatchSockets] {
+            Connected out;
             std::string error;
-            AfterglowMux::Reached reached = AfterglowMux::connectAny(sockets, &error, AfterglowMux::ConnectTimeoutMs);
-            if (!reached.connection)
-                return AfterglowProto::UniqueFd();
+            AfterglowMux::Reached reached = AfterglowMux::connectAny(sockets, &error);
+            if (!reached.connection) {
+                out.error = QString::fromStdString(error);
+                return out;
+            }
             AfterglowProto::IpcConnection::Error releaseError;
-            return AfterglowProto::UniqueFd(reached.connection->release(&releaseError));
+            out.fd = AfterglowProto::UniqueFd(reached.connection->release(&releaseError));
+            if (!out.fd.valid())
+                out.error = releaseError.message.empty() ? QStringLiteral("the mux daemon sent more than its answer")
+                                                         : QString::fromStdString(releaseError.message);
+            return out;
         },
-        [this](AfterglowProto::UniqueFd fd) {
+        [this](Connected connected) {
             m_muxWatchConnecting = false;
             if (!m_muxWatchWanted || (m_muxLink && m_muxLink->isOpen()))
                 return;
-            if (!fd.valid()) {
+            if (!connected.fd.valid()) {
                 if (std::exchange(m_muxWatchAgain, false))
-                    connectMuxWatch();
+                    return connectMuxWatch();
+                if (!connected.error.isEmpty()) {
+                    qCWarning(lcMux) << "cannot watch the sessions of the mux daemon:" << connected.error;
+                    retryMuxWatch();
+                }
                 return;
             }
-            subscribeMuxWatch(fd.release());
+            subscribeMuxWatch(connected.fd.release());
         });
     if (!unstarted.isEmpty()) {
         m_muxWatchConnecting = false;
         qCWarning(lcMux) << "cannot watch the sessions of the mux daemon:" << unstarted;
+        retryMuxWatch();
     }
+}
+
+void Control::retryMuxWatch()
+{
+    if (m_muxWatchFailures >= MuxWatchRetries) {
+        qCWarning(lcMux) << "the watch of the mux sessions tries again only when the socket of the daemon changes";
+        return;
+    }
+    m_muxWatchRetry.start(MuxWatchRetryMs << m_muxWatchFailures++);
 }
 
 void Control::subscribeMuxWatch(int fd)
@@ -391,6 +452,7 @@ void Control::subscribeMuxWatch(int fd)
         m_muxLink->deleteLater();
     auto* link = new DaemonLink(fd, this);
     m_muxLink = link;
+    m_muxLinkListed = false;
     connect(link, &DaemonLink::controlEvent, this, [this, link](const QString&, const QJsonArray& args) {
         if (link != m_muxLink)
             return;
@@ -404,13 +466,15 @@ void Control::subscribeMuxWatch(int fd)
                              << QString::fromStdString(error);
             return endMuxWatch(link);
         }
+        m_muxLinkListed = true;
+        m_muxWatchFailures = 0;
         QVariantList sessions;
         for (const AfterglowMux::SessionInfo& session : *list)
             sessions.append(muxSessionMap(session));
         setMuxSessions(std::move(sessions));
     });
     connect(link, &DaemonLink::closed, this, [this, link] {
-        endMuxWatch(link);
+        endMuxWatch(link, true);
     });
     connect(link, &DaemonLink::subscriptionEnded, this, [this, link] {
         endMuxWatch(link);
@@ -425,7 +489,7 @@ void Control::subscribeMuxWatch(int fd)
                     });
 }
 
-void Control::endMuxWatch(DaemonLink* link)
+void Control::endMuxWatch(DaemonLink* link, bool closed)
 {
     link->deleteLater();
     if (link != m_muxLink)
@@ -435,6 +499,15 @@ void Control::endMuxWatch(DaemonLink* link)
     // again makes its socket, and the watch follows it (followMuxSockets()).
     setMuxSessions({});
     followMuxSockets();
+    if (!closed)
+        return;
+    // A daemon that started again before this one's end came made its
+    // socket while the watch was still open: no change of the directory
+    // comes for it now. A link that never gave a list failed.
+    if (!m_muxLinkListed)
+        return retryMuxWatch();
+    if (muxSocketThere())
+        connectMuxWatch();
 }
 
 void Control::setMuxSessions(QVariantList sessions)

@@ -112,8 +112,10 @@ After that, it sends an event when the list changes, at most once in 200 millise
 A change in those 200 milliseconds comes at their end.
 The list has the sessions as `listSessions` gives them, with the number of panes in each program status state.
 A change of `created` or `used` alone sends no event.
+A program that starts or ends in the foreground of a pane that writes nothing does not wake the daemon.
+The change of `jobs` then comes with the next event.
 A connection holds at most one such subscription. An `unsubscribe` request ends it.
-When the last session ends, the daemon exits, and the connection closes.
+When the last session ends and no other connection keeps the daemon, it exits, and the connection closes.
 
 ## Commands
 

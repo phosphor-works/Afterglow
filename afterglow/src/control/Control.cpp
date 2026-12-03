@@ -47,6 +47,8 @@ Control::Control(SettingsStore& settings, WindowFactory newWindow, QObject* pare
 {
     m_mailbox->control = this;
     m_encoder.setMaxThreadCount(1);
+    m_muxWatchRetry.setSingleShot(true);
+    connect(&m_muxWatchRetry, &QTimer::timeout, this, &Control::connectMuxWatch);
     // The overlays and inputs of the clients of sessions end with control,
     // as those of the control socket do, whether or not that socket holds
     // its target.

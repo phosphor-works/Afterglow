@@ -517,7 +517,10 @@ private:
     std::vector<Subscription> m_subscriptions;
     /// Something may have changed the list of sessions since sendSessions():
     /// a pass of the loop that the poll woke, that answered a call or that
-    /// dropped a window, or the end of a session.
+    /// dropped a window, or the end of a session. Each wake sets it: the
+    /// interval and the compare with m_sessionsSnapshot bound the cost. A
+    /// foreground program that starts or ends in a pane that prints nothing
+    /// does not wake the poll: its change of jobs comes with the next wake.
     bool m_sessionsDirty = false;
     /// When sendSessions() made the list last.
     std::optional<std::chrono::steady_clock::time_point> m_sessionsSent;
