@@ -51,6 +51,9 @@ export type MenuItem = {
     items: { MenuItem }?,
 }
 
+-- The options of afterglow.read_bytes. records and max_output need inflate.
+export type ReadBytesOptions = { offset: number?, length: number?, inflate: "zlib"?, records: "u32le"?,
+    max_output: number?, timeout_ms: number? }
 export type LaunchOptions = { cwd: string?, env: {[string]: string | false}?, size: number? }
 
 export type Pane = {
@@ -329,7 +332,7 @@ export type Effects = Effect | { Effect }
 --   on_key_mode_ended(ev: KeyModeEndedEvent) -- this script's key mode ended, not by its own end_key_mode
 --   on_timer(ev: HostEvent & { name: string })
 --   on_file_changed(ev: HostEvent & { name: string, path: string, exists: boolean })
---   on_result(ev: ResultEvent) -- for effects with a request_id: afterglow.request, exec and read_file
+--   on_result(ev: ResultEvent) -- for effects with a request_id: afterglow.request, exec, read_file and read_bytes
 
 export type PackageLoadEvent = {
     terminal: State,
@@ -380,6 +383,13 @@ declare afterglow: {
     exec: (name: string, command: string | { string }, options: { env: {[string]: string | false}?, cwd: string?, timeout_ms: number?, max_bytes: number? }?) -> Effect,
     -- path is absolute.
     read_file: (name: string, path: string, options: { timeout_ms: number?, max_bytes: number? }?) -> Effect,
+    -- path is absolute. Reads length bytes (1 to 1 MiB, default 65536) from offset. With inflate = "zlib" the
+    -- bytes are one zlib stream; with records = "u32le" too, they are records: a 4-byte little-endian length,
+    -- then that many bytes of zlib data. max_output (1 to 1 MiB, default 1 MiB) limits the inflated bytes.
+    -- Result data: {bytes: buffer, size: number, next: number, records: number?}. size is the size of the
+    -- file. next is the offset after the bytes or the whole records that were used.
+    -- Errors: invalid_effect, busy, rate_limited, timeout, cancelled, io_error, output_limit, operation_failed.
+    read_bytes: (name: string, path: string, options: ReadBytesOptions?) -> Effect,
     watch_file: (name: string, path: string) -> Effect,
     -- Commands added at runtime, beside the manifest's, by name. Replaces the commands of the last set_commands.
     -- A name that the manifest has is refused.

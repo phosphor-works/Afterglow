@@ -7,6 +7,7 @@
 #include <QFileInfo>
 #include <QFile>
 #include <PhosphorFsLoader/WatchedFileSet.h>
+#include <AfterglowProto/Zlib.h>
 
 #include <QFutureWatcher>
 #include <QProcess>
@@ -14,11 +15,14 @@
 #include <QStandardPaths>
 #include <QThreadPool>
 #include <QTimer>
+#include <QtEndian>
 #include <QtConcurrentRun>
 #include <QMutex>
 #include <QSemaphore>
 #include <atomic>
 #include <cmath>
+#include <optional>
+#include <string_view>
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/stat.h>
@@ -31,7 +35,7 @@ Result failure(const char* code, const QString& text)
 {
     return {text, {}, QString::fromLatin1(code)};
 }
-// read_file and watch_file accept the same paths.
+// read_file, read_bytes and watch_file accept the same paths.
 bool validPath(const QString& path)
 {
     // Not QDir::isAbsolutePath: it takes ":file" for a Qt resource.
@@ -41,6 +45,162 @@ int bounded(const QVariantMap& effect, const char* key, int fallback, int low, i
 {
     const double value = effect.value(QLatin1String(key), fallback).toDouble();
     return std::isfinite(value) && value == std::floor(value) && value >= low && value <= high ? int(value) : -1;
+}
+/// The most bytes that read_bytes reads, and the most that it inflates to.
+constexpr int MaxReadBytes = 1024 * 1024;
+/// The options of a read_bytes effect, checked on the GUI thread.
+struct ByteRead
+{
+    qint64 offset = 0;
+    int length = 65536;
+    bool inflate = false, records = false;
+    int maxOutput = MaxReadBytes;
+};
+std::optional<ByteRead> byteRead(const QVariantMap& effect, QString& error)
+{
+    ByteRead read;
+    // A Luau number holds every integer up to 2^53 exactly.
+    const double offset = effect.value(QStringLiteral("offset"), 0).toDouble();
+    if (!std::isfinite(offset) || offset != std::floor(offset) || offset < 0 || offset >= 9007199254740992.0) {
+        error = QStringLiteral("offset must be a whole number of bytes from 0 to 2^53 - 1");
+        return std::nullopt;
+    }
+    read.offset = qint64(offset);
+    read.length = bounded(effect, "length", 65536, 1, MaxReadBytes);
+    if (read.length < 0) {
+        error = QStringLiteral("length must be a whole number of bytes from 1 to %1").arg(MaxReadBytes);
+        return std::nullopt;
+    }
+    const QString inflate = effect.value(QStringLiteral("inflate")).toString();
+    const QString records = effect.value(QStringLiteral("records")).toString();
+    if (!inflate.isEmpty() && inflate != QLatin1String("zlib")) {
+        error = QStringLiteral("inflate must be \"zlib\"");
+        return std::nullopt;
+    }
+    if (!records.isEmpty() && records != QLatin1String("u32le")) {
+        error = QStringLiteral("records must be \"u32le\"");
+        return std::nullopt;
+    }
+    read.inflate = !inflate.isEmpty();
+    read.records = !records.isEmpty();
+    const bool limited = effect.contains(QStringLiteral("max_output"));
+    if (!read.inflate && (read.records || limited)) {
+        error = QStringLiteral("records and max_output need inflate = \"zlib\"");
+        return std::nullopt;
+    }
+    read.maxOutput = bounded(effect, "max_output", MaxReadBytes, 1, MaxReadBytes);
+    if (read.maxOutput < 0) {
+        error = QStringLiteral("max_output must be a whole number of bytes from 1 to %1").arg(MaxReadBytes);
+        return std::nullopt;
+    }
+    return read;
+}
+enum class Inflated : std::uint8_t {
+    Done,
+    Limit, ///< the output would pass the limit
+    Invalid,
+    Incomplete, ///< the input ends inside the stream
+};
+/// Inflates the one zlib stream at the start of @p in onto @p out, at most
+/// @p limit bytes. @p used is the input of the stream. @p out is as it was
+/// unless the result is Done.
+Inflated inflateOnto(std::string_view in, QByteArray& out, qsizetype limit, std::size_t& used,
+                     const std::atomic<bool>& cancelled)
+{
+    AfterglowProto::ZlibStream stream(AfterglowProto::ZlibStream::Mode::Inflate);
+    if (!stream.valid())
+        return Inflated::Invalid;
+    stream.setInput(in);
+    const qsizetype start = out.size();
+    auto result = AfterglowProto::ZlibStream::Result::Ok;
+    while (result == AfterglowProto::ZlibStream::Result::Ok && !cancelled) {
+        // One byte past the limit shows that the data passes it.
+        const qsizetype room = std::min<qsizetype>(65536, limit - (out.size() - start) + 1);
+        const qsizetype at = out.size();
+        out.resize(at + room);
+        std::size_t produced = 0;
+        result = stream.step(out.data() + at, std::size_t(room), produced);
+        out.resize(at + qsizetype(produced));
+        if (out.size() - start > limit) {
+            out.resize(start);
+            return Inflated::Limit;
+        }
+    }
+    if (result != AfterglowProto::ZlibStream::Result::End) {
+        out.resize(start);
+        // No input left on a stream that has not ended: the data stops early.
+        return result == AfterglowProto::ZlibStream::Result::Error && stream.inputLeft() == 0 ? Inflated::Incomplete
+                                                                                              : Inflated::Invalid;
+    }
+    used = in.size() - stream.inputLeft();
+    return Inflated::Done;
+}
+/// The result of read_bytes from the bytes @p raw at @p read.offset of a file
+/// of @p size bytes.
+Result byteResult(const QByteArray& raw, const ByteRead& read, qint64 size, const std::atomic<bool>& cancelled)
+{
+    const bool atEnd = read.offset + raw.size() >= size;
+    QVariantMap data{{QStringLiteral("size"), size}};
+    if (!read.inflate) {
+        data.insert(QStringLiteral("bytes"), raw);
+        data.insert(QStringLiteral("next"), read.offset + raw.size());
+        return {{}, data, {}};
+    }
+    QByteArray out;
+    const std::string_view in(raw.constData(), std::size_t(raw.size()));
+    if (!read.records) {
+        std::size_t used = 0;
+        switch (inflateOnto(in, out, read.maxOutput, used, cancelled)) {
+        case Inflated::Done:
+            break;
+        case Inflated::Limit:
+            return failure("output_limit", QStringLiteral("The zlib data inflates to more than max_output bytes"));
+        case Inflated::Incomplete:
+            return failure("operation_failed",
+                           atEnd ? QStringLiteral("The file ends inside the zlib data")
+                                 : QStringLiteral("The zlib data is longer than length bytes"));
+        case Inflated::Invalid:
+            return failure("operation_failed", QStringLiteral("The bytes are not valid zlib data"));
+        }
+        data.insert(QStringLiteral("bytes"), out);
+        data.insert(QStringLiteral("next"), read.offset + qint64(used));
+        return {{}, data, {}};
+    }
+    std::size_t at = 0;
+    int count = 0;
+    while (at < in.size() && !cancelled) {
+        // A record that does not end within the bytes read waits for the next read.
+        if (in.size() - at < 4)
+            break;
+        const std::size_t length = qFromLittleEndian<quint32>(in.data() + at);
+        if (length > in.size() - at - 4)
+            break;
+        std::size_t used = 0;
+        const auto inflated = inflateOnto(in.substr(at + 4, length), out, read.maxOutput - out.size(), used, cancelled);
+        if (inflated == Inflated::Limit) {
+            if (count == 0)
+                return failure("output_limit",
+                               QStringLiteral("The record at offset %1 inflates to more than max_output bytes")
+                                   .arg(read.offset + qint64(at)));
+            break;
+        }
+        // Each record is one zlib stream and nothing more.
+        if (inflated != Inflated::Done || used != length)
+            return failure(
+                "operation_failed",
+                QStringLiteral("The record at offset %1 is not valid zlib data").arg(read.offset + qint64(at)));
+        at += 4 + length;
+        ++count;
+    }
+    // No whole record, and the bytes were not empty: the next read would stop at the same place.
+    if (count == 0 && !in.empty() && !cancelled)
+        return failure("operation_failed",
+                       atEnd ? QStringLiteral("The file ends inside the record at offset %1").arg(read.offset)
+                             : QStringLiteral("The record at offset %1 is longer than length bytes").arg(read.offset));
+    data.insert(QStringLiteral("bytes"), out);
+    data.insert(QStringLiteral("records"), count);
+    data.insert(QStringLiteral("next"), read.offset + qint64(at));
+    return {{}, data, {}};
 }
 constexpr int FileWorkers = 8;
 QSemaphore fileSlots(FileWorkers);
@@ -231,10 +391,17 @@ Result ScriptTasks::apply(const QString& owner, const QVariantMap& e, Completion
         finish(task, failure("timeout", QStringLiteral("Operation timed out")));
     });
     timer->start(timeout);
-    if (kind == QLatin1String("read_file")) {
+    if (kind == QLatin1String("read_file") || kind == QLatin1String("read_bytes")) {
         const QString path = e.value(QStringLiteral("path")).toString();
         if (!validPath(path))
-            return reject(QStringLiteral("read_file needs an absolute path of at most 4096 characters"));
+            return reject(QStringLiteral("%1 needs an absolute path of at most 4096 characters").arg(kind));
+        std::optional<ByteRead> bytes;
+        if (kind == QLatin1String("read_bytes")) {
+            QString error;
+            bytes = byteRead(e, error);
+            if (!bytes)
+                return reject(error);
+        }
         const QString script = scriptOf(owner);
         {
             const QMutexLocker lock(&readersLock);
@@ -248,7 +415,7 @@ Result ScriptTasks::apply(const QString& owner, const QVariantMap& e, Completion
         connect(watcher, &QFutureWatcherBase::finished, task, [this, task, watcher] {
             finish(task, watcher->result());
         });
-        watcher->setFuture(QtConcurrent::run(filePool(), [path, maxBytes, script, cancelled = task->cancelled] {
+        watcher->setFuture(QtConcurrent::run(filePool(), [path, maxBytes, bytes, script, cancelled = task->cancelled] {
             struct Release
             {
                 QString script;
@@ -276,26 +443,42 @@ Result ScriptTasks::apply(const QString& owner, const QVariantMap& e, Completion
             struct stat info{};
             if (::fstat(fd, &info) || !S_ISREG(info.st_mode))
                 return failure("io_error", QStringLiteral("Only regular files can be read"));
-            QByteArray bytes;
-            while (bytes.size() <= maxBytes && !*cancelled) {
+            if (bytes) {
+                QByteArray raw(bytes->length, Qt::Uninitialized);
+                qsizetype got = 0;
+                while (got < raw.size() && !*cancelled) {
+                    const auto count =
+                        ::pread(fd, raw.data() + got, std::size_t(raw.size() - got), off_t(bytes->offset + got));
+                    if (count < 0 && errno == EINTR)
+                        continue;
+                    if (count < 0)
+                        return failure("io_error", QStringLiteral("Cannot read file"));
+                    if (count == 0)
+                        break;
+                    got += qsizetype(count);
+                }
+                raw.truncate(got);
+                return byteResult(raw, *bytes, qint64(info.st_size), *cancelled);
+            }
+            QByteArray text;
+            while (text.size() <= maxBytes && !*cancelled) {
                 char chunk[8192];
                 const auto count =
-                    ::read(fd, chunk, std::size_t(std::min(qsizetype(sizeof chunk), maxBytes + 1 - bytes.size())));
+                    ::read(fd, chunk, std::size_t(std::min(qsizetype(sizeof chunk), maxBytes + 1 - text.size())));
                 if (count < 0 && errno == EINTR)
                     continue;
                 if (count < 0)
                     return failure("io_error", QStringLiteral("Cannot read file"));
                 if (count == 0)
                     break;
-                bytes.append(chunk, qsizetype(count));
+                text.append(chunk, qsizetype(count));
             }
-            const bool truncated = bytes.size() > maxBytes;
+            const bool truncated = text.size() > maxBytes;
             if (truncated)
-                bytes = utf8Prefix(std::move(bytes), maxBytes);
-            return Result{
-                {},
-                {{QStringLiteral("text"), QString::fromUtf8(bytes)}, {QStringLiteral("truncated"), truncated}},
-                {}};
+                text = utf8Prefix(std::move(text), maxBytes);
+            return Result{{},
+                          {{QStringLiteral("text"), QString::fromUtf8(text)}, {QStringLiteral("truncated"), truncated}},
+                          {}};
         }));
         return {{}, {}, {}, true};
     }
