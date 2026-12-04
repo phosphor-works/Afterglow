@@ -496,6 +496,99 @@ TEST_F(ScriptHostTest, UserScriptReplacesSystemScript)
 // A package of the library loads only when Scripts.packages turns it on. A
 // copy in a scripts directory overrides it, and a script of a scripts
 // directory loads unless its entry is off. Each change applies at once.
+TEST_F(ScriptHostTest, HostGivesTheApiVersionAndTheGrantOfEachScript)
+{
+    QTemporaryDir library;
+    ASSERT_TRUE(library.isValid());
+    // Each script tells its afterglow.host on a bell: "<id> <api> <full trust> <permissions>".
+    const QByteArray tell = R"(
+local id = ...
+return {on_bell = function()
+    return afterglow.copy(string.format("%s %d %s %s", id, afterglow.host.api, tostring(afterglow.host.full_trust),
+        table.concat(afterglow.host.permissions, ",")))
+end}
+)";
+    const auto writePackage = [&](const QString& root, const QString& id, const QString& permissions) {
+        ASSERT_TRUE(QDir(root).mkpath(id));
+        QFile manifest(root + QLatin1Char('/') + id + QStringLiteral("/package.json"));
+        ASSERT_TRUE(manifest.open(QIODevice::WriteOnly));
+        manifest.write(QStringLiteral(R"({"id": "%1", "version": "1.0.0", "api_version": 1, "entry": "main",
+            "modules": {"main": "init.luau"}%2})")
+                           .arg(id, permissions)
+                           .toUtf8());
+        manifest.close();
+        QFile entry(root + QLatin1Char('/') + id + QStringLiteral("/init.luau"));
+        ASSERT_TRUE(entry.open(QIODevice::WriteOnly));
+        // A package module gets no arguments: the ID is in the source.
+        entry.write("local function f(...)\n" + tell + "\nend\nreturn f(\"" + id.toUtf8() + "\")");
+    };
+    const QString declared =
+        QStringLiteral(R"(, "permissions": {"mux": "Shows sessions", "terminal.read": "Reads the screen"})");
+    writePackage(user.path(), QStringLiteral("local-full"), {});
+    writePackage(user.path(), QStringLiteral("local-declared"), declared);
+    writePackage(library.path(), QStringLiteral("bundled-declared"), declared);
+    writePackage(library.path(), QStringLiteral("bundled-none"), {});
+    if (HasFatalFailure())
+        return;
+    WRITE(user, QStringLiteral("single.luau"), "local function f(...)\n" + tell + "\nend\nreturn f(\"single\")");
+    host->setLibraryPaths({library.path()});
+    host->setPackageStates({{QStringLiteral("bundled-declared"), true}, {QStringLiteral("bundled-none"), true}});
+    host->setEnabled(true);
+    ASSERT_EQ(host->scriptIds().size(), 5) << host->scriptIds().join(QLatin1Char(' ')).toStdString();
+    host->dispatch(QStringLiteral("on_bell"), 7);
+    QStringList told;
+    for (const QVariantMap& effect : std::as_const(rec.applied))
+        told << effect.value(QStringLiteral("text")).toString();
+    told.sort();
+    const QString all = packagePermissionNames().join(QLatin1Char(','));
+    // The permissions in the order of packagePermissionNames, not of the manifest.
+    EXPECT_EQ(told,
+              (QStringList{QStringLiteral("bundled-declared 1 false terminal.read,mux"),
+                           QStringLiteral("bundled-none 1 false "),
+                           QStringLiteral("local-declared 1 false terminal.read,mux"),
+                           QStringLiteral("local-full 1 true ") + all, QStringLiteral("single 1 true ") + all}));
+    for (const QVariant& d : host->diagnostics()) {
+        const QVariantMap row = d.toMap();
+        if (row.value(QStringLiteral("id")) == QLatin1String("bundled-declared")) {
+            EXPECT_FALSE(row.value(QStringLiteral("full_trust")).toBool());
+            EXPECT_EQ(row.value(QStringLiteral("permissions")).toStringList(),
+                      (QStringList{QStringLiteral("terminal.read"), QStringLiteral("mux")}));
+        }
+    }
+
+    // A change of the permissions of a manifest replaces the instance, which
+    // then reports its new grant.
+    writePackage(user.path(), QStringLiteral("local-declared"),
+                 QStringLiteral(R"(, "permissions": {"process": "Runs git"})"));
+    if (HasFatalFailure())
+        return;
+    host->reload();
+    rec.applied.clear();
+    host->dispatch(QStringLiteral("on_bell"), 7);
+    QStringList changed;
+    for (const QVariantMap& effect : std::as_const(rec.applied))
+        changed << effect.value(QStringLiteral("text")).toString();
+    EXPECT_TRUE(changed.contains(QStringLiteral("local-declared 1 false process")))
+        << changed.join(QLatin1Char(' ')).toStdString();
+
+    // Frozen: a script cannot give itself more.
+    WRITE(user, QStringLiteral("grab.luau"), R"(
+return {on_bell = function()
+    local ok = pcall(function() table.insert(afterglow.host.permissions, "process") end)
+    local ok2 = pcall(function() afterglow.host.full_trust = true end)
+    local ok3 = pcall(function() afterglow.host = {} end)
+    return afterglow.copy(tostring(ok) .. tostring(ok2) .. tostring(ok3))
+end}
+)");
+    host->reload();
+    rec.applied.clear();
+    host->dispatch(QStringLiteral("on_bell"), 7);
+    QStringList frozen;
+    for (const QVariantMap& effect : std::as_const(rec.applied))
+        frozen << effect.value(QStringLiteral("text")).toString();
+    EXPECT_TRUE(frozen.contains(QStringLiteral("falsefalsefalse"))) << frozen.join(QLatin1Char(' ')).toStdString();
+}
+
 TEST_F(ScriptHostTest, LibraryPackagesLoadOnlyWhenTurnedOn)
 {
     QTemporaryDir library;

@@ -90,6 +90,7 @@ struct ScriptHost::Script
     QString path;
     QByteArray source;
     bool package = false;
+    PermissionGrant grant;
     QList<ScriptPackage::Module> modules; ///< a package's module files, for error positions
     QVariantMap baseConfig; ///< package.json config + sibling config.json (before Scripts.config overrides)
     QVariantMap packageInfo;
@@ -989,8 +990,12 @@ QStringList ScriptHost::performScan(const QStringList& directories)
             const bool isPackage = QFileInfo(path).fileName() == QLatin1String("package.json");
             QByteArray source;
             QString failure;
+            PermissionGrant grant = fullTrust();
             if (isPackage) {
                 failure = ScriptPackage::read(path, package);
+                // The folder of the manifest is in a directory of the library.
+                grant = packageGrant(package,
+                                     inLibrary(QFileInfo(path).absoluteDir().absolutePath() + QStringLiteral("/..")));
                 watched << package.watched;
                 if (failure.isEmpty() && package.id != QFileInfo(path).absoluteDir().dirName())
                     failure = QStringLiteral("Package id must match its directory name");
@@ -1018,7 +1023,9 @@ QStringList ScriptHost::performScan(const QStringList& directories)
                                            {QStringLiteral("packs"), package.shaderPacks},
                                            {QStringLiteral("suggests"), package.suggests},
                                            {QStringLiteral("pulses"), pulses},
-                                           {QStringLiteral("commands"), commands}};
+                                           {QStringLiteral("commands"), commands},
+                                           {QStringLiteral("full_trust"), grant.fullTrust},
+                                           {QStringLiteral("permissions"), grant.permissions}};
                 source += "\n-- metadata: "
                     + QCryptographicHash::hash(QJsonDocument::fromVariant(identity).toJson(),
                                                QCryptographicHash::Sha256)
@@ -1060,7 +1067,7 @@ QStringList ScriptHost::performScan(const QStringList& directories)
                 memos.insert(path, *memo);
                 continue;
             } else {
-                script = load(path, source, isPackage ? &package : nullptr);
+                script = load(path, source, grant, isPackage ? &package : nullptr);
                 if (script && isPackage && !package.unchanged()) {
                     // A checkout changed files while the read went from one to the
                     // next: this is a mix of two revisions, whose migration must
@@ -1259,12 +1266,13 @@ void ScriptHost::updateMuxWatch()
         m_callbacks.watchMuxSessions(wanted);
 }
 
-ScriptHost::ScriptPtr ScriptHost::load(const QString& path, const QByteArray& source,
+ScriptHost::ScriptPtr ScriptHost::load(const QString& path, const QByteArray& source, const PermissionGrant& grant,
                                        const ScriptPackage* package) const
 {
     auto script = std::make_shared<Script>();
     script->path = path;
     script->source = source;
+    script->grant = grant;
     script->host = this;
     script->engine = std::make_unique<LuauEngine>(m_watchdog, MemoryCapBytes);
     // The limits count the script's own work: on a loaded machine, the wall
@@ -1273,7 +1281,15 @@ ScriptHost::ScriptPtr ScriptHost::load(const QString& path, const QByteArray& so
     script->engine->setWatchdogClock(PhosphorScripting::WatchdogClock::ThreadCpu);
     QString error;
     const QString chunk = QStringLiteral("@") + QFileInfo(path).fileName();
-    if (!script->engine->init(&error) || !script->engine->runPrelude(QStringLiteral("@afterglow"), m_prelude, &error)) {
+    // afterglow.host, frozen with the prelude: the API version and what the
+    // script may do. The names come from packagePermissionNames() alone.
+    QByteArray host = "afterglow.host = table.freeze({api = " + QByteArray::number(ScriptApiVersion)
+        + ", full_trust = " + (grant.fullTrust ? "true" : "false") + ", permissions = table.freeze({";
+    for (const QString& permission : grant.permissions)
+        host += '"' + permission.toLatin1() + "\", ";
+    host += "})})";
+    if (!script->engine->init(&error) || !script->engine->runPrelude(QStringLiteral("@afterglow"), m_prelude, &error)
+        || !script->engine->runPrelude(QStringLiteral("@afterglow"), host, &error)) {
         m_loadErrors[path] = error;
         qCWarning(lcScripts) << "cannot start the script engine:" << error;
         return nullptr;
@@ -1364,10 +1380,12 @@ ScriptHost::ScriptPtr ScriptHost::load(const QString& path, const QByteArray& so
         script->stateVersion = package->stateVersion;
         script->baseConfig = package->config;
         const QVariantMap mergedConfig = effectiveConfig(*script);
-        script->packageInfo = {
-            {QStringLiteral("id"), package->id},        {QStringLiteral("version"), package->version},
-            {QStringLiteral("api_version"), 1},         {QStringLiteral("assets"), package->assets},
-            {QStringLiteral("home"), QDir::homePath()}, {QStringLiteral("config"), mergedConfig}};
+        script->packageInfo = {{QStringLiteral("id"), package->id},
+                               {QStringLiteral("version"), package->version},
+                               {QStringLiteral("api_version"), ScriptApiVersion},
+                               {QStringLiteral("assets"), package->assets},
+                               {QStringLiteral("home"), QDir::homePath()},
+                               {QStringLiteral("config"), mergedConfig}};
         error = ScriptState(m_stateDirectory).read(script->id, script->storage);
         if (error.isEmpty() && script->storage.version > script->stateVersion)
             error = QStringLiteral("Stored state is newer than this package");
@@ -1458,6 +1476,8 @@ QVariantList ScriptHost::diagnostics() const
                               {QStringLiteral("name"), script->name},
                               {QStringLiteral("path"), script->path},
                               {QStringLiteral("version"), script->packageInfo.value(QStringLiteral("version"))},
+                              {QStringLiteral("full_trust"), script->grant.fullTrust},
+                              {QStringLiteral("permissions"), script->grant.permissions},
                               {QStringLiteral("status"),
                                script->disabled                          ? QStringLiteral("disabled")
                                    : m_loadErrors.contains(script->path) ? QStringLiteral("last-good")

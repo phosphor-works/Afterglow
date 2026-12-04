@@ -349,6 +349,9 @@ export type PackageLoadEvent = {
 type PaneRef = Pane | { id: number } | number | nil
 
 declare afterglow: {
+    -- The version of the script API, and the permissions of this script: all of them when
+    -- full_trust is true. Frozen.
+    host: { api: number, full_trust: boolean, permissions: { string } },
     panes: (state: State, scope: ("all" | "pane" | "tab" | "window")?, anchor: PaneRef?) -> { Pane },
     -- Applies the effect and waits in this handler: its data, or nil and the error,
     -- then the result event. Not in migrate, on_unload or code that runs at load time.

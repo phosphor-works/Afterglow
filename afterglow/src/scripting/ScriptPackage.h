@@ -41,6 +41,9 @@ QString readCommands(const QVariant& table, QList<ScriptCommand>& out);
 /// that lists show them. Afterglow shows them when the user turns a package
 /// on. It does not hold a package to them yet.
 QStringList packagePermissionNames();
+/// The version of the script API: api_version of a manifest, and
+/// afterglow.host.api.
+inline constexpr int ScriptApiVersion = 1;
 /// The limits of the text fields of a manifest, in UTF-16 units.
 inline constexpr int MaxPackageName = 64;
 inline constexpr int MaxPackageText = 512; ///< a description, or the reason of a permission
@@ -57,6 +60,8 @@ struct ScriptPackage
     /// The permissions that the manifest declares (packagePermissionNames),
     /// each with the reason that its author gives.
     QMap<QString, QString> permissions;
+    /// Whether the manifest has a permissions field, also an empty one.
+    bool declaresPermissions = false;
     int stateVersion = 1;
     QVariantMap config;
     QVariantMap assets;

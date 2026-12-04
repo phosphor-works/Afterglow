@@ -4,6 +4,7 @@
 #pragma once
 
 #include "ScriptPackage.h"
+#include "ScriptPermissions.h"
 
 #include <PhosphorFsLoader/IScanStrategy.h>
 
@@ -357,7 +358,9 @@ private:
     struct Script;
     using ScriptPtr = std::shared_ptr<Script>;
 
-    ScriptPtr load(const QString& path, const QByteArray& source, const ScriptPackage* package = nullptr) const;
+    /// @p grant: what the script may do, which afterglow.host reports.
+    ScriptPtr load(const QString& path, const QByteArray& source, const PermissionGrant& grant,
+                   const ScriptPackage* package = nullptr) const;
     /// The call that runs now, which its effects belong to.
     struct CallContext
     {
