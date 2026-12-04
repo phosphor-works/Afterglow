@@ -108,6 +108,11 @@ struct ShaderMeshVertex
     float uv[2];
 };
 inline constexpr int MaxSceneObjects = 64;
+/// The vertices of one draw of a mesh pass, its draws (instances), and the
+/// vertices of all its draws together.
+inline constexpr int MaxMeshVertices = 3 * 1024 * 1024;
+inline constexpr int MaxMeshInstances = 4096;
+inline constexpr qint64 MaxMeshDrawnVertices = 12 * 1024 * 1024;
 /// One transform component of a scene object: a constant, or the value of a
 /// scalar pack parameter, so scripts and transitions can move objects.
 struct ShaderSceneValue

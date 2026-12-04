@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <functional>
 #include <limits>
 #include <string>
 
@@ -1030,4 +1031,253 @@ TEST(GraphCompile, AComputeStageReadsAudioSignalsTimeAndInputs)
     // iChannel0 and uAudioSpectrum.
     for (const int binding : {2, 10})
         EXPECT_NE(std::find(samplers.begin(), samplers.end(), binding), samplers.end()) << binding;
+}
+
+namespace {
+
+/// A mesh pass "draw" with 4 samples into "scene": its vertex stage takes
+/// the corners of its two triangles from the buffer "points". The last pass
+/// shows the scene.
+GraphSpec meshSpec()
+{
+    GraphSpec spec;
+    spec.id = QStringLiteral("mesh");
+    spec.buffers[QStringLiteral("points")] = bufferOf(96, "vec4 point[];");
+    GraphTarget scene;
+    scene.samples = 4;
+    spec.targets[QStringLiteral("scene")] = scene;
+    GraphPass draw = passOf("draw", "scene");
+    draw.kind = GraphPass::Kind::Mesh;
+    draw.vertex = "vec4 pMesh(){return points.point[gl_VertexIndex];}";
+    draw.vertexCount = 6;
+    draw.reads = {QStringLiteral("points")};
+    GraphPass show = passOf("show", "out", "vec4 pTerminal(vec2 uv){return texture(in_scene, uv);}");
+    show.inputs[QStringLiteral("scene")] = targetInput("scene");
+    spec.passes = {draw, show};
+    return spec;
+}
+
+/// @p count imported vertices of a mesh, all at the origin.
+std::vector<ShaderMeshVertex> verticesOf(int count)
+{
+    return std::vector<ShaderMeshVertex>(std::size_t(count), ShaderMeshVertex{{0, 0, 0}, {0, 0, 1}, {0, 0}});
+}
+
+} // namespace
+
+TEST(GraphMesh, AMeshSpecIsValid)
+{
+    EXPECT_EQ(refusal(meshSpec()), "");
+    // With imported vertices, the vertex count is 0 or their count.
+    GraphSpec spec = meshSpec();
+    spec.passes.front().vertices = verticesOf(9);
+    spec.passes.front().vertexCount = 0;
+    EXPECT_EQ(refusal(spec), "");
+    spec.passes.front().vertexCount = 9;
+    EXPECT_EQ(refusal(spec), "");
+}
+
+TEST(GraphMesh, AMeshPassComesBeforeTheLastPassAndHasAVertexStage)
+{
+    GraphSpec spec = meshSpec();
+    spec.passes.back().kind = GraphPass::Kind::Mesh;
+    spec.passes.back().vertex = "vec4 pMesh(){return vec4(0);}";
+    spec.passes.back().vertexCount = 3;
+    EXPECT_REFUSED(spec, "The last pass, show, writes \"out\": it is a fragment pass");
+    spec = meshSpec();
+    spec.passes.front().vertex = "  \n";
+    EXPECT_REFUSED(spec, "Pass draw is a mesh pass with no vertex stage");
+    spec = meshSpec();
+    spec.passes.front().vertex = QByteArray(GraphLimits::StageBytes + 1, ' ');
+    EXPECT_REFUSED(spec, "Pass draw: each stage is at most 64 KiB");
+}
+
+TEST(GraphMesh, TheCountsOfAMeshHaveTheLimitsOfMeshPassesInPacks)
+{
+    const auto withCounts = [](int vertexCount, int instances) {
+        GraphSpec spec = meshSpec();
+        spec.passes.front().vertexCount = vertexCount;
+        spec.passes.front().instances = instances;
+        return spec;
+    };
+    for (const int count : {0, 4, GraphLimits::MeshVertices + 3})
+        EXPECT_REFUSED(withCounts(count, 1), "a mesh has 3 to 3,145,728 vertices, a multiple of 3") << count;
+    EXPECT_EQ(refusal(withCounts(GraphLimits::MeshVertices, 4)), "");
+    for (const int instances : {0, GraphLimits::MeshInstances + 1})
+        EXPECT_REFUSED(withCounts(3, instances), "a mesh has 1 to 4096 instances") << instances;
+    EXPECT_EQ(refusal(withCounts(3, GraphLimits::MeshInstances)), "");
+    EXPECT_REFUSED(withCounts(GraphLimits::MeshVertices, 5), "a mesh pass draws at most 12,582,912");
+    // Imported vertices: their count is the vertex count, and each is finite.
+    GraphSpec spec = meshSpec();
+    spec.passes.front().vertices = verticesOf(9);
+    EXPECT_REFUSED(spec, "Pass draw: its vertex count is 6, and it imports 9 vertices");
+    spec.passes.front().vertexCount = 0;
+    spec.passes.front().vertices[4].uv[1] = std::numeric_limits<float>::quiet_NaN();
+    EXPECT_REFUSED(spec, "Pass draw: an imported vertex is not a finite number");
+    spec.passes.front().vertices = verticesOf(8);
+    EXPECT_REFUSED(spec, "a mesh has 3 to 3,145,728 vertices, a multiple of 3");
+}
+
+TEST(GraphMesh, ObjectsAreRangesOfImportedVerticesInOneInstance)
+{
+    GraphSpec spec = meshSpec();
+    GraphPass& draw = spec.passes.front();
+    draw.vertexCount = 0;
+    draw.vertices = verticesOf(9);
+    ShaderSceneObject root;
+    root.vertexCount = 6;
+    ShaderSceneObject child;
+    child.parent = 0;
+    child.firstVertex = 6;
+    child.vertexCount = 3;
+    child.rotate[1].slot = 2;
+    draw.objects = {root, child};
+    EXPECT_EQ(refusal(spec), "");
+    const std::string rule = "objects need imported vertices, one instance and at most 64 objects";
+    GraphSpec many = spec;
+    many.passes.front().instances = 2;
+    EXPECT_REFUSED(many, rule);
+    many = spec;
+    many.passes.front().objects.resize(MaxSceneObjects + 1);
+    EXPECT_REFUSED(many, rule);
+    many = spec;
+    many.passes.front().vertices.clear();
+    many.passes.front().vertexCount = 9;
+    EXPECT_REFUSED(many, rule);
+    const std::string object = "Pass draw, object 1: its parent comes before it";
+    for (const auto& change :
+         std::vector<std::function<void(ShaderSceneObject&)>>{[](ShaderSceneObject& o) {
+                                                                  o.parent = 1;
+                                                              },
+                                                              [](ShaderSceneObject& o) {
+                                                                  o.firstVertex = 7;
+                                                              },
+                                                              [](ShaderSceneObject& o) {
+                                                                  o.vertexCount = 2;
+                                                              },
+                                                              [](ShaderSceneObject& o) {
+                                                                  o.rotate[1].slot = GraphLimits::NumberUniforms;
+                                                              },
+                                                              [](ShaderSceneObject& o) {
+                                                                  o.scale[0].value =
+                                                                      std::numeric_limits<float>::infinity();
+                                                              }}) {
+        GraphSpec changed = spec;
+        change(changed.passes.front().objects[1]);
+        EXPECT_REFUSED(changed, object);
+    }
+}
+
+TEST(GraphMesh, OnlyAMeshPassHasAMeshOrWritesATargetWithSamples)
+{
+    GraphSpec spec = meshSpec();
+    spec.passes.front().kind = GraphPass::Kind::Fragment;
+    EXPECT_REFUSED(spec, "Pass draw has a mesh, and only a mesh pass does");
+    spec.passes.front().vertex.clear();
+    spec.passes.front().vertexCount = 0;
+    EXPECT_REFUSED(spec, "Target scene has 4 samples, and only a mesh pass writes such a target");
+    spec.targets[QStringLiteral("scene")].samples = 1;
+    EXPECT_EQ(refusal(spec), "");
+    for (const int samples : {0, 3, 16}) {
+        spec = meshSpec();
+        spec.targets[QStringLiteral("scene")].samples = samples;
+        EXPECT_REFUSED(spec, "Target scene: its samples are 1, 2, 4 or 8") << samples;
+    }
+    // The output and the auxiliary output are attachments of one render
+    // target: the same samples.
+    spec = meshSpec();
+    GraphTarget depth;
+    depth.format = GraphFormat::R32f;
+    spec.targets[QStringLiteral("depth")] = depth;
+    spec.passes.front().auxOutput = QStringLiteral("depth");
+    EXPECT_REFUSED(spec, "Pass draw: its output and its auxiliary output have different samples");
+    spec.targets[QStringLiteral("depth")].samples = 4;
+    EXPECT_EQ(refusal(spec), "");
+}
+
+TEST(GraphGlsl, AMeshPassDefinesPMeshAndReadsBuffersInItsVertexStage)
+{
+    QString error;
+    const auto stage = GraphProgram::stage(meshSpec(), 0, &error);
+    ASSERT_TRUE(stage) << error.toStdString();
+    EXPECT_EQ(stage->vertexCode, meshSpec().passes.front().vertex);
+    // The preamble goes in each stage of the pass: the vertex stage reads the
+    // buffer too.
+    EXPECT_TRUE(
+        stage->preamble.contains("layout(std430, binding = 23) readonly buffer GraphBuffer_points {\nvec4 point[];\n}"))
+        << stage->preamble.toStdString();
+    GraphSpec spec = meshSpec();
+    spec.passes.front().vertex = "// vec4 pMesh() {}\nvec4 other(){return vec4(0);}";
+    EXPECT_FALSE(GraphProgram::stage(spec, 0, &error));
+    EXPECT_EQ(error, QStringLiteral("A mesh pass defines vec4 pMesh() in its vertex stage"));
+    spec.passes.front().vertex = "vec4 pMesh(){return vec4(0);}\nvoid main(){}";
+    EXPECT_FALSE(GraphProgram::stage(spec, 0, &error));
+    EXPECT_EQ(error, QStringLiteral("A graph pass cannot define main()"));
+    // An include of the spec counts.
+    spec.includes[QStringLiteral("corner")] = "vec4 pMesh(){return vec4(0);}";
+    spec.passes.front().vertex = "#include \"corner\"";
+    EXPECT_TRUE(GraphProgram::stage(spec, 0, &error)) << error.toStdString();
+}
+
+TEST(GraphCompile, AMeshPassBakesAsAMeshPassOfAPackWithTheSamplesOfItsTarget)
+{
+    QString error;
+    const auto program = ShaderProgram::compileGraph(meshSpec(), 15, &error);
+    ASSERT_TRUE(program) << error.toStdString();
+    const GraphProgram::Pass& draw = program->graph()->passes().front();
+    ASSERT_TRUE(draw.program);
+    EXPECT_TRUE(draw.program->meshPass());
+    EXPECT_EQ(draw.program->geometry().samples, 4);
+    EXPECT_EQ(draw.program->geometry().instances, 1);
+    EXPECT_EQ(draw.program->vertexCount(), 6);
+    EXPECT_EQ(draw.program->storageBuffers(), 1);
+    EXPECT_EQ(draw.buffers, std::vector<int>{0});
+    // The vertex stage reads the buffer at binding 23.
+    const QShader& vertex = draw.program->vertexShader();
+    ASSERT_TRUE(vertex.isValid());
+    EXPECT_EQ(vertex.stage(), QShader::VertexStage);
+    const auto blocks = vertex.description().storageBlocks();
+    EXPECT_TRUE(std::any_of(blocks.begin(), blocks.end(), [](const QShaderDescription::StorageBlock& block) {
+        return block.binding == 23 && block.instanceName == "points";
+    }));
+    // Imported vertices go with the program, and a window background keeps
+    // its flag on the program of the chain.
+    GraphSpec spec = meshSpec();
+    spec.windowBackground = true;
+    spec.passes.front().vertexCount = 0;
+    spec.passes.front().vertices = verticesOf(3);
+    spec.passes.front().vertex = "vec4 pMesh(){return vec4(meshPosition, 1) + points.point[0];}";
+    const auto imported = ShaderProgram::compileGraph(spec, 16, &error);
+    ASSERT_TRUE(imported) << error.toStdString();
+    EXPECT_TRUE(imported->windowBackground());
+    EXPECT_FALSE(program->windowBackground());
+    EXPECT_EQ(imported->graph()->passes().front().program->geometry().vertices.size(), 3u);
+    // An error in the vertex stage names the pass.
+    spec.passes.front().vertex = "vec4 pMesh(){return missing;}";
+    EXPECT_FALSE(ShaderProgram::compileGraph(spec, 17, &error));
+    EXPECT_TRUE(error.startsWith(QStringLiteral("Pass draw: "))) << error.toStdString();
+}
+
+TEST(GraphMemory, AMeshPassCountsItsDepthItsSamplesAndItsVertices)
+{
+    GraphSpec spec = meshSpec();
+    spec.passes.front().vertexCount = 0;
+    spec.passes.front().vertices = verticesOf(6);
+    spec.passes.front().vertex = "vec4 pMesh(){return vec4(meshPosition, 1);}";
+    spec.passes.front().reads.clear();
+    QString error;
+    auto program = ShaderProgram::compileGraph(spec, 18, &error);
+    ASSERT_TRUE(program) << error.toStdString();
+    // The scene: RGBA16F, 8 bytes a texel. The mesh: 4 samples of 8 bytes of
+    // depth and 8 of multisampled color, and its vertices.
+    const std::uint64_t pixels = 100 * 50;
+    const std::uint64_t buffer = 96 * 3;
+    EXPECT_EQ(program->graph()->memory(QSize(100, 50)),
+              pixels * 8 + pixels * 4 * (8 + 8) + 6 * sizeof(ShaderMeshVertex) + buffer);
+    // With one sample the mesh has only its depth.
+    spec.targets[QStringLiteral("scene")].samples = 1;
+    program = ShaderProgram::compileGraph(spec, 18, &error);
+    ASSERT_TRUE(program) << error.toStdString();
+    EXPECT_EQ(program->graph()->memory(QSize(100, 50)),
+              pixels * 8 + pixels * 8 + 6 * sizeof(ShaderMeshVertex) + buffer);
 }

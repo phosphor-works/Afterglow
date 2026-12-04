@@ -63,7 +63,81 @@ bool validTarget(const QString& name, const GraphTarget& target, QString* error)
     } else if (!std::isfinite(target.scale) || target.scale < GraphLimits::MinimumScale || target.scale > 1.0f) {
         return fail(error, QStringLiteral("Target %1: its scale is 0.125 to 1").arg(name));
     }
+    if (target.samples != 1 && target.samples != 2 && target.samples != 4 && target.samples != 8)
+        return fail(error, QStringLiteral("Target %1: its samples are 1, 2, 4 or 8").arg(name));
     return true;
+}
+
+/// Checks the mesh of mesh pass @p pass against the limits of mesh passes in
+/// packs (ShaderProgram::compile()).
+bool validMesh(const GraphPass& pass, QString* error)
+{
+    if (pass.vertex.trimmed().isEmpty())
+        return fail(error, QStringLiteral("Pass %1 is a mesh pass with no vertex stage").arg(pass.name));
+    if (pass.vertices.size() > std::size_t(GraphLimits::MeshVertices))
+        return fail(error,
+                    QStringLiteral("Pass %1: a mesh has 3 to 3,145,728 vertices, a multiple of 3").arg(pass.name));
+    const int count = pass.vertices.empty() ? pass.vertexCount : int(pass.vertices.size());
+    if (!pass.vertices.empty() && pass.vertexCount != 0 && pass.vertexCount != count)
+        return fail(error,
+                    QStringLiteral("Pass %1: its vertex count is %2, and it imports %3 vertices")
+                        .arg(pass.name)
+                        .arg(pass.vertexCount)
+                        .arg(count));
+    if (count < 3 || count > GraphLimits::MeshVertices || count % 3)
+        return fail(error,
+                    QStringLiteral("Pass %1: a mesh has 3 to 3,145,728 vertices, a multiple of 3").arg(pass.name));
+    if (pass.instances < 1 || pass.instances > GraphLimits::MeshInstances)
+        return fail(error, QStringLiteral("Pass %1: a mesh has 1 to 4096 instances").arg(pass.name));
+    if (qint64(count) * pass.instances > GraphLimits::MeshDrawnVertices)
+        return fail(error,
+                    QStringLiteral("Pass %1: its instances draw %2 vertices, and a mesh pass draws at most 12,582,912")
+                        .arg(pass.name)
+                        .arg(qint64(count) * pass.instances));
+    for (const ShaderMeshVertex& vertex : pass.vertices) {
+        const bool finite = std::all_of(std::begin(vertex.position), std::end(vertex.position),
+                                        [](float v) {
+                                            return std::isfinite(v);
+                                        })
+            && std::all_of(std::begin(vertex.normal), std::end(vertex.normal),
+                           [](float v) {
+                               return std::isfinite(v);
+                           })
+            && std::all_of(std::begin(vertex.uv), std::end(vertex.uv), [](float v) {
+                                return std::isfinite(v);
+                            });
+        if (!finite)
+            return fail(error, QStringLiteral("Pass %1: an imported vertex is not a finite number").arg(pass.name));
+    }
+    if (pass.objects.empty())
+        return true;
+    if (pass.objects.size() > std::size_t(MaxSceneObjects) || pass.instances != 1 || pass.vertices.empty())
+        return fail(error,
+                    QStringLiteral("Pass %1: objects need imported vertices, one instance and at most %2 objects")
+                        .arg(pass.name)
+                        .arg(MaxSceneObjects));
+    for (std::size_t i = 0; i < pass.objects.size(); ++i) {
+        const ShaderSceneObject& object = pass.objects[i];
+        bool valid = object.parent >= -1 && object.parent < int(i) && object.firstVertex >= 0 && object.vertexCount >= 0
+            && object.vertexCount % 3 == 0 && qint64(object.firstVertex) + object.vertexCount <= count;
+        for (const auto* values : {&object.translate, &object.rotate, &object.scale, &object.spin})
+            for (const ShaderSceneValue& value : *values)
+                valid =
+                    valid && value.slot >= -1 && value.slot < GraphLimits::NumberUniforms && std::isfinite(value.value);
+        if (!valid)
+            return fail(error,
+                        QStringLiteral("Pass %1, object %2: its parent comes before it, its vertices are a range of "
+                                       "the mesh in threes, and its values are finite, or a lane from 0 to 31")
+                            .arg(pass.name)
+                            .arg(i));
+    }
+    return true;
+}
+
+/// The bytes of one texel of a target in @p format.
+std::uint64_t texelBytes(GraphFormat format)
+{
+    return format == GraphFormat::Rgba16f ? 8 : 4;
 }
 
 bool validBuffer(const QString& name, const GraphBuffer& buffer, QString* error)
@@ -316,6 +390,7 @@ bool GraphProgram::validate(const GraphSpec& spec, QString* error, const GraphCa
         const GraphPass& pass = spec.passes[index];
         const bool last = index + 1 == spec.passes.size();
         const bool compute = pass.kind == GraphPass::Kind::Compute;
+        const bool mesh = pass.kind == GraphPass::Kind::Mesh;
         if (!validName(pass.name))
             return fail(error,
                         QStringLiteral("Pass \"%1\": a name is 1 to 32 characters of a-z, 0-9 and _").arg(pass.name));
@@ -326,7 +401,9 @@ bool GraphProgram::validate(const GraphSpec& spec, QString* error, const GraphCa
             return fail(error, QStringLiteral("Pass %1 has no code").arg(pass.name));
         if (pass.code.size() > GraphLimits::StageBytes || pass.quadVertex.size() > GraphLimits::StageBytes)
             return fail(error, QStringLiteral("Pass %1: each stage is at most 64 KiB").arg(pass.name));
-        bytes += pass.code.size() + pass.quadVertex.size();
+        if (pass.vertex.size() > GraphLimits::StageBytes)
+            return fail(error, QStringLiteral("Pass %1: each stage is at most 64 KiB").arg(pass.name));
+        bytes += pass.code.size() + pass.quadVertex.size() + pass.vertex.size();
         if (compute) {
             if (!caps.compute)
                 return fail(error,
@@ -348,6 +425,18 @@ bool GraphProgram::validate(const GraphSpec& spec, QString* error, const GraphCa
             if (pass.invocations != std::array<std::uint32_t, 3>{})
                 return fail(error,
                             QStringLiteral("Pass %1 has invocations, and only a compute pass does").arg(pass.name));
+        }
+        if (mesh) {
+            // The chain's texture has no depth buffer and one sample: the
+            // pass that writes "out" draws the canvas quad.
+            if (last)
+                return fail(error,
+                            QStringLiteral("The last pass, %1, writes \"out\": it is a fragment pass").arg(pass.name));
+            if (!validMesh(pass, error))
+                return false;
+        } else if (!pass.vertex.isEmpty() || pass.vertexCount != 0 || pass.instances != 1 || !pass.vertices.empty()
+                   || !pass.objects.empty()) {
+            return fail(error, QStringLiteral("Pass %1 has a mesh, and only a mesh pass does").arg(pass.name));
         }
         if (!compute && last != (pass.output == OutName))
             return fail(error,
@@ -374,6 +463,19 @@ bool GraphProgram::validate(const GraphSpec& spec, QString* error, const GraphCa
                 return fail(
                     error,
                     QStringLiteral("Pass %1: its output and its auxiliary output have different sizes").arg(pass.name));
+            if (aux->second.samples != spec.targets.at(pass.output).samples)
+                return fail(error,
+                            QStringLiteral("Pass %1: its output and its auxiliary output have different samples")
+                                .arg(pass.name));
+        }
+        // Multisampling is a part of the mesh path.
+        for (const QString& written : {pass.output, pass.auxOutput}) {
+            const auto target = spec.targets.find(written);
+            if (!mesh && target != spec.targets.end() && target->second.samples != 1)
+                return fail(error,
+                            QStringLiteral("Target %1 has %2 samples, and only a mesh pass writes such a target")
+                                .arg(written)
+                                .arg(target->second.samples));
         }
         if (pass.inputs.size() > std::size_t(GraphLimits::Inputs))
             return fail(error, QStringLiteral("Pass %1 has more than 8 inputs").arg(pass.name));
@@ -485,12 +587,30 @@ std::uint64_t GraphProgram::memory(QSize canvas) const
     std::uint64_t bytes = 0;
     for (const Target& target : m_targets) {
         const QSize size = targetSize(target.settings, canvas);
-        const std::uint64_t texel = target.settings.format == GraphFormat::Rgba16f ? 8 : 4;
-        bytes +=
-            std::uint64_t(size.width()) * std::uint64_t(size.height()) * texel * (target.settings.feedback ? 2 : 1);
+        bytes += std::uint64_t(size.width()) * std::uint64_t(size.height()) * texelBytes(target.settings.format)
+            * (target.settings.feedback ? 2 : 1);
     }
     for (const Buffer& buffer : m_buffers)
         bytes += std::uint64_t(buffer.settings.bytes) * (1 + GraphLimits::StagingCopies);
+    // A mesh pass draws with a depth buffer of its own, and through
+    // multisampled textures when its target has samples. The depth counts 8
+    // bytes for each sample, as for the mesh passes of packs.
+    for (const Pass& pass : m_passes) {
+        if (!pass.program || !pass.program->meshPass())
+            continue;
+        const ShaderGeometry& geometry = pass.program->geometry();
+        const GraphTarget& out = m_targets[std::size_t(pass.output)].settings;
+        const QSize size = targetSize(out, canvas);
+        const std::uint64_t pixels = std::uint64_t(size.width()) * std::uint64_t(size.height());
+        const auto samples = std::uint64_t(geometry.samples);
+        std::uint64_t texel = 8;
+        if (samples > 1) {
+            texel += texelBytes(out.format);
+            if (pass.aux >= 0)
+                texel += texelBytes(m_targets[std::size_t(pass.aux)].settings.format);
+        }
+        bytes += pixels * samples * texel + geometry.vertices.size() * sizeof(ShaderMeshVertex);
+    }
     return bytes;
 }
 
@@ -505,6 +625,16 @@ std::optional<GraphStage> GraphProgram::stage(const GraphSpec& spec, std::size_t
         && !PhosphorShaders::definesFunction(withoutComments(QString::fromUtf8(*code)), QStringLiteral("pCompute"))) {
         fail(error, QStringLiteral("A compute pass defines void pCompute(uvec3 id)"));
         return std::nullopt;
+    }
+    if (pass.kind == GraphPass::Kind::Mesh) {
+        const auto vertex = resolvedStage(spec, pass.vertex, error);
+        if (!vertex)
+            return std::nullopt;
+        if (!PhosphorShaders::definesFunction(withoutComments(QString::fromUtf8(*vertex)), QStringLiteral("pMesh"))) {
+            fail(error, QStringLiteral("A mesh pass defines vec4 pMesh() in its vertex stage"));
+            return std::nullopt;
+        }
+        stage.vertexCode = *vertex;
     }
     // The channels, the depth input and the sampler helpers of packs.
     stage.code = "#include <terminal_multipass.glsl>\n" + *code;
@@ -544,7 +674,7 @@ std::optional<GraphStage> GraphProgram::stage(const GraphSpec& spec, std::size_t
     }
     // The buffers that the pass reads and writes, in the order of their
     // names. The block goes in each stage of the pass: the fragment stage
-    // and the quad vertex, or the compute stage.
+    // and the quad vertex or the mesh vertex, or the compute stage.
     const QStringList storage = storageOf(pass);
     for (qsizetype i = 0; i < storage.size(); ++i)
         preamble += QStringLiteral("layout(std430, binding = %1) %2buffer GraphBuffer_%3 {\n%4\n} %3;\n")
@@ -597,7 +727,18 @@ std::shared_ptr<ShaderProgram> ShaderProgram::compileGraph(const GraphSpec& spec
         std::shared_ptr<ShaderProgram> program;
         if (stage) {
             source.code = stage->code;
-            source.vertexCode = stage->vertexCode;
+            if (pass.kind == GraphPass::Kind::Mesh) {
+                // The mesh path of packs: hardware depth, and multisampling
+                // from the output target.
+                source.geometry.vertexCode = stage->vertexCode;
+                source.geometry.vertices = pass.vertices;
+                source.geometry.vertexCount = pass.vertices.empty() ? pass.vertexCount : int(pass.vertices.size());
+                source.geometry.instances = pass.instances;
+                source.geometry.samples = spec.targets.at(pass.output).samples;
+                source.geometry.objects = pass.objects;
+            } else {
+                source.vertexCode = stage->vertexCode;
+            }
             source.includeDirs = spec.includeDirs;
             source.parameterPreamble = stage->preamble;
             source.params = params;
@@ -693,6 +834,7 @@ std::shared_ptr<ShaderProgram> ShaderProgram::compileGraph(const GraphSpec& spec
     for (const GraphPass& pass : spec.passes)
         for (const QString& written : pass.writes)
             out->m_animated |= !spec.buffers.at(written).clearEachFrame;
+    out->m_windowBackground = spec.windowBackground;
     out->m_graph = std::move(compiled);
     return out;
 }
