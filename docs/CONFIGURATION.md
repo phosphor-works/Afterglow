@@ -227,6 +227,7 @@ A color in `Colors` and in `Mux.agentColor` has one of the forms of [color value
 | Key | Default | Range or choices | Meaning |
 | --- | --- | --- | --- |
 | `background` | `[]` |  | Shaders run over each pane's background layer alone: cell backgrounds and images under the text. |
+| `compute` | `true` |  | Lets render graphs use compute: compute passes, and buffers that clear each frame. Turn it off for a GPU or a driver whose compute is slow or has bugs. Then a graph that uses compute does not run, and its step shows its input unchanged. |
 | `cursor` | `[]` |  | Shaders run over each pane's cursor layer alone. |
 | `overlayTransition` | `"overlay-fade"` |  | Shader that blends a pane and the overlay that runs over it, as the overlay opens and closes. An empty value, or a pack that does not load, switches at once. |
 | `overview` | `"phosphor-overview"` |  | Shader that draws the pane overview (pane_overview). An empty value turns the overview off. |

@@ -63,6 +63,7 @@ qt_add_shaders(AfterglowRender "afterglow_grid_shaders"
     PREFIX "/afterglow"
     NOGLSL NOHLSL NOMSL
     FILES
+        shaders/graph_clear.comp
         shaders/grid.vert
         shaders/grid.frag
         shaders/image.frag

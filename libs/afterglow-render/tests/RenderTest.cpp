@@ -7213,6 +7213,192 @@ TEST_F(Render, AGraphEndsOrItsWindowGoesWhileItsReadbacksAreInFlight)
     }
 }
 
+namespace {
+
+GraphBuffer graphBuffer(std::uint32_t bytes, const char* layout, std::uint32_t readback, bool clear = false)
+{
+    GraphBuffer buffer;
+    buffer.bytes = bytes;
+    buffer.layout = layout;
+    buffer.readback = readback;
+    buffer.clearEachFrame = clear;
+    return buffer;
+}
+
+GraphPass computePassOf(const char* name, const char* code, std::array<std::uint32_t, 3> invocations,
+                        std::array<std::uint32_t, 3> localSize = {64, 1, 1})
+{
+    GraphPass pass;
+    pass.name = QString::fromLatin1(name);
+    pass.kind = GraphPass::Kind::Compute;
+    pass.code = code;
+    pass.invocations = invocations;
+    pass.localSize = localSize;
+    return pass;
+}
+
+/// The words of a readback.
+std::vector<std::uint32_t> wordsOf(const QByteArray& bytes)
+{
+    std::vector<std::uint32_t> words(std::size_t(bytes.size()) / 4);
+    std::memcpy(words.data(), bytes.constData(), words.size() * 4);
+    return words;
+}
+
+/// A compute pass "step" over 70 invocations in groups of 64 writes "state":
+/// each invocation counts itself in hits, and the last one counts the step,
+/// sets the color to red and keeps uGraphFrame.x and uInvocations.x. "tint"
+/// copies the red into a target, and the last pass shows it, with green when
+/// the steps are one more than its own uGraphFrame.x.
+ShaderProgramPtr computeGraph(std::uint64_t id)
+{
+    GraphSpec spec;
+    spec.id = QStringLiteral("compute");
+    spec.buffers[QStringLiteral("state")] =
+        graphBuffer(32, "vec4 color; uint steps; uint hits; uint frame; uint size;", 32);
+    GraphTarget tint;
+    tint.size = QSize(16, 16);
+    tint.format = GraphFormat::Rgba8;
+    spec.targets[QStringLiteral("tint")] = tint;
+    GraphPass step = computePassOf("step",
+                                   "void pCompute(uvec3 id){\n"
+                                   "    atomicAdd(state.hits, 1u);\n"
+                                   "    if (id.x == 69u) {\n"
+                                   "        state.steps += 1u;\n"
+                                   "        state.color = vec4(1.0, 0.0, 0.0, 1.0);\n"
+                                   "        state.frame = uGraphFrame.x;\n"
+                                   "        state.size = uInvocations.x;\n"
+                                   "    }\n"
+                                   "}\n",
+                                   {70, 1, 1});
+    step.writes = {QStringLiteral("state")};
+    spec.passes.push_back(step);
+    GraphPass copy = graphPassOf("tint", "tint", "vec4 pTerminal(vec2 uv){return vec4(state.color.r,0,0,1);}");
+    copy.reads = {QStringLiteral("state")};
+    spec.passes.push_back(copy);
+    GraphPass show = graphPassOf("show", "out",
+                                 "vec4 pTerminal(vec2 uv){return vec4(texture(in_tint,uv).r,state.steps == "
+                                 "uGraphFrame.x + 1u ? 1.0 : 0.0,0,1);}",
+                                 {{QStringLiteral("tint"), graphTarget("tint")}});
+    show.reads = {QStringLiteral("state")};
+    spec.passes.push_back(show);
+    QString error;
+    auto program = ShaderProgram::compileGraph(spec, id, &error);
+    EXPECT_TRUE(program) << error.toStdString();
+    return program ? program->instance(QStringLiteral("graph-%1").arg(id)) : nullptr;
+}
+
+} // namespace
+
+TEST_F(Render, AComputePassWritesABufferThatTheLaterPassesOfItsStepRead)
+{
+    render("\x1b[?25l");
+    const QSize size(Cols * cw, Rows * ch);
+    WindowRenderer::Pane pane{&snapshot, {}};
+    pane.params.id = 1;
+    pane.params.rect = QRect(QPoint(0, 0), size);
+    PaneShaderChains chains;
+    chains.pane = {computeGraph(20)};
+    ASSERT_TRUE(chains.pane.front());
+    renderer->setPaneChains(1, chains);
+    const QPoint inside = cellCenter(2, 2);
+    // The first step: the compute pass runs before the passes that read its
+    // writes, in the same frame.
+    constexpr int Frames = 8;
+    for (int i = 0; i < Frames; ++i)
+        EXPECT_PIXEL(renderer->renderToImage(size, {pane}, {}, 0xff000000u), inside, qRgb(255, 255, 0));
+    // One step in each frame, and only the 70 invocations of the pass, not
+    // the 128 of its two groups. The readback is one of the last steps.
+    const std::vector<std::uint32_t> words = wordsOf(renderer->graphReadbacks(20).at(QStringLiteral("state")));
+    ASSERT_EQ(words.size(), 8u);
+    const std::uint32_t steps = words[4];
+    EXPECT_GE(steps, std::uint32_t(Frames - 3));
+    EXPECT_LE(steps, std::uint32_t(Frames));
+    EXPECT_EQ(words[5], 70u * steps);
+    EXPECT_EQ(words[6], steps - 1);
+    EXPECT_EQ(words[7], 70u);
+    renderer->setPaneChains(1, {});
+    renderer->endGraph(20);
+}
+
+TEST_F(Render, ABufferThatClearsEachFrameStartsEachStepAsZerosBeforeItsWrites)
+{
+    render("\x1b[?25l");
+    const QSize size(Cols * cw, Rows * ch);
+    WindowRenderer::Pane pane{&snapshot, {}};
+    pane.params.id = 1;
+    pane.params.rect = QRect(QPoint(0, 0), size);
+    GraphSpec spec;
+    spec.id = QStringLiteral("clear");
+    spec.buffers[QStringLiteral("hits")] = graphBuffer(16, "uint count;", 16, true);
+    spec.buffers[QStringLiteral("total")] = graphBuffer(16, "uint count;", 16);
+    GraphPass count = computePassOf(
+        "count", "void pCompute(uvec3 id){atomicAdd(hits.count, 1u); atomicAdd(total.count, 1u);}", {10, 1, 1});
+    count.writes = {QStringLiteral("hits"), QStringLiteral("total")};
+    spec.passes.push_back(count);
+    // Green for the 10 of one step, red for 10 over a write of 5, blue else.
+    GraphPass show = graphPassOf("show", "out",
+                                 "vec4 pTerminal(vec2 uv){return hits.count == 10u ? vec4(0,1,0,1)"
+                                 " : hits.count == 15u ? vec4(1,0,0,1) : vec4(0,0,1,1);}");
+    show.reads = {QStringLiteral("hits")};
+    spec.passes.push_back(show);
+    QString error;
+    const ShaderProgramPtr graph = ShaderProgram::compileGraph(spec, 21, &error);
+    ASSERT_TRUE(graph) << error.toStdString();
+    PaneShaderChains chains;
+    chains.pane = {graph};
+    renderer->setPaneChains(1, chains);
+    const QPoint inside = cellCenter(2, 2);
+    for (int i = 0; i < 3; ++i)
+        EXPECT_PIXEL(renderer->renderToImage(size, {pane}, {}, 0xff000000u), inside, qRgb(0, 255, 0));
+    // A write goes in after the clear of its step, and the next step clears it.
+    renderer->writeGraphBuffers(21, {graphWrite("hits", 0, bytesOf<std::uint32_t>({5}))});
+    EXPECT_PIXEL(renderer->renderToImage(size, {pane}, {}, 0xff000000u), inside, qRgb(255, 0, 0));
+    constexpr int Later = 5;
+    for (int i = 0; i < Later; ++i)
+        EXPECT_PIXEL(renderer->renderToImage(size, {pane}, {}, 0xff000000u), inside, qRgb(0, 255, 0));
+    // The buffer that does not clear counts every step.
+    const std::map<QString, QByteArray> readbacks = renderer->graphReadbacks(21);
+    EXPECT_EQ(wordsOf(readbacks.at(QStringLiteral("hits"))), (std::vector<std::uint32_t>{10, 0, 0, 0}));
+    const std::uint32_t total = wordsOf(readbacks.at(QStringLiteral("total")))[0];
+    EXPECT_EQ(total % 10, 0u);
+    EXPECT_GE(total, 10u * (3 + 1 + Later - 3));
+    EXPECT_LE(total, 10u * (3 + 1 + Later));
+    renderer->setPaneChains(1, {});
+    renderer->endGraph(21);
+}
+
+TEST_F(Render, AGraphWithComputeDoesNotRunWhileComputeIsOffAndKeepsItsState)
+{
+    const QImage plain = render("\x1b[?25l\x1b]11;rgb:00/00/80\x1b\\");
+    const QSize size(Cols * cw, Rows * ch);
+    WindowRenderer::Pane pane{&snapshot, {}};
+    pane.params.id = 1;
+    pane.params.rect = QRect(QPoint(0, 0), size);
+    PaneShaderChains chains;
+    chains.pane = {computeGraph(22)};
+    ASSERT_TRUE(chains.pane.front());
+    renderer->setPaneChains(1, chains);
+    const QPoint inside = cellCenter(2, 2);
+    EXPECT_PIXEL(renderer->renderToImage(size, {pane}, {}, 0xff000000u), inside, qRgb(255, 255, 0));
+    EXPECT_TRUE(s_device->graphCaps().compute);
+    s_device->setGraphCompute(false);
+    EXPECT_FALSE(s_device->graphCaps().compute);
+    // The step shows its input, and the graph does not step.
+    for (int i = 0; i < 3; ++i)
+        EXPECT_PIXEL(renderer->renderToImage(size, {pane}, {}, 0xff000000u), inside, plain.pixel(inside));
+    s_device->setGraphCompute(true);
+    // It runs on from its state: the steps still match its frame count.
+    for (int i = 0; i < 5; ++i)
+        EXPECT_PIXEL(renderer->renderToImage(size, {pane}, {}, 0xff000000u), inside, qRgb(255, 255, 0));
+    const std::vector<std::uint32_t> words = wordsOf(renderer->graphReadbacks(22).at(QStringLiteral("state")));
+    ASSERT_EQ(words.size(), 8u);
+    EXPECT_LE(words[4], 6u);
+    EXPECT_EQ(words[6], words[4] - 1);
+    renderer->setPaneChains(1, {});
+    renderer->endGraph(22);
+}
+
 int main(int argc, char** argv)
 {
     ::testing::InitGoogleTest(&argc, argv);

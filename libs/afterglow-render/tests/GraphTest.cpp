@@ -11,6 +11,8 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <array>
 #include <limits>
 #include <string>
 
@@ -64,6 +66,11 @@ std::string refusal(const GraphSpec& spec)
     EXPECT_FALSE(error.isEmpty());
     return error.toStdString();
 }
+
+/// The GraphPass block that every stage of a graph declares first.
+const QByteArray PassBlock =
+    "layout(std140, binding = 27) uniform GraphPass {\n    uvec4 uInvocations;\n"
+    "    uvec4 uGraphFrame;\n    vec4 uGraphTime;\n};\n";
 
 #define EXPECT_REFUSED(spec, words) EXPECT_NE(refusal(spec).find(words), std::string::npos) << refusal(spec)
 
@@ -283,7 +290,7 @@ TEST(GraphGlsl, InputsTakeChannelsInTheOrderOfTheirNames)
     QString error;
     const auto stage = GraphProgram::stage(spec, 1, &error);
     ASSERT_TRUE(stage) << error.toStdString();
-    EXPECT_EQ(stage->preamble, "#define in_text iChannel0\n#define in_trail iChannel1\n");
+    EXPECT_EQ(stage->preamble, PassBlock + "#define in_text iChannel0\n#define in_trail iChannel1\n");
     EXPECT_TRUE(stage->code.startsWith("#include <terminal_multipass.glsl>\n"));
 }
 
@@ -308,7 +315,8 @@ TEST(GraphGlsl, UniformsTakeTheParameterSlotsOfAPack)
     const auto stage = GraphProgram::stage(spec, 0, &error);
     ASSERT_TRUE(stage) << error.toStdString();
     EXPECT_EQ(stage->preamble,
-              "#define in_last iChannel0\n"
+              PassBlock
+                  + "#define in_last iChannel0\n"
               "#define u_a_speed customParams[0].x\n"
               "#define u_b_count int(customParams[0].y)\n"
               "#define u_c_tint customColors[0]\n"
@@ -723,4 +731,303 @@ TEST(GraphMemory, ReservationsStayUnderTheLimit)
     // More given back than held leaves nothing held.
     memory.release(10000);
     EXPECT_EQ(memory.used(), 0u);
+}
+
+namespace {
+
+GraphPass computeOf(const char* name, QByteArray code = "void pCompute(uvec3 id){}")
+{
+    GraphPass pass;
+    pass.name = QString::fromLatin1(name);
+    pass.kind = GraphPass::Kind::Compute;
+    pass.code = std::move(code);
+    pass.invocations = {64, 1, 1};
+    return pass;
+}
+
+/// A compute pass "move" that writes "sparks" and counts its invocations in
+/// "hits", which clears each frame. The last pass reads both.
+GraphSpec computeSpec()
+{
+    GraphSpec spec;
+    spec.id = QStringLiteral("sparks");
+    spec.buffers[QStringLiteral("sparks")] = bufferOf(1024, "vec4 spark[];");
+    GraphBuffer hits = bufferOf(16, "uint count;");
+    hits.clearEachFrame = true;
+    spec.buffers[QStringLiteral("hits")] = hits;
+    GraphPass move =
+        computeOf("move", "void pCompute(uvec3 id){sparks.spark[id.x] += vec4(1.0); atomicAdd(hits.count, 1u);}");
+    move.writes = {QStringLiteral("sparks"), QStringLiteral("hits")};
+    GraphPass show = passOf("show", "out", "vec4 pTerminal(vec2 uv){return sparks.spark[0] * float(hits.count);}");
+    show.reads = {QStringLiteral("sparks"), QStringLiteral("hits")};
+    spec.passes = {move, show};
+    return spec;
+}
+
+std::string refusal(const GraphSpec& spec, const GraphCaps& caps)
+{
+    QString error;
+    if (GraphProgram::validate(spec, &error, caps))
+        return {};
+    return error.toStdString();
+}
+
+} // namespace
+
+TEST(GraphCompute, AComputeSpecIsValid)
+{
+    EXPECT_EQ(refusal(computeSpec()), "");
+}
+
+TEST(GraphCompute, AComputePassComesBeforeTheLastPassAndWritesNoTarget)
+{
+    GraphSpec spec = computeSpec();
+    spec.targets[QStringLiteral("glow")] = GraphTarget{};
+    spec.passes.front().output = QStringLiteral("glow");
+    EXPECT_REFUSED(spec, "Pass move is a compute pass: it writes buffers, not targets");
+    spec = computeSpec();
+    spec.targets[QStringLiteral("glow")] = GraphTarget{};
+    spec.passes.front().auxOutput = QStringLiteral("glow");
+    EXPECT_REFUSED(spec, "Pass move is a compute pass: it writes buffers, not targets");
+    spec = computeSpec();
+    spec.passes.front().quadVertex = "vec4 pVertex(vec2 uv){return vec4(0);}";
+    EXPECT_REFUSED(spec, "Pass move has a quad vertex");
+    spec = computeSpec();
+    spec.passes = {spec.passes.front()};
+    EXPECT_REFUSED(spec, "The last pass, move, writes \"out\": it is a fragment pass");
+}
+
+TEST(GraphCompute, OnlyAComputePassWritesBuffersEachOneTime)
+{
+    GraphSpec spec = computeSpec();
+    spec.passes.back().writes = {QStringLiteral("sparks")};
+    EXPECT_REFUSED(spec, "Pass show writes buffers, and only a compute pass does");
+    spec = computeSpec();
+    spec.passes.back().invocations = {1, 1, 1};
+    EXPECT_REFUSED(spec, "Pass show has invocations, and only a compute pass does");
+    spec = computeSpec();
+    spec.passes.front().writes.push_back(QStringLiteral("missing"));
+    EXPECT_REFUSED(spec, "Pass move writes \"missing\", which is not a buffer");
+    spec = computeSpec();
+    spec.passes.front().reads = {QStringLiteral("sparks")};
+    EXPECT_REFUSED(spec, "Pass move reads and writes sparks: a write reads too");
+    spec = computeSpec();
+    spec.passes.front().writes.push_back(QStringLiteral("hits"));
+    EXPECT_REFUSED(spec, "Pass move writes hits two times");
+    spec = computeSpec();
+    for (int i = 0; i < 3; ++i) {
+        spec.buffers[QStringLiteral("extra%1").arg(i)] = bufferOf(16);
+        spec.passes.front().reads.push_back(QStringLiteral("extra%1").arg(i));
+    }
+    // Two writes and three reads: one past the four bindings.
+    EXPECT_REFUSED(spec, "Pass move reads and writes more than 4 storage buffers");
+    spec.passes.front().reads.removeLast();
+    EXPECT_EQ(refusal(spec), "");
+}
+
+TEST(GraphCompute, TheSizesOfAComputePassHaveLimits)
+{
+    GraphSpec spec = computeSpec();
+    GraphPass& move = spec.passes.front();
+    move.localSize = {0, 1, 1};
+    EXPECT_REFUSED(spec, "Pass move: the x of its local size is 1 to 1024");
+    move.localSize = {1, 1, 65};
+    EXPECT_REFUSED(spec, "Pass move: the z of its local size is 1 to 64");
+    move.localSize = {1024, 2, 1};
+    EXPECT_REFUSED(spec, "Pass move: its local size has 2048 invocations, and a group has at most 1024");
+    move.localSize = {1024, 1, 1};
+    move.invocations = {64, 0, 1};
+    EXPECT_REFUSED(spec, "Pass move: the y of its invocations is at least 1");
+    move.invocations = {4097, 4097, 1};
+    EXPECT_REFUSED(spec, "Pass move has 16785409 invocations, and a pass has at most 16,777,216");
+    move.invocations = {4096, 4096, 1};
+    EXPECT_EQ(refusal(spec), "");
+    // Groups of one: 65,536 of them on x is one past a dispatch.
+    move.localSize = {1, 1, 1};
+    move.invocations = {65536, 1, 1};
+    EXPECT_REFUSED(spec, "Pass move needs 65536 groups on x, and a dispatch has at most 65535");
+    move.invocations = {65535, 1, 1};
+    EXPECT_EQ(refusal(spec), "");
+    // Five passes at the limit of a pass are past the limit of a graph, and four are not.
+    spec = computeSpec();
+    spec.passes.front().invocations = {4096, 4096, 1};
+    const GraphPass full = spec.passes.front();
+    for (int i = 1; i < 5; ++i) {
+        GraphPass more = full;
+        more.name = QStringLiteral("move%1").arg(i);
+        spec.passes.insert(spec.passes.begin(), more);
+    }
+    EXPECT_REFUSED(spec, "The compute passes of the graph have 83886080 invocations");
+    spec.passes.erase(spec.passes.begin());
+    EXPECT_EQ(refusal(spec), "");
+}
+
+TEST(GraphCompute, TheLimitsOfTheDeviceApply)
+{
+    GraphSpec spec = computeSpec();
+    spec.passes.front().localSize = {512, 1, 1};
+    spec.passes.front().invocations = {512 * 1000, 1, 1};
+    EXPECT_EQ(refusal(spec, GraphCaps{}), "");
+    GraphCaps small;
+    small.localSize = 256;
+    EXPECT_NE(refusal(spec, small).find("a group has at most 256"), std::string::npos) << refusal(spec, small);
+    small = GraphCaps{};
+    small.localSizeAxes = {128, 128, 64};
+    EXPECT_NE(refusal(spec, small).find("the x of its local size is 1 to 128"), std::string::npos);
+    small = GraphCaps{};
+    small.groups = 999;
+    EXPECT_NE(refusal(spec, small).find("needs 1000 groups on x, and a dispatch has at most 999"), std::string::npos);
+}
+
+TEST(GraphCompute, WithComputeOffAGraphHasNoComputePassAndNoBufferThatClears)
+{
+    GraphCaps off;
+    off.compute = false;
+    GraphSpec spec = computeSpec();
+    EXPECT_NE(refusal(spec, off).find("Buffer hits clears each frame with a compute dispatch, and compute is off"),
+              std::string::npos)
+        << refusal(spec, off);
+    spec.buffers[QStringLiteral("hits")].clearEachFrame = false;
+    EXPECT_NE(refusal(spec, off).find("Pass move is a compute pass, and compute passes are off"), std::string::npos)
+        << refusal(spec, off);
+    // The same graph with fragment passes only runs.
+    EXPECT_EQ(refusal(bufferSpec(), off), "");
+}
+
+TEST(GraphGlsl, AComputePassDeclaresWritableBlocksAndEveryStageThePassBlock)
+{
+    QString error;
+    const auto stage = GraphProgram::stage(computeSpec(), 0, &error);
+    ASSERT_TRUE(stage) << error.toStdString();
+    const QByteArray& preamble = stage->preamble;
+    const QByteArray& block = PassBlock;
+    EXPECT_TRUE(preamble.contains(block)) << preamble.toStdString();
+    EXPECT_TRUE(preamble.contains("layout(std430, binding = 23) buffer GraphBuffer_hits {\nuint count;\n} hits;\n"))
+        << preamble.toStdString();
+    EXPECT_TRUE(
+        preamble.contains("layout(std430, binding = 24) buffer GraphBuffer_sparks {\nvec4 spark[];\n} sparks;\n"))
+        << preamble.toStdString();
+    // A read and a write take the bindings in the order of their names, and
+    // only the write has no readonly.
+    GraphSpec spec = computeSpec();
+    spec.passes.front().writes = {QStringLiteral("sparks")};
+    spec.passes.front().reads = {QStringLiteral("hits")};
+    const auto mixed = GraphProgram::stage(spec, 0, &error);
+    ASSERT_TRUE(mixed) << error.toStdString();
+    EXPECT_TRUE(mixed->preamble.contains("binding = 23) readonly buffer GraphBuffer_hits"))
+        << mixed->preamble.toStdString();
+    EXPECT_TRUE(mixed->preamble.contains("binding = 24) buffer GraphBuffer_sparks")) << mixed->preamble.toStdString();
+    // A fragment pass has the block too.
+    const auto fragment = GraphProgram::stage(computeSpec(), 1, &error);
+    ASSERT_TRUE(fragment) << error.toStdString();
+    EXPECT_TRUE(fragment->preamble.contains(block)) << fragment->preamble.toStdString();
+    EXPECT_TRUE(fragment->preamble.contains("binding = 24) readonly buffer GraphBuffer_sparks"));
+}
+
+TEST(GraphGlsl, AComputePassDefinesPComputeAndNoMain)
+{
+    GraphSpec spec = computeSpec();
+    spec.passes.front().code = "// void pCompute(uvec3 id) {}\nvoid other(uvec3 id){}";
+    QString error;
+    EXPECT_FALSE(GraphProgram::stage(spec, 0, &error));
+    EXPECT_EQ(error, QStringLiteral("A compute pass defines void pCompute(uvec3 id)"));
+    spec.passes.front().code = "void pCompute(uvec3 id){}\nvoid main(){}";
+    EXPECT_FALSE(GraphProgram::stage(spec, 0, &error));
+    EXPECT_EQ(error, QStringLiteral("A graph pass cannot define main()"));
+    // In an include it counts.
+    spec.includes[QStringLiteral("step")] = "void pCompute(uvec3 id){}";
+    spec.passes.front().code = "#include \"step\"";
+    EXPECT_TRUE(GraphProgram::stage(spec, 0, &error)) << error.toStdString();
+}
+
+TEST(GraphCompile, AComputeStageBakesWithItsGroupSizeAndItsBoundsCheck)
+{
+    GraphSpec spec = computeSpec();
+    spec.passes.front().localSize = {8, 4, 2};
+    spec.passes.front().invocations = {10, 10, 3};
+    QString error;
+    const auto program = ShaderProgram::compileGraph(spec, 12, &error);
+    ASSERT_TRUE(program) << error.toStdString();
+    const GraphProgram* graph = program->graph();
+    ASSERT_TRUE(graph);
+    EXPECT_TRUE(graph->hasCompute());
+    const GraphProgram::Pass& move = graph->passes().front();
+    EXPECT_TRUE(move.compute);
+    EXPECT_EQ(move.output, -1);
+    EXPECT_EQ(move.groups, (std::array<std::uint32_t, 3>{2, 3, 2}));
+    EXPECT_EQ(move.buffers, (std::vector<int>{0, 1})); // hits, sparks
+    EXPECT_EQ(move.writes, 3u);
+    ASSERT_TRUE(move.program);
+    EXPECT_TRUE(move.program->computeStage());
+    EXPECT_TRUE(move.program->graphStage());
+    EXPECT_EQ(move.program->storageBuffers(), 2);
+    EXPECT_EQ(move.program->storageWrites(), 3u);
+    const QShader& shader = move.program->shader();
+    EXPECT_EQ(shader.stage(), QShader::ComputeStage);
+    const QShaderDescription description = shader.description();
+    EXPECT_EQ(description.computeShaderLocalSize(), (std::array<uint, 3>{8, 4, 2}));
+    std::vector<int> storage;
+    for (const auto& block : description.storageBlocks())
+        if (block.binding >= 23)
+            storage.push_back(block.binding);
+    std::sort(storage.begin(), storage.end());
+    EXPECT_EQ(storage, (std::vector<int>{23, 24}));
+    // pCompute reads no uniform: the generated main() reads uInvocations
+    // for its bounds check.
+    const auto blocks = description.uniformBlocks();
+    EXPECT_TRUE(std::any_of(blocks.begin(), blocks.end(), [](const QShaderDescription::UniformBlock& block) {
+        return block.binding == 27 && block.blockName == "GraphPass";
+    }));
+    // The last pass reads the two buffers.
+    EXPECT_FALSE(program->computeStage());
+    EXPECT_EQ(program->storageBuffers(), 2);
+    EXPECT_EQ(program->storageWrites(), 0u);
+}
+
+TEST(GraphCompile, AComputePassThatKeepsStateAnimatesTheGraph)
+{
+    // sparks keeps its contents from step to step.
+    QString error;
+    auto program = ShaderProgram::compileGraph(computeSpec(), 13, &error);
+    ASSERT_TRUE(program) << error.toStdString();
+    EXPECT_TRUE(program->animated());
+    // A pass that writes only a buffer that clears each frame keeps no state.
+    GraphSpec spec = computeSpec();
+    spec.passes.front().code = "void pCompute(uvec3 id){atomicAdd(hits.count, 1u);}";
+    spec.passes.front().writes = {QStringLiteral("hits")};
+    spec.passes.front().reads = {QStringLiteral("sparks")};
+    program = ShaderProgram::compileGraph(spec, 13, &error);
+    ASSERT_TRUE(program) << error.toStdString();
+    EXPECT_FALSE(program->animated());
+}
+
+TEST(GraphCompile, AComputeStageReadsAudioSignalsTimeAndInputs)
+{
+    GraphSpec spec = computeSpec();
+    GraphPass& move = spec.passes.front();
+    move.code =
+        "#include <terminal_audio.glsl>\n"
+        "void pCompute(uvec3 id){\n"
+        "    sparks.spark[id.x] = vec4(audioBar(int(id.x)) + getBass(), signalValue(0), signalAge(1),\n"
+        "                              texture(in_text, vec2(0.5)).r + iTime + iResolution.x\n"
+        "                              + uTerminalRect.z + u_speed + float(uGraphFrame.x));\n"
+        "}\n";
+    move.inputs[QStringLiteral("text")] = GraphInput{};
+    GraphUniform speed;
+    speed.value[0] = 2.0f;
+    spec.uniforms[QStringLiteral("speed")] = speed;
+    QString error;
+    const auto program = ShaderProgram::compileGraph(spec, 14, &error);
+    ASSERT_TRUE(program) << error.toStdString();
+    // The window captures audio and renders while signals change for the graph.
+    EXPECT_TRUE(program->requiresAudio());
+    EXPECT_TRUE(program->eventAges() & SignalAge);
+    EXPECT_TRUE(program->animated());
+    const QShaderDescription description = program->graph()->passes().front().program->shader().description();
+    std::vector<int> samplers;
+    for (const auto& sampler : description.combinedImageSamplers())
+        samplers.push_back(sampler.binding);
+    // iChannel0 and uAudioSpectrum.
+    for (const int binding : {2, 10})
+        EXPECT_NE(std::find(samplers.begin(), samplers.end(), binding), samplers.end()) << binding;
 }

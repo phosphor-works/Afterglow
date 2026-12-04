@@ -573,6 +573,8 @@ struct Settings
                        .overlayTransition = QStringLiteral("overlay-fade")};
     /// Reference -> { parameter: value }.
     QVariantMap shaderParams;
+    /// Shaders.compute: render graphs may have compute passes.
+    bool shaderCompute = true;
     bool operator==(const Settings&) const = default;
 };
 

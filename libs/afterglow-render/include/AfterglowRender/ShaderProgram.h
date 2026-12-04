@@ -224,6 +224,12 @@ struct ShaderProgramSource
     /// Internal: the storage buffers that a graph stage declares, at the
     /// bindings from 23 (GraphProgram::stage()).
     int storageBuffers = 0;
+    /// Internal: bit i, the graph stage writes the storage buffer at 23 + i.
+    std::uint32_t storageWrites = 0;
+    /// Internal: a compute pass of a render graph. The code defines
+    /// pCompute(uvec3 id), and the stage runs in groups of localSize.
+    bool computeStage = false;
+    std::array<std::uint32_t, 3> localSize{64, 1, 1};
     ShaderGeometry geometry; ///< internal compiled mesh pass
     std::vector<ShaderBufferSource> buffers;
     bool highDynamicRange = false; ///< metadata `highDynamicRange`: keep values above 1 between passes
@@ -402,6 +408,17 @@ public:
     {
         return m_storageBuffers;
     }
+    /// Bit i: the stage writes the storage buffer at 23 + i, which it binds
+    /// for load and store.
+    std::uint32_t storageWrites() const noexcept
+    {
+        return m_storageWrites;
+    }
+    /// A compute pass of a graph: shader() is its compute stage.
+    bool computeStage() const noexcept
+    {
+        return m_computeStage;
+    }
     const QString& instanceId() const noexcept
     {
         return m_instanceId;
@@ -517,6 +534,8 @@ private:
     bool m_depthOutput = false;
     bool m_graphStage = false;
     int m_storageBuffers = 0;
+    std::uint32_t m_storageWrites = 0;
+    bool m_computeStage = false;
     std::shared_ptr<const GraphProgram> m_graph;
     ShaderGeometry m_geometry;
     QString m_id;

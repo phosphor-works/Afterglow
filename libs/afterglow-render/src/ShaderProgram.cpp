@@ -132,6 +132,31 @@ const QList<PhosphorShaders::EntryCandidate>& meshEntry()
     return candidates;
 }
 
+// A compute pass of a graph: the group size, and a main() that leaves out
+// the invocations past the pass's own count (GraphPass.uInvocations, which
+// GraphProgram::stage() declares), as the dispatch rounds up to whole groups.
+QString computePrologue(const std::array<std::uint32_t, 3>& localSize)
+{
+    return QStringLiteral(
+               "#version 450\n#define AFTERGLOW_TERMINAL_COMPUTE_STAGE 1\n#include <terminal_lib.glsl>\n"
+               "layout(local_size_x = %1, local_size_y = %2, local_size_z = %3) in;\n")
+        .arg(localSize[0])
+        .arg(localSize[1])
+        .arg(localSize[2]);
+}
+
+const QList<PhosphorShaders::EntryCandidate>& computeEntry()
+{
+    static const QList<PhosphorShaders::EntryCandidate> candidates{
+        {QStringLiteral("pCompute"),
+         QStringLiteral("void main() {\n"
+                        "    if (any(greaterThanEqual(gl_GlobalInvocationID, uInvocations.xyz)))\n"
+                        "        return;\n"
+                        "    pCompute(gl_GlobalInvocationID);\n"
+                        "}\n")}};
+    return candidates;
+}
+
 struct BakeCache
 {
     QMutex mutex;
@@ -526,11 +551,20 @@ std::shared_ptr<ShaderProgram> ShaderProgram::compileStage(const ShaderProgramSo
         }
     }
 
+    if (source.computeStage && (!bufferPass || !source.vertexCode.isEmpty() || !geometry.vertexCode.isEmpty())) {
+        if (error)
+            *error = QStringLiteral("A compute stage is an earlier pass of a graph, with no vertex stage");
+        return nullptr;
+    }
     auto program = std::make_shared<ShaderProgram>();
     QString fragment, vertex;
-    program->m_shader =
-        bakeStage(source.code, fragmentPrologue(source.depthOutput), fragmentEntry(), QShader::FragmentStage,
-                  source.directory, source.includeDirs, source.parameterPreamble, source.id, fragment, error);
+    // A compute stage takes the place of the fragment stage: the same
+    // contract, the same checks of what it reads.
+    program->m_shader = source.computeStage
+        ? bakeStage(source.code, computePrologue(source.localSize), computeEntry(), QShader::ComputeStage,
+                    source.directory, source.includeDirs, source.parameterPreamble, source.id, fragment, error)
+        : bakeStage(source.code, fragmentPrologue(source.depthOutput), fragmentEntry(), QShader::FragmentStage,
+                    source.directory, source.includeDirs, source.parameterPreamble, source.id, fragment, error);
     if (!program->m_shader.isValid())
         return nullptr;
     if (!bufferPass && definesPointerMap(source.code)) {
@@ -578,6 +612,8 @@ std::shared_ptr<ShaderProgram> ShaderProgram::compileStage(const ShaderProgramSo
     program->m_depthOutput = source.depthOutput;
     program->m_graphStage = source.graphStage;
     program->m_storageBuffers = source.storageBuffers;
+    program->m_storageWrites = source.storageWrites;
+    program->m_computeStage = source.computeStage;
     program->m_geometry = geometry;
     program->m_id = source.id;
     static const QRegularExpression usesTime(

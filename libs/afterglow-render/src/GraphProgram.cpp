@@ -187,6 +187,58 @@ std::optional<QByteArray> resolvedStage(const GraphSpec& spec, const QByteArray&
     return text.toUtf8();
 }
 
+/// The storage buffers that @p pass reads or writes, in the order of their
+/// names: the order of their bindings from 23.
+QStringList storageOf(const GraphPass& pass)
+{
+    QStringList names = pass.reads + pass.writes;
+    names.sort();
+    return names;
+}
+
+/// Checks the sizes of compute pass @p pass against the API and @p caps, and
+/// adds its invocations to @p total.
+bool validCompute(const GraphPass& pass, const GraphCaps& caps, std::uint64_t& total, QString* error)
+{
+    static const QLatin1String axes[] = {QLatin1String("x"), QLatin1String("y"), QLatin1String("z")};
+    std::uint64_t local = 1, count = 1;
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+        const std::uint32_t most = std::min(caps.localSizeAxes[axis], GraphLimits::LocalSize);
+        if (pass.localSize[axis] < 1 || pass.localSize[axis] > most)
+            return fail(
+                error,
+                QStringLiteral("Pass %1: the %2 of its local size is 1 to %3").arg(pass.name, axes[axis]).arg(most));
+        local *= pass.localSize[axis];
+        if (pass.invocations[axis] < 1)
+            return fail(error,
+                        QStringLiteral("Pass %1: the %2 of its invocations is at least 1").arg(pass.name, axes[axis]));
+        count *= pass.invocations[axis];
+    }
+    const std::uint32_t mostLocal = std::min(caps.localSize, GraphLimits::LocalSize);
+    if (local > mostLocal)
+        return fail(error,
+                    QStringLiteral("Pass %1: its local size has %2 invocations, and a group has at most %3")
+                        .arg(pass.name)
+                        .arg(local)
+                        .arg(mostLocal));
+    if (count > GraphLimits::PassInvocations)
+        return fail(
+            error,
+            QStringLiteral("Pass %1 has %2 invocations, and a pass has at most 16,777,216").arg(pass.name).arg(count));
+    const std::uint32_t mostGroups = std::min(caps.groups, GraphLimits::Groups);
+    const auto groups = GraphProgram::groups(pass.invocations, pass.localSize);
+    for (std::size_t axis = 0; axis < 3; ++axis)
+        if (groups[axis] > mostGroups)
+            return fail(error,
+                        QStringLiteral("Pass %1 needs %2 groups on %3, and a dispatch has at most %4")
+                            .arg(pass.name)
+                            .arg(groups[axis])
+                            .arg(axes[axis])
+                            .arg(mostGroups));
+    total += count;
+    return true;
+}
+
 /// customParams lane @p lane, as GLSL.
 QString lane(int lane)
 {
@@ -198,7 +250,25 @@ QString lane(int lane)
 
 bool GraphProgram::validate(const GraphSpec& spec, QString* error, int storagePerPass)
 {
-    storagePerPass = std::clamp(storagePerPass, 0, GraphLimits::StoragePerPass);
+    GraphCaps caps;
+    caps.storagePerPass = storagePerPass;
+    return validate(spec, error, caps);
+}
+
+std::array<std::uint32_t, 3> GraphProgram::groups(const std::array<std::uint32_t, 3>& invocations,
+                                                  const std::array<std::uint32_t, 3>& localSize)
+{
+    std::array<std::uint32_t, 3> result{};
+    for (std::size_t axis = 0; axis < 3; ++axis)
+        result[axis] = localSize[axis]
+            ? std::uint32_t((std::uint64_t(invocations[axis]) + localSize[axis] - 1) / localSize[axis])
+            : 0;
+    return result;
+}
+
+bool GraphProgram::validate(const GraphSpec& spec, QString* error, const GraphCaps& caps)
+{
+    const int storagePerPass = std::clamp(caps.storagePerPass, 0, GraphLimits::StoragePerPass);
     if (spec.passes.empty() || spec.passes.size() > std::size_t(GraphLimits::Passes))
         return fail(error, QStringLiteral("A graph has 1 to 16 passes"));
     if (spec.targets.size() > std::size_t(GraphLimits::Targets))
@@ -223,6 +293,11 @@ bool GraphProgram::validate(const GraphSpec& spec, QString* error, int storagePe
     for (const auto& [name, buffer] : spec.buffers) {
         if (!validBuffer(name, buffer, error))
             return false;
+        if (buffer.clearEachFrame && !caps.compute)
+            return fail(error,
+                        QStringLiteral("Buffer %1 clears each frame with a compute dispatch, and compute is off: "
+                                       "the device has no compute, or Shaders.compute is false")
+                            .arg(name));
         bytes += buffer.layout.size();
     }
     int numbers = 0, colors = 0;
@@ -236,9 +311,11 @@ bool GraphProgram::validate(const GraphSpec& spec, QString* error, int storagePe
 
     // The pass that writes each target, by name.
     std::map<QString, std::size_t> writers;
+    std::uint64_t invocations = 0;
     for (std::size_t index = 0; index < spec.passes.size(); ++index) {
         const GraphPass& pass = spec.passes[index];
         const bool last = index + 1 == spec.passes.size();
+        const bool compute = pass.kind == GraphPass::Kind::Compute;
         if (!validName(pass.name))
             return fail(error,
                         QStringLiteral("Pass \"%1\": a name is 1 to 32 characters of a-z, 0-9 and _").arg(pass.name));
@@ -250,11 +327,33 @@ bool GraphProgram::validate(const GraphSpec& spec, QString* error, int storagePe
         if (pass.code.size() > GraphLimits::StageBytes || pass.quadVertex.size() > GraphLimits::StageBytes)
             return fail(error, QStringLiteral("Pass %1: each stage is at most 64 KiB").arg(pass.name));
         bytes += pass.code.size() + pass.quadVertex.size();
-        if (last != (pass.output == OutName))
+        if (compute) {
+            if (!caps.compute)
+                return fail(error,
+                            QStringLiteral("Pass %1 is a compute pass, and compute passes are off: the device "
+                                           "has no compute, or Shaders.compute is false")
+                                .arg(pass.name));
+            if (last)
+                return fail(error,
+                            QStringLiteral("The last pass, %1, writes \"out\": it is a fragment pass").arg(pass.name));
+            if (!pass.output.isEmpty() || !pass.auxOutput.isEmpty())
+                return fail(error,
+                            QStringLiteral("Pass %1 is a compute pass: it writes buffers, not targets").arg(pass.name));
+            if (!validCompute(pass, caps, invocations, error))
+                return false;
+        } else {
+            if (!pass.writes.isEmpty())
+                return fail(error,
+                            QStringLiteral("Pass %1 writes buffers, and only a compute pass does").arg(pass.name));
+            if (pass.invocations != std::array<std::uint32_t, 3>{})
+                return fail(error,
+                            QStringLiteral("Pass %1 has invocations, and only a compute pass does").arg(pass.name));
+        }
+        if (!compute && last != (pass.output == OutName))
             return fail(error,
                         last ? QStringLiteral("The last pass, %1, writes \"out\"").arg(pass.name)
                              : QStringLiteral("Pass %1 writes \"out\", and only the last pass does").arg(pass.name));
-        if (!last && !spec.targets.contains(pass.output))
+        if (!compute && !last && !spec.targets.contains(pass.output))
             return fail(error,
                         QStringLiteral("Pass %1 writes \"%2\", which is not a target").arg(pass.name, pass.output));
         if (!last && !pass.quadVertex.isEmpty())
@@ -302,15 +401,30 @@ bool GraphProgram::validate(const GraphSpec& spec, QString* error, int storagePe
                                 .arg(pass.name, name, input.target));
             }
         }
-        if (pass.reads.size() > storagePerPass)
-            return fail(
-                error, QStringLiteral("Pass %1 reads more than %2 storage buffers").arg(pass.name).arg(storagePerPass));
-        for (qsizetype read = 0; read < pass.reads.size(); ++read) {
-            const QString& name = pass.reads[read];
+        const QStringList storage = pass.reads + pass.writes;
+        if (storage.size() > storagePerPass)
+            return fail(error,
+                        (pass.writes.isEmpty() ? QStringLiteral("Pass %1 reads more than %2 storage buffers")
+                                               : QStringLiteral("Pass %1 reads and writes more than %2 storage "
+                                                                "buffers"))
+                            .arg(pass.name)
+                            .arg(storagePerPass));
+        for (qsizetype used = 0; used < storage.size(); ++used) {
+            const QString& name = storage[used];
             if (!spec.buffers.contains(name))
-                return fail(error, QStringLiteral("Pass %1 reads \"%2\", which is not a buffer").arg(pass.name, name));
-            if (pass.reads.indexOf(name) != read)
-                return fail(error, QStringLiteral("Pass %1 reads %2 two times").arg(pass.name, name));
+                return fail(error,
+                            QStringLiteral("Pass %1 %2 \"%3\", which is not a buffer")
+                                .arg(pass.name,
+                                     used < pass.reads.size() ? QStringLiteral("reads") : QStringLiteral("writes"),
+                                     name));
+            if (storage.indexOf(name) != used)
+                return fail(error,
+                            used < pass.reads.size() ? QStringLiteral("Pass %1 reads %2 two times").arg(pass.name, name)
+                                : pass.reads.contains(name)
+                                ? QStringLiteral("Pass %1 reads and writes %2: a write "
+                                                 "reads too, so name it in writes only")
+                                      .arg(pass.name, name)
+                                : QStringLiteral("Pass %1 writes %2 two times").arg(pass.name, name));
         }
         for (const QString& written : {pass.output, pass.auxOutput}) {
             if (written.isEmpty() || written == OutName)
@@ -327,6 +441,11 @@ bool GraphProgram::validate(const GraphSpec& spec, QString* error, int storagePe
             return fail(error, QStringLiteral("No pass writes target %1").arg(name));
     if (bytes > GraphLimits::GraphBytes)
         return fail(error, QStringLiteral("The GLSL of the graph is over 256 KiB with its includes"));
+    if (invocations > GraphLimits::GraphInvocations)
+        return fail(error,
+                    QStringLiteral("The compute passes of the graph have %1 invocations, and a graph has at "
+                                   "most 67,108,864 in each frame")
+                        .arg(invocations));
     return true;
 }
 
@@ -382,6 +501,11 @@ std::optional<GraphStage> GraphProgram::stage(const GraphSpec& spec, std::size_t
     const auto code = resolvedStage(spec, pass.code, error);
     if (!code)
         return std::nullopt;
+    if (pass.kind == GraphPass::Kind::Compute
+        && !PhosphorShaders::definesFunction(withoutComments(QString::fromUtf8(*code)), QStringLiteral("pCompute"))) {
+        fail(error, QStringLiteral("A compute pass defines void pCompute(uvec3 id)"));
+        return std::nullopt;
+    }
     // The channels, the depth input and the sampler helpers of packs.
     stage.code = "#include <terminal_multipass.glsl>\n" + *code;
     if (!pass.quadVertex.isEmpty()) {
@@ -390,7 +514,14 @@ std::optional<GraphStage> GraphProgram::stage(const GraphSpec& spec, std::size_t
             return std::nullopt;
         stage.vertexCode = *vertex;
     }
-    QString preamble;
+    // The block of the pass (GraphPassUniforms), in every stage of a graph.
+    QString preamble = QStringLiteral(
+                           "layout(std140, binding = %1) uniform GraphPass {\n"
+                           "    uvec4 uInvocations;\n"
+                           "    uvec4 uGraphFrame;\n"
+                           "    vec4 uGraphTime;\n"
+                           "};\n")
+                           .arg(Bindings::GraphPass);
     int channel = 0;
     for (const auto& [name, input] : pass.inputs)
         preamble += QStringLiteral("#define in_%1 iChannel%2\n").arg(name).arg(channel++);
@@ -411,14 +542,15 @@ std::optional<GraphStage> GraphProgram::stage(const GraphSpec& spec, std::size_t
             break;
         }
     }
-    // The buffers that the pass reads, in the order of their names. The
-    // block goes in the fragment stage and in the quad vertex.
-    QStringList reads = pass.reads;
-    reads.sort();
-    for (qsizetype i = 0; i < reads.size(); ++i)
-        preamble += QStringLiteral("layout(std430, binding = %1) readonly buffer GraphBuffer_%2 {\n%3\n} %2;\n")
+    // The buffers that the pass reads and writes, in the order of their
+    // names. The block goes in each stage of the pass: the fragment stage
+    // and the quad vertex, or the compute stage.
+    const QStringList storage = storageOf(pass);
+    for (qsizetype i = 0; i < storage.size(); ++i)
+        preamble += QStringLiteral("layout(std430, binding = %1) %2buffer GraphBuffer_%3 {\n%4\n} %3;\n")
                         .arg(Bindings::GraphBuffers + i)
-                        .arg(reads[i], QString::fromUtf8(spec.buffers.at(reads[i]).layout));
+                        .arg(pass.writes.contains(storage[i]) ? QString() : QStringLiteral("readonly "))
+                        .arg(storage[i], QString::fromUtf8(spec.buffers.at(storage[i]).layout));
     stage.preamble = preamble.toUtf8();
     return stage;
 }
@@ -472,11 +604,16 @@ std::shared_ptr<ShaderProgram> ShaderProgram::compileGraph(const GraphSpec& spec
             source.colors = colors;
             source.graphStage = true;
             source.depthOutput = !pass.auxOutput.isEmpty();
-            source.storageBuffers = int(pass.reads.size());
+            source.computeStage = pass.kind == GraphPass::Kind::Compute;
+            source.localSize = pass.localSize;
+            const QStringList storage = storageOf(pass);
+            source.storageBuffers = int(storage.size());
+            for (qsizetype i = 0; i < storage.size(); ++i)
+                if (pass.writes.contains(storage[i]))
+                    source.storageWrites |= 1u << i;
             program = compileStage(source, &passError, !last);
         }
-        QStringList reads = pass.reads;
-        reads.sort();
+        const QStringList reads = storageOf(pass);
         if (program) {
             // A block with a fixed size larger than its buffer would read past
             // the end in every invocation.
@@ -508,6 +645,12 @@ std::shared_ptr<ShaderProgram> ShaderProgram::compileGraph(const GraphSpec& spec
         }
         GraphProgram::Pass compiledPass;
         compiledPass.name = pass.name;
+        if (pass.kind == GraphPass::Kind::Compute) {
+            compiledPass.compute = true;
+            compiledPass.invocations = pass.invocations;
+            compiledPass.localSize = pass.localSize;
+            compiledPass.groups = GraphProgram::groups(pass.invocations, pass.localSize);
+        }
         for (const auto& [name, input] : pass.inputs) {
             GraphProgram::Channel channel;
             if (input.kind == GraphInput::Kind::Target) {
@@ -517,10 +660,13 @@ std::shared_ptr<ShaderProgram> ShaderProgram::compileGraph(const GraphSpec& spec
             }
             compiledPass.channels.push_back(channel);
         }
-        compiledPass.output = last ? -1 : targets.at(pass.output);
+        compiledPass.output = last || compiledPass.compute ? -1 : targets.at(pass.output);
         compiledPass.aux = pass.auxOutput.isEmpty() ? -1 : targets.at(pass.auxOutput);
-        for (const QString& read : reads)
+        for (const QString& read : reads) {
+            if (pass.writes.contains(read))
+                compiledPass.writes |= 1u << compiledPass.buffers.size();
             compiledPass.buffers.push_back(buffers.at(read));
+        }
         compiled->m_storagePerPass = std::max(compiled->m_storagePerPass, int(reads.size()));
         if (last)
             out = std::move(program);
@@ -542,6 +688,11 @@ std::shared_ptr<ShaderProgram> ShaderProgram::compileGraph(const GraphSpec& spec
     }
     for (const GraphProgram::Target& target : compiled->m_targets)
         out->m_animated |= target.settings.feedback;
+    // A compute pass that writes a buffer whose contents stay changes it at
+    // each step, as a feedback target does.
+    for (const GraphPass& pass : spec.passes)
+        for (const QString& written : pass.writes)
+            out->m_animated |= !spec.buffers.at(written).clearEachFrame;
     out->m_graph = std::move(compiled);
     return out;
 }

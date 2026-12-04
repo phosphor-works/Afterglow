@@ -11,6 +11,7 @@
 #include <QString>
 #include <QStringList>
 
+#include <algorithm>
 #include <array>
 #include <compare>
 #include <cstdint>
@@ -57,6 +58,9 @@ struct GraphBuffer
     /// The bytes from offset 0 that each step reads back to the CPU
     /// (PostChain::graphReadbacks()), 0 to 256.
     std::uint32_t readback = 0;
+    /// clear = "frame": zeros before the first pass of each step, before the
+    /// writes of that step. Without it the contents stay from step to step.
+    bool clearEachFrame = false;
 };
 
 /// Bytes that go into a storage buffer before the passes of the next step.
@@ -96,22 +100,38 @@ struct GraphUniform
     QString label; ///< the name in the shader controls
 };
 
-/// A fragment pass. It defines vec4 pTerminal(vec2 uv), as a pack does.
+/// A pass of a graph. A fragment pass defines vec4 pTerminal(vec2 uv), as a
+/// pack does. A compute pass defines void pCompute(uvec3 id), which runs one
+/// time for each invocation.
 struct GraphPass
 {
+    enum class Kind : std::uint8_t {
+        Fragment,
+        Compute
+    };
     QString name; ///< 1 to 32 characters: a-z, 0-9 and _
+    Kind kind = Kind::Fragment;
     QByteArray code;
     /// Only on the pass that writes "out": defines vec4 pVertex(vec2 uv),
     /// the clip position of the canvas quad.
     QByteArray quadVertex;
     std::map<QString, GraphInput> inputs; ///< by name: at most 8, channels in the order of the names
-    QString output; ///< a target, or "out" for the result of the graph
+    QString output; ///< fragment: a target, or "out" for the result of the graph. Compute: none
     /// A second color target, which the pass writes through depthBuffer.
     /// Not on the pass that writes "out".
     QString auxOutput;
     /// The storage buffers that the pass reads, as the readonly block
-    /// <name>. They take the bindings from 23 in the order of their names.
+    /// <name>. With writes, they take the bindings from 23 in the order of
+    /// their names.
     QStringList reads;
+    /// Compute only: the storage buffers that the pass reads and writes, as
+    /// the block <name> without readonly.
+    QStringList writes;
+    /// Compute only: the invocations on each axis. The dispatch rounds up to
+    /// whole groups, and main() returns at once for the invocations past these.
+    std::array<std::uint32_t, 3> invocations{};
+    /// Compute only: the invocations of one group (local_size_x, y and z).
+    std::array<std::uint32_t, 3> localSize{64, 1, 1};
 };
 
 struct GraphSpec
@@ -174,11 +194,49 @@ inline constexpr std::uint32_t MaximumBufferBytes = 32 * 1024 * 1024;
 inline constexpr std::uint32_t BufferAlignment = 16; ///< of the size of a buffer
 inline constexpr std::uint32_t WriteAlignment = 4; ///< of the offset of a write
 inline constexpr std::uint32_t Readback = 256;
+/// The invocations of one compute group, at most: the product of a local
+/// size. A device with a lower limit allows fewer (GraphCaps).
+inline constexpr std::uint32_t LocalSize = 1024;
+/// The groups of one dispatch on each axis, at most.
+inline constexpr std::uint32_t Groups = 65535;
+inline constexpr std::uint64_t PassInvocations = 16'777'216; ///< of one compute pass
+inline constexpr std::uint64_t GraphInvocations = 67'108'864; ///< of all compute passes of a graph
 /// The copies that Qt keeps of a storage buffer for its writes, one for each
 /// frame in flight. Each copy is as large as the buffer, so the memory limit
 /// counts a buffer 1 + StagingCopies times.
 inline constexpr int StagingCopies = 2;
 } // namespace GraphLimits
+
+/// What the device gives to graphs: GpuDevice::graphCaps() reads it. The
+/// defaults are the limits of the API.
+struct GraphCaps
+{
+    /// The storage buffers that one pass may read and write.
+    int storagePerPass = GraphLimits::StoragePerPass;
+    /// Compute passes can run: the device has compute, and Shaders.compute is on.
+    bool compute = true;
+    /// The invocations of one group, at most, and on each axis.
+    std::uint32_t localSize = GraphLimits::LocalSize;
+    std::array<std::uint32_t, 3> localSizeAxes{GraphLimits::LocalSize, GraphLimits::LocalSize, 64};
+    /// The groups of one dispatch on each axis, at most.
+    std::uint32_t groups = GraphLimits::Groups;
+};
+
+/// The std140 block GraphPass at binding 27, which every stage of a graph
+/// declares. Mirrors GraphProgram::stage() member for member.
+struct GraphPassUniforms
+{
+    /// Compute: the invocations of the pass. Fragment: the pixel size of what
+    /// the pass draws, and 1. .w: 0.
+    std::uint32_t uInvocations[4]{};
+    /// .x: the steps of the graph before this one (0 at the first step, and
+    /// after a reset). .y: the index of the pass. .zw: 0.
+    std::uint32_t uGraphFrame[4]{};
+    /// .x: the shader time when the graph was made on this canvas, in seconds
+    /// of the full clock (timeSeconds()). .y: the seconds since then. .zw: 0.
+    float uGraphTime[4]{};
+};
+static_assert(sizeof(GraphPassUniforms) == 48, "the GraphPass block of GraphProgram::stage()");
 
 /// The GLSL that a pass gives to the compiler, before the terminal contract
 /// completes it (ShaderProgramSource).
@@ -210,15 +268,21 @@ public:
     struct Pass
     {
         QString name;
+        bool compute = false;
+        std::array<std::uint32_t, 3> invocations{}; ///< compute: the invocations on each axis
+        std::array<std::uint32_t, 3> localSize{}; ///< compute: the invocations of one group
+        std::array<std::uint32_t, 3> groups{}; ///< compute: the groups of its dispatch
         /// The compiled pass. Null for the last pass: that is the program
         /// that holds this graph.
         ShaderProgramPtr program;
         std::vector<Channel> channels; ///< iChannel0 onwards
         int output = -1; ///< into targets(), or -1 for "out"
         int aux = -1; ///< into targets(), or -1 for none
-        /// Into buffers(): the storage buffers that the pass reads, at the
-        /// bindings from 23 in this order.
+        /// Into buffers(): the storage buffers that the pass reads or
+        /// writes, at the bindings from 23 in this order.
         std::vector<int> buffers;
+        /// Bit i: the pass writes buffers[i].
+        std::uint32_t writes = 0;
     };
     struct Target
     {
@@ -236,14 +300,21 @@ public:
     /// most storage buffers that one pass may read: the device's count
     /// (GpuDevice::graphStoragePerPass()), or the limit of the API.
     static bool validate(const GraphSpec& spec, QString* error, int storagePerPass = GraphLimits::StoragePerPass);
+    /// As validate() above, with the limits of a device (GpuDevice::graphCaps()).
+    static bool validate(const GraphSpec& spec, QString* error, const GraphCaps& caps);
+    /// The groups of a dispatch: @p invocations rounded up to whole groups
+    /// of @p localSize on each axis.
+    static std::array<std::uint32_t, 3> groups(const std::array<std::uint32_t, 3>& invocations,
+                                               const std::array<std::uint32_t, 3>& localSize);
     /// Checks @p write against the buffers of @p spec: the buffer exists, the
     /// offset is a multiple of 4, and the data ends inside the buffer.
     static bool validateWrite(const GraphSpec& spec, const GraphBufferWrite& write, QString* error);
     /// The pixel size of @p target on a canvas of @p canvas pixels.
     static QSize targetSize(const GraphTarget& target, QSize canvas);
     /// The GLSL of pass @p index of a valid @p spec: its quoted includes from
-    /// spec.includes, its channel and uniform names. Refuses a main(), a
-    /// #version or an #extension of the pass's own.
+    /// spec.includes, its channel and uniform names, its storage blocks and
+    /// the GraphPass block. Refuses a main(), a #version or an #extension of
+    /// the pass's own, and a compute pass without pCompute().
     static std::optional<GraphStage> stage(const GraphSpec& spec, std::size_t index, QString* error);
 
     std::uint64_t id() const noexcept
@@ -264,10 +335,22 @@ public:
     }
     /// The buffer called @p name, or null.
     const Buffer* buffer(const QString& name) const;
-    /// The most storage buffers that one pass of the graph reads.
+    /// The most storage buffers that one pass of the graph reads or writes.
     int storagePerPass() const noexcept
     {
         return m_storagePerPass;
+    }
+    /// The graph needs compute: a compute pass, or a buffer with clear =
+    /// "frame", which a compute dispatch zeros.
+    bool hasCompute() const noexcept
+    {
+        return std::any_of(m_passes.begin(), m_passes.end(),
+                           [](const Pass& pass) {
+                               return pass.compute;
+                           })
+            || std::any_of(m_buffers.begin(), m_buffers.end(), [](const Buffer& buffer) {
+                   return buffer.settings.clearEachFrame;
+               });
     }
     /// The GPU memory that the graph holds on a canvas of @p canvas pixels,
     /// for GraphMemory: each target (two textures with feedback), and each
