@@ -1234,8 +1234,9 @@ void WindowRenderer::setShaderChains(ShaderChains chains)
     // Maps of the old chains, and pipelines made for their programs.
     if (m_pointerMaps)
         m_pointerMaps->clear();
-    // The panes' own chains stay: their scripts release them.
-    if (chains.empty() && !(m_post && m_post->hasPaneChains())) {
+    // The panes' own chains stay: their scripts release them. So do the
+    // targets of graphs, which only their end frees.
+    if (chains.empty() && !(m_post && (m_post->hasPaneChains() || m_post->hasGraphs()))) {
         m_post.reset();
         m_postWasActive = false;
         return;
@@ -1256,7 +1257,25 @@ void WindowRenderer::setPaneChains(std::uint32_t pane, PaneShaderChains chains)
     // A pack that asks for another offscreen format (HDR) makes new render
     // passes in prepare(): the grid's pipelines follow their generation.
     m_post->setPaneChains(pane, std::move(chains));
-    if (m_post->chains().empty() && !m_post->hasPaneChains()) {
+    releaseUnusedPost();
+}
+
+void WindowRenderer::endGraph(std::uint64_t graph)
+{
+    if (!m_post)
+        return;
+    m_post->endGraph(graph);
+    releaseUnusedPost();
+}
+
+std::vector<std::uint64_t> WindowRenderer::takeGraphResets()
+{
+    return m_post ? m_post->takeGraphResets() : std::vector<std::uint64_t>{};
+}
+
+void WindowRenderer::releaseUnusedPost()
+{
+    if (m_post->chains().empty() && !m_post->hasPaneChains() && !m_post->hasGraphs()) {
         m_post.reset();
         m_postWasActive = false;
     }

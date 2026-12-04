@@ -14,6 +14,7 @@ qt_add_library(AfterglowRender SHARED
     src/FontSet.cpp
     src/GlyphCache.cpp
     src/GpuDevice.cpp
+    src/GraphProgram.cpp
     src/GridRenderer.cpp
     src/PointerMap.cpp
     src/PointerMap.h
@@ -26,6 +27,7 @@ qt_add_library(AfterglowRender SHARED
     src/Sprites.h
     include/AfterglowRender/RenderFrame.h
     include/AfterglowRender/GpuDevice.h
+    include/AfterglowRender/GraphProgram.h
 )
 add_library(Afterglow::Render ALIAS AfterglowRender)
 

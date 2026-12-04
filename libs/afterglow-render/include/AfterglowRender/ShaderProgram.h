@@ -24,6 +24,9 @@
 
 namespace AfterglowRender {
 
+class GraphProgram;
+struct GraphSpec;
+
 /// The terminal tail of the uniform block (std140), after Phosphor's base
 /// region. Mirrors data/shaders/shared/terminal_uniforms.glsl field for field;
 /// that file documents each member.
@@ -215,6 +218,9 @@ struct ShaderProgramSource
     QStringList includeDirs; ///< searched for <...> includes after the terminal contract
     bool useDepthBuffer = false; ///< auxiliary RGBA depth data on buffer passes
     bool depthOutput = false; ///< internal compiled MRT pass
+    /// Internal: a pass of a render graph. The tab image and the tab atlas
+    /// are empty in it: they hold other panes.
+    bool graphStage = false;
     ShaderGeometry geometry; ///< internal compiled mesh pass
     std::vector<ShaderBufferSource> buffers;
     bool highDynamicRange = false; ///< metadata `highDynamicRange`: keep values above 1 between passes
@@ -279,6 +285,11 @@ public:
     /// A final pass (this source) may not carry mesh geometry or a depth
     /// output: those belong to buffer passes.
     static std::shared_ptr<ShaderProgram> compile(const ShaderProgramSource& source, QString* error);
+    /// Compiles the passes of @p spec, a render graph with the ID @p graph.
+    /// Returns the pass that writes "out", which holds the others (graph()),
+    /// or nullptr with @p error set. PostChain runs it as a step of a pane's
+    /// own chain.
+    static std::shared_ptr<ShaderProgram> compileGraph(const GraphSpec& spec, std::uint64_t graph, QString* error);
     /// Copies the input through unchanged; ends a chain that has no window shader.
     static std::shared_ptr<ShaderProgram> passthrough();
 
@@ -371,6 +382,16 @@ public:
     const QString& id() const noexcept
     {
         return m_id;
+    }
+    /// The render graph that this program ends, or null for a pack.
+    const GraphProgram* graph() const noexcept
+    {
+        return m_graph.get();
+    }
+    /// A pass of a render graph (ShaderProgramSource::graphStage).
+    bool graphStage() const noexcept
+    {
+        return m_graphStage;
     }
     const QString& instanceId() const noexcept
     {
@@ -485,6 +506,8 @@ private:
     QShader m_overviewCardShader;
     QShader m_vertexShader;
     bool m_depthOutput = false;
+    bool m_graphStage = false;
+    std::shared_ptr<const GraphProgram> m_graph;
     ShaderGeometry m_geometry;
     QString m_id;
     QString m_instanceId;

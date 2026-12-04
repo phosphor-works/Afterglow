@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <AfterglowRender/GraphProgram.h>
 #include <AfterglowRender/ShaderProgram.h>
 #include <AfterglowRender/afterglowrender_export.h>
 
@@ -254,6 +255,19 @@ public:
     {
         return !m_paneChains.empty();
     }
+    /// Ends script graph @p graph (GraphProgram::id()): the targets that it
+    /// keeps on each pane go. A graph keeps them until it ends, also while
+    /// no chain holds its program, through setChains() and through
+    /// setPaneChains() with a new program for the same graph.
+    void endGraph(std::uint64_t graph);
+    /// Some graph keeps state here.
+    bool hasGraphs() const noexcept
+    {
+        return !m_graphs.empty();
+    }
+    /// The script graphs whose targets release() freed since the last call,
+    /// once each. Their targets start as zeros at their next step.
+    std::vector<std::uint64_t> takeGraphResets();
     /// Audio capture feeds a chain that runs this frame.
     bool audioReactive() const;
     bool readsScrollback() const
@@ -509,6 +523,11 @@ private:
     void fill(TerminalUniforms& u, const ShaderRegionState& s, const ShaderFrameTime& t, const ShaderProgram& program,
               const BufferInputs* buffers = nullptr) const;
 
+    /// The uniforms of a pass that draws into a texture of @p size for
+    /// @p region: the canvas is the texture, and uTerminalRect keeps the
+    /// region's place in the window.
+    void fillScaled(TerminalUniforms& u, const ShaderRegionState& region, QSize size, const ShaderFrameTime& time,
+                    const ShaderProgram& program, const BufferInputs* buffers) const;
     struct BufferState;
     std::vector<BufferInputs> runBuffers(RenderFrame& frame, const ShaderProgram& program, int scope, int step,
                                          int input, const std::vector<ShaderRegionState>& regions,
@@ -525,6 +544,19 @@ private:
     using BufferKey = std::tuple<const ShaderProgram*, int, int, std::uint64_t>;
     std::map<BufferKey, std::array<std::unique_ptr<BufferState>, MaxShaderBuffers>> m_buffers;
     std::set<std::tuple<const ShaderProgram*, int, int>> m_bufferInstances;
+    /// Runs the passes of graph @p program before its last one, over
+    /// @p region, one time in each frame (GraphState::stepped). Returns the
+    /// inputs of the last pass, which the caller draws as the step's program.
+    BufferInputs runGraph(RenderFrame& frame, const ShaderProgram& program, int input, const ShaderRegionState& region,
+                          const ShaderFrameTime& time, int& ubo);
+    /// The render-pass descriptor of a graph pass with these formats, shared
+    /// by every graph. Declared before m_graphs: their targets use them.
+    QRhiRenderPassDescriptor* graphPass(QRhiTextureRenderTarget* target, int color, int aux);
+    std::map<std::pair<int, int>, std::unique_ptr<QRhiRenderPassDescriptor>> m_graphPasses;
+    struct GraphTargetState;
+    struct GraphState;
+    std::map<GraphStateKey, std::unique_ptr<GraphState>> m_graphs;
+    std::vector<std::uint64_t> m_graphResets;
     struct CachedTexture
     {
         std::unique_ptr<QRhiTexture> texture;
