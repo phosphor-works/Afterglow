@@ -27,6 +27,7 @@
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QScopeGuard>
 #include <QTemporaryDir>
@@ -51,6 +52,10 @@
 namespace Afterglow {
 struct FileTransferTestPeer
 {
+    static bool deliveryWindowFull(const FileTransfer& transfer)
+    {
+        return transfer.deliveryWindowFull();
+    }
     static void runOnWorker(FileTransfer& transfer, std::function<void()> work)
     {
         transfer.runOnWorker(std::move(work));
@@ -1696,11 +1701,17 @@ TEST(MuxClient, TransferCommandsThatTheWorkerDoesNotTakeHoldTheSession)
     ASSERT_TRUE(daemon.start()) << daemon.errors();
     Shown shown = show(daemon, "transfer");
     ASSERT_TRUE(shown.client && shown.first);
-    // The program drains the replies, sends the start, and the data once
-    // the test holds the worker. END says that it wrote all of it.
+    // The program sends the start, and the data once the test holds the
+    // worker. END says that it wrote all of it. The program drains the
+    // replies in the foreground and does not end. A drain in the background
+    // does not work in every /bin/sh: ash and dash (the Nix build's /bin/sh
+    // is busybox ash) give an asynchronous list the stdin /dev/null before
+    // its redirections, so "cat <&0 &" ends at once. The program then ends
+    // before the worker sends the last status, and that status has no
+    // reader.
     const std::string script =
-        "stty raw -echo; cat <&0 >/dev/null & cat \"$1\"; while [ ! -e \"$2\" ]; do sleep 0.02; "
-        "done; cat \"$3\"; printf E''ND; wait";
+        "stty raw -echo; { cat \"$1\"; while [ ! -e \"$2\" ]; do sleep 0.02; done; cat \"$3\"; printf E''ND; } & "
+        "exec cat >/dev/null";
     auto pane = newPane(*shown.client, shown.client,
                         {"/bin/sh", "-c", script, "sh", QFile::encodeName(startFile).toStdString(),
                          QFile::encodeName(go).toStdString(), QFile::encodeName(dataFile).toStdString()});
@@ -1715,6 +1726,23 @@ TEST(MuxClient, TransferCommandsThatTheWorkerDoesNotTakeHoldTheSession)
                      [transfer](const QString& token, bool, const QStringList&, int, bool) {
                          transfer->approve(token, true);
                      });
+    // As the window does: commands that the pane lost end the transfers.
+    int lost = 0;
+    QObject::connect(pane.get(), &Pane::terminalProtocolLost, [&lost, transfer](Afterglow::DragDrop::Lost, bool reset) {
+        ++lost;
+        if (reset)
+            transfer->reset();
+        else
+            transfer->abort();
+    });
+    bool closed = false;
+    QObject::connect(pane.get(), &Pane::closed, [&closed] {
+        closed = true;
+    });
+    int rejected = 0;
+    QObject::connect(pane.get(), &Pane::inputRejected, [&rejected] {
+        ++rejected;
+    });
     QList<QByteArray> replies;
     QObject::connect(transfer, &Afterglow::FileTransfer::reply, [&replies](const QByteArray& bytes) {
         replies.append(bytes);
@@ -1756,12 +1784,51 @@ TEST(MuxClient, TransferCommandsThatTheWorkerDoesNotTakeHoldTheSession)
     EXPECT_FALSE(waitFor(ended, 1500));
     EXPECT_LE(transfer->queuedInput(), qsizetype(16) << 20);
     held->store(false);
-    ASSERT_TRUE(waitFor(
+    // Each part says what did not come: the end of the program, or the
+    // status of the transfer.
+    const bool done = waitFor(
         [&] {
             return ended() && (status("OK", "a") || status("ENOMEM"));
         },
-        60000))
-        << daemon.errors();
+        60000);
+    // The statuses that came, in their order.
+    const auto statuses = [&] {
+        std::string all;
+        for (const QByteArray& reply : replies) {
+            const qsizetype at = reply.indexOf(";st=");
+            if (at < 0)
+                continue;
+            const qsizetype end = reply.indexOf(';', at + 4);
+            const QByteArray value = reply.mid(at + 4, end < 0 ? -1 : end - at - 4);
+            all += (all.empty() ? "" : " ") + QByteArray::fromBase64(value.split('\x1b').front()).toStdString();
+        }
+        return all;
+    };
+    // Whether the window still reads the session's events: the bell of the
+    // first pane's cat is one.
+    const auto eventsCome = [&] {
+        int bells = 0;
+        const auto bell = QObject::connect(shown.first.get(), &Pane::bellRang, [&bells] {
+            ++bells;
+        });
+        shown.first->sendInput("\a\n");
+        const bool came = waitFor(
+            [&] {
+                return bells > 0;
+            },
+            2000);
+        QObject::disconnect(bell);
+        return came;
+    };
+    ASSERT_TRUE(done) << "the program ended: " << ended() << ", OK: " << status("OK", "a")
+                      << ", ENOMEM: " << status("ENOMEM") << ", statuses: " << statuses() << ", lost: " << lost
+                      << ", input rejected: " << rejected
+                      << ", delivery window full: " << Afterglow::FileTransferTestPeer::deliveryWindowFull(*transfer)
+                      << ", the worker's queue: " << transfer->queuedInput()
+                      << ", bytes written: " << QFileInfo(target).size()
+                      << ", input that waits: " << shown.client->pendingInput(pane->sessionPaneId())
+                      << ", events come: " << eventsCome() << ", the pane closed: " << closed << "\n"
+                      << daemon.errors();
     EXPECT_FALSE(status("ENOMEM"));
     QFile received(target);
     ASSERT_TRUE(received.open(QIODevice::ReadOnly));
