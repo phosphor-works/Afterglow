@@ -8,8 +8,9 @@ find_package(GTest REQUIRED)
 # or without a Vulkan 1.2 device (a software driver such as lavapipe is
 # one). On a machine with Vulkan, a device that cannot be made fails them.
 # The Snapshot, SnapshotCursor, SnapshotImages, Bidi, Fonts, GlyphCache,
-# ShaderGeometry and Readback tests run everywhere.
-add_executable(afterglow_render_tests RenderTest.cpp BidiTest.cpp GpuTestDevice.h)
+# ShaderGeometry, Readback and the Graph tests of the spec, the GLSL and
+# the compile run everywhere.
+add_executable(afterglow_render_tests RenderTest.cpp BidiTest.cpp GraphTest.cpp GpuTestDevice.h)
 target_link_libraries(afterglow_render_tests PRIVATE Afterglow::Render Qt6::Gui GTest::gtest)
 set_target_properties(afterglow_render_tests PROPERTIES AUTOMOC OFF)
 # Strings as the renderer builds them: no QString from a bare const char*.

@@ -7,6 +7,7 @@
 
 #include <AfterglowProto/Base64.h>
 #include <AfterglowRender/GpuDevice.h>
+#include <AfterglowRender/GraphProgram.h>
 #include <AfterglowRender/GridRenderer.h>
 #include <AfterglowRender/LruCache.h>
 #include <AfterglowRender/Snapshot.h>
@@ -35,6 +36,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <tuple>
@@ -6701,6 +6703,248 @@ TEST_F(PopupRender, APopupPastItsPaneIsClippedToThePane)
         EXPECT_TRUE(cellIs(image, cell(x, 1), qRgb(0, 0, 0))) << x;
         EXPECT_TRUE(cellIs(image, cell(x, 0), qRgb(0, 0, 0))) << x;
     }
+}
+
+namespace {
+
+GraphPass graphPassOf(const char* name, const char* output, const char* code, std::map<QString, GraphInput> inputs = {})
+{
+    GraphPass pass;
+    pass.name = QString::fromLatin1(name);
+    pass.output = QString::fromLatin1(output);
+    pass.code = code;
+    pass.inputs = std::move(inputs);
+    return pass;
+}
+
+GraphInput graphTarget(const char* name, bool previous = false)
+{
+    GraphInput input;
+    input.kind = GraphInput::Kind::Target;
+    input.target = QString::fromLatin1(name);
+    input.previous = previous;
+    return input;
+}
+
+/// A graph that adds 0.05 to its feedback target "count" in each step, and
+/// shows the count in the channel that @p show names: 13 in an 8-bit pixel
+/// for each step.
+ShaderProgramPtr countingGraph(std::uint64_t id, const char* show = "vec4(c, 0, 0, 1)")
+{
+    GraphSpec spec;
+    spec.id = QStringLiteral("count");
+    GraphTarget count;
+    count.feedback = true;
+    count.nearest = true;
+    count.size = QSize(16, 16);
+    spec.targets[QStringLiteral("count")] = count;
+    spec.passes.push_back(graphPassOf("step", "count",
+                                      "vec4 pTerminal(vec2 uv){return vec4(texture(in_last,uv).r+0.05,0,0,1);}",
+                                      {{QStringLiteral("last"), graphTarget("count", true)}}));
+    const QByteArray out = QByteArray("vec4 pTerminal(vec2 uv){float c=texture(in_count,uv).r;return ") + show + ";}";
+    spec.passes.push_back(
+        graphPassOf("show", "out", out.constData(), {{QStringLiteral("count"), graphTarget("count")}}));
+    QString error;
+    auto program = ShaderProgram::compileGraph(spec, id, &error);
+    EXPECT_TRUE(program) << error.toStdString();
+    return program ? program->instance(QStringLiteral("graph-%1").arg(id)) : nullptr;
+}
+
+QRgb steps(int count, bool green = false)
+{
+    const int value = std::min(255, qRound(count * 0.05 * 255));
+    return green ? qRgb(0, value, 0) : qRgb(value, 0, 0);
+}
+
+} // namespace
+
+TEST_F(Render, AGraphKeepsItsFeedbackThroughAnUpdateAHiddenPaneARebuildAndTheWrapOfTime)
+{
+    terminal->feed("\x1b[?25l");
+    snapshot.capture(*terminal);
+    PaneSnapshot other = snapshot;
+    const QSize size(Cols * cw, Rows * ch);
+    WindowRenderer::Pane pane{&snapshot, {}}, away{&other, {}};
+    pane.params.id = 1;
+    away.params.id = 2;
+    pane.params.rect = away.params.rect = QRect(QPoint(0, 0), size);
+    const QPoint inside = cellCenter(2, 2);
+    PaneShaderChains chains;
+    chains.pane = {countingGraph(1)};
+    ASSERT_TRUE(chains.pane.front());
+    renderer->setPaneChains(1, chains);
+    double clock = 1.0;
+    auto frame = [&](const WindowRenderer::Pane& shown) {
+        renderer->setClockOverride(clock += 1.0);
+        return renderer->renderToImage(size, {shown}, {}, 0xFF000000u);
+    };
+    EXPECT_PIXEL(frame(pane), inside, steps(1));
+    EXPECT_PIXEL(frame(pane), inside, steps(2));
+    // A new program for the same graph finds the count, which has the same shape.
+    chains.pane = {countingGraph(1, "vec4(0, c, 0, 1)")};
+    renderer->setPaneChains(1, chains);
+    EXPECT_PIXEL(frame(pane), inside, steps(3, true));
+    // Another tab shows: the graph does not step, and its count stays.
+    for (int i = 0; i < 3; ++i)
+        frame(away);
+    EXPECT_PIXEL(frame(pane), inside, steps(4, true));
+    // A rebuild of the configuration, which starts the buffers of packs again.
+    renderer->setShaderChains({});
+    EXPECT_PIXEL(frame(pane), inside, steps(5, true));
+    ShaderChains configured;
+    configured.window = {solidProgram("window-pass", "terminalTexel(uv)")};
+    renderer->setShaderChains(configured);
+    EXPECT_PIXEL(frame(pane), inside, steps(6, true));
+    // The shader time wraps: the graph goes on.
+    clock = PhosphorShaders::kShaderTimeWrap - 1.5;
+    EXPECT_PIXEL(frame(pane), inside, steps(7, true));
+    EXPECT_PIXEL(frame(pane), inside, steps(8, true));
+    EXPECT_TRUE(renderer->takeGraphResets().empty());
+    // The window frees its GPU resources: the count starts again, and the
+    // owner hears of it one time.
+    renderer->releaseSwapChain();
+    EXPECT_EQ(renderer->takeGraphResets(), std::vector<std::uint64_t>{1});
+    EXPECT_TRUE(renderer->takeGraphResets().empty());
+    EXPECT_PIXEL(frame(pane), inside, steps(1, true));
+    EXPECT_PIXEL(frame(pane), inside, steps(2, true));
+    // The end of the graph frees its state: a program that still runs starts from zeros.
+    renderer->endGraph(1);
+    EXPECT_PIXEL(frame(pane), inside, steps(1, true));
+    renderer->setPaneChains(1, {});
+    renderer->endGraph(1);
+}
+
+TEST_F(Render, AGraphStepsOneTimeInAFrameWhereItsPaneShowsTwoTimes)
+{
+    // Under an overlay that fades, the pane under the overlay and the
+    // overlay both run the pane's chains in one frame.
+    render("\x1b[?25l");
+    OverlayTerminal overlay(Cols, Rows, cw, ch, "\x1b[?25l\x1b]11;rgb:00/00/c0\x1b\\");
+    const QSize size(Cols * cw, Rows * ch);
+    WindowRenderer::Pane pane;
+    pane.snapshot = &snapshot;
+    pane.params.id = 1;
+    pane.params.rect = QRect(QPoint(0, 0), size);
+    pane.params.focused = true;
+    const ShaderProgramPtr fade = overlayFade();
+    ASSERT_TRUE(fade);
+    ShaderChains chains;
+    chains.overlayTransition = {fade};
+    renderer->setShaderChains(chains);
+    PaneShaderChains own;
+    own.pane = {countingGraph(3)};
+    ASSERT_TRUE(own.pane.front());
+    renderer->setPaneChains(1, own);
+    auto draw = [&](std::optional<float> progress, int frame) {
+        renderer->setClockOverride(float(frame + 1));
+        WindowRenderer::Pane drawn = pane;
+        if (progress)
+            drawn.overlay = overlayOf(&overlay.snapshot, *progress);
+        return renderer->renderToImage(size, {drawn}, {}, 0xff000000u);
+    };
+    EXPECT_PIXEL(draw(std::nullopt, 0), cellCenter(2, 2), steps(1));
+    // Both images show the same count, so the mix shows it too.
+    for (int frame = 1; frame <= 4; ++frame) {
+        SCOPED_TRACE(testing::Message() << "frame " << frame);
+        EXPECT_PIXEL(draw(0.5f, frame), cellCenter(2, 2), steps(frame + 1));
+    }
+    EXPECT_PIXEL(draw(std::nullopt, 5), cellCenter(2, 2), steps(6));
+    renderer->setPaneChains(1, {});
+    renderer->endGraph(3);
+}
+
+TEST_F(Render, TheTabImageAndTheAtlasAreEmptyInAGraph)
+{
+    // During an overlay fade the tab image holds the pane under the overlay.
+    // A pack sees it, and a graph sees an empty texture.
+    render("\x1b[?25l\x1b]11;rgb:c0/40/00\x1b\\");
+    OverlayTerminal overlay(Cols, Rows, cw, ch, "\x1b[?25l\x1b]11;rgb:c0/40/00\x1b\\");
+    const QSize size(Cols * cw, Rows * ch);
+    WindowRenderer::Pane pane;
+    pane.snapshot = &snapshot;
+    pane.params.id = 1;
+    pane.params.rect = QRect(QPoint(0, 0), size);
+    const ShaderProgramPtr fade = overlayFade();
+    ASSERT_TRUE(fade);
+    ShaderChains chains;
+    chains.overlayTransition = {fade};
+    renderer->setShaderChains(chains);
+    const char* code =
+        "#include <terminal_panes.glsl>\n"
+        "vec4 pTerminal(vec2 uv){return vec4(texture(uTabImage,uv).rgb+texture(uTabAtlas,uv).rgb,1);}";
+    GraphSpec spec;
+    spec.id = QStringLiteral("tab-image");
+    spec.passes.push_back(graphPassOf("show", "out", code));
+    QString error;
+    const ShaderProgramPtr graph = ShaderProgram::compileGraph(spec, 4, &error);
+    ASSERT_TRUE(graph) << error.toStdString();
+    ShaderProgramSource source;
+    source.id = QStringLiteral("tab-image-pack");
+    source.code = code;
+    const ShaderProgramPtr pack = ShaderProgram::compile(source, &error);
+    ASSERT_TRUE(pack) << error.toStdString();
+    for (const bool isGraph : {false, true}) {
+        SCOPED_TRACE(isGraph ? "graph" : "pack");
+        PaneShaderChains own;
+        own.pane = {isGraph ? graph : pack};
+        renderer->setPaneChains(1, own);
+        QImage image;
+        for (int frame = 0; frame < 2; ++frame) {
+            WindowRenderer::Pane drawn = pane;
+            drawn.overlay = overlayOf(&overlay.snapshot, 0.5f);
+            image = renderer->renderToImage(size, {drawn}, {}, 0xff000000u);
+        }
+        if (isGraph)
+            EXPECT_PIXEL(image, cellCenter(2, 2), qRgb(0, 0, 0));
+        else
+            EXPECT_GT(qRed(image.pixel(cellCenter(2, 2))), 0x60);
+        renderer->setPaneChains(1, {});
+    }
+    renderer->endGraph(4);
+}
+
+TEST_F(Render, AGraphPassWritesTwoTargetsAndTheLastPassMovesTheQuad)
+{
+    // "split" writes red into "color" and blue into "aux" at once. The last
+    // pass reads both and the terminal, over the left half of the pane only:
+    // the right half keeps the pane.
+    const QImage plain = render("\x1b[?25l\x1b]11;rgb:00/80/00\x1b\\");
+    const QSize size(Cols * cw, Rows * ch);
+    GraphSpec spec;
+    spec.id = QStringLiteral("two-targets");
+    GraphTarget color;
+    color.format = GraphFormat::Rgba8;
+    color.scale = 0.5f;
+    GraphTarget aux = color;
+    aux.format = GraphFormat::R32f;
+    spec.targets[QStringLiteral("color")] = color;
+    spec.targets[QStringLiteral("aux")] = aux;
+    GraphPass split =
+        graphPassOf("split", "color", "vec4 pTerminal(vec2 uv){depthBuffer=vec4(0.5);return vec4(1,0,0,1);}");
+    split.auxOutput = QStringLiteral("aux");
+    spec.passes.push_back(split);
+    GraphPass show =
+        graphPassOf("show", "out",
+                    "vec4 pTerminal(vec2 uv){return vec4(texture(in_a,uv).r,texture(in_t,uv).g,texture(in_b,uv).r,1);}",
+                    {{QStringLiteral("a"), graphTarget("color")},
+                     {QStringLiteral("b"), graphTarget("aux")},
+                     {QStringLiteral("t"), GraphInput{}}});
+    show.quadVertex = "vec4 pVertex(vec2 uv){return vec4(uv.x-1.0,uv.y*2.0-1.0,0,1);}";
+    spec.passes.push_back(show);
+    QString error;
+    const ShaderProgramPtr graph = ShaderProgram::compileGraph(spec, 5, &error);
+    ASSERT_TRUE(graph) << error.toStdString();
+    PaneShaderChains own;
+    own.pane = {graph};
+    renderer->setPaneChains(1, own);
+    WindowRenderer::Pane pane{&snapshot, {}};
+    pane.params.id = 1;
+    pane.params.rect = QRect(QPoint(0, 0), size);
+    const QImage image = renderer->renderToImage(size, {pane}, {}, 0xff000000u);
+    EXPECT_PIXEL(image, cellCenter(2, 2), qRgb(255, 0x80, 128));
+    EXPECT_PIXEL(image, cellCenter(Cols - 2, 2), plain.pixel(cellCenter(Cols - 2, 2)));
+    renderer->setPaneChains(1, {});
+    renderer->endGraph(5);
 }
 
 int main(int argc, char** argv)

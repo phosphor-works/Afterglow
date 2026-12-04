@@ -417,6 +417,12 @@ public:
     /// layer and pane chains (PostChain::setPaneChains). Empty chains remove
     /// them. The other panes keep their buffers and text history.
     void setPaneChains(std::uint32_t pane, PaneShaderChains chains);
+    /// Ends script graph @p graph: the targets that it keeps go
+    /// (PostChain::endGraph()).
+    void endGraph(std::uint64_t graph);
+    /// The script graphs whose targets went with the GPU resources of the
+    /// window since the last call (PostChain::takeGraphResets()).
+    std::vector<std::uint64_t> takeGraphResets();
     /// The host keeps scheduling frames while this is true: an always-on
     /// shader animates, the scrollback count eases, the overview or a tab
     /// transition shows, or a pane effect moves. An overlay's fade is the
@@ -754,6 +760,8 @@ private:
     /// The target of the docks that fade, made for @p size.
     QRhiTextureRenderTarget* dockFadeTarget(const QSize& size);
     void releaseDockFade();
+    /// Frees the PostChain when it holds no chain and no graph.
+    void releaseUnusedPost();
 
     GpuDevice& m_device;
     QWindow* m_window;

@@ -576,6 +576,7 @@ std::shared_ptr<ShaderProgram> ShaderProgram::compileStage(const ShaderProgramSo
             return nullptr;
     }
     program->m_depthOutput = source.depthOutput;
+    program->m_graphStage = source.graphStage;
     program->m_geometry = geometry;
     program->m_id = source.id;
     static const QRegularExpression usesTime(
