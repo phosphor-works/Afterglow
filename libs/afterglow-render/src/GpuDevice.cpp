@@ -111,6 +111,17 @@ void GpuDevice::createWakeMemory()
 
 void GpuDevice::readGraphLimits()
 {
+    m_graphCaps.compute = m_rhi->isFeatureSupported(QRhi::Compute);
+    if (m_graphCaps.compute) {
+        const auto limit = [this](QRhi::ResourceLimit which, std::uint32_t most) {
+            return std::uint32_t(std::clamp<int>(m_rhi->resourceLimit(which), 0, int(most)));
+        };
+        m_graphCaps.localSize = limit(QRhi::MaxThreadsPerThreadGroup, GraphLimits::LocalSize);
+        m_graphCaps.localSizeAxes = {limit(QRhi::MaxThreadGroupX, GraphLimits::LocalSize),
+                                     limit(QRhi::MaxThreadGroupY, GraphLimits::LocalSize),
+                                     limit(QRhi::MaxThreadGroupZ, GraphLimits::LocalSize)};
+        m_graphCaps.groups = limit(QRhi::MaxThreadGroupsPerDimension, GraphLimits::Groups);
+    }
     // QRhi gives no count of storage buffers for each stage: Vulkan's is at
     // least 4, and every pass of a graph binds the pane cards beside its own.
     const auto* handles = static_cast<const QRhiVulkanNativeHandles*>(m_rhi->nativeHandles());
@@ -119,7 +130,8 @@ void GpuDevice::readGraphLimits()
     VkPhysicalDeviceProperties properties{};
     m_vulkan.functions()->vkGetPhysicalDeviceProperties(handles->physDev, &properties);
     const std::uint32_t perStage = properties.limits.maxPerStageDescriptorStorageBuffers;
-    m_graphStoragePerPass = perStage > 0 ? int(std::min<std::uint32_t>(perStage - 1, GraphLimits::StoragePerPass)) : 0;
+    m_graphCaps.storagePerPass =
+        perStage > 0 ? int(std::min<std::uint32_t>(perStage - 1, GraphLimits::StoragePerPass)) : 0;
 }
 
 void GpuDevice::releaseWakeMemory()

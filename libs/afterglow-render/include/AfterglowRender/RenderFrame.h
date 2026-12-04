@@ -67,12 +67,26 @@ public:
         m_commands->endPass(updates);
         m_passActive = false;
     }
+    void beginComputePass(QRhiResourceUpdateBatch* updates = nullptr)
+    {
+        if (updates == m_staged)
+            m_staged = nullptr;
+        m_commands->beginComputePass(updates);
+        m_computeActive = true;
+    }
+    void endComputePass()
+    {
+        m_commands->endComputePass();
+        m_computeActive = false;
+    }
     void finish()
     {
         if (std::exchange(m_finished, true))
             return;
         if (m_passActive)
             endPass();
+        if (m_computeActive)
+            endComputePass();
         if (m_staged)
             m_commands->resourceUpdate(std::exchange(m_staged, nullptr));
         m_end();
@@ -83,6 +97,7 @@ private:
     std::function<void()> m_end;
     QRhiResourceUpdateBatch* m_staged = nullptr;
     bool m_passActive = false;
+    bool m_computeActive = false;
     bool m_finished = false;
 };
 

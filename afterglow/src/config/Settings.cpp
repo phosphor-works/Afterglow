@@ -1371,6 +1371,10 @@ PhosphorConfig::Schema buildSchema()
         {QStringLiteral("params"), QVariantMap{}, QMetaType::QVariantMap,
          QStringLiteral("Parameter values for each shader reference, such as { \"bloom\": { \"strength\": 0.5 } }. The "
                         "value of each reference must be an object.")},
+        {QStringLiteral("compute"), d.shaderCompute, QMetaType::Bool,
+         QStringLiteral("Lets render graphs use compute: compute passes, and buffers that clear each frame. Turn it "
+                        "off for a GPU or a driver whose compute is slow or has bugs. Then a graph that uses compute "
+                        "does not run, and its step shows its input unchanged.")},
     };
     schema.groups[HintsGroup] = {
         {QStringLiteral("patterns"), d.hintPatterns, QMetaType::QVariantList,
@@ -2770,6 +2774,7 @@ Settings SettingsStore::read()
                  .paneEffects = shaderRef("paneEffects"),
                  .overlayTransition = shaderRef("overlayTransition")};
     s.shaderParams = objectEntries(Shaders, QStringLiteral("params"), QStringLiteral("parameter values"));
+    s.shaderCompute = st.read<bool>(Shaders, QStringLiteral("compute"));
 
     // Hints: checked once here, not on every show_hints, which uses only the
     // entries that pass.

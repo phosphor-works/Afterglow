@@ -24,6 +24,7 @@
 
 class QRhiBuffer;
 class QRhiCommandBuffer;
+class QRhiComputePipeline;
 class QRhiGraphicsPipeline;
 class QRhiRenderPassDescriptor;
 class QRhiRenderTarget;
@@ -518,6 +519,9 @@ private:
         std::array<QSize, MaxShaderBuffers> sizes{};
         /// The storage buffers of a graph pass, at the bindings from 23.
         std::array<QRhiBuffer*, GraphLimits::StoragePerPass> storage{};
+        /// The GraphPass block of a graph pass (binding 27). bindings()
+        /// writes it into the pass's own buffer.
+        GraphPassUniforms graphPass;
     };
     QRhiShaderResourceBindings* bindings(int ubo, int texture, const ShaderRegionState* region = nullptr,
                                          const ShaderProgram* program = nullptr, const BufferInputs* buffers = nullptr,
@@ -579,6 +583,18 @@ private:
     /// graph buffers. No pass reads it.
     QRhiBuffer* layoutStorage();
     std::unique_ptr<QRhiBuffer> m_layoutStorage;
+    /// The GraphPass block of the pass with uniform buffer @p index: each
+    /// pass of a graph has its own, as it has its own uniforms.
+    QRhiBuffer* graphPassBuffer(int index);
+    std::vector<std::unique_ptr<QRhiBuffer>> m_graphPassUbos;
+    /// The pipeline of a compute pass of a graph.
+    QRhiComputePipeline* computePipeline(const ShaderProgram& program);
+    std::map<const ShaderProgram*, std::unique_ptr<QRhiComputePipeline>> m_computePipelines;
+    /// Writes zeros into @p buffer, a graph buffer with clear = "frame", in a
+    /// compute pass of its own.
+    void clearGraphBuffer(RenderFrame& frame, QRhiBuffer* buffer, std::uint32_t bytes);
+    QShader m_clearShader;
+    std::unique_ptr<QRhiComputePipeline> m_clearPipeline;
     /// The render-pass descriptor of a graph pass with these formats, shared
     /// by every graph. Declared before m_graphs: their targets use them.
     QRhiRenderPassDescriptor* graphPass(QRhiTextureRenderTarget* target, int color, int aux);

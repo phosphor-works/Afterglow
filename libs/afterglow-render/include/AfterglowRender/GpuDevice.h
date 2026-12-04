@@ -6,6 +6,7 @@
 #include <AfterglowRender/FontSet.h>
 #include <AfterglowRender/GlyphCache.h>
 #include <AfterglowRender/GraphMemory.h>
+#include <AfterglowRender/GraphProgram.h>
 #include <AfterglowRender/afterglowrender_export.h>
 
 #include <AfterglowVt/Graphics.h>
@@ -148,7 +149,23 @@ public:
     /// (GraphLimits::StoragePerPass). 0 before the device exists.
     int graphStoragePerPass() const noexcept
     {
-        return m_graphStoragePerPass;
+        return m_graphCaps.storagePerPass;
+    }
+    /// What graphs can have on this device: the storage count above, and the
+    /// compute limits (QRhi::resourceLimit()). compute is false before the
+    /// device exists, on a device without compute, and while
+    /// setGraphCompute() turns it off.
+    GraphCaps graphCaps() const noexcept
+    {
+        GraphCaps caps = m_graphCaps;
+        caps.compute = caps.compute && m_graphCompute;
+        return caps;
+    }
+    /// Shaders.compute: false keeps every graph with a compute pass from
+    /// running, for a GPU or a driver whose compute is slow or broken.
+    void setGraphCompute(bool on) noexcept
+    {
+        m_graphCompute = on;
     }
 
     /// Mono, low-to-high logarithmic spectrum (50 Hz–10 kHz), 64 bars.
@@ -178,7 +195,9 @@ private:
     void releaseWakeMemory();
 
     GraphMemory m_graphMemory;
-    int m_graphStoragePerPass = 0;
+    /// The limits of the device: none until it exists.
+    GraphCaps m_graphCaps{.storagePerPass = 0, .compute = false};
+    bool m_graphCompute = true;
     VkDeviceMemory m_wakeMemory = VK_NULL_HANDLE;
     volatile std::uint32_t* m_wakeWord = nullptr;
     std::uint32_t m_wakeCount = 0;

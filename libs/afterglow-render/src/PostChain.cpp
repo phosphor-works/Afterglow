@@ -195,8 +195,11 @@ struct PostChain::GraphState
     std::uint64_t generation = 0;
     std::uint64_t stepped = 0; ///< the frame (m_frame) that last ran the passes
     int frame = 0; ///< the steps so far: iFrame of its passes
+    int step = 0; ///< frame at the start of the newest step: uGraphFrame.x of its passes
+    double made = -1; ///< the shader time of the first step: uGraphTime.x
     bool suspended = false; ///< the last step did not fit the memory limit
     bool refused = false; ///< a pass reads more storage buffers than the device has: logged once
+    bool computeRefused = false; ///< a compute pass that the device cannot run now: logged once
 
     /// Takes the readbacks that completed: the newest data of each buffer,
     /// when it comes from the current generation. Readbacks complete in
@@ -233,6 +236,11 @@ PostChain::PostChain(GpuDevice& device)
         throw std::runtime_error("missing layers.frag.qsb");
     }
     m_compositeShader = QShader::fromSerialized(composite.readAll());
+    QFile clear(QStringLiteral(":/afterglow/shaders/graph_clear.comp.qsb"));
+    if (!clear.open(QIODevice::ReadOnly)) {
+        throw std::runtime_error("missing graph_clear.comp.qsb");
+    }
+    m_clearShader = QShader::fromSerialized(clear.readAll());
 }
 
 /// One overview card pick: the point that waits for its frame, the readback
@@ -373,6 +381,7 @@ void PostChain::setChains(ShaderChains chains)
 {
     // A change of texture format (HDR) is seen and handled by prepare().
     m_pipelines.clear();
+    m_computePipelines.clear();
     m_bindings.clear(); // they bind textures released below
     m_buffers.clear();
     m_meshVertices.clear();
@@ -446,6 +455,7 @@ void PostChain::forgetProgram(const ShaderProgram& program)
     std::erase_if(m_pipelines, [&](const auto& item) {
         return item.first.first == &program;
     });
+    m_computePipelines.erase(&program);
     // A buffer pass is shared with the other copies of its pack: it goes only
     // when no program that a chain holds has it.
     for (const auto& pass : program.buffers()) {
@@ -472,11 +482,14 @@ void PostChain::forgetProgram(const ShaderProgram& program)
         };
         if (m_chains.any(ends) || anyPaneChain(ends))
             return;
-        for (const GraphProgram::Pass& pass : graph->passes())
-            if (pass.program)
-                std::erase_if(m_pipelines, [&](const auto& item) {
-                    return item.first.first == pass.program.get();
-                });
+        for (const GraphProgram::Pass& pass : graph->passes()) {
+            if (!pass.program)
+                continue;
+            std::erase_if(m_pipelines, [&](const auto& item) {
+                return item.first.first == pass.program.get();
+            });
+            m_computePipelines.erase(pass.program.get());
+        }
     }
 }
 
@@ -595,6 +608,8 @@ void PostChain::release()
 {
     releaseTextures();
     m_pipelines.clear();
+    m_computePipelines.clear();
+    m_clearPipeline.reset();
     m_pickPipelines.clear();
     if (m_pick) {
         // A readback in flight keeps its texture: the pick target is one pixel,
@@ -632,6 +647,7 @@ void PostChain::release()
     m_emptyTexture.reset();
     m_ubos.clear();
     m_sceneUbos.clear();
+    m_graphPassUbos.clear();
     m_panesUbo.reset();
     m_paneCards.reset();
     m_paneCardsShown.clear();
@@ -922,6 +938,18 @@ void PostChain::shrinkTabToAtlas(RenderFrame& frame, const QRect& tile)
     frame.endPass();
 }
 
+QRhiBuffer* PostChain::graphPassBuffer(int index)
+{
+    while (int(m_graphPassUbos.size()) <= index) {
+        std::unique_ptr<QRhiBuffer> b(
+            m_device.rhi()->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, sizeof(GraphPassUniforms)));
+        if (!b->create())
+            throw std::runtime_error("graph pass buffer allocation failed");
+        m_graphPassUbos.push_back(std::move(b));
+    }
+    return m_graphPassUbos[std::size_t(index)].get();
+}
+
 QRhiBuffer* PostChain::sceneBuffer(int index)
 {
     while (int(m_sceneUbos.size()) <= index) {
@@ -1033,7 +1061,10 @@ QRhiShaderResourceBindings* PostChain::bindings(int ubo, int texture, const Shad
                                                 QRhiResourceUpdateBatch* updates, QRhiTexture* source)
 {
     auto slot = std::unique_ptr<QRhiShaderResourceBindings>(m_device.rhi()->newShaderResourceBindings());
-    const auto stage = QRhiShaderResourceBinding::FragmentStage | QRhiShaderResourceBinding::VertexStage;
+    // A compute pass of a graph binds the same resources to its one stage.
+    const QRhiShaderResourceBinding::StageFlags stage = program && program->computeStage()
+        ? QRhiShaderResourceBinding::StageFlags(QRhiShaderResourceBinding::ComputeStage)
+        : QRhiShaderResourceBinding::FragmentStage | QRhiShaderResourceBinding::VertexStage;
     auto* input = source ? source : m_textures[texture].get();
     if (region)
         input = localTexture(input, region->rect, updates);
@@ -1099,12 +1130,23 @@ QRhiShaderResourceBindings* PostChain::bindings(int ubo, int texture, const Shad
         B::kDepth, stage,
         buffers && buffers->depth ? buffers->depth : (updates ? parameterTexture({}, updates) : input),
         m_sampler.get()));
-    // The storage buffers that a graph pass declares. The layout of its
-    // pipeline has the same count (pipeline()).
-    for (int i = 0; i < (program ? program->storageBuffers() : 0); ++i)
-        entries.push_back(QRhiShaderResourceBinding::bufferLoad(
-            Bindings::GraphBuffers + i, stage,
-            buffers && buffers->storage[std::size_t(i)] ? buffers->storage[std::size_t(i)] : layoutStorage()));
+    // The storage buffers that a graph pass declares, for load and store
+    // where a compute pass writes them. The layout of its pipeline has the
+    // same count (pipeline(), computePipeline()).
+    for (int i = 0; i < (program ? program->storageBuffers() : 0); ++i) {
+        QRhiBuffer* storage =
+            buffers && buffers->storage[std::size_t(i)] ? buffers->storage[std::size_t(i)] : layoutStorage();
+        entries.push_back(program->storageWrites() & (1u << i)
+                              ? QRhiShaderResourceBinding::bufferLoadStore(Bindings::GraphBuffers + i, stage, storage)
+                              : QRhiShaderResourceBinding::bufferLoad(Bindings::GraphBuffers + i, stage, storage));
+    }
+    // The GraphPass block of every stage of a graph, in the pass's own buffer.
+    if (program && program->graphStage()) {
+        QRhiBuffer* block = graphPassBuffer(ubo);
+        if (buffers && updates)
+            updates->updateDynamicBuffer(block, 0, sizeof(GraphPassUniforms), &buffers->graphPass);
+        entries.push_back(QRhiShaderResourceBinding::uniformBuffer(Bindings::GraphPass, stage, block));
+    }
     slot->setBindings(entries.begin(), entries.end());
     if (!slot->create())
         throw std::runtime_error("shader sampler bindings failed");
@@ -1159,6 +1201,50 @@ QRhiGraphicsPipeline* PostChain::pipeline(const ShaderProgram& program, QRhiRend
         throw std::runtime_error("failed to create the pipeline for shader " + program.id().toStdString());
     }
     return slot.get();
+}
+
+QRhiComputePipeline* PostChain::computePipeline(const ShaderProgram& program)
+{
+    std::unique_ptr<QRhiComputePipeline>& slot = m_computePipelines[&program];
+    if (slot)
+        return slot.get();
+    slot.reset(m_device.rhi()->newComputePipeline());
+    slot->setShaderStage({QRhiShaderStage::Compute, program.shader()});
+    // The program gives the layout its storage buffers and their access.
+    slot->setShaderResourceBindings(bindings(0, 0, nullptr, &program));
+    if (!slot->create())
+        throw std::runtime_error("failed to create the compute pipeline for shader " + program.id().toStdString());
+    return slot.get();
+}
+
+void PostChain::clearGraphBuffer(RenderFrame& frame, QRhiBuffer* buffer, std::uint32_t bytes)
+{
+    QRhi* rhi = m_device.rhi();
+    const auto resources = [&](QRhiBuffer* target) {
+        std::unique_ptr<QRhiShaderResourceBindings> slot(rhi->newShaderResourceBindings());
+        slot->setBindings({QRhiShaderResourceBinding::bufferStore(0, QRhiShaderResourceBinding::ComputeStage, target)});
+        if (!slot->create())
+            throw std::runtime_error("graph clear bindings failed");
+        m_bindings.push_back(std::move(slot));
+        return m_bindings.back().get();
+    };
+    if (!m_clearPipeline) {
+        m_clearPipeline.reset(rhi->newComputePipeline());
+        m_clearPipeline->setShaderStage({QRhiShaderStage::Compute, m_clearShader});
+        m_clearPipeline->setShaderResourceBindings(resources(layoutStorage()));
+        if (!m_clearPipeline->create())
+            throw std::runtime_error("graph clear pipeline failed");
+    }
+    // One invocation for each 4-byte word, in groups of 256 (graph_clear.comp):
+    // 32,768 groups for the largest buffer.
+    constexpr std::uint32_t Group = 256;
+    auto* cb = frame.commands();
+    QRhiShaderResourceBindings* bound = resources(buffer);
+    frame.beginComputePass();
+    cb->setComputePipeline(m_clearPipeline.get());
+    cb->setShaderResources(bound);
+    cb->dispatch(int((bytes / 4 + Group - 1) / Group), 1, 1);
+    frame.endComputePass();
 }
 
 QRhiGraphicsPipeline* PostChain::pickPipeline(const ShaderProgram& program)
@@ -1754,6 +1840,33 @@ std::optional<PostChain::BufferInputs> PostChain::runGraph(RenderFrame& frame, c
                                 << "for each pass: it does not run";
         return std::nullopt;
     }
+    // The same for compute: the owner checks the spec against the caps of
+    // the device. A graph with a compute pass does not run while
+    // Shaders.compute is off, or on a device with smaller limits.
+    if (graph.hasCompute()) {
+        const GraphCaps caps = m_device.graphCaps();
+        const bool runs =
+            caps.compute
+            && std::all_of(graph.passes().begin(), graph.passes().end(), [&](const GraphProgram::Pass& pass) {
+                   if (!pass.compute)
+                       return true;
+                   std::uint64_t local = 1;
+                   for (std::size_t axis = 0; axis < 3; ++axis) {
+                       if (pass.localSize[axis] > caps.localSizeAxes[axis] || pass.groups[axis] > caps.groups)
+                           return false;
+                       local *= pass.localSize[axis];
+                   }
+                   return local <= caps.localSize;
+               });
+        if (!runs) {
+            if (!std::exchange(state.computeRefused, true))
+                qCWarning(lcRender) << "Graph" << graph.id()
+                                    << "has a compute pass that the device cannot run now (Shaders.compute, or the "
+                                       "limits of the device): it does not run";
+            return std::nullopt;
+        }
+        state.computeRefused = false;
+    }
     QRhi* rhi = m_device.rhi();
     const auto format = [](GraphFormat f) {
         return f == GraphFormat::Rgba8 ? QRhiTexture::RGBA8
@@ -1788,6 +1901,8 @@ std::optional<PostChain::BufferInputs> PostChain::runGraph(RenderFrame& frame, c
     };
     if (state.stepped != m_frame) {
         state.collectReadbacks();
+        if (state.made < 0)
+            state.made = time.time;
         // The targets and buffers take the shape of this program. A target
         // with the same name, format and size keeps its contents, and so
         // does a buffer with the same name, size and layout. A canvas target
@@ -1952,6 +2067,19 @@ std::optional<PostChain::BufferInputs> PostChain::runGraph(RenderFrame& frame, c
         }
         for (std::size_t i = 0; i < pass.buffers.size(); ++i)
             inputs.storage[i] = buffers[std::size_t(pass.buffers[i])]->buffer.get();
+        GraphPassUniforms& block = inputs.graphPass;
+        if (pass.compute) {
+            std::copy(pass.invocations.begin(), pass.invocations.end(), block.uInvocations);
+        } else {
+            const QSize size = pass.output >= 0 ? targets[std::size_t(pass.output)]->size : region.rect.size();
+            block.uInvocations[0] = std::uint32_t(size.width());
+            block.uInvocations[1] = std::uint32_t(size.height());
+            block.uInvocations[2] = 1;
+        }
+        block.uGraphFrame[0] = std::uint32_t(state.step);
+        block.uGraphFrame[1] = std::uint32_t(&pass - graph.passes().data());
+        block.uGraphTime[0] = float(state.made);
+        block.uGraphTime[1] = float(time.time - state.made);
         return inputs;
     };
     // The passes run one time in each frame: a pane that shows two times
@@ -1959,10 +2087,36 @@ std::optional<PostChain::BufferInputs> PostChain::runGraph(RenderFrame& frame, c
     // the second time from what the first time left.
     if (state.stepped != m_frame) {
         state.stepped = m_frame;
+        state.step = state.frame;
         auto* cb = frame.commands();
+        // Zeros into the buffers with clear = "frame", before the uploads of
+        // this step: those wait in the staged batch for the first pass.
+        for (const GraphProgram::Buffer& buffer : graph.buffers())
+            if (buffer.settings.clearEachFrame)
+                clearGraphBuffer(frame, state.buffers.at(buffer.name).buffer.get(), buffer.settings.bytes);
         for (const GraphProgram::Pass& pass : graph.passes()) {
             if (!pass.program)
                 break;
+            if (pass.compute) {
+                // The canvas of a compute pass is the pane: iResolution and
+                // uTerminalRect describe it.
+                const BufferInputs inputs = inputsOf(pass);
+                TerminalUniforms u;
+                fillScaled(u, region, region.rect.size(), time, program, &inputs);
+                u.base.iFrame = state.frame;
+                QRhiResourceUpdateBatch* updates = frame.stage(rhi->nextResourceUpdateBatch());
+                updates->updateDynamicBuffer(uniformBuffer(ubo), 0, sizeof u, &u);
+                QRhiShaderResourceBindings* resources =
+                    bindings(ubo++, input, &region, pass.program.get(), &inputs, updates);
+                // One QRhi pass for each compute pass. QRhi puts the barriers
+                // between passes, from what each pass binds.
+                frame.beginComputePass(updates);
+                cb->setComputePipeline(computePipeline(*pass.program));
+                cb->setShaderResources(resources);
+                cb->dispatch(int(pass.groups[0]), int(pass.groups[1]), int(pass.groups[2]));
+                frame.endComputePass();
+                continue;
+            }
             GraphTargetState& out = *targets[std::size_t(pass.output)];
             GraphTargetState* aux = pass.aux >= 0 ? targets[std::size_t(pass.aux)] : nullptr;
             const int outSide = out.settings.feedback ? 1 - out.previous : 0;

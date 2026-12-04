@@ -2197,6 +2197,19 @@ TEST_F(ConfigTest, TheDefaultShadersAreTheBundledEventPacksAndNoLayerShaders)
     EXPECT_EQ(shaders.size(), 4);
 }
 
+TEST_F(ConfigTest, ComputeOfRenderGraphsIsOnByDefaultAndCanBeTurnedOff)
+{
+    SettingsStore defaults(write(QStringLiteral("default.json"), "{}"));
+    EXPECT_TRUE(defaults.settings().shaderCompute);
+    SettingsStore off(write(QStringLiteral("off.json"), R"({"Shaders": {"compute": false}})"));
+    EXPECT_FALSE(off.settings().shaderCompute);
+    // The words of a boolean count, and a value that is not a boolean gives the default.
+    SettingsStore word(write(QStringLiteral("word.json"), R"({"Shaders": {"compute": "no"}})"));
+    EXPECT_FALSE(word.settings().shaderCompute);
+    SettingsStore wrong(write(QStringLiteral("wrong.json"), R"({"Shaders": {"compute": "sometimes"}})"));
+    EXPECT_TRUE(wrong.settings().shaderCompute);
+}
+
 TEST_F(ConfigTest, OverlayTransitionAndFadeDefaultsOverridesAndClamps)
 {
     SettingsStore defaults(write(QStringLiteral("default.json"), "{}"));
@@ -2648,7 +2661,8 @@ TEST(Config, ShaderKeysOfTheSchemaAreTheSharedLists)
             EXPECT_EQ(key.expectedType, QMetaType::QString) << key.key.toStdString();
         }
     }
-    QStringList expected = ShaderChainKeys + ShaderEventKeys + QStringList{QStringLiteral("params")};
+    QStringList expected =
+        ShaderChainKeys + ShaderEventKeys + QStringList{QStringLiteral("params"), QStringLiteral("compute")};
     keys.sort();
     expected.sort();
     EXPECT_EQ(keys, expected);
