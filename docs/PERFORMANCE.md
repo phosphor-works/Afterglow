@@ -30,8 +30,9 @@ Afterglow renders with Vulkan, and it runs on Linux only.
 
 ## Data
 
-All the Afterglow results on this page come from one build.
+All the Afterglow results on this page come from one build, except the shader packs table.
 The field `commit` of the native benchmark's environment record names it, and so does the field `afterglow_rows` of the two comparison records.
+The shader packs table comes from a later run of the shader case, with its own environment record.
 The other terminals in the comparison keep their earlier runs, on the same machine and in the same conditions.
 
 | Data | Contents | Files |
@@ -39,6 +40,7 @@ The other terminals in the comparison keep their earlier runs, on the same machi
 | Native benchmark | 576 case runs: three repeats of each case, on each path, at each size, with 15-second cases | [Summary and ranges](../data/benchmarks/native-2026-12-04.summary.json), [compressed raw samples](../data/benchmarks/native-2026-12-04.raw.json.gz) |
 | Input latency of terminals | Three runs of 300 samples for each terminal | [Results](../data/benchmarks/latency-2026-12-02.json) |
 | Throughput and memory of terminals | Three rounds of the output session and of DOOM-fire-zig or doomfire for each terminal | [Results](../data/benchmarks/compare-2026-12-02.json) |
+| Shader case | Three repeats of each variant at each size, with 15-second cases, after a warm-up run | [Summary and ranges](../data/benchmarks/shader-2026-12-04.summary.json), [compressed raw samples](../data/benchmarks/shader-2026-12-04.raw.json.gz) |
 | Headless VT benchmark | The output of each mode of `afterglow_vtbench`, and three more runs of the default mode and of `--state` | [Output](../data/benchmarks/vtbench-2026-12-04.txt) |
 
 The tables show medians of per-run statistics.
@@ -264,19 +266,24 @@ A detached session has no window.
 ## Shader packs
 
 The shader case runs the scroll case over 1,000 history rows with the packs of one variant.
+The GPU of the test machine has no locked clocks, and the GPU time of a pass changes with the clock state of the GPU.
+A warm-up run at 4K came first. In the runs of the table, the shader clock was 1.0 to 1.3 GHz, and the memory clock was 456 to 1,258 MHz.
+The Phosphor scene at 4K is the exception: the GPU raised its shader clock to about 3.0 GHz.
+In one repeat of the Phosphor scene at 4K, the shader clock stayed at about 1.5 GHz, and the GPU time was 25.7 ms.
+The 1-minute load average of each variant was between 1.1 and 6.5.
 
 | Variant | 1080p GPU p50 / p95 (ms) | 4K GPU p50 / p95 (ms) | 1080p CPU (%) | 1080p window PSS (MiB) | 1080p window start (ms) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| No packs | 0.064 / 0.064 | 0.104 / 0.105 | 1.87 | 81.0 | 18.4 |
-| `bloom` | 0.311 / 0.312 | 0.561 / 0.563 | 2.15 | 82.4 | 22.1 |
-| `cursor-trail` | 0.154 / 0.156 | 0.257 / 0.258 | 2.15 | 82.5 | 26.0 |
-| `phosphor-depths` | 0.757 / 0.774 | 1.388 / 1.417 | 2.22 | 83.0 | 28.8 |
-| `crt-curve` | 0.104 / 0.105 | 0.174 / 0.176 | 2.09 | 82.4 | 30.1 |
-| `feedback-glow` | 0.179 / 0.183 | 0.301 / 0.304 | 2.23 | 83.3 | 26.6 |
-| `depth-trails` | 0.273 / 0.279 | 0.469 / 0.488 | 2.43 | 82.6 | 24.4 |
-| `orrery` | 0.281 / 0.298 | 0.464 / 0.467 | 2.50 | 83.6 | 21.0 |
-| `mesh-reactor` | 0.772 / 0.779 | 1.442 / 1.463 | 2.63 | 83.8 | 24.9 |
-| Phosphor scene | 7.463 / 7.537 | 15.276 / 15.602 | 2.69 | 83.2 | 26.1 |
+| No packs | 0.054 / 0.055 | 0.187 / 0.225 | 1.86 | 84.7 | 21.5 |
+| `bloom` | 0.267 / 0.318 | 1.012 / 1.014 | 2.09 | 85.9 | 23.5 |
+| `cursor-trail` | 0.131 / 0.157 | 0.460 / 0.554 | 2.22 | 85.7 | 23.1 |
+| `phosphor-depths` | 0.647 / 0.774 | 2.491 / 2.543 | 2.29 | 85.3 | 29.8 |
+| `crt-curve` | 0.089 / 0.107 | 0.314 / 0.377 | 2.22 | 86.3 | 26.8 |
+| `feedback-glow` | 0.153 / 0.183 | 0.537 / 0.644 | 2.09 | 85.5 | 30.3 |
+| `depth-trails` | 0.232 / 0.278 | 0.804 / 0.966 | 2.42 | 86.0 | 26.1 |
+| `orrery` | 0.240 / 0.287 | 0.802 / 0.962 | 2.50 | 86.7 | 28.1 |
+| `mesh-reactor` | 0.664 / 0.790 | 2.247 / 2.261 | 2.50 | 85.6 | 23.9 |
+| Phosphor scene | 7.670 / 7.787 | 13.230 / 13.539 | 2.56 | 86.2 | 28.3 |
 
 The window start includes the compile of the packs. The runner keeps one shader cache for the cases of a size, so a pack compiles once.
 
@@ -354,13 +361,13 @@ The table gives medians at 1080p.
 | ssh | 34.7 | 294 | 508 |
 
 The image round trip is mostly the decode of the PNG in a decoding process.
-On the session paths, 3 of 21 transfers of random bytes in this run stopped with the error `ENOMEM` from `aglow transfer`.
-The runner made each of these transfers again. The table gives only the transfers that completed.
+When the window takes the transfer commands more slowly than the program writes them, Afterglow stops reading the output of the program until the window takes them.
+In a session pane the daemon does this at `Mux.eventQueue`, and in a pane that runs its program in the window the pane does it at 8 MiB of commands.
+The build of this data set did not hold the program yet. It dropped the commands that did not fit, and the transfer stopped with the error `ENOMEM`.
+As a result, 3 of 21 transfers of random bytes on the session paths stopped.
+The runner made each of these transfers again, and the table gives only the transfers that completed.
 The field `transfer_failures` of the environment record lists the transfers that failed.
-The daemon caused these failures.
-When the window read its events slowly for a moment, the daemon dropped the transfer commands that did not fit `Mux.eventQueue`.
-The daemon now holds the output of the program until the window takes the commands, as it does for a download.
-With this change, 84 transfer runs of random bytes on the session paths, at both sizes, completed with no failure.
+With the hold, 84 transfers of random bytes on the session paths, at both sizes, completed with no failure.
 
 ## Script callbacks
 
@@ -498,6 +505,8 @@ Before the clock starts, a case fills the screen with colored text and sends it 
 Then each frame feeds the output of the case and makes the frame.
 The time is the process CPU time of the frames only.
 Each run of the command gives the best of three passes, and the table gives the median of four runs.
+The process CPU time also counts the thread that packs colored and Unicode history rows into compact text while a frame is made.
+In the Unicode flood case, this thread takes about 8 µs of each frame. The thread that makes the frames takes about 43 µs.
 
 | Case name | Frames | Output of each frame |
 | --- | ---: | --- |
