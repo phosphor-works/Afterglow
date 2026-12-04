@@ -39,7 +39,13 @@ let
               enable = true;
               package = pkgs.hello;
               packages = {
-                agent-fleet.enable = true;
+                agent-fleet = {
+                  enable = true;
+                  permissions = [
+                    "terminal.read"
+                    "mux"
+                  ];
+                };
                 mine.enable = false;
               };
             };
@@ -70,17 +76,17 @@ pkgs.runCommand "afterglow-hm-module-test"
 
     # No config file: a new one, readable by the owner only.
     activate
-    expect '.Scripts.packages == {"agent-fleet": {"enabled": true}, "mine": {"enabled": false}}'
+    expect '.Scripts.packages == {"agent-fleet": {"enabled": true, "permissions": ["terminal.read", "mux"]}, "mine": {"enabled": false}}'
     [ "$(stat -c %a "$file")" = 600 ] || { echo "FAIL: mode $(stat -c %a "$file")"; exit 1; }
 
     # The other keys, the other entries and the other fields of an entry stay,
     # and so does the mode.
     echo '{"Font": {"size": 14}, "Scripts": {"enabled": true, "packages":
-      {"agent-fleet": {"enabled": false, "grants": ["process"]}, "other": {"enabled": true}}}}' > "$file"
+      {"agent-fleet": {"enabled": false, "permissions": ["process"], "note": "kept"}, "other": {"enabled": true}}}}' > "$file"
     chmod 640 "$file"
     activate
     expect '.Font.size == 14 and .Scripts.enabled == true'
-    expect '.Scripts.packages["agent-fleet"] == {"enabled": true, "grants": ["process"]}'
+    expect '.Scripts.packages["agent-fleet"] == {"enabled": true, "permissions": ["terminal.read", "mux"], "note": "kept"}'
     expect '.Scripts.packages.other == {"enabled": true} and .Scripts.packages.mine == {"enabled": false}'
     [ "$(stat -c %a "$file")" = 640 ] || { echo "FAIL: mode $(stat -c %a "$file")"; exit 1; }
 

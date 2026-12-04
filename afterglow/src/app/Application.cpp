@@ -273,10 +273,11 @@ Application::Application(InstanceSocket& socket, const QString& configPath, cons
     // One notice for the bundled packages that this install or upgrade
     // brings, which are off (workspace#121, D2).
     if (scriptDirectories == ScriptDirectories::System) {
-        const QList<PackageEntry> fresh = newBundledPackages(
+        const QList<PackageEntry> packages =
             scanPackages(scriptPaths, m_scripts.libraryPaths(), installedLibraryPath(),
-                         m_settings.settings().scriptPackages),
-            QFileInfo(m_settings.path()).absolutePath() + QStringLiteral("/state/bundled-packages.json"));
+                         m_settings.settings().scriptPackages, m_settings.settings().scriptPackagePermissions);
+        const QList<PackageEntry> fresh = newBundledPackages(
+            packages, QFileInfo(m_settings.path()).absolutePath() + QStringLiteral("/state/bundled-packages.json"));
         QStringList names;
         for (const PackageEntry& entry : fresh)
             names << (entry.package.name.isEmpty() ? entry.id : entry.package.name);
@@ -286,6 +287,21 @@ Application::Application(InstanceSocket& socket, const QString& configPath, cons
                 tr("Afterglow now bundles %1. Turn a package on with Packages… in the command palette, or with "
                    "afterglow pkg enable.")
                     .arg(names.join(QStringLiteral(", "))));
+        // A package that is on, but asks for a permission that the user has
+        // not approved, does not load: at each start until the user answers
+        // (workspace#121, D13). Turning it off ends the notice too.
+        QStringList waiting;
+        for (const PackageEntry& entry : packages)
+            if (!entry.unapproved.isEmpty())
+                waiting << tr("%1 (%2)").arg(entry.package.name.isEmpty() ? entry.id : entry.package.name,
+                                             entry.unapproved.join(QStringLiteral(", ")));
+        if (!waiting.isEmpty())
+            NotificationCenter::instance().showNotice(
+                nullptr, tr("Packages wait for your approval"),
+                tr("These packages are on, but ask for permissions that you have not approved, and do not load: "
+                   "%1. Choose a package in Packages… in the command palette, or run afterglow pkg enable, to see "
+                   "the permissions and approve them.")
+                    .arg(waiting.join(QStringLiteral(", "))));
     }
 
     connect(&m_settings, &SettingsStore::changed, this, [this](const Settings& previous) {

@@ -22,6 +22,7 @@
 #include <QObject>
 #include <QString>
 #include <QStringList>
+#include <optional>
 
 #include <algorithm>
 #include <cstdint>
@@ -437,6 +438,11 @@ struct Settings
     /// is off for a package of the library and on for a script of a
     /// scripts directory.
     QHash<QString, bool> scriptPackages;
+    /// Scripts.packages.<id>.permissions: the permissions of each package
+    /// that the user approved when they turned it on
+    /// (ScriptHost::setPackagePermissions). Sparse: an ID that it does not
+    /// name has none.
+    QHash<QString, QStringList> scriptPackagePermissions;
     /// The largest entry of Scripts.config, in bytes of compact JSON, as a package's config.json.
     static constexpr qsizetype MaxScriptConfigBytes = 64 * 1024;
     bool scriptsAllowAgentSessions = false; ///< Scripts.allowAgentSessions: mux_new can start agent sessions
@@ -648,8 +654,10 @@ public:
     /// refuses still applies what the file holds.
     bool write(const QString& group, const QString& key, const QVariant& value);
     /// Writes Scripts.packages.<id>.enabled and keeps the other fields of
-    /// the entry, as write() does. False when the file cannot be written.
-    bool setPackageEnabled(const QString& id, bool enabled);
+    /// the entry, as write() does. With @p permissions, also writes the
+    /// permissions that the user approved. False when the file cannot be
+    /// written.
+    bool setPackageEnabled(const QString& id, bool enabled, const std::optional<QStringList>& permissions = {});
     /// What the file holds now for one key, or its default: the value without
     /// command-line overrides. A write built on a current value (a shader
     /// chain that gains a pack) starts from this, so that an override never

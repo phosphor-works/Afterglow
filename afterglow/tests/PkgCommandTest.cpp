@@ -11,6 +11,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QProcess>
 #include <QTemporaryDir>
@@ -160,7 +161,11 @@ TEST_F(PkgCommandTest, ListsThePackagesAndTurnsThemOnAndOff)
     EXPECT_TRUE(states().isEmpty());
     r = pkg({QStringLiteral("enable"), QStringLiteral("fleet"), QStringLiteral("--yes")});
     ASSERT_EQ(r.status, 0) << r.err.toStdString();
-    EXPECT_EQ(states().value(QStringLiteral("fleet")).toObject(), (QJsonObject{{QStringLiteral("enabled"), true}}));
+    // The permissions that the answer approved, in the order of the names.
+    EXPECT_EQ(states().value(QStringLiteral("fleet")).toObject(),
+              (QJsonObject{{QStringLiteral("enabled"), true},
+                           {QStringLiteral("permissions"),
+                            QJsonArray{QStringLiteral("terminal.read"), QStringLiteral("process")}}}));
     EXPECT_EQ(row(pkg({QStringLiteral("list")}).out, QStringLiteral("fleet")).value(1), QStringLiteral("on"));
     // Once on, nothing to ask.
     r = pkg({QStringLiteral("enable"), QStringLiteral("fleet")});
@@ -218,6 +223,34 @@ TEST_F(PkgCommandTest, ListsThePackagesAndTurnsThemOnAndOff)
         row(pkg({QStringLiteral("list"), QStringLiteral("--config"), other}).out, QStringLiteral("fleet")).value(1),
         QStringLiteral("on"));
     EXPECT_EQ(row(pkg({QStringLiteral("list")}).out, QStringLiteral("fleet")).value(1), QStringLiteral("off"));
+}
+
+// workspace#121, D13: an update that declares a new permission asks again,
+// and the package does not load until the answer.
+TEST_F(PkgCommandTest, AnUpdateWithANewPermissionAsksAgain)
+{
+    ASSERT_NO_FATAL_FAILURE(package(m_bundled, QStringLiteral("fleet"), QStringLiteral("1.0.0"), FleetFields));
+    Result r = pkg({QStringLiteral("enable"), QStringLiteral("fleet"), QStringLiteral("--yes")});
+    ASSERT_EQ(r.status, 0) << r.err.toStdString();
+    QJsonObject fields = FleetFields;
+    QJsonObject permissions = fields.value(QStringLiteral("permissions")).toObject();
+    permissions.insert(QStringLiteral("open_url"), QStringLiteral("Opens the pull request"));
+    fields.insert(QStringLiteral("permissions"), permissions);
+    ASSERT_NO_FATAL_FAILURE(package(m_bundled, QStringLiteral("fleet"), QStringLiteral("1.1.0"), fields));
+    r = pkg({QStringLiteral("list")});
+    EXPECT_EQ(row(r.out, QStringLiteral("fleet")).value(1), QStringLiteral("needs-approval")) << r.out.toStdString();
+    r = pkg({QStringLiteral("info"), QStringLiteral("fleet")});
+    EXPECT_TRUE(r.out.contains(QLatin1String("State: needs approval (it waits for the approval of open_url")))
+        << r.out.toStdString();
+    // Not "is on": it asks, and without a terminal it needs --yes.
+    r = pkg({QStringLiteral("enable"), QStringLiteral("fleet")});
+    EXPECT_EQ(r.status, 1);
+    EXPECT_TRUE(r.err.contains(QLatin1String("New since you approved it: open_url"))) << r.err.toStdString();
+    r = pkg({QStringLiteral("enable"), QStringLiteral("fleet"), QStringLiteral("--yes")});
+    ASSERT_EQ(r.status, 0) << r.err.toStdString();
+    EXPECT_EQ(states().value(QStringLiteral("fleet")).toObject().value(QStringLiteral("permissions")),
+              (QJsonArray{QStringLiteral("terminal.read"), QStringLiteral("process"), QStringLiteral("open_url")}));
+    EXPECT_EQ(row(pkg({QStringLiteral("list")}).out, QStringLiteral("fleet")).value(1), QStringLiteral("on"));
 }
 
 TEST_F(PkgCommandTest, ForkCopiesAPackageToChangeItAndUnforkGoesBack)

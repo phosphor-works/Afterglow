@@ -535,7 +535,9 @@ end}
         return;
     WRITE(user, QStringLiteral("single.luau"), "local function f(...)\n" + tell + "\nend\nreturn f(\"single\")");
     host->setLibraryPaths({library.path()});
-    host->setPackageStates({{QStringLiteral("bundled-declared"), true}, {QStringLiteral("bundled-none"), true}});
+    host->setPackageStates(
+        {{QStringLiteral("bundled-declared"), true}, {QStringLiteral("bundled-none"), true}},
+        {{QStringLiteral("bundled-declared"), {QStringLiteral("mux"), QStringLiteral("terminal.read")}}});
     host->setEnabled(true);
     ASSERT_EQ(host->scriptIds().size(), 5) << host->scriptIds().join(QLatin1Char(' ')).toStdString();
     host->dispatch(QStringLiteral("on_bell"), 7);
@@ -711,7 +713,8 @@ end}
     if (HasFatalFailure())
         return;
     host->setLibraryPaths({library.path()});
-    host->setPackageStates({{QStringLiteral("reader"), true}, {QStringLiteral("none"), true}});
+    host->setPackageStates({{QStringLiteral("reader"), true}, {QStringLiteral("none"), true}},
+                           {{QStringLiteral("reader"), {QStringLiteral("terminal.read")}}});
     host->setEnabled(true);
     ASSERT_EQ(host->scriptIds().size(), 3);
     host->dispatch(QStringLiteral("on_bell"), 7);
@@ -793,7 +796,8 @@ end}
         entry.write(tell);
     }
     host->setLibraryPaths({library.path()});
-    host->setPackageStates({{QStringLiteral("reader"), true}, {QStringLiteral("blind"), true}});
+    host->setPackageStates({{QStringLiteral("reader"), true}, {QStringLiteral("blind"), true}},
+                           {{QStringLiteral("reader"), {QStringLiteral("terminal.read")}}});
     host->setEnabled(true);
     ASSERT_EQ(host->scriptIds().size(), 2);
     host->dispatch(QStringLiteral("on_command_finished"), 7,
@@ -910,12 +914,31 @@ TEST_F(ScriptHostTest, MuxEventsAndRemoteCommandsNeedTheirPermissions)
     if (HasFatalFailure())
         return;
     host->reload();
+    // An update that declares new permissions waits for their approval (D13).
+    const auto status = [&](const QString& id) {
+        for (const QVariant& d : host->diagnostics())
+            if (d.toMap().value(QStringLiteral("id")) == id)
+                return d.toMap().value(QStringLiteral("status")).toString();
+        return QString();
+    };
+    ASSERT_TRUE(await(
+        [&] {
+            return host->scriptIds().isEmpty();
+        },
+        5000));
+    EXPECT_EQ(status(QStringLiteral("watcher")), QStringLiteral("needs-approval"));
+    EXPECT_EQ(status(QStringLiteral("remote-less")), QStringLiteral("needs-approval"));
+    EXPECT_FALSE(muxWatches.contains(true));
+    host->setPackageStates({{QStringLiteral("watcher"), true}, {QStringLiteral("remote-less"), true}},
+                           {{QStringLiteral("watcher"), {QStringLiteral("mux")}},
+                            {QStringLiteral("remote-less"), {QStringLiteral("remote")}}});
     ASSERT_TRUE(await(
         [&] {
             return host->scriptIds().size() == 2;
         },
         5000));
     EXPECT_TRUE(muxWatches.contains(true));
+    EXPECT_EQ(status(QStringLiteral("watcher")), QStringLiteral("active"));
 }
 
 TEST_F(ScriptHostTest, LibraryPackagesLoadOnlyWhenTurnedOn)

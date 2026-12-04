@@ -24,6 +24,15 @@ PermissionGrant packageGrant(const ScriptPackage& package, bool library)
     return grant;
 }
 
+QStringList unapprovedPermissions(const ScriptPackage& package, const QStringList& approved)
+{
+    QStringList missing;
+    for (const QString& permission : packagePermissionNames())
+        if (package.permissions.contains(permission) && !approved.contains(permission))
+            missing << permission;
+    return missing;
+}
+
 namespace {
 
 const QString TerminalRead = QStringLiteral("terminal.read");

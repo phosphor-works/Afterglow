@@ -1199,9 +1199,11 @@ PhosphorConfig::Schema buildSchema()
          QStringLiteral(
              "Turns scripts and packages on and off. Each key is a script or package ID, and its value is an "
              "object with enabled set to true or false, such as {\"agent-fleet\": {\"enabled\": true}}. A "
-             "bundled or installed package in the package library loads only when its entry is on. A script or "
-             "package in a scripts directory loads unless its entry is off. A change loads or stops the script "
-             "at once. afterglow ctl scripts lists the packages that are off as available.")},
+             "bundled or installed package in the package library loads only when its entry is on, and when "
+             "permissions lists every permission that it declares: the permissions that you approved when you "
+             "turned it on with afterglow pkg enable or Packages…. A script or package in a scripts directory "
+             "loads unless its entry is off. A change loads or stops the script at once. afterglow ctl scripts "
+             "lists the packages that are off as available, and those that need approval as needs-approval.")},
         {QStringLiteral("allowAgentSessions"), d.scriptsAllowAgentSessions, QMetaType::Bool,
          QStringLiteral(
              "Allow Luau scripts to start agent sessions with afterglow.mux_new and agent set to true. The clients "
@@ -1783,13 +1785,15 @@ bool SettingsStore::write(const QString& group, const QString& key, const QVaria
     return true;
 }
 
-bool SettingsStore::setPackageEnabled(const QString& id, bool enabled)
+bool SettingsStore::setPackageEnabled(const QString& id, bool enabled, const std::optional<QStringList>& permissions)
 {
     const QString group = QStringLiteral("Scripts");
     const QString key = QStringLiteral("packages");
     QVariantMap all = persisted(group, key).toMap();
     QVariantMap entry = all.value(id).toMap();
     entry.insert(QStringLiteral("enabled"), enabled);
+    if (permissions)
+        entry.insert(QStringLiteral("permissions"), *permissions);
     all.insert(id, entry);
     return write(group, key, all);
 }
@@ -2664,6 +2668,7 @@ Settings SettingsStore::read()
     s.scriptsAllowAgentSessions = st.read<bool>(ScriptsGroup, QStringLiteral("allowAgentSessions"));
     s.scriptConfigs = objectEntries(ScriptsGroup, QStringLiteral("config"), QStringLiteral("option values"));
     s.scriptPackages.clear();
+    s.scriptPackagePermissions.clear();
     {
         const QVariantMap packages =
             objectEntries(ScriptsGroup, QStringLiteral("packages"), QStringLiteral("enabled: true or false"));
@@ -2673,6 +2678,22 @@ Settings SettingsStore::read()
                 s.scriptPackages.insert(it.key(), enabled.toBool());
             else
                 problem(QStringLiteral("Scripts.packages.%1.enabled must be true or false. Ignoring it").arg(it.key()));
+            const QVariant approved = it.value().toMap().value(QStringLiteral("permissions"));
+            if (!approved.isValid())
+                continue;
+            // A list of names. Another value approves nothing: the package
+            // asks again.
+            const QVariantList list = approved.toList();
+            const bool names = approved.typeId() == QMetaType::QVariantList
+                && std::all_of(list.cbegin(), list.cend(), [](const QVariant& name) {
+                                   return name.typeId() == QMetaType::QString;
+                               });
+            if (names)
+                s.scriptPackagePermissions.insert(it.key(), approved.toStringList());
+            else
+                problem(
+                    QStringLiteral("Scripts.packages.%1.permissions must be a list of permission names. Ignoring it")
+                        .arg(it.key()));
         }
     }
     for (auto it = s.scriptConfigs.begin(); it != s.scriptConfigs.end();) {

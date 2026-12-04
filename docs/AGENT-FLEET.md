@@ -16,12 +16,18 @@ afterglow pkg enable agent-fleet
 ```
 
 The command lists the permissions of Agent Fleet and asks first. **Packages…** in the command palette does the same.
-Both write this entry in `config.json`, which you can also write yourself:
+Both write this entry in `config.json`, which you can also write yourself.
+`permissions` lists the permissions that you approve. Agent Fleet loads only when it lists all six:
 
 ```json
 {
   "Scripts": {
-    "packages": { "agent-fleet": { "enabled": true } }
+    "packages": {
+      "agent-fleet": {
+        "enabled": true,
+        "permissions": ["terminal.read", "terminal.input", "process", "mux", "mux.agent", "remote"]
+      }
+    }
   }
 }
 ```

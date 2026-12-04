@@ -34,6 +34,11 @@ PermissionGrant fullTrust();
 /// permissions field, else full trust.
 PermissionGrant packageGrant(const ScriptPackage& package, bool library);
 
+/// The permissions that @p package declares and that @p approved, those that
+/// the user approved in Scripts.packages, does not have: a package of the
+/// library loads only when there are none (workspace#121, D4 and D13).
+QStringList unapprovedPermissions(const ScriptPackage& package, const QStringList& approved);
+
 /// The permission map of the host API: what each effect, generic action and
 /// handler needs. Every kind of effect, every action and every handler is in
 /// it, also those that need nothing: a test fails for one that is not, so a

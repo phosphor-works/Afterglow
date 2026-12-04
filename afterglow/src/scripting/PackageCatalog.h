@@ -26,6 +26,10 @@ struct PackageEntry
     /// Whether it loads with the Scripts.packages that the catalog got. Only
     /// the copy that wins its ID loads.
     bool on = false;
+    /// For a package of the library that Scripts.packages turns on: the
+    /// permissions that it declares and that the user has not approved. It
+    /// does not load (on is false) until the user approves them.
+    QStringList unapproved;
     /// Why its manifest does not load, else empty. The other fields of
     /// package are empty then.
     QString error;
@@ -43,11 +47,12 @@ QString originName(PackageEntry::Origin origin);
 
 /// The packages of @p scripts and @p library, the directories of ScriptHost's
 /// setSearchPaths and setLibraryPaths (lowest priority first), one entry for
-/// each ID: the copy that wins it. @p states is Scripts.packages. A library
-/// directory in the user's data directory (@p installed) holds installed
-/// packages, the others bundled ones. Sorted by ID.
+/// each ID: the copy that wins it. @p states and @p approved are the enabled
+/// and permissions fields of Scripts.packages. A library directory in the
+/// user's data directory (@p installed) holds installed packages, the others
+/// bundled ones. Sorted by ID.
 QList<PackageEntry> scanPackages(const QStringList& scripts, const QStringList& library, const QString& installed,
-                                 const QHash<QString, bool>& states);
+                                 const QHash<QString, bool>& states, const QHash<QString, QStringList>& approved);
 
 /// The bundled packages of @p packages that are off and that @p stateFile
 /// does not name yet: those that the user has not been told about. The file

@@ -180,7 +180,10 @@ The flake has a Home Manager module, `homeManagerModules.default`, with the opti
   imports = [ inputs.afterglow.homeManagerModules.default ];
   programs.afterglow = {
     enable = true;
-    packages.agent-fleet.enable = true;
+    packages.agent-fleet = {
+      enable = true;
+      permissions = [ "terminal.read" "terminal.input" "process" "mux" "mux.agent" "remote" ];
+    };
   };
 }
 ```
@@ -190,9 +193,10 @@ The flake has a Home Manager module, `homeManagerModules.default`, with the opti
 | `enable` | Installs Afterglow |
 | `package` | The package to install. The default is the package of the flake, built against the `pkgs` of Home Manager. |
 | `packages.<id>.enable` | Turns the script or package `<id>` on (`true`, the default of the option) or off, as `afterglow pkg enable` and `disable` do |
+| `packages.<id>.permissions` | The permissions of the package that you approve, as `afterglow pkg enable` writes them after its question. A bundled or installed package loads only when this lists every permission that it declares (`afterglow pkg info ID` lists them). The default, `null`, keeps what the file gives. |
 
 Afterglow writes `config.json` itself, so the module does not own that file.
-At each activation, it writes `Scripts.packages.<id>.enabled` for each package that `packages` names, and keeps the rest of the file.
+At each activation, it writes `Scripts.packages.<id>.enabled` for each package that `packages` names, and `permissions` when the option is set. It keeps the rest of the file.
 A package that `packages` does not name keeps its state in the file.
 When `config.json` is a link into the Nix store, the file is read-only: the activation changes nothing and prints a message.
 

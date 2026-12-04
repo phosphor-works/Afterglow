@@ -846,11 +846,12 @@ void ScriptHost::setLibraryPaths(const QStringList& dirs)
         m_directories->setDirectories(m_libraryPaths + m_searchPaths, PhosphorFsLoader::LiveReload::On);
 }
 
-void ScriptHost::setPackageStates(const QHash<QString, bool>& states)
+void ScriptHost::setPackageStates(const QHash<QString, bool>& states, const QHash<QString, QStringList>& approved)
 {
-    if (states == m_packageStates)
+    if (states == m_packageStates && approved == m_approved)
         return;
     m_packageStates = states;
+    m_approved = approved;
     // Only a scan knows which packages the change loads or stops. A change
     // that a scan's own effects made (reload_config in on_load) waits for
     // that scan to return, as setEnabled does.
@@ -946,6 +947,7 @@ QStringList ScriptHost::performScan(const QStringList& directories)
     QHash<QString, QByteArray> stamps; // of the sources that loaded, for a memo of a failed migration
     m_loadErrors.clear();
     m_available.clear();
+    m_needsApproval.clear();
     m_turnedOff.clear();
     const auto wasSuperseded = std::exchange(m_superseded, {});
     m_stateFailures.clear();
@@ -1050,13 +1052,22 @@ QStringList ScriptHost::performScan(const QStringList& directories)
                 failure = ScriptPackage::read(path, package);
                 // The manifest was found in a directory of the library, or its
                 // folder leads into one (a scripts directory linked to it).
-                grant = packageGrant(
-                    package,
-                    libraryManifests.contains(path)
-                        || inLibrary(QFileInfo(path).absoluteDir().absolutePath() + QStringLiteral("/..")));
+                const bool library = libraryManifests.contains(path)
+                    || inLibrary(QFileInfo(path).absoluteDir().absolutePath() + QStringLiteral("/.."));
+                grant = packageGrant(package, library);
                 watched << package.watched;
                 if (failure.isEmpty() && package.id != QFileInfo(path).absoluteDir().dirName())
                     failure = QStringLiteral("Package id must match its directory name");
+                // A package of the library runs only with the permissions that
+                // the user approved: a new one, of an update, asks again (D13).
+                // It holds its ID, so an older copy with fewer permissions
+                // does not load in its place.
+                if (const QStringList missing = unapprovedPermissions(package, m_approved.value(package.id));
+                    failure.isEmpty() && library && !missing.isEmpty() && !holders.contains(package.id)) {
+                    m_needsApproval.insert(path, missing);
+                    holders.insert(package.id, path);
+                    continue;
+                }
                 // The manifest names the id, so a losing package never runs. It
                 // shares the winner's state file, whose every write would load it again.
                 if (failure.isEmpty() && holders.contains(package.id)) {
@@ -1591,6 +1602,16 @@ QVariantList ScriptHost::diagnostics() const
                               {QStringLiteral("path"), it.key()},
                               {QStringLiteral("status"), QStringLiteral("available")},
                               {QStringLiteral("error"), QString()}};
+    for (auto it = m_needsApproval.cbegin(); it != m_needsApproval.cend(); ++it) {
+        const QString id = QFileInfo(it.key()).absoluteDir().dirName();
+        result << QVariantMap{
+            {QStringLiteral("id"), id},
+            {QStringLiteral("path"), it.key()},
+            {QStringLiteral("status"), QStringLiteral("needs-approval")},
+            {QStringLiteral("error"),
+             QStringLiteral("You have not approved its permission %1. afterglow pkg enable %2 or Packages… asks for it")
+                 .arg(it.value().join(QStringLiteral(", ")), id)}};
+    }
     for (auto it = m_turnedOff.cbegin(); it != m_turnedOff.cend(); ++it)
         result << QVariantMap{{QStringLiteral("id"), it.value()},
                               {QStringLiteral("path"), it.key()},
@@ -1603,6 +1624,10 @@ QVariantList ScriptHost::diagnostics() const
             return std::find(rows.cbegin(), rows.cend(), it.key()) != rows.cend();
         };
         if (named(m_available) || named(m_turnedOff)
+            || std::any_of(m_needsApproval.keyBegin(), m_needsApproval.keyEnd(),
+                           [&](const QString& path) {
+                               return QFileInfo(path).absoluteDir().dirName() == it.key();
+                           })
             || std::any_of(m_scripts.cbegin(), m_scripts.cend(),
                            [&](const ScriptPtr& s) {
                                return s->id == it.key();

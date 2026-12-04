@@ -17825,13 +17825,15 @@ TEST_F(NativeWindow, PackagesTurnsAPackageOnAndOffInTheConfigFile)
                 return entry.toMap();
         return QVariantMap();
     };
-    const auto state = [this] {
+    const auto entry = [this] {
         SettingsStore file(directory.filePath(QStringLiteral("afterglow.conf")));
         return file.persisted(QStringLiteral("Scripts"), QStringLiteral("packages"))
             .toMap()
             .value(QStringLiteral("tool"))
-            .toMap()
-            .value(QStringLiteral("enabled"));
+            .toMap();
+    };
+    const auto state = [entry] {
+        return entry().value(QStringLiteral("enabled"));
     };
     Pane* pane = window->focusedPane();
     ASSERT_TRUE(window->runAction(pane, Action::ManagePackages));
@@ -17867,6 +17869,9 @@ TEST_F(NativeWindow, PackagesTurnsAPackageOnAndOffInTheConfigFile)
     ASSERT_TRUE(chrome->confirmPromptOpen());
     chrome->answerConfirm(true);
     EXPECT_EQ(state(), QVariant(true));
+    // The answer approved its permissions, which a bundled or installed
+    // package needs to load.
+    EXPECT_EQ(entry().value(QStringLiteral("permissions")).toStringList(), QStringList{QStringLiteral("process")});
 }
 
 // The font size actions change one window, and their _all twins change

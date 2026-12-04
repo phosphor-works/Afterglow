@@ -249,8 +249,11 @@ public:
     }
     /// Scripts.packages: for each script or package ID, whether it is on. A
     /// package of the library loads only when it is on. A script or package
-    /// of a search path loads unless it is off. A change scans again.
-    void setPackageStates(const QHash<QString, bool>& states);
+    /// of a search path loads unless it is off. @p approved is
+    /// Scripts.packages.<id>.permissions: a package of the library loads only
+    /// when it lists every permission that the package declares. A change
+    /// scans again.
+    void setPackageStates(const QHash<QString, bool>& states, const QHash<QString, QStringList>& approved = {});
     void setEnabled(bool enabled);
     bool isEnabled() const
     {
@@ -461,11 +464,15 @@ private:
     QStringList m_searchPaths;
     QStringList m_libraryPaths;
     QHash<QString, bool> m_packageStates;
+    QHash<QString, QStringList> m_approved;
     /// What the last scan did not load because of Scripts.packages: the
     /// library packages that are not on (path -> id), and the scripts of the
     /// search paths that are off (path -> id).
     QMap<QString, QString> m_available;
     QMap<QString, QString> m_turnedOff;
+    /// The library packages that are on, whose permissions the user has not
+    /// all approved (path -> the permissions to approve).
+    QMap<QString, QStringList> m_needsApproval;
     QString m_stateDirectory;
     mutable QMap<QString, QString> m_loadErrors;
     /// What the last scan learned about a source it did not keep: why it
