@@ -1185,6 +1185,11 @@ PhosphorConfig::Schema buildSchema()
                    "events whose news no later event tells, such as on_config_changed. Each second "
                    "in which a call of the script waits counts. After 5 such seconds, each less than 3 seconds "
                    "after the one before, Afterglow disables the script. Dropped events do not count.")),
+        intKey(QStringLiteral("graphLoopLimit"), d.scriptGraphLoopLimit, 1, 65536,
+               QStringLiteral(
+                   "Loop iterations that one invocation of a shader of a script render graph can run, in all its "
+                   "loops together. At the limit, each loop of the invocation ends, so a loop that never ends "
+                   "cannot stop the GPU. A change applies to the graphs that compile after it.")),
         {QStringLiteral("config"), QVariantMap{}, QMetaType::QVariantMap,
          QStringLiteral(
              "Options for scripts and packages. Each key is a script or package ID, and its value is an object of "
@@ -2669,6 +2674,7 @@ Settings SettingsStore::read()
     s.scriptCommandRunLimit = st.read<int>(ScriptsGroup, QStringLiteral("commandRunLimit"));
     s.scriptCommandOutputLimit = qint64(st.read<int>(ScriptsGroup, QStringLiteral("commandOutputLimit"))) << 10;
     s.scriptCpuBudget = st.read<int>(ScriptsGroup, QStringLiteral("cpuBudget"));
+    s.scriptGraphLoopLimit = st.read<int>(ScriptsGroup, QStringLiteral("graphLoopLimit"));
     s.scriptsAllowAgentSessions = st.read<bool>(ScriptsGroup, QStringLiteral("allowAgentSessions"));
     s.scriptConfigs = objectEntries(ScriptsGroup, QStringLiteral("config"), QStringLiteral("option values"));
     s.scriptPackages.clear();

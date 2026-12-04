@@ -2210,6 +2210,18 @@ TEST_F(ConfigTest, ComputeOfRenderGraphsIsOnByDefaultAndCanBeTurnedOff)
     EXPECT_TRUE(wrong.settings().shaderCompute);
 }
 
+TEST_F(ConfigTest, TheLoopLimitOfScriptGraphsHasADefaultAndARange)
+{
+    SettingsStore defaults(write(QStringLiteral("default.json"), "{}"));
+    EXPECT_EQ(defaults.settings().scriptGraphLoopLimit, 4096);
+    SettingsStore lower(write(QStringLiteral("lower.json"), R"({"Scripts": {"graphLoopLimit": 1000}})"));
+    EXPECT_EQ(lower.settings().scriptGraphLoopLimit, 1000);
+    SettingsStore zero(write(QStringLiteral("zero.json"), R"({"Scripts": {"graphLoopLimit": 0}})"));
+    EXPECT_EQ(zero.settings().scriptGraphLoopLimit, 1);
+    SettingsStore huge(write(QStringLiteral("huge.json"), R"({"Scripts": {"graphLoopLimit": 1000000000}})"));
+    EXPECT_EQ(huge.settings().scriptGraphLoopLimit, 65536);
+}
+
 TEST_F(ConfigTest, OverlayTransitionAndFadeDefaultsOverridesAndClamps)
 {
     SettingsStore defaults(write(QStringLiteral("default.json"), "{}"));

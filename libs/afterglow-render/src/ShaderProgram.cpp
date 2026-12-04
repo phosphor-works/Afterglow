@@ -5,6 +5,8 @@
 
 #include <AfterglowRender/GraphProgram.h>
 
+#include "SpirvGuard.h"
+
 #include <PhosphorShaders/ShaderEntryPoint.h>
 #include <PhosphorShaders/ShaderIncludeResolver.h>
 #include <PhosphorShaders/ShaderParamPreamble.h>
@@ -164,6 +166,7 @@ struct BakeCache
     QMutex mutex;
     QString directory;
     std::atomic<std::uint64_t> bakes = 0;
+    std::atomic<std::uint32_t> loopLimit = ShaderProgram::DefaultGraphLoopLimit;
 };
 
 BakeCache& bakeState()
@@ -172,12 +175,20 @@ BakeCache& bakeState()
     return cache;
 }
 
+/// The version of the guard pass in the names of the stages that it
+/// changed. A change to SpirvGuard.cpp increases it.
+constexpr int GuardVersion = 1;
+
 /// The file of a stage in the cache @p directory: what the baker gets, and
-/// what it makes (the Qt version, the target and the variant).
-QString bakeCacheFile(const QString& directory, const QByteArray& source, QShader::Stage stage)
+/// what it makes (the Qt version, the target and the variant). A guarded
+/// stage has the guard and its loop limit in the name: it never stands for
+/// the same source without the guard.
+QString bakeCacheFile(const QString& directory, const QByteArray& source, QShader::Stage stage, std::uint32_t loopLimit)
 {
     QCryptographicHash hash(QCryptographicHash::Sha256);
     hash.addData("afterglow-bake 1 spirv 100 standard ");
+    if (loopLimit)
+        hash.addData(QStringLiteral("guard %1 %2 ").arg(GuardVersion).arg(loopLimit).toLatin1());
     hash.addData(qVersion());
     hash.addData(QByteArray::number(int(stage)));
     hash.addData("\n");
@@ -194,15 +205,34 @@ void pruneBakeCache(const QString& directory)
         QFile::remove(entries.at(i).filePath());
 }
 
-/// @p source baked for the stage, from the cache when it has it.
-QShader bakeOrLoad(const QByteArray& source, QShader::Stage stage, const QString& name, QString* error)
+/// @p shader with the guard pass on each of its SPIR-V codes.
+QShader guarded(QShader shader, std::uint32_t loopLimit, QString* error)
+{
+    for (const QShaderKey& key : shader.availableShaders()) {
+        if (key.source() != QShader::SpirvShader)
+            continue;
+        QShaderCode code = shader.shader(key);
+        const auto spirv = guardSpirv(code.shader(), loopLimit, error);
+        if (!spirv)
+            return {};
+        code.setShader(*spirv);
+        shader.setShader(key, code);
+    }
+    return shader;
+}
+
+/// @p source baked for the stage, from the cache when it has it. With a
+/// @p loopLimit, the guard pass runs on the baked stage before it goes into
+/// the cache; 0 is no guard.
+QShader bakeOrLoad(const QByteArray& source, QShader::Stage stage, const QString& name, std::uint32_t loopLimit,
+                   QString* error)
 {
     QString directory;
     {
         QMutexLocker lock(&bakeState().mutex);
         directory = bakeState().directory;
     }
-    const QString path = directory.isEmpty() ? QString() : bakeCacheFile(directory, source, stage);
+    const QString path = directory.isEmpty() ? QString() : bakeCacheFile(directory, source, stage, loopLimit);
     if (!path.isEmpty()) {
         QFile file(path);
         if (file.open(QIODevice::ReadOnly)) {
@@ -226,6 +256,11 @@ QShader bakeOrLoad(const QByteArray& source, QShader::Stage stage, const QString
             *error = baker.errorMessage();
         return shader;
     }
+    if (loopLimit) {
+        shader = guarded(std::move(shader), loopLimit, error);
+        if (!shader.isValid())
+            return shader;
+    }
     if (!path.isEmpty() && QDir().mkpath(directory)) {
         // Another process may write the same stage: each writes a whole file.
         QSaveFile file(path);
@@ -240,7 +275,7 @@ QShader bakeOrLoad(const QByteArray& source, QShader::Stage stage, const QString
 /// was baked, for the caller's checks.
 QShader bakeStage(const QByteArray& code, const QString& prologue, const QList<PhosphorShaders::EntryCandidate>& entry,
                   QShader::Stage stage, const QString& directory, const QStringList& includeDirs,
-                  const QByteArray& preamble, const QString& name, QString& expanded, QString* error)
+                  const QByteArray& preamble, const QString& name, bool guard, QString& expanded, QString* error)
 {
     const QString assembled = PhosphorShaders::assembleEntryPoint(QString::fromUtf8(code), prologue, entry);
     QString includeError;
@@ -253,7 +288,7 @@ QShader bakeStage(const QByteArray& code, const QString& prologue, const QList<P
     }
     if (!preamble.isEmpty())
         expanded = PhosphorShaders::spliceAfterVersion(expanded, QString::fromUtf8(preamble));
-    return bakeOrLoad(expanded.toUtf8(), stage, name, error);
+    return bakeOrLoad(expanded.toUtf8(), stage, name, guard ? ShaderProgram::graphLoopLimit() : 0, error);
 }
 
 /// @p expanded without the terminal contract's own text, so that what the
@@ -317,6 +352,16 @@ QString ShaderProgram::bakeCache()
 std::uint64_t ShaderProgram::bakeCount()
 {
     return bakeState().bakes.load();
+}
+
+void ShaderProgram::setGraphLoopLimit(std::uint32_t limit)
+{
+    bakeState().loopLimit = std::max<std::uint32_t>(limit, 1);
+}
+
+std::uint32_t ShaderProgram::graphLoopLimit()
+{
+    return bakeState().loopLimit.load();
 }
 
 bool ShaderProgram::loadObj(const QByteArray& data, ShaderGeometry& geometry, QString* error)
@@ -583,16 +628,19 @@ std::shared_ptr<ShaderProgram> ShaderProgram::compileStage(const ShaderProgramSo
     // contract, the same checks of what it reads.
     program->m_shader = source.computeStage
         ? bakeStage(source.code, computePrologue(source.localSize), computeEntry(), QShader::ComputeStage,
-                    source.directory, source.includeDirs, source.parameterPreamble, source.id, fragment, error)
+                    source.directory, source.includeDirs, source.parameterPreamble, source.id, source.guarded, fragment,
+                    error)
         : bakeStage(source.code, fragmentPrologue(source.depthOutput), fragmentEntry(), QShader::FragmentStage,
-                    source.directory, source.includeDirs, source.parameterPreamble, source.id, fragment, error);
+                    source.directory, source.includeDirs, source.parameterPreamble, source.id, source.guarded, fragment,
+                    error);
     if (!program->m_shader.isValid())
         return nullptr;
     if (!bufferPass && definesPointerMap(source.code)) {
         QString pointer;
-        program->m_pointerShader = bakeStage(
-            source.code, fragmentPrologue(false), pointerEntry(), QShader::FragmentStage, source.directory,
-            source.includeDirs, source.parameterPreamble, source.id + QStringLiteral(" pointer map"), pointer, error);
+        program->m_pointerShader =
+            bakeStage(source.code, fragmentPrologue(false), pointerEntry(), QShader::FragmentStage, source.directory,
+                      source.includeDirs, source.parameterPreamble, source.id + QStringLiteral(" pointer map"),
+                      source.guarded, pointer, error);
         if (!program->m_pointerShader.isValid())
             return nullptr;
     }
@@ -612,7 +660,7 @@ std::shared_ptr<ShaderProgram> ShaderProgram::compileStage(const ShaderProgramSo
         program->m_overviewCardShader =
             bakeStage(expandedSource.toUtf8(), fragmentPrologue(false), overviewCardEntry(), QShader::FragmentStage,
                       source.directory, source.includeDirs, source.parameterPreamble,
-                      source.id + QStringLiteral(" overview card"), card, error);
+                      source.id + QStringLiteral(" overview card"), source.guarded, card, error);
         if (!program->m_overviewCardShader.isValid())
             return nullptr;
     }
@@ -620,13 +668,13 @@ std::shared_ptr<ShaderProgram> ShaderProgram::compileStage(const ShaderProgramSo
         program->m_vertexShader =
             bakeStage(geometry.vertexCode, meshPrologue(!geometry.vertices.empty()), meshEntry(), QShader::VertexStage,
                       geometry.directory, source.includeDirs, source.parameterPreamble,
-                      source.id + QStringLiteral(" mesh vertex"), vertex, error);
+                      source.id + QStringLiteral(" mesh vertex"), source.guarded, vertex, error);
         if (!program->m_vertexShader.isValid())
             return nullptr;
     } else if (!source.vertexCode.isEmpty()) {
         program->m_vertexShader = bakeStage(source.vertexCode, vertexPrologue(), vertexEntry(), QShader::VertexStage,
                                             source.directory, source.includeDirs, source.parameterPreamble,
-                                            source.id + QStringLiteral(" vertex"), vertex, error);
+                                            source.id + QStringLiteral(" vertex"), source.guarded, vertex, error);
         if (!program->m_vertexShader.isValid())
             return nullptr;
     }
