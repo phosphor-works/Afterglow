@@ -277,7 +277,11 @@ private:
     std::vector<int> m_runColumns;
     std::vector<int> m_columns;
     std::vector<std::uint32_t> m_clusters;
-    std::vector<char> m_keepRows; ///< buildPane(): the rows that it copies from the last build
+    /// buildPane(): for each row, the row of the last build that it copies
+    /// (-1: it builds the row), and the last build's rows as they were.
+    std::vector<int> m_keepRows;
+    std::vector<RowCache::Row> m_lastRows;
+    std::vector<std::pair<std::uint64_t, int>> m_stampIndex;
     hb_buffer_t* m_hbBuffer = nullptr;
 };
 

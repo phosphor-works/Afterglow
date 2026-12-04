@@ -217,7 +217,8 @@ struct AFTERGLOWRENDER_EXPORT PaneSnapshot
 
     /// A number for the cells of captured row @p y (lineSize() included): the
     /// same number means the same cells, in this snapshot or another one, so
-    /// renderers can keep what they made of a row. 0 when the row has no
+    /// renderers can keep what they made of a row. A row that a scroll moved
+    /// keeps its number at its new place. 0 when the row has no
     /// number: it was not captured, or the cells changed after the capture
     /// without forgetRow() (a version that capture() did not set).
     std::uint64_t rowStamp(int y) const noexcept
@@ -256,6 +257,22 @@ private:
     std::vector<std::uint64_t> m_rowStamps;
     std::uint64_t m_rowStampsVersion = 0;
     static std::uint64_t nextRowStamp() noexcept;
+
+    /// capture(): finds for each row (m_newKeys) the kept row of the last
+    /// capture with the same content, at the same place or moved by a
+    /// scroll, in m_rowSources (-1: none). Copies the cells of the moved rows
+    /// to their new places, and the last capture's flags and stamps to
+    /// m_oldFlags and m_oldStamps. Returns whether a row moved.
+    bool moveKeptRows();
+    /// Scratch of capture(), kept for its capacity.
+    std::vector<std::uint64_t> m_newKeys;
+    std::vector<int> m_rowSources;
+    std::vector<std::pair<std::uint64_t, int>> m_keyIndex;
+    std::vector<std::uint8_t> m_moveTargets;
+    std::vector<SnapshotCell> m_savedRows;
+    std::vector<int> m_savedSlots;
+    std::vector<std::uint8_t> m_oldFlags;
+    std::vector<std::uint64_t> m_oldStamps;
 };
 
 } // namespace AfterglowRender

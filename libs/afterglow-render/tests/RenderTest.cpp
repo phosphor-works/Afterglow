@@ -289,6 +289,54 @@ std::string snapshotsDiffer(const PaneSnapshot& a, const PaneSnapshot& b)
 
 } // namespace
 
+TEST(Snapshot, AScrolledRowKeepsItsCellsAndStampAtItsNewPlace)
+{
+    NullHost host;
+    AfterglowVt::Terminal terminal(12, 4, host);
+    PaneSnapshot snapshot;
+    terminal.feed("\x1b[31mzero\x1b[0m\r\n\x1b[1mone\r\n\x1b[0;44mtwo\x1b[0m\r\nthree");
+    snapshot.capture(terminal);
+    auto stamps = [&] {
+        return std::array<std::uint64_t, 4>{snapshot.rowStamp(0), snapshot.rowStamp(1), snapshot.rowStamp(2),
+                                            snapshot.rowStamp(3)};
+    };
+    // Each capture has the cells of a capture into a new snapshot.
+    auto expectFresh = [&](const char* what) {
+        PaneSnapshot fresh;
+        fresh.capture(terminal);
+        EXPECT_EQ(snapshotsDiffer(snapshot, fresh), "") << what;
+    };
+    auto before = stamps();
+    // Up by one: rows 1-3 move to 0-2 with their stamps.
+    terminal.feed("\r\nfour");
+    snapshot.capture(terminal);
+    auto after = stamps();
+    EXPECT_EQ(after[0], before[1]);
+    EXPECT_EQ(after[1], before[2]);
+    EXPECT_EQ(after[2], before[3]);
+    EXPECT_NE(after[3], before[3]);
+    expectFresh("up by one");
+    // Down by two (SD).
+    before = after;
+    terminal.feed("\x1b[2T");
+    snapshot.capture(terminal);
+    after = stamps();
+    EXPECT_EQ(after[2], before[0]);
+    EXPECT_EQ(after[3], before[1]);
+    expectFresh("down by two");
+    // Two rows that change places: one moves up, and the other moves down
+    // from a copy of its source, which the first overwrote.
+    terminal.feed("\x1b[1;1H\x1b[2Kfour\r\n\x1b[2Kfive");
+    snapshot.capture(terminal);
+    terminal.feed("\x1b[1;1H\x1b[2Kfive\r\n\x1b[2Kfour");
+    before = stamps();
+    snapshot.capture(terminal);
+    after = stamps();
+    EXPECT_EQ(after[0], before[1]);
+    EXPECT_EQ(after[1], before[0]);
+    expectFresh("rows that change places");
+}
+
 TEST(Snapshot, ARowKeepsItsStampWhileItsCellsStayTheSame)
 {
     NullHost host;
@@ -2659,6 +2707,71 @@ TEST_F(RowReuse, BlinkingRowsFollowTheBlinkPhase)
     EXPECT_EQ(stats.rowsBuilt, 1u);
     pane.params.textBlinkOn = true;
     step("visible again", false);
+}
+
+TEST_F(RowReuse, AScrolledRowIsCopiedToItsNewPlace)
+{
+    // Rows of styles; the rows that a scroll moves copy their last build,
+    // moved by whole rows, and draw as rows built again.
+    auto lines = [&](const char* prefix, int count) {
+        for (int i = 0; i < count; ++i)
+            terminal->feed(std::string("\r\n\x1b[3") + char('1' + i % 7) + "m" + prefix + " " + std::to_string(i)
+                           + "\x1b[0m \x1b[4mu\x1b[0m");
+    };
+    terminal->feed("\x1b[?25l\x1b[1;1Hfirst");
+    lines("row", R - 1);
+    step("first frame");
+    lines("up", 1);
+    auto stats = step("scroll up by one");
+    EXPECT_EQ(stats.rowsKept, std::size_t(R - 1));
+    EXPECT_EQ(stats.rowsBuilt, 1u);
+    lines("more", 3);
+    stats = step("scroll up by three");
+    EXPECT_EQ(stats.rowsKept, std::size_t(R - 3));
+    terminal->feed("\x1b[2T");
+    stats = step("scroll down by two");
+    EXPECT_EQ(stats.rowsKept, std::size_t(R - 2));
+    // Scrolls inside margins (DECSTBM): the rows outside stay, the rows
+    // inside move up, then down. The new blank row copies a blank row that
+    // the scroll down left at the top.
+    terminal->feed("\x1b[3;6r\x1b[S");
+    stats = step("scroll up inside the margins");
+    EXPECT_EQ(stats.rowsKept, std::size_t(R));
+    // The two new blank rows copy the blank row of the last build, and the
+    // rows that they replace move down from there.
+    terminal->feed("\x1b[2T");
+    stats = step("scroll down inside the margins");
+    EXPECT_EQ(stats.rowsKept, std::size_t(R));
+    terminal->feed("\x1b[r\x1b[8;1H");
+    // A selection and search matches paint by place: a scroll under them.
+    selection = selectionOf(2, 1, 9);
+    step("selection");
+    lines("sel", 2);
+    step("scroll under the selection");
+    selection = {};
+    step("no selection");
+    const auto matches = AfterglowVt::findAll(terminal->screen(), U"sel");
+    ASSERT_FALSE(matches.empty());
+    search = {&matches, 0, packRgba(200, 0, 0), packRgba(0, 200, 0), packRgba(1, 2, 3)};
+    step("matches");
+    lines("match", 1);
+    step("scroll under the matches");
+    search = {};
+    step("no matches");
+    lines("after", 1);
+    stats = step("scroll after the matches");
+    EXPECT_EQ(stats.rowsKept, std::size_t(R - 1));
+    // The history view: rows move as the view scrolls, up and down.
+    terminal->scrollViewport(3);
+    stats = step("history view back three");
+    EXPECT_EQ(stats.rowsKept, std::size_t(R - 3));
+    terminal->scrollViewport(-1);
+    stats = step("history view forward one");
+    EXPECT_EQ(stats.rowsKept, std::size_t(R - 1));
+    terminal->scrollViewport(5);
+    step("history view back five");
+    terminal->scrollViewport(-7);
+    step("history view at the bottom");
 }
 
 TEST_F(RowReuse, AnEditOfTheCellsAfterTheCaptureIsDrawn)
