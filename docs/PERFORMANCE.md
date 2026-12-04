@@ -354,9 +354,13 @@ The table gives medians at 1080p.
 | ssh | 34.7 | 294 | 508 |
 
 The image round trip is mostly the decode of the PNG in a decoding process.
-On the session paths, 3 of 21 transfers of random bytes stopped with the error `ENOMEM` from `aglow transfer`.
+On the session paths, 3 of 21 transfers of random bytes in this run stopped with the error `ENOMEM` from `aglow transfer`.
 The runner made each of these transfers again. The table gives only the transfers that completed.
 The field `transfer_failures` of the environment record lists the transfers that failed.
+The daemon caused these failures.
+When the window read its events slowly for a moment, the daemon dropped the transfer commands that did not fit `Mux.eventQueue`.
+The daemon now holds the output of the program until the window takes the commands, as it does for a download.
+With this change, 84 transfer runs of random bytes on the session paths, at both sizes, completed with no failure.
 
 ## Script callbacks
 

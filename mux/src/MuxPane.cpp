@@ -516,7 +516,7 @@ MuxPane::Forward MuxPane::forward(const Host::Call& call)
 void MuxPane::setWindow(std::uint64_t window, std::size_t queueBytes)
 {
     bool wake = false;
-    bool download = false;
+    bool resume = false;
     std::optional<AfterglowPty::ForegroundProcess> holder;
     {
         std::unique_lock lock(m_hostMutex);
@@ -537,16 +537,17 @@ void MuxPane::setWindow(std::uint64_t window, std::size_t queueBytes)
         }
         m_hostLimit = queueBytes;
         if (m_window == window) {
-            // A larger queue can have room for the download's data.
-            const bool room = downloadRoomLocked();
+            // A larger queue can have room for what waits.
+            const bool room = queueRoomLocked();
             lock.unlock();
             if (room)
                 resumeOutput();
             return;
         }
-        // The download of the window that goes ends: the reader thread that
-        // paused for its answer, or for room, looks again.
-        download = m_downloadWindow != 0;
+        // The download of the window that goes ends, and its calls leave
+        // the queue: the reader thread that paused for the answer, or for
+        // room, looks again.
+        resume = m_downloadWindow != 0 || m_queueFull;
         // The window went before it got them. Answered under the lock, before
         // the answers to newer calls (Pty::write calls nothing back). Each one
         // leaves the queue first, so it goes once: a failure loses that one
@@ -572,6 +573,7 @@ void MuxPane::setWindow(std::uint64_t window, std::size_t queueBytes)
         m_userVarsWaiting.clear();
         m_commandForwarded = false;
         m_protocolLostWaiting = false;
+        m_protocolOver = false;
         if (window) {
             // A new window knows nothing of the pane yet: what the program set
             // before it came.
@@ -637,7 +639,7 @@ void MuxPane::setWindow(std::uint64_t window, std::size_t queueBytes)
     // see the pane is for the new window to say. A report that fails (no
     // memory to queue it) is not tried again: the next window says anew.
     setVisible(false, window);
-    if (download)
+    if (resume)
         resumeOutput();
 }
 
@@ -713,8 +715,8 @@ std::vector<std::string> MuxPane::takeHostCalls(std::uint64_t window, std::size_
     {
         std::lock_guard lock(m_hostMutex);
         takeHostCallsLocked(window, budget, calls);
-        // The download's data that waits for room goes on.
-        room = downloadRoomLocked();
+        // The output that waits for room goes on.
+        room = queueRoomLocked();
     }
     if (room)
         resumeOutput();
@@ -1062,7 +1064,7 @@ void MuxPane::regionScrolled(const AfterglowVt::RegionScroll& scroll)
 bool MuxPane::downloadBegin(std::string_view name, std::int64_t size)
 {
     // Reader thread, m_mutex held. The window asks, as for a pane of its
-    // own, and the terminal holds the output meanwhile (pauseForDownload()).
+    // own, and the terminal holds the output meanwhile (pauseForWindow()).
     // Without a window no user can answer: refused.
     Host::Call call = Host::make(Host::Kind::DownloadBegin, std::string(name));
     call.value = size < 0 ? 0 : std::uint64_t(size) + 1;
@@ -1081,7 +1083,7 @@ bool MuxPane::downloadBegin(std::string_view name, std::int64_t size)
 
 bool MuxPane::downloadData(std::string_view bytes)
 {
-    // Never dropped: past Mux.eventQueue, pauseForDownload() holds the output
+    // Never dropped: past Mux.eventQueue, pauseForWindow() holds the output
     // until the window took enough. Encoded outside the lock, as forward()
     // does, and without a copy into a call: a chunk can be large.
     std::string encoded = Host::encodeDownloadData(bytes);
@@ -1141,7 +1143,7 @@ void MuxPane::answerDownload(Attach::DownloadReply reply, std::uint64_t window)
         std::lock_guard lock(m_mutex);
         if (m_decoding) {
             // The terminal is the reader thread's: it answers at the end of
-            // its feed (pauseForDownload()).
+            // its feed (pauseForWindow()).
             m_deferred.push_back([this, accept] {
                 m_terminal.answerDownload(accept);
             });
@@ -1171,17 +1173,18 @@ bool MuxPane::runDeferredLocked()
     return frame || !changes.empty();
 }
 
-bool MuxPane::pauseForDownload()
+bool MuxPane::pauseForWindow()
 {
     // Reader thread, m_mutex held. As a window's pane, the PTY reads no more
     // while a download's question waits, so the program waits too, and
-    // while the download's data fills the window's queue; what the window
-    // types still reaches it. A window that goes answers no. Each change
-    // that ends the pause resumes the output (resumeOutput()): the answer
-    // (answerDownload()), room in the queue (takeHostCalls()) and another
-    // window (setWindow()). The pause comes under m_hostMutex, so none of
-    // them comes between the look and the pause. The pane's end stops the
-    // PTY, paused or not.
+    // while the calls that are never dropped (a download's data, the
+    // commands of a file transfer or a drag) fill the window's queue; what
+    // the window types still reaches it. A window that goes answers no.
+    // Each change that ends the pause resumes the output (resumeOutput()):
+    // the answer (answerDownload()), room in the queue (takeHostCalls()) and
+    // another window (setWindow()). The pause comes under m_hostMutex, so
+    // none of them comes between the look and the pause. The pane's end
+    // stops the PTY, paused or not.
     bool ran = false;
     for (;;) {
         // What the daemon's thread left for the end of the feed while an
@@ -1197,8 +1200,14 @@ bool MuxPane::pauseForDownload()
         {
             std::lock_guard host(m_hostMutex);
             asked = m_window != 0 && m_window == m_downloadWindow;
-            const bool full = asked && !holding && m_hostBytes > m_hostLimit;
-            m_downloadFull = full;
+            // A single large call that found the queue empty does not hold
+            // the output: the program goes on, and later calls that do not
+            // fit get their answers (forward()).
+            const bool over = m_hostBytes > m_hostLimit;
+            if (!over)
+                m_protocolOver = false;
+            const bool full = (asked || m_protocolOver) && !holding && over;
+            m_queueFull = full;
             if (holding && !asked) {
                 // No window can answer now: refused, which the terminal does
                 // not report.
@@ -1257,7 +1266,11 @@ void MuxPane::terminalProtocol(int code, std::string_view payload)
 {
     // The window runs the transfer or the drag, and answers the queries too:
     // the program then hears of one terminal. A command is small
-    // (TransferMaxCommand, DndMaxCommand).
+    // (TransferMaxCommand, DndMaxCommand). It is never dropped for room, as
+    // a window's own terminal drops none: past Mux.eventQueue,
+    // pauseForWindow() holds the output until the window took enough. A
+    // window that stops reading for a moment (a long frame) must not end an
+    // upload at full speed with ENOMEM.
     std::string encoded = Host::encode(Host::make(Host::Kind::TerminalProtocol, {}, std::string(payload), code));
     bool wake = false;
     bool noWindow = false;
@@ -1271,7 +1284,7 @@ void MuxPane::terminalProtocol(int code, std::string_view payload)
         if (!m_window) {
             noWindow = true;
         } else if (m_protocolLostWaiting
-                   || !queueLocked(std::move(encoded), Host::Kind::TerminalProtocol, Fit::Queue, &wake)) {
+                   || !queueLocked(std::move(encoded), Host::Kind::TerminalProtocol, Fit::Always, &wake)) {
             // The window drops the commands of a gap and ends what they
             // belonged to. The gap lasts until its call goes: the commands
             // until then go into it.
@@ -1283,6 +1296,9 @@ void MuxPane::terminalProtocol(int code, std::string_view payload)
             }
             m_protocolLost = lostAfter(m_protocolLost, code);
             m_protocolLostReset = m_protocolLostReset || code == 0;
+        } else if (m_hostBytes > m_hostLimit) {
+            // The reader holds the output at the end of this feed.
+            m_protocolOver = true;
         }
     }
     if (wake)
@@ -1417,7 +1433,7 @@ void MuxPane::ptyData(std::string_view bytes)
             }
         } unset{m_feedLock};
         m_terminal.feed(bytes);
-        deferred = pauseForDownload();
+        deferred = pauseForWindow();
         // What the daemon's thread did not wait for while an image decoded,
         // in its order. After the feed: the decode ends in the middle of a
         // command of the program, which the parse finishes first.
