@@ -118,13 +118,15 @@ struct Style
 
 struct StyleHash
 {
+    // Three products that do not wait for each other, not one chain of
+    // products: StyleTable::acquire() hashes the pen at each change of it.
     std::size_t operator()(const Style& s) const noexcept
     {
-        std::uint64_t h = s.fg.bits();
-        h = h * 0x9E3779B97F4A7C15ull ^ s.bg.bits();
-        h = h * 0x9E3779B97F4A7C15ull ^ s.underlineColor.bits();
-        h = h * 0x9E3779B97F4A7C15ull ^ ((std::uint64_t(s.attrs) << 8) | std::uint64_t(s.underline));
-        h = h * 0x9E3779B97F4A7C15ull ^ s.link;
+        const std::uint64_t colors = (std::uint64_t(s.fg.bits()) << 32) | s.bg.bits();
+        const std::uint64_t rest =
+            (std::uint64_t(s.underlineColor.bits()) << 32) | (std::uint64_t(s.attrs) << 8) | std::uint64_t(s.underline);
+        const std::uint64_t h = colors * 0x9E3779B97F4A7C15ull ^ rest * 0xC2B2AE3D27D4EB4Full
+            ^ std::uint64_t(s.link) * 0x165667B19E3779F9ull;
         return static_cast<std::size_t>(h ^ (h >> 29));
     }
 };

@@ -738,13 +738,15 @@ void applySgr(Style& s, const Params& p, int from)
             s.attrs &= std::uint16_t(~Attr::Strikethrough);
             break;
         case 38:
-            i = extendedColor(i, s.fg);
+        case 48:
+        case 58: {
+            // One call: the compiler then puts the colour parser inline.
+            Color& out = v == 38 ? s.fg : v == 48 ? s.bg : s.underlineColor;
+            i = extendedColor(i, out);
             break;
+        }
         case 39:
             s.fg = Color{};
-            break;
-        case 48:
-            i = extendedColor(i, s.bg);
             break;
         case 49:
             s.bg = Color{};
@@ -754,9 +756,6 @@ void applySgr(Style& s, const Params& p, int from)
             break;
         case 55:
             s.attrs &= std::uint16_t(~Attr::Overline);
-            break;
-        case 58:
-            i = extendedColor(i, s.underlineColor);
             break;
         case 59:
             s.underlineColor = Color{};
@@ -1380,7 +1379,7 @@ void Terminal::print(char32_t cp)
         const std::uint32_t fill = StyleTable::DefaultId;
         scr.insertCells(row, cur.x, right, width, fill);
     }
-    scr.writeCell(row, cur.x, cp, cur.penId, width);
+    scr.writeCell(row, cur.x, cp, scr.penId(), width);
     m_lastPrinted = sent;
     m_lastX = cur.x;
     m_lastY = cur.y;
@@ -1454,8 +1453,8 @@ void Terminal::printAscii(const char* text, std::size_t length)
     StyleTable& styles = scr.styles();
     Cursor& cur = cursor();
     while (i < length) {
-        if (cur.pendingWrap || scr.row(cur.y).cells[std::size_t(cur.x)].isMulticell()
-            || scr.row(cur.y).lineSize != LineSize::Single) {
+        Row& row = scr.row(cur.y);
+        if (cur.pendingWrap || row.cells[std::size_t(cur.x)].isMulticell() || row.lineSize != LineSize::Single) {
             // Wrapping, multicell blocks and double-width lines are the full path's job.
             print(char32_t(static_cast<unsigned char>(text[i++])));
             continue;
@@ -1466,9 +1465,8 @@ void Terminal::printAscii(const char* text, std::size_t length)
         // each cell.
         const int x0 = cur.x;
         const int right = (x0 <= m_margins.right) ? m_margins.right : scr.cols() - 1;
-        Row& row = scr.row(cur.y);
         Cell* const cells = row.cells.data();
-        const std::uint32_t pen = cur.penId;
+        const std::uint32_t pen = scr.penId();
         const std::size_t room = std::size_t(right - x0 + 1);
         const std::size_t count = std::min(length - i, room);
         std::uint32_t retained = 0; // references to the pen that the run takes
@@ -1503,8 +1501,7 @@ void Terminal::printAscii(const char* text, std::size_t length)
                 // the character that wraps must not join it to what came
                 // before the run (a Prepend). The end of the run does the
                 // same for the last part.
-                m_segmenter.reset();
-                m_segmenter.breaksBefore(Unicode::Props{});
+                m_segmenter.breaksBeforeSimple();
             }
         }
         if (k == room) {
@@ -1515,9 +1512,10 @@ void Terminal::printAscii(const char* text, std::size_t length)
         }
     }
     if (m_modes.graphemeClustering) {
-        // The cluster now ends in this ASCII character.
-        m_segmenter.reset();
-        m_segmenter.breaksBefore(Unicode::Props{});
+        // The cluster now ends in this ASCII character. breaksBeforeSimple()
+        // sets every part of the state, as reset() and breaksBefore() of an
+        // ASCII character would.
+        m_segmenter.breaksBeforeSimple();
     }
 }
 
@@ -1535,6 +1533,11 @@ void Terminal::printCodepoints(const char32_t* cps, std::size_t n)
     Cursor& cur = cursor();
     Row* line = nullptr;
     int lineY = -1;
+    // The pen is interned where the first cell takes it, as print() does: a
+    // character that joins a cluster interns nothing. Printing does not
+    // change the pen, so the id holds for the rest of the run.
+    std::uint32_t pen = StyleTable::DefaultId;
+    bool havePen = false;
     for (std::size_t i = 0; i < n; ++i) {
         const char32_t cp = cps[i];
         const Unicode::Props props = cp < 0x80 ? Unicode::Props{} : propsOf(cp);
@@ -1563,14 +1566,18 @@ void Terminal::printCodepoints(const char32_t* cps, std::size_t n)
         if (m_modes.graphemeClustering) {
             m_segmenter.breaksBeforeSimple();
         }
+        if (!havePen) {
+            pen = scr.penId();
+            havePen = true;
+        }
         Cell& c = line->cells[std::size_t(cur.x)];
         const bool plainCell = !c.hasGrapheme() && !c.isSpacerHead();
         if (width == 1 && plainCell && c.width() == 1) {
             // As printAscii(): a narrow character over a narrow cell.
-            if (c.styleId() != cur.penId) {
+            if (c.styleId() != pen) {
                 scr.styles().release(c.styleId());
-                scr.styles().retain(cur.penId);
-                c.setStyleId(cur.penId);
+                scr.styles().retain(pen);
+                c.setStyleId(pen);
             }
             c.setCodepoint(cp);
         } else if (Cell* tail = width == 2 ? &line->cells[std::size_t(cur.x + 1)] : nullptr; tail && plainCell
@@ -1582,14 +1589,14 @@ void Terminal::printCodepoints(const char32_t* cps, std::size_t n)
             scr.styles().release(tail->styleId());
             c = Cell{};
             c.setCodepoint(cp);
-            c.setStyleId(cur.penId);
+            c.setStyleId(pen);
             c.setWidth(2);
             *tail = Cell{};
-            tail->setStyleId(cur.penId);
+            tail->setStyleId(pen);
             tail->setWidth(0);
-            scr.styles().retain(cur.penId, 2);
+            scr.styles().retain(pen, 2);
         } else {
-            scr.writeCell(*line, cur.x, cp, cur.penId, width); // breaks up a wide character or a block
+            scr.writeCell(*line, cur.x, cp, pen, width); // breaks up a wide character or a block
         }
         m_lastPrinted = cp;
         m_lastX = cur.x;
@@ -1659,7 +1666,7 @@ void Terminal::repeatInserting(char32_t cp, int n)
         const int k = std::min(n, room - 1);
         m_active->insertCells(row, cur.x, right, k * width, StyleTable::DefaultId);
         for (int i = 0; i < k; ++i) {
-            m_active->writeCell(row, cur.x, cp, cur.penId, width);
+            m_active->writeCell(row, cur.x, cp, m_active->penId(), width);
             cur.x += width;
         }
         // As print() leaves it: the last repeat starts a cluster marks can join.
@@ -2048,7 +2055,7 @@ void Terminal::placeMulticell(char32_t cp, std::u32string_view extra, const Mult
     for (int dy = 0; dy < height; ++dy) {
         m_active->row(cur.y + dy).lineSize = LineSize::Single;
     }
-    m_active->writeMulticell(cur.y, cur.x, cp, extra, cur.penId, params);
+    m_active->writeMulticell(cur.y, cur.x, cp, extra, m_active->penId(), params);
     cur.x += width;
     if (cur.x > right) {
         cur.x = right;
@@ -2416,7 +2423,7 @@ void Terminal::fillRect(const Params& p)
     if (!rectFromParams(p, 1, top, left, bottom, right)) {
         return;
     }
-    const std::uint32_t pen = cursor().penId;
+    const std::uint32_t pen = m_active->penId();
     for (int y = top; y <= bottom; ++y) {
         Row& row = m_active->row(y);
         for (int x = left; x <= right; ++x) {
@@ -2623,7 +2630,8 @@ void Terminal::saveCursor()
     s.y = cur.y;
     s.pendingWrap = cur.pendingWrap;
     s.originMode = m_modes.originMode;
-    const auto penId = m_active->styles().acquire(cur.pen);
+    const std::uint32_t penId = m_active->penId();
+    m_active->styles().retain(penId);
     m_active->styles().release(s.penId);
     s.penId = penId;
     s.pen = cur.pen;
@@ -3803,16 +3811,24 @@ void Terminal::setCursorStyle(int ps)
 
 void Terminal::selectGraphicRendition(const Params& p)
 {
-    Style s = cursor().pen;
-    // A hyperlink is not a graphic rendition: SGR resets leave it in place.
-    const std::uint32_t link = s.link;
+    // The pen changes in place, and its id waits for the next cell: a copy
+    // of the style, written a field at a time and read back whole, stalled
+    // the store forwarding of the processor on every SGR.
+    Style& pen = m_active->editPen();
+    // A hyperlink is not a graphic rendition: SGR resets leave it in place,
+    // and the protection too.
+    const std::uint32_t link = pen.link;
+    const std::uint16_t protection = pen.attrs & Attr::Protected;
     if (p.count == 0) {
-        s = Style{};
+        pen = Style{};
     }
-    applySgr(s, p, 0);
-    s.link = link;
-    s.attrs = std::uint16_t((s.attrs & ~Attr::Protected) | (cursor().pen.attrs & Attr::Protected));
-    m_active->setPen(s);
+    applySgr(pen, p, 0);
+    pen.link = link;
+    pen.attrs = std::uint16_t((pen.attrs & ~Attr::Protected) | protection);
+    if (pen == Style{}) {
+        // A reset needs no lookup, and the style that it ends goes now.
+        m_active->setPen(pen);
+    }
 }
 
 // --- modes -----------------------------------------------------------------
