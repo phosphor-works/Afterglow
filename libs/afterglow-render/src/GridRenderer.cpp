@@ -434,14 +434,44 @@ void FrameBuilder::buildPane(const PaneSnapshot& s, const PaneParams& p, FontSet
     // fonts (the context), the blink phase of a row with blinking text, the
     // hovered link of a row with links, and the hover range of the hover
     // row. The cursor's row under a settled block cursor and rows with extra
-    // block cursors take the cursors' text colour: they build each time.
+    // block cursors take the cursors' text colour: they build each time. A
+    // row that a scroll moved has the stamp of a row at another place: it
+    // copies that row's instances, moved by whole rows. On a pane whose top
+    // is not on a whole pixel, the moved positions could round differently,
+    // so moved rows build again there.
     RowCache::Context context{ox, oy, s.cols, cw, ch, m.baseline, dpr, p.allowSubpixel, p.backgroundAlpha};
     const bool reusing = reuse && reuse->rows.context == context && reuse->rows.rows.size() == std::size_t(drawRows);
-    m_keepRows.assign(std::size_t(drawRows), 0);
+    const bool moveRows = reusing && oy == std::floor(oy);
+    m_keepRows.assign(std::size_t(drawRows), -1);
     if (reuse) {
         RowCache& cache = reuse->rows;
+        if (reusing)
+            m_lastRows.assign(cache.rows.begin(), cache.rows.end());
         cache.context = context;
         cache.rows.resize(std::size_t(drawRows));
+        // The last build's row with a stamp: at the same place, at the place
+        // that the last moved row came from, or found in the stamps sorted.
+        bool indexed = false;
+        int shift = 0;
+        auto lastRowOf = [&](int y, std::uint64_t stamp) {
+            if (m_lastRows[std::size_t(y)].stamp == stamp)
+                return y;
+            if (!moveRows)
+                return -1;
+            if (const int guess = y + shift;
+                shift != 0 && guess >= 0 && guess < drawRows && m_lastRows[std::size_t(guess)].stamp == stamp)
+                return guess;
+            if (!indexed) {
+                m_stampIndex.clear();
+                for (int i = 0; i < drawRows; ++i)
+                    if (m_lastRows[std::size_t(i)].stamp != 0)
+                        m_stampIndex.emplace_back(m_lastRows[std::size_t(i)].stamp, i);
+                std::sort(m_stampIndex.begin(), m_stampIndex.end());
+                indexed = true;
+            }
+            const auto it = std::lower_bound(m_stampIndex.begin(), m_stampIndex.end(), std::pair{stamp, 0});
+            return it != m_stampIndex.end() && it->first == stamp ? it->second : -1;
+        };
         for (int y = 0; y < drawRows; ++y) {
             RowCache::Row& row = cache.rows[std::size_t(y)];
             const std::uint64_t stamp = s.rowStamp(y);
@@ -455,12 +485,17 @@ void FrameBuilder::buildPane(const PaneSnapshot& s, const PaneParams& p, FontSet
                 volatileRow = volatileRow || (it != extraBlocks.end() && it->first < first + std::size_t(s.cols));
             }
             const bool hoverRow = y == p.hoverRow;
-            if (reusing && stamp != 0 && !volatileRow && row.stamp == stamp
-                && (!row.blinks || row.hideBlinking == hideBlinking) && (!row.links || row.hoveredLink == p.hoveredLink)
-                && row.hoverRow == hoverRow
-                && (!hoverRow || (row.hoverStart == p.hoverColStart && row.hoverEnd == p.hoverColEnd))) {
-                m_keepRows[std::size_t(y)] = 1;
-                continue;
+            if (const int source = reusing && stamp != 0 && !volatileRow ? lastRowOf(y, stamp) : -1; source >= 0) {
+                const RowCache::Row& last = m_lastRows[std::size_t(source)];
+                if ((!last.blinks || last.hideBlinking == hideBlinking)
+                    && (!last.links || last.hoveredLink == p.hoveredLink) && last.hoverRow == hoverRow
+                    && (!hoverRow || (last.hoverStart == p.hoverColStart && last.hoverEnd == p.hoverColEnd))) {
+                    m_keepRows[std::size_t(y)] = source;
+                    if (source != y)
+                        shift = source - y;
+                    row = last;
+                    continue;
+                }
             }
             // Built again below: what it shows now.
             row.stamp = volatileRow ? 0 : stamp;
@@ -482,13 +517,19 @@ void FrameBuilder::buildPane(const PaneSnapshot& s, const PaneParams& p, FontSet
     auto layerRow = [&](int y, int layer, const auto& make) {
         const std::size_t start = out.size();
         std::optional<std::uint32_t> copiedFrom;
-        if (m_keepRows[std::size_t(y)]) {
+        if (const int source = m_keepRows[std::size_t(y)]; source >= 0) {
             if (layer == 0)
                 ++reuse->rowsKept;
-            const RowCache::Row& row = reuse->rows.rows[std::size_t(y)];
-            const auto from = reuse->previous.begin() + std::ptrdiff_t(row.start[std::size_t(layer)]);
-            out.insert(out.end(), from, from + std::ptrdiff_t(row.count[std::size_t(layer)]));
-            copiedFrom = row.start[std::size_t(layer)];
+            const RowCache::Row& last = m_lastRows[std::size_t(source)];
+            const auto from = reuse->previous.begin() + std::ptrdiff_t(last.start[std::size_t(layer)]);
+            out.insert(out.end(), from, from + std::ptrdiff_t(last.count[std::size_t(layer)]));
+            if (source == y) {
+                copiedFrom = last.start[std::size_t(layer)];
+            } else {
+                const float dy = float((y - source) * ch);
+                for (std::size_t i = start; i < out.size(); ++i)
+                    out[i].y += dy;
+            }
         } else {
             if (reuse && layer == 0)
                 ++reuse->rowsBuilt;

@@ -125,6 +125,88 @@ std::uint64_t PaneSnapshot::nextRowStamp() noexcept
     return ++counter;
 }
 
+bool PaneSnapshot::moveKeptRows()
+{
+    const int n = int(m_newKeys.size());
+    // The source of each row: the same place when the row did not change,
+    // else a kept row with its content. Rows of a scroll move by the same
+    // amount, so the place that the last moved row came from is tried first.
+    bool anyMove = false;
+    int shift = 0;
+    bool indexed = false;
+    for (int y = 0; y < n; ++y) {
+        const std::uint64_t key = m_newKeys[std::size_t(y)];
+        if (key == 0)
+            continue;
+        if (m_rowKeys[std::size_t(y)] == key) {
+            m_rowSources[std::size_t(y)] = y;
+            continue;
+        }
+        int source = -1;
+        if (const int guess = y + shift;
+            shift != 0 && guess >= 0 && guess < n && m_rowKeys[std::size_t(guess)] == key) {
+            source = guess;
+        } else {
+            if (!indexed) {
+                m_keyIndex.clear();
+                for (int s = 0; s < n; ++s)
+                    if (m_rowKeys[std::size_t(s)] != 0)
+                        m_keyIndex.emplace_back(m_rowKeys[std::size_t(s)], s);
+                std::sort(m_keyIndex.begin(), m_keyIndex.end());
+                indexed = true;
+            }
+            const auto it = std::lower_bound(m_keyIndex.begin(), m_keyIndex.end(), std::pair{key, 0});
+            if (it != m_keyIndex.end() && it->first == key)
+                source = it->second;
+        }
+        if (source < 0)
+            continue;
+        m_rowSources[std::size_t(y)] = source;
+        shift = source - y;
+        anyMove = true;
+    }
+    if (!anyMove)
+        return false;
+    m_oldFlags.assign(m_rowFlags.begin(), m_rowFlags.end());
+    m_oldStamps.assign(m_rowStamps.begin(), m_rowStamps.end());
+    // Rows that move up copy first, from the top down: each reads a row
+    // below it that no copy wrote yet. Rows that move down then copy from
+    // the bottom up. A row that moves down from a row that a row moving up
+    // writes (rows of the same content, such as blank rows, can share a
+    // source) reads a copy saved before.
+    const std::size_t width = std::size_t(cols);
+    auto rowAt = [&](int y) {
+        return cells.begin() + std::ptrdiff_t(std::size_t(y) * width);
+    };
+    m_moveTargets.assign(std::size_t(n), 0);
+    for (int y = 0; y < n; ++y)
+        if (m_rowSources[std::size_t(y)] > y)
+            m_moveTargets[std::size_t(y)] = 1;
+    m_savedRows.clear();
+    m_savedSlots.assign(std::size_t(n), -1);
+    for (int y = 0; y < n; ++y) {
+        const int source = m_rowSources[std::size_t(y)];
+        if (source >= 0 && source < y && m_moveTargets[std::size_t(source)] && m_savedSlots[std::size_t(source)] < 0) {
+            m_savedSlots[std::size_t(source)] = int(m_savedRows.size() / width);
+            m_savedRows.insert(m_savedRows.end(), rowAt(source), rowAt(source) + std::ptrdiff_t(width));
+        }
+    }
+    for (int y = 0; y < n; ++y) {
+        if (const int source = m_rowSources[std::size_t(y)]; source > y)
+            std::copy_n(rowAt(source), width, rowAt(y));
+    }
+    for (int y = n - 1; y >= 0; --y) {
+        const int source = m_rowSources[std::size_t(y)];
+        if (source < 0 || source >= y)
+            continue;
+        if (const int slot = m_savedSlots[std::size_t(source)]; slot >= 0)
+            std::copy_n(m_savedRows.begin() + std::ptrdiff_t(std::size_t(slot) * width), width, rowAt(y));
+        else
+            std::copy_n(rowAt(source), width, rowAt(y));
+    }
+    return true;
+}
+
 void PaneSnapshot::capture(const Terminal& t, const Selection* selection, const SearchHighlight& search, int extra,
                            bool reorder)
 {
@@ -244,20 +326,30 @@ void PaneSnapshot::capture(const Terminal& t, const Selection* selection, const 
     const bool keepStamps =
         reuseRows && m_rowStampsVersion == version && m_rowStamps.size() == std::size_t(captureRows);
     m_rowStamps.resize(std::size_t(captureRows));
+    m_newKeys.resize(std::size_t(captureRows));
+    for (int y = 0; y < captureRows; ++y)
+        m_newKeys[std::size_t(y)] = Screen::contentHash(scr.absoluteRow(top + std::size_t(y)));
+    // A scroll moves rows: a row keeps the cells, flags and stamp of the kept
+    // row that had its content, also at another place.
+    m_rowSources.assign(std::size_t(captureRows), -1);
+    const bool moved = reuseRows && moveKeptRows();
+    const std::uint8_t* keptFlags = moved ? m_oldFlags.data() : m_rowFlags.data();
+    const std::uint64_t* keptStamps = moved ? m_oldStamps.data() : m_rowStamps.data();
     constexpr std::uint8_t RowBlinks = 1, RowTransparent = 2;
     for (int y = 0; y < captureRows; ++y) {
         const Row& row = scr.absoluteRow(top + std::size_t(y));
         lineSizes[std::size_t(y)] = row.lineSize;
         const std::uint64_t rowId = scr.rowsDropped() + top + std::size_t(y);
         placeholders.reset();
-        const std::uint64_t rowKey = Screen::contentHash(row);
+        const std::uint64_t rowKey = m_newKeys[std::size_t(y)];
         std::uint64_t& keptKey = m_rowKeys[std::size_t(y)];
         std::uint8_t& rowFlags = m_rowFlags[std::size_t(y)];
-        if (reuseRows && rowKey != 0 && keptKey == rowKey) {
+        if (const int source = m_rowSources[std::size_t(y)]; source >= 0) {
+            keptKey = rowKey;
+            rowFlags = keptFlags[source];
             hasBlinkingText |= (rowFlags & RowBlinks) != 0;
             hasTransparentBackgrounds |= (rowFlags & RowTransparent) != 0;
-            if (!keepStamps)
-                m_rowStamps[std::size_t(y)] = nextRowStamp();
+            m_rowStamps[std::size_t(y)] = keepStamps ? keptStamps[source] : nextRowStamp();
             continue;
         }
         m_rowStamps[std::size_t(y)] = nextRowStamp();
