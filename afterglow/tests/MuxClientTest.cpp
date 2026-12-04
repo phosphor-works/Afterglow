@@ -362,8 +362,10 @@ TEST(MuxClient, APaneThatAWindowDrawsTakesFramesAsTheWindowDrawsThem)
     MuxClient::FrameStats stats;
     shown.client->setStats(&stats);
     // Lines a few milliseconds apart, each its own output of cat: far more
-    // reads of the PTY than the credit.
-    for (int i = 0; i < 40; ++i) {
+    // reads of the PTY than the credit, and than the frames that the input
+    // lets go past it (AfterglowMux::Attach::InputFrameCredit).
+    constexpr std::uint64_t credit = AfterglowMux::Attach::FrameCredit + AfterglowMux::Attach::InputFrameCredit;
+    for (int i = 0; i < 2 * int(credit); ++i) {
         ASSERT_TRUE(pane.sendInput("l" + std::to_string(i) + "\n"));
         (void)waitFor(
             [] {
@@ -373,7 +375,7 @@ TEST(MuxClient, APaneThatAWindowDrawsTakesFramesAsTheWindowDrawsThem)
     }
     ASSERT_TRUE(pane.sendInput(std::string("EN") + "D\n"));
     ASSERT_TRUE(waitFor([&] {
-        return stats.frames >= AfterglowMux::Attach::FrameCredit;
+        return stats.frames >= credit;
     })) << stats.frames;
     // No window drew them: no frame past the credit comes.
     (void)waitFor(
@@ -381,7 +383,7 @@ TEST(MuxClient, APaneThatAWindowDrawsTakesFramesAsTheWindowDrawsThem)
             return false;
         },
         300);
-    EXPECT_EQ(stats.frames, AfterglowMux::Attach::FrameCredit);
+    EXPECT_EQ(stats.frames, credit);
     EXPECT_EQ(replica().find("END"), std::string::npos) << replica();
     // A read of the text of a pane whose screens the daemon holds waits for
     // its Refresh, and gets the text as it is now.

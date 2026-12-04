@@ -361,6 +361,12 @@ private:
         /// credit back (Attach::FrameCredit, InputType::Credit). A frame
         /// takes one, also one that the channel refused.
         std::uint32_t credit = Attach::FrameCredit;
+        /// The frames that the pane may send past its credit after the
+        /// window's input for it, until the next Credit, and the frames that
+        /// went past it since the last one: together at most
+        /// Attach::InputFrameCredit.
+        std::uint32_t inputCredit = 0;
+        std::uint32_t inputFrames = 0;
         std::unique_ptr<MuxPane> closed; ///< the pane once its program exited
     };
 
