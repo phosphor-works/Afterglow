@@ -6507,13 +6507,15 @@ TEST(MuxAttach, EveryReadGetsItsAnswerAlsoPastTheEventQueue)
     const std::size_t reads =
         (PhosphorChannel::Stream::Options{}.window + std::size_t(MinEventQueue)) / PhosphorChannel::Stream::FrameCost
         + 1000;
+    // A deadline, not a count of passes: a pass with events that the window
+    // does not read returns at once, and a slow daemon takes the reads after
+    // more of them.
     std::size_t sent = 0;
-    for (int stuck = 0; sent < reads && stuck < 500;) {
+    const auto deadline = std::chrono::steady_clock::now() + 30s;
+    while (sent < reads && std::chrono::steady_clock::now() < deadline) {
         if (w.refresh(w.pane)) {
             ++sent;
-            stuck = 0;
         } else {
-            ++stuck;
             w.stream->pump(20);
             w.read();
         }
