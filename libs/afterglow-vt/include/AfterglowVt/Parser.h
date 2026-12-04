@@ -7,7 +7,6 @@
 
 #include <algorithm>
 #include <bit>
-#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -66,10 +65,26 @@ struct Params
     static constexpr int Max = 4096;
 
     std::uint16_t values[Max] = {};
-    std::bitset<Max> subMask; ///< bit i set: values[i] is a sub-parameter of values[i - 1]
-    std::bitset<Max> givenMask; ///< bit i set: values[i] had digits (an explicit 0 is not omitted)
+    /// Bit i set: values[i] is a sub-parameter of values[i - 1].
+    std::uint64_t subMask[Max / 64] = {};
+    /// Bit i set: values[i] had digits (an explicit 0 is not omitted).
+    std::uint64_t givenMask[Max / 64] = {};
     int count = 0;
     bool overflow = false;
+
+    /// Sets bit @p i of @p mask to @p on with no branch: the parser sets
+    /// both masks for every parameter, and a branch on the bit mispredicted
+    /// often in SGR lists that mix ';' and ':'.
+    static void setBit(std::uint64_t* mask, int i, bool on) noexcept
+    {
+        const int shift = i & 63;
+        std::uint64_t& word = mask[i >> 6];
+        word = (word & ~(std::uint64_t(1) << shift)) | (std::uint64_t(on) << shift);
+    }
+    static bool bit(const std::uint64_t* mask, int i) noexcept
+    {
+        return ((mask[i >> 6] >> (i & 63)) & 1) != 0;
+    }
 
     std::uint16_t at(int i, std::uint16_t fallback = 0) const
     {
@@ -82,11 +97,11 @@ struct Params
     }
     bool isSub(int i) const
     {
-        return i > 0 && i < count && subMask[std::size_t(i)];
+        return i > 0 && i < count && bit(subMask, i);
     }
     bool given(int i) const
     {
-        return i < count && givenMask[std::size_t(i)];
+        return i < count && bit(givenMask, i);
     }
 };
 
@@ -516,8 +531,8 @@ private:
     {
         if (m_params.count < Params::Max) {
             // Both bits are written: clearSequence() leaves stale ones behind.
-            m_params.subMask.set(std::size_t(m_params.count), m_nextIsSub);
-            m_params.givenMask.set(std::size_t(m_params.count), m_paramActive);
+            Params::setBit(m_params.subMask, m_params.count, m_nextIsSub);
+            Params::setBit(m_params.givenMask, m_params.count, m_paramActive);
             m_params.values[m_params.count++] = m_current;
         } else {
             m_params.overflow = true;

@@ -37,9 +37,16 @@ struct Cursor
     int y = 0;
     /// The cursor sits past the right margin; the next print wraps first.
     bool pendingWrap = false;
+    /// The rendition of the next cells. SGR edits it in place
+    /// (Screen::editPen()); Screen::penId() gives its interned id.
     Style pen;
-    /// Interned id of @ref pen. The cursor owns one reference to it.
-    std::uint32_t penId = StyleTable::DefaultId;
+    /// Interned id of @ref pen, unless @ref penStale. The cursor owns one
+    /// reference to it. Read it through Screen::penId().
+    std::uint32_t penRef = StyleTable::DefaultId;
+    /// @ref pen changed after @ref penRef was interned. Its link did not:
+    /// only Screen::setPen() changes the link, and it interns at once, so
+    /// the style of penRef keeps the link alive.
+    bool penStale = false;
 };
 
 struct SavedCursor
@@ -170,7 +177,24 @@ public:
     SavedCursor savedCursor;
     bool hasSavedCursor = false;
 
+    /// Sets the pen and interns it at once.
     void setPen(const Style& style);
+    /// The pen, for a change that keeps its link (SGR). Its id is interned
+    /// again when something next needs it: a program that sends several SGR
+    /// sequences before a character pays for one lookup, not one each.
+    Style& editPen() noexcept
+    {
+        cursor.penStale = true;
+        return cursor.pen;
+    }
+    /// The interned id of the pen, for the cells that it writes.
+    std::uint32_t penId()
+    {
+        if (cursor.penStale) {
+            internPen();
+        }
+        return cursor.penRef;
+    }
 
     // Cell mutation --------------------------------------------------------
 
@@ -323,6 +347,7 @@ public:
     }
 
 private:
+    void internPen();
     /// Clears @p left to @p right of a row that a scroll within the margins
     /// left: its blocks moved with the rows, and what is left of them here is
     /// a copy, or the remnant of a block that left whose other rows the copy

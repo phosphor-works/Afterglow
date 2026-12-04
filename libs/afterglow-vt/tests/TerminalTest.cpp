@@ -136,6 +136,33 @@ TEST(Terminal, LinesThatLeaveTheHistoryReleaseTheirStyles)
     EXPECT_EQ(t.t.screen().styles().liveCount(), 1u + 3u);
 }
 
+TEST(Terminal, AHistoryRowKeepsItsCellsUpToItsLastNonBlank)
+{
+    // The trailing blanks go, four cells at a time where it can: each end
+    // of the text in a row of 13 cells, ASCII text, colored text, and a
+    // blank with a background after the text, which stays.
+    for (int length = 0; length <= 13; ++length) {
+        for (int kind = 0; kind < 3; ++kind) {
+            Term t(13, 2, 10);
+            std::string line;
+            if (kind == 1) {
+                line = "\x1b[31m";
+            }
+            line += std::string(std::size_t(length), 'x');
+            int kept = length;
+            if (kind == 2 && length < 13) {
+                line += "\x1b[41m \x1b[0m";
+                kept = length + 1;
+            }
+            t.feed(line + "\x1b[0m\r\n\n");
+            const Screen& s = t.t.screen();
+            ASSERT_EQ(s.historySize(), 1u) << length << " " << kind;
+            EXPECT_EQ(s.absoluteRow(0).size(), kept) << length << " " << kind;
+            EXPECT_EQ(rowText(s, s.absoluteRow(0)), std::string(std::size_t(length), 'x')) << length << " " << kind;
+        }
+    }
+}
+
 TEST(Terminal, CharactersThatShareACacheSlotKeepTheirOwnWidths)
 {
     // U+4E00 and U+0100 have the same low byte: the wide one must not give

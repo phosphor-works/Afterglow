@@ -3135,7 +3135,8 @@ TEST(StateSync, TheFramesKeepTheirBytes)
     // the alternate screen, in budgets that make rows wait. The writer can
     // find the changed rows another way, but the frames stay the same bytes
     // and the replica the same terminal. Change the digest only with a
-    // change of the format.
+    // change of the format, or of the style ids that the terminal gives (an
+    // SGR interns the pen when a cell takes it, not at once).
     const std::vector<std::string> pieces = {
         "abc ",
         "hello world ",
@@ -3216,8 +3217,8 @@ TEST(StateSync, TheFramesKeepTheirBytes)
         ASSERT_TRUE(p.sync(&error)) << "seed " << seed << ": " << error;
         EXPECT_EQ(differs(p.source, p.replica), "") << "seed " << seed;
     }
-    EXPECT_EQ(bytes, 304426u);
-    EXPECT_EQ(digest, 13384064554613431793u);
+    EXPECT_EQ(bytes, 297128u);
+    EXPECT_EQ(digest, 17328488543820923580u);
 }
 
 TEST(StateSync, ARowThatLostItsGraphemesIsNotSentAgain)

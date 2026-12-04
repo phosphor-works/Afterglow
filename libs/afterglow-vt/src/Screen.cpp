@@ -16,10 +16,14 @@
 
 #include <xxhash.h>
 
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
+
 namespace AfterglowVt {
 
 namespace {
-bool isBlank(const Cell& c)
+constexpr bool isBlank(const Cell& c)
 {
     return c.isEmpty() && c.styleId() == StyleTable::DefaultId && !c.hasGrapheme() && c.width() == 1;
 }
@@ -98,9 +102,38 @@ std::vector<Cell> toRichText(Row& row, std::size_t keep)
 
 // A blank cell that a compact row does not store. A spacer head is kept:
 // reflow must not read its column as a blank cell of the line.
-bool isDroppableBlank(const Cell& c)
+constexpr bool isDroppableBlank(const Cell& c)
 {
     return isBlank(c) && !c.isSpacerHead();
+}
+
+// The cells of @p row before its droppable blanks. Most of a row past its
+// text is Cell{}, which is droppable: four cells at a time are compared
+// with it as a whole (SSE2, which x86-64 always has), and the cells test
+// field by field only near the text.
+std::size_t keptCells(const Row& row)
+{
+    const Cell* const cells = row.cells.data();
+    std::size_t keep = row.cells.size();
+    static_assert(isDroppableBlank(Cell{}));
+    static_assert(sizeof(Cell) == 8);
+    constexpr Cell blank{};
+#if defined(__SSE2__)
+    const __m128i pair = _mm_set_epi32(int(blank.rawPacked()), int(blank.rawCodepoint()), int(blank.rawPacked()),
+                                       int(blank.rawCodepoint()));
+    while (keep >= 4) {
+        const auto* const c = reinterpret_cast<const __m128i*>(cells + keep - 4);
+        const __m128i same =
+            _mm_and_si128(_mm_cmpeq_epi32(_mm_loadu_si128(c), pair), _mm_cmpeq_epi32(_mm_loadu_si128(c + 1), pair));
+        if (_mm_movemask_epi8(same) != 0xFFFF)
+            break;
+        keep -= 4;
+    }
+#endif
+    while (keep > 0 && isDroppableBlank(cells[keep - 1])) {
+        --keep;
+    }
+    return keep;
 }
 } // namespace
 
@@ -126,9 +159,18 @@ Screen::~Screen()
 void Screen::setPen(const Style& style)
 {
     const std::uint32_t id = m_styles.acquire(style);
-    m_styles.release(cursor.penId);
+    m_styles.release(cursor.penRef);
     cursor.pen = style;
-    cursor.penId = id;
+    cursor.penRef = id;
+    cursor.penStale = false;
+}
+
+void Screen::internPen()
+{
+    const std::uint32_t id = m_styles.acquire(cursor.pen);
+    m_styles.release(cursor.penRef);
+    cursor.penRef = id;
+    cursor.penStale = false;
 }
 
 // --- cell primitives -------------------------------------------------------
@@ -672,10 +714,7 @@ void Screen::compact(Row& row)
         row.plain = row.plain || !row.rich;
         return;
     }
-    std::size_t keep = row.cells.size();
-    while (keep > 0 && isDroppableBlank(row.cells[keep - 1])) {
-        --keep;
-    }
+    std::size_t keep = keptCells(row);
     if (fitsText(row, row.cells.data(), keep)) {
         toText(row, keep);
         return;
@@ -696,10 +735,7 @@ void Screen::compactLater(std::size_t index)
         row.plain = row.plain || !row.rich;
         return;
     }
-    std::size_t keep = row.cells.size();
-    while (keep > 0 && isDroppableBlank(row.cells[keep - 1])) {
-        --keep;
-    }
+    std::size_t keep = keptCells(row);
     if (fitsText(row, row.cells.data(), keep)) {
         toText(row, keep);
         return;
@@ -720,10 +756,7 @@ std::vector<Cell> Screen::retireTopRow()
         row.plain = row.plain || !row.rich;
         return {};
     }
-    std::size_t keep = row.cells.size();
-    while (keep > 0 && isDroppableBlank(row.cells[keep - 1])) {
-        --keep;
-    }
+    std::size_t keep = keptCells(row);
     // The full-width buffer goes back to the caller, for the new bottom row.
     if (fitsText(row, row.cells.data(), keep))
         return toText(row, keep);

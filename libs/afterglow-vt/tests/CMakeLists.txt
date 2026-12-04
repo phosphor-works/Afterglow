@@ -15,6 +15,7 @@ add_executable(afterglow_vt_tests
     KeyNamesTest.cpp
     NotificationTest.cpp
     ParserTest.cpp
+    PenTest.cpp
     ProgramStatusTest.cpp
     ScreenTest.cpp
     SearchTest.cpp
