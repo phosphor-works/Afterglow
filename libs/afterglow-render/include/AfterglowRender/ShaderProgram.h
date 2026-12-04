@@ -295,9 +295,10 @@ using ShaderParameterMap = QHash<QString, ShaderParameterValues>;
 class AFTERGLOWRENDER_EXPORT ShaderProgram
 {
 public:
-    /// Compiles @p source. Returns nullptr and sets @p error on failure.
-    /// A final pass (this source) may not carry mesh geometry or a depth
-    /// output: those belong to buffer passes.
+    /// Compiles the pack @p source as a graph (packGraph()): its buffers are
+    /// the passes before the last one. Returns nullptr and sets @p error on
+    /// failure. A final pass (this source) may not carry mesh geometry or a
+    /// depth output: those belong to buffer passes.
     static std::shared_ptr<ShaderProgram> compile(const ShaderProgramSource& source, QString* error);
     /// Compiles the passes of @p spec, a render graph with the ID @p graph.
     /// Returns the pass that writes "out", which holds the others (graph()),
@@ -329,16 +330,6 @@ public:
     static void sceneMatrices(const std::vector<ShaderSceneObject>& objects, const std::array<float, 32>& params,
                               double time, TerminalSceneUniforms& out);
 
-    const auto& buffers() const noexcept
-    {
-        return m_buffers;
-    }
-    /// A buffer pass's settings (scale, format, filter, wrap, feedback). Its
-    /// code and geometry live in buffers()[i] and are not kept here.
-    const ShaderBufferSource& bufferSettings(std::size_t i) const
-    {
-        return m_bufferSettings.at(i);
-    }
     const auto& images() const noexcept
     {
         return m_images;
@@ -397,7 +388,9 @@ public:
     {
         return m_id;
     }
-    /// The render graph that this program ends, or null for a pack.
+    /// The render graph that this program ends: a script graph, or the
+    /// graph of a pack (GraphProgram::pack()). Null only for a pass of a
+    /// graph.
     const GraphProgram* graph() const noexcept
     {
         return m_graph.get();
@@ -435,8 +428,8 @@ public:
         return copy;
     }
     /// A copy that draws with @p values over its own parameter values: the
-    /// configured values of a pack, without compiling it again. Its buffer
-    /// passes and shaders are this program's.
+    /// configured values of a pack, without compiling it again. Its graph
+    /// and shaders are this program's.
     std::shared_ptr<const ShaderProgram> withValues(const ShaderParameterValues& values) const
     {
         auto copy = std::make_shared<ShaderProgram>(*this);
@@ -527,9 +520,10 @@ public:
 private:
     static std::shared_ptr<ShaderProgram> compileStage(const ShaderProgramSource& source, QString* error,
                                                        bool bufferPass);
-
-    std::vector<std::shared_ptr<ShaderProgram>> m_buffers;
-    std::vector<ShaderBufferSource> m_bufferSettings;
+    /// compileGraph() of a script graph, or of the pack @p pack (its
+    /// parameters, images and flags), when it is not null.
+    static std::shared_ptr<ShaderProgram> compileGraph(const GraphSpec& spec, std::uint64_t graph,
+                                                       const ShaderProgramSource* pack, QString* error);
     std::array<QImage, MaxShaderImages> m_images;
     std::array<QString, MaxShaderImages> m_imagePaths;
     QShader m_shader;

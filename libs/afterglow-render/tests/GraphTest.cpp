@@ -1281,3 +1281,187 @@ TEST(GraphMemory, AMeshPassCountsItsDepthItsSamplesAndItsVertices)
     EXPECT_EQ(program->graph()->memory(QSize(100, 50)),
               pixels * 8 + pixels * 8 + 6 * sizeof(ShaderMeshVertex) + buffer);
 }
+
+namespace {
+
+/// A pack with @p count buffers, as the loader gives it: buffer i draws
+/// "pTerminal", the pack's own shader reads them.
+ShaderProgramSource packSource(std::size_t count)
+{
+    ShaderProgramSource source;
+    source.id = QStringLiteral("pack");
+    source.code = "#include <terminal_multipass.glsl>\nvec4 pTerminal(vec2 uv){return texture(iChannel0, uv);}";
+    for (std::size_t i = 0; i < count; ++i) {
+        ShaderBufferSource buffer;
+        buffer.code = "vec4 pTerminal(vec2 uv){return vec4(0.5);}";
+        buffer.scale = 0.5f;
+        buffer.halfFloat = false;
+        source.buffers.push_back(buffer);
+    }
+    return source;
+}
+
+/// The input of a pack pass: "c" this frame, "p" the last frame, then the target.
+std::string inputOf(const std::optional<GraphInput>& input)
+{
+    if (!input)
+        return "none";
+    return (input->previous ? "p " : "c ") + input->target.toStdString();
+}
+
+std::string channelsOf(const GraphPass& pass)
+{
+    std::string text;
+    for (const auto& [name, input] : pass.inputs)
+        text += (text.empty() ? "" : ", ") + name.toStdString() + "=" + inputOf(input);
+    return text;
+}
+
+} // namespace
+
+// A pack is a graph: buffer i is pass and target "buffer<i>", and its own
+// shader is the last pass, "final". Channel j of pass i reads buffer j at this
+// frame when j < i, and at the last frame otherwise. The final pass reads
+// every buffer at this frame.
+TEST(GraphPack, BuffersBecomePassesWithTheChannelRuleOfPacks)
+{
+    ShaderProgramSource source = packSource(3);
+    source.buffers[1].feedback = true;
+    source.buffers[2].halfFloat = true;
+    source.buffers[2].nearest = true;
+    source.buffers[2].wrap = ShaderWrap::Repeat;
+    source.windowBackground = true;
+    const GraphSpec spec = packGraph(source);
+    EXPECT_TRUE(spec.pack);
+    EXPECT_TRUE(spec.windowBackground);
+    ASSERT_EQ(spec.passes.size(), 4u);
+    ASSERT_EQ(spec.targets.size(), 3u);
+    const GraphTarget& third = spec.targets.at(QStringLiteral("buffer2"));
+    EXPECT_EQ(third.format, GraphFormat::Rgba16f);
+    EXPECT_TRUE(third.nearest);
+    EXPECT_EQ(third.wrap, ShaderWrap::Repeat);
+    EXPECT_FLOAT_EQ(third.scale, 0.5f);
+    EXPECT_EQ(spec.targets.at(QStringLiteral("buffer0")).format, GraphFormat::Rgba8);
+    EXPECT_TRUE(spec.targets.at(QStringLiteral("buffer1")).feedback);
+    EXPECT_FALSE(spec.targets.at(QStringLiteral("buffer0")).feedback);
+    EXPECT_EQ(channelsOf(spec.passes[0]), "buffer0=p buffer0, buffer1=p buffer1, buffer2=p buffer2");
+    EXPECT_EQ(channelsOf(spec.passes[1]), "buffer0=c buffer0, buffer1=p buffer1, buffer2=p buffer2");
+    EXPECT_EQ(channelsOf(spec.passes[2]), "buffer0=c buffer0, buffer1=c buffer1, buffer2=p buffer2");
+    EXPECT_EQ(channelsOf(spec.passes[3]), "buffer0=c buffer0, buffer1=c buffer1, buffer2=c buffer2");
+    EXPECT_EQ(spec.passes[3].name, QStringLiteral("final"));
+    EXPECT_EQ(spec.passes[3].output, QStringLiteral("out"));
+    for (const GraphPass& pass : spec.passes)
+        EXPECT_FALSE(pass.depth) << pass.name.toStdString();
+    // The last frame of a buffer with no feedback is zeros in a pack: valid.
+    EXPECT_EQ(refusal(spec), "");
+}
+
+TEST(GraphPack, APackWithNoBuffersIsItsOwnShader)
+{
+    ShaderProgramSource source = packSource(0);
+    source.vertexCode = "vec4 pVertex(vec2 uv){return vec4(uv * 2.0 - 1.0, 0.0, 1.0);}";
+    const GraphSpec spec = packGraph(source);
+    ASSERT_EQ(spec.passes.size(), 1u);
+    EXPECT_TRUE(spec.targets.empty());
+    EXPECT_EQ(spec.passes[0].quadVertex, source.vertexCode);
+    EXPECT_TRUE(spec.passes[0].inputs.empty());
+    QString error;
+    const auto program = ShaderProgram::compile(source, &error);
+    ASSERT_TRUE(program) << error.toStdString();
+    ASSERT_TRUE(program->graph());
+    EXPECT_TRUE(program->graph()->pack());
+    EXPECT_EQ(program->graph()->passes().size(), 1u);
+}
+
+// uDepthBuffer: before pass 0 the last frame of buffer 0's depth, then the
+// depth of the newest earlier pass that has one. The final pass reads the
+// newest.
+TEST(GraphPack, DepthOutputsAreAuxiliaryTargetsAndUDepthBufferFollowsThem)
+{
+    ShaderProgramSource source = packSource(3);
+    source.buffers[1].depthBuffer = true;
+    GraphSpec spec = packGraph(source);
+    ASSERT_EQ(spec.targets.size(), 4u);
+    EXPECT_TRUE(spec.targets.contains(QStringLiteral("depth1")));
+    EXPECT_EQ(spec.passes[1].auxOutput, QStringLiteral("depth1"));
+    EXPECT_TRUE(spec.passes[0].auxOutput.isEmpty());
+    EXPECT_EQ(inputOf(spec.passes[0].depth), "none");
+    EXPECT_EQ(inputOf(spec.passes[1].depth), "none");
+    EXPECT_EQ(inputOf(spec.passes[2].depth), "c depth1");
+    EXPECT_EQ(inputOf(spec.passes[3].depth), "c depth1");
+    EXPECT_EQ(refusal(spec), "");
+
+    source = packSource(2);
+    source.useDepthBuffer = true;
+    source.buffers[0].feedback = true;
+    spec = packGraph(source);
+    EXPECT_TRUE(spec.targets.at(QStringLiteral("depth0")).feedback);
+    EXPECT_EQ(inputOf(spec.passes[0].depth), "p depth0");
+    EXPECT_EQ(inputOf(spec.passes[1].depth), "c depth0");
+    EXPECT_EQ(inputOf(spec.passes[2].depth), "c depth1");
+    EXPECT_EQ(refusal(spec), "");
+}
+
+TEST(GraphPack, AMeshBufferIsAMeshPassWithTheSamplesOnItsTarget)
+{
+    ShaderProgramSource source = packSource(1);
+    source.buffers[0].geometry.vertexCode = "void main(){gl_Position=vec4(0);}";
+    source.buffers[0].geometry.vertexCount = 36;
+    source.buffers[0].geometry.instances = 3;
+    source.buffers[0].geometry.samples = 4;
+    const GraphSpec spec = packGraph(source);
+    ASSERT_EQ(spec.passes.size(), 2u);
+    EXPECT_EQ(spec.passes[0].kind, GraphPass::Kind::Mesh);
+    EXPECT_EQ(spec.passes[0].vertexCount, 36);
+    EXPECT_EQ(spec.passes[0].instances, 3);
+    EXPECT_EQ(spec.targets.at(QStringLiteral("buffer0")).samples, 4);
+    EXPECT_EQ(refusal(spec), "");
+}
+
+// The rules of packs stay for packs: a script graph still refuses the last
+// frame of a target with no feedback, and a uDepthBuffer input.
+TEST(GraphPack, PackRulesDoNotApplyToScriptGraphs)
+{
+    GraphSpec spec = packGraph(packSource(1));
+    spec.pack = false;
+    EXPECT_REFUSED(spec, "feedback");
+    spec = feedbackSpec();
+    spec.passes.back().depth = targetInput("trail");
+    EXPECT_REFUSED(spec, "uDepthBuffer");
+    // A pack graph compiles only with its pack.
+    QString error;
+    EXPECT_FALSE(ShaderProgram::compileGraph(packGraph(packSource(1)), 1, &error));
+    EXPECT_FALSE(error.isEmpty());
+}
+
+TEST(GraphPack, APackCompilesAsAGraphWithItsSettingsOnTheLastPass)
+{
+    ShaderProgramSource source = packSource(2);
+    source.highDynamicRange = true;
+    source.settleSeconds = 2.5f;
+    source.params[3] = 0.25f;
+    QString error;
+    const auto program = ShaderProgram::compile(source, &error);
+    ASSERT_TRUE(program) << error.toStdString();
+    const GraphProgram* graph = program->graph();
+    ASSERT_TRUE(graph);
+    EXPECT_TRUE(graph->pack());
+    EXPECT_TRUE(program->requiresHdr());
+    EXPECT_EQ(program->params()[3], 0.25f);
+    // A pass of a pack has no GraphPass block: its main() is the pack's own.
+    EXPECT_FALSE(program->graphStage());
+    ASSERT_EQ(graph->passes().size(), 3u);
+    for (std::size_t i = 0; i < 2; ++i) {
+        ASSERT_TRUE(graph->passes()[i].program);
+        EXPECT_FALSE(graph->passes()[i].program->graphStage());
+        EXPECT_EQ(graph->passes()[i].program->params()[3], 0.25f);
+    }
+    EXPECT_EQ(graph->passes()[1].channels[0].source, GraphProgram::Channel::Source::Current);
+    EXPECT_EQ(graph->passes()[1].channels[1].source, GraphProgram::Channel::Source::Previous);
+    // The old limits of buffers stay: at most 8, each with code and a scale.
+    source = packSource(9);
+    EXPECT_FALSE(ShaderProgram::compile(source, &error));
+    source = packSource(1);
+    source.buffers[0].scale = 2.0f;
+    EXPECT_FALSE(ShaderProgram::compile(source, &error));
+}

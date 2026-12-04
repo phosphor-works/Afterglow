@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Phosphor Works Team
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "shaders/ShaderControls.h"
+#include <AfterglowRender/GraphProgram.h>
 #include <QCoreApplication>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -81,6 +82,104 @@ TEST_F(ShaderControlsTest, EveryBundledAndExamplePackCompiles)
     }
 }
 
+namespace {
+/// The graph of @p program in one line: each target with its scale, format,
+/// filter, wrap, feedback and samples, then each pass with its kind, its
+/// channels ("c" this frame, "p" the last frame), its uDepthBuffer, its
+/// output and its auxiliary output.
+std::string graphShape(const ShaderProgram& program)
+{
+    const GraphProgram* graph = program.graph();
+    if (!graph)
+        return "no graph";
+    QStringList parts;
+    for (const GraphProgram::Target& target : graph->targets()) {
+        const GraphTarget& t = target.settings;
+        parts << QStringLiteral("%1 %2 %3 %4 %5%6 x%7")
+                     .arg(target.name)
+                     .arg(double(t.scale))
+                     .arg(t.format == GraphFormat::Rgba16f ? QStringLiteral("rgba16f") : QStringLiteral("rgba8"))
+                     .arg(t.nearest ? QStringLiteral("nearest") : QStringLiteral("linear"))
+                     .arg(t.wrap == ShaderWrap::Repeat       ? QStringLiteral("repeat")
+                              : t.wrap == ShaderWrap::Mirror ? QStringLiteral("mirror")
+                                                             : QStringLiteral("clamp"))
+                     .arg(t.feedback ? QStringLiteral(" feedback") : QString())
+                     .arg(t.samples);
+    }
+    const auto name = [&](int target) {
+        return target < 0 ? QStringLiteral("out") : graph->targets()[std::size_t(target)].name;
+    };
+    const auto channel = [&](const GraphProgram::Channel& c) {
+        if (c.source == GraphProgram::Channel::Source::Terminal)
+            return QStringLiteral("terminal");
+        return (c.source == GraphProgram::Channel::Source::Current ? QStringLiteral("c ") : QStringLiteral("p "))
+            + name(c.target);
+    };
+    for (const GraphProgram::Pass& pass : graph->passes()) {
+        QStringList channels;
+        for (const GraphProgram::Channel& c : pass.channels)
+            channels << channel(c);
+        const bool mesh = pass.program && pass.program->meshPass();
+        parts << QStringLiteral("%1 %2 [%3] depth %4 -> %5%6")
+                     .arg(pass.name,
+                          pass.compute ? QStringLiteral("compute")
+                              : mesh   ? QStringLiteral("mesh")
+                                       : QStringLiteral("fragment"))
+                     .arg(channels.join(QStringLiteral(", ")))
+                     .arg(pass.depth.target < 0 ? QStringLiteral("none") : channel(pass.depth))
+                     .arg(name(pass.output))
+                     .arg(pass.aux < 0 ? QString() : QStringLiteral(" + ") + name(pass.aux));
+    }
+    return parts.join(QStringLiteral("; ")).toStdString();
+}
+} // namespace
+
+// The loader turns the shape keys of each pack (bufferShaders and the keys
+// beside them) into a graph in memory: buffer i is pass and target
+// "buffer<i>", channel j reads buffer j at this frame when an earlier pass
+// wrote it and at the last frame otherwise, and the pack's own shader is the
+// pass "final", which reads every buffer at this frame. Buffers are
+// rgba16f unless halfFloatBuffers is false.
+TEST_F(ShaderControlsTest, EveryPackOfTheRepositoryBecomesItsExpectedGraph)
+{
+    const std::map<QString, std::string> expected{
+        {QStringLiteral("phosphor-depths"),
+         "buffer0 0.5 rgba16f linear clamp x1; buffer0 fragment [p buffer0] depth none -> buffer0; final fragment [c "
+         "buffer0] depth none -> out"},
+        {QStringLiteral("orrery"),
+         "buffer0 0.5 rgba16f linear clamp x4; buffer0 mesh [p buffer0] depth none -> buffer0; final fragment [c "
+         "buffer0] depth none -> out"},
+        {QStringLiteral("mesh-reactor"),
+         "buffer0 0.75 rgba16f linear clamp x2; buffer0 mesh [p buffer0] depth none -> buffer0; final fragment [c "
+         "buffer0] depth none -> out"},
+        {QStringLiteral("feedback-glow"),
+         "buffer0 0.5 rgba16f linear clamp feedback x1; buffer0 fragment [p buffer0] depth none -> buffer0; final "
+         "fragment [c buffer0] depth none -> out"},
+        {QStringLiteral("depth-trails"),
+         "buffer0 0.5 rgba16f linear mirror feedback x1; buffer1 0.5 rgba16f linear clamp feedback x1; depth0 0.5 "
+         "rgba16f linear mirror feedback x1; depth1 0.5 rgba16f linear clamp feedback x1; buffer0 fragment [p "
+         "buffer0, p buffer1] depth p depth0 -> buffer0 + depth0; buffer1 fragment [c buffer0, p buffer1] depth c "
+         "depth0 -> buffer1 + depth1; final fragment [c buffer0, c buffer1] depth c depth1 -> out"},
+    };
+    ASSERT_FALSE(copiedPacks.isEmpty());
+    for (const auto& pack : std::as_const(copiedPacks)) {
+        SCOPED_TRACE(pack.toStdString());
+        ShaderLibrary::Refs refs;
+        refs.background = {pack};
+        const auto result = library.build(refs, {});
+        ASSERT_EQ(result.background.size(), 1u);
+        const ShaderProgram& program = *result.background.front();
+        ASSERT_TRUE(program.graph());
+        EXPECT_TRUE(program.graph()->pack());
+        const auto it = expected.find(pack);
+        // A pack with no buffers is one pass, its own shader.
+        EXPECT_EQ(graphShape(program),
+                  it != expected.end() ? it->second : std::string("final fragment [] depth none -> out"));
+    }
+    for (const auto& [pack, shape] : expected)
+        EXPECT_TRUE(copiedPacks.contains(pack)) << pack.toStdString();
+}
+
 TEST_F(ShaderControlsTest, InstancesAreDistinctAndUpdatesNeverRecompile)
 {
     EXPECT_NE(id(), id(1));
@@ -107,10 +206,11 @@ TEST_F(ShaderControlsTest, ConfiguredValuesApplyWithoutCompilingAgain)
     ASSERT_EQ(low.window.size(), 1u);
     ASSERT_EQ(high.window.size(), 1u);
     ASSERT_EQ(defaults.window.size(), 1u);
-    ASSERT_FALSE(low.window[0]->buffers().empty());
-    // One compile for the pack: each configuration is a copy that shares its passes.
-    EXPECT_EQ(low.window[0]->buffers()[0], high.window[0]->buffers()[0]);
-    EXPECT_EQ(low.window[0]->buffers()[0], defaults.window[0]->buffers()[0]);
+    ASSERT_TRUE(low.window[0]->graph());
+    ASSERT_EQ(low.window[0]->graph()->passes().size(), 2u);
+    // One compile for the pack: each configuration is a copy that shares its graph.
+    EXPECT_EQ(low.window[0]->graph(), high.window[0]->graph());
+    EXPECT_EQ(low.window[0]->graph(), defaults.window[0]->graph());
     int slot = -1;
     for (const auto& parameter : library.parameters(QStringLiteral("feedback-glow")))
         if (parameter.toMap().value(QStringLiteral("id")) == QStringLiteral("strength"))
@@ -545,11 +645,13 @@ TEST_F(ShaderControlsTest, MultipleBufferMetadataPreservesSamplerModes)
     const auto result = library.build(refs, {});
     ASSERT_EQ(result.background.size(), 1u);
     const auto& program = *result.background.front();
-    ASSERT_EQ(program.buffers().size(), 2u);
-    EXPECT_EQ(program.bufferSettings(0).wrap, ShaderWrap::Repeat);
-    EXPECT_EQ(program.bufferSettings(1).wrap, ShaderWrap::Mirror);
-    EXPECT_TRUE(program.bufferSettings(0).nearest);
-    EXPECT_FALSE(program.bufferSettings(1).nearest);
+    ASSERT_TRUE(program.graph());
+    const auto& targets = program.graph()->targets();
+    ASSERT_EQ(targets.size(), 2u);
+    EXPECT_EQ(targets[0].settings.wrap, ShaderWrap::Repeat);
+    EXPECT_EQ(targets[1].settings.wrap, ShaderWrap::Mirror);
+    EXPECT_TRUE(targets[0].settings.nearest);
+    EXPECT_FALSE(targets[1].settings.nearest);
 }
 
 TEST_F(ShaderControlsTest, DecodedImageBudgetRejectsWholeUpdate)
@@ -840,12 +942,12 @@ TEST(ShaderGeometryPacks, LoadsImportedMeshesAndRejectsInvalidMetadata)
         const auto chains = library.build(refs, {});
         EXPECT_EQ(chains.background.size(), cases[i].second ? 1u : 0u) << i;
         if (i == 0 && !chains.background.empty()) {
-            const auto& mesh = chains.background[0]->buffers()[0]->geometry();
+            const auto& mesh = chains.background[0]->graph()->passes()[0].program->geometry();
             EXPECT_EQ(mesh.vertices.size(), 3u);
             EXPECT_EQ(mesh.instances, 2);
         }
         if (i == 10 && !chains.background.empty()) {
-            const auto& scene = chains.background[0]->buffers()[0]->geometry();
+            const auto& scene = chains.background[0]->graph()->passes()[0].program->geometry();
             ASSERT_EQ(scene.objects.size(), 2u);
             EXPECT_EQ(scene.objects[0].vertexCount, 0);
             EXPECT_EQ(scene.objects[0].spin[1].slot, 0);

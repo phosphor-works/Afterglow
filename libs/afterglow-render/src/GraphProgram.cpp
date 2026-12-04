@@ -345,8 +345,11 @@ bool GraphProgram::validate(const GraphSpec& spec, QString* error, const GraphCa
     const int storagePerPass = std::clamp(caps.storagePerPass, 0, GraphLimits::StoragePerPass);
     if (spec.passes.empty() || spec.passes.size() > std::size_t(GraphLimits::Passes))
         return fail(error, QStringLiteral("A graph has 1 to 16 passes"));
-    if (spec.targets.size() > std::size_t(GraphLimits::Targets))
-        return fail(error, QStringLiteral("A graph has at most 8 targets"));
+    // A pack keeps the limits of pack buffers: a color and a depth target for
+    // each, and no limit on the size of its files.
+    const int targetLimit = spec.pack ? GraphLimits::PackTargets : GraphLimits::Targets;
+    if (spec.targets.size() > std::size_t(targetLimit))
+        return fail(error, QStringLiteral("A graph has at most %1 targets").arg(targetLimit));
     if (spec.includes.size() > std::size_t(GraphLimits::Includes))
         return fail(error, QStringLiteral("A graph has at most 16 includes"));
     qsizetype bytes = 0;
@@ -399,9 +402,9 @@ bool GraphProgram::validate(const GraphSpec& spec, QString* error, const GraphCa
                 return fail(error, QStringLiteral("Two passes have the name %1").arg(pass.name));
         if (pass.code.trimmed().isEmpty())
             return fail(error, QStringLiteral("Pass %1 has no code").arg(pass.name));
-        if (pass.code.size() > GraphLimits::StageBytes || pass.quadVertex.size() > GraphLimits::StageBytes)
-            return fail(error, QStringLiteral("Pass %1: each stage is at most 64 KiB").arg(pass.name));
-        if (pass.vertex.size() > GraphLimits::StageBytes)
+        if (!spec.pack
+            && (pass.code.size() > GraphLimits::StageBytes || pass.quadVertex.size() > GraphLimits::StageBytes
+                || pass.vertex.size() > GraphLimits::StageBytes))
             return fail(error, QStringLiteral("Pass %1: each stage is at most 64 KiB").arg(pass.name));
         bytes += pass.code.size() + pass.quadVertex.size() + pass.vertex.size();
         if (compute) {
@@ -492,7 +495,8 @@ bool GraphProgram::validate(const GraphSpec& spec, QString* error, const GraphCa
                             QStringLiteral("Pass %1, input %2 reads \"%3\", which is not a target")
                                 .arg(pass.name, name, input.target));
             if (input.previous) {
-                if (!target->second.feedback)
+                // A pack reads zeros there, as a pack buffer without feedback does.
+                if (!target->second.feedback && !spec.pack)
                     return fail(error,
                                 QStringLiteral("Pass %1, input %2 reads the last frame of %3, which has no feedback")
                                     .arg(pass.name, name, input.target));
@@ -502,6 +506,19 @@ bool GraphProgram::validate(const GraphSpec& spec, QString* error, const GraphCa
                                            "previous frame, or move the pass")
                                 .arg(pass.name, name, input.target));
             }
+        }
+        if (pass.depth) {
+            if (!spec.pack)
+                return fail(error, QStringLiteral("Pass %1 reads uDepthBuffer, and only a pack does").arg(pass.name));
+            const auto target = spec.targets.find(pass.depth->target);
+            if (pass.depth->kind != GraphInput::Kind::Target || target == spec.targets.end())
+                return fail(error,
+                            QStringLiteral("Pass %1 reads \"%2\" as uDepthBuffer, which is not a target")
+                                .arg(pass.name, pass.depth->target));
+            if (!pass.depth->previous && !writers.contains(pass.depth->target))
+                return fail(error,
+                            QStringLiteral("Pass %1 reads %2 as uDepthBuffer before a pass writes it")
+                                .arg(pass.name, pass.depth->target));
         }
         const QStringList storage = pass.reads + pass.writes;
         if (storage.size() > storagePerPass)
@@ -541,7 +558,7 @@ bool GraphProgram::validate(const GraphSpec& spec, QString* error, const GraphCa
     for (const auto& [name, target] : spec.targets)
         if (!writers.contains(name))
             return fail(error, QStringLiteral("No pass writes target %1").arg(name));
-    if (bytes > GraphLimits::GraphBytes)
+    if (bytes > GraphLimits::GraphBytes && !spec.pack)
         return fail(error, QStringLiteral("The GLSL of the graph is over 256 KiB with its includes"));
     if (invocations > GraphLimits::GraphInvocations)
         return fail(error,
@@ -618,7 +635,14 @@ std::optional<GraphStage> GraphProgram::stage(const GraphSpec& spec, std::size_t
 {
     const GraphPass& pass = spec.passes.at(index);
     GraphStage stage;
-    const auto code = resolvedStage(spec, pass.code, error);
+    // A pass of a pack is a file of the pack, as it is: the compile resolves
+    // its quoted includes in its directory, and it can have its own main().
+    const auto resolved = [&](const QByteArray& text) -> std::optional<QByteArray> {
+        if (spec.pack)
+            return text;
+        return resolvedStage(spec, text, error);
+    };
+    const auto code = resolved(pass.code);
     if (!code)
         return std::nullopt;
     if (pass.kind == GraphPass::Kind::Compute
@@ -627,31 +651,37 @@ std::optional<GraphStage> GraphProgram::stage(const GraphSpec& spec, std::size_t
         return std::nullopt;
     }
     if (pass.kind == GraphPass::Kind::Mesh) {
-        const auto vertex = resolvedStage(spec, pass.vertex, error);
+        const auto vertex = resolved(pass.vertex);
         if (!vertex)
             return std::nullopt;
-        if (!PhosphorShaders::definesFunction(withoutComments(QString::fromUtf8(*vertex)), QStringLiteral("pMesh"))) {
+        if (!spec.pack
+            && !PhosphorShaders::definesFunction(withoutComments(QString::fromUtf8(*vertex)),
+                                                 QStringLiteral("pMesh"))) {
             fail(error, QStringLiteral("A mesh pass defines vec4 pMesh() in its vertex stage"));
             return std::nullopt;
         }
         stage.vertexCode = *vertex;
     }
-    // The channels, the depth input and the sampler helpers of packs.
-    stage.code = "#include <terminal_multipass.glsl>\n" + *code;
+    // The channels, the depth input and the sampler helpers of packs. A
+    // pack includes them itself, as it does today.
+    stage.code = spec.pack ? *code : "#include <terminal_multipass.glsl>\n" + *code;
     if (!pass.quadVertex.isEmpty()) {
-        const auto vertex = resolvedStage(spec, pass.quadVertex, error);
+        const auto vertex = resolved(pass.quadVertex);
         if (!vertex)
             return std::nullopt;
         stage.vertexCode = *vertex;
     }
-    // The block of the pass (GraphPassUniforms), in every stage of a graph.
-    QString preamble = QStringLiteral(
-                           "layout(std140, binding = %1) uniform GraphPass {\n"
-                           "    uvec4 uInvocations;\n"
-                           "    uvec4 uGraphFrame;\n"
-                           "    vec4 uGraphTime;\n"
-                           "};\n")
-                           .arg(Bindings::GraphPass);
+    // The block of the pass (GraphPassUniforms), in every stage of a script
+    // graph, and in the compute passes of a pack, whose main() reads it.
+    QString preamble;
+    if (!spec.pack || pass.kind == GraphPass::Kind::Compute)
+        preamble = QStringLiteral(
+                       "layout(std140, binding = %1) uniform GraphPass {\n"
+                       "    uvec4 uInvocations;\n"
+                       "    uvec4 uGraphFrame;\n"
+                       "    vec4 uGraphTime;\n"
+                       "};\n")
+                       .arg(Bindings::GraphPass);
     int channel = 0;
     for (const auto& [name, input] : pass.inputs)
         preamble += QStringLiteral("#define in_%1 iChannel%2\n").arg(name).arg(channel++);
@@ -687,10 +717,22 @@ std::optional<GraphStage> GraphProgram::stage(const GraphSpec& spec, std::size_t
 
 std::shared_ptr<ShaderProgram> ShaderProgram::compileGraph(const GraphSpec& spec, std::uint64_t graph, QString* error)
 {
+    if (spec.pack) {
+        if (error)
+            *error = QStringLiteral("A pack graph compiles with its pack (ShaderProgram::compile())");
+        return nullptr;
+    }
+    return compileGraph(spec, graph, nullptr, error);
+}
+
+std::shared_ptr<ShaderProgram> ShaderProgram::compileGraph(const GraphSpec& spec, std::uint64_t graph,
+                                                           const ShaderProgramSource* pack, QString* error)
+{
     if (!GraphProgram::validate(spec, error))
         return nullptr;
     auto compiled = std::make_shared<GraphProgram>();
     compiled->m_id = graph;
+    compiled->m_pack = spec.pack;
     std::map<QString, int> targets;
     for (const auto& [name, settings] : spec.targets) {
         targets.emplace(name, int(compiled->m_targets.size()));
@@ -703,8 +745,9 @@ std::shared_ptr<ShaderProgram> ShaderProgram::compileGraph(const GraphSpec& spec
     }
     // Numbers take the lanes of customParams, colors the slots of
     // customColors, each in the order of their names (GraphProgram::stage()).
-    std::array<float, 32> params{};
-    std::array<float, 64> colors{};
+    // A pack's uniforms are its parameters, with their values.
+    std::array<float, 32> params = pack ? pack->params : std::array<float, 32>{};
+    std::array<float, 64> colors = pack ? pack->colors : std::array<float, 64>{};
     int number = 0, color = 0;
     for (const auto& [name, uniform] : spec.uniforms) {
         if (uniform.type == GraphUniform::Type::Color) {
@@ -722,11 +765,25 @@ std::shared_ptr<ShaderProgram> ShaderProgram::compileGraph(const GraphSpec& spec
         const bool last = index + 1 == spec.passes.size();
         QString passError;
         const auto stage = GraphProgram::stage(spec, index, &passError);
+        // A pack gives each pass its settings: the last pass is the pack's
+        // program, with its pointer map, its card test and its flags.
         ShaderProgramSource source;
-        source.id = last ? spec.id : spec.id + QStringLiteral(" pass ") + pass.name;
+        if (pack) {
+            source.images = pack->images;
+            source.imagePaths = pack->imagePaths;
+        }
+        if (pack && last) {
+            source.highDynamicRange = pack->highDynamicRange;
+            source.windowBackground = pack->windowBackground;
+            source.settleSeconds = pack->settleSeconds;
+            source.overviewByDirection = pack->overviewByDirection;
+        }
+        source.id = last || pack ? spec.id : spec.id + QStringLiteral(" pass ") + pass.name;
         std::shared_ptr<ShaderProgram> program;
         if (stage) {
             source.code = stage->code;
+            if (spec.pack)
+                source.directory = pass.directory;
             if (pass.kind == GraphPass::Kind::Mesh) {
                 // The mesh path of packs: hardware depth, and multisampling
                 // from the output target.
@@ -736,14 +793,18 @@ std::shared_ptr<ShaderProgram> ShaderProgram::compileGraph(const GraphSpec& spec
                 source.geometry.instances = pass.instances;
                 source.geometry.samples = spec.targets.at(pass.output).samples;
                 source.geometry.objects = pass.objects;
+                if (spec.pack)
+                    source.geometry.directory = pass.vertexDirectory;
             } else {
                 source.vertexCode = stage->vertexCode;
             }
             source.includeDirs = spec.includeDirs;
-            source.parameterPreamble = stage->preamble;
+            source.parameterPreamble = (pack ? pack->parameterPreamble : QByteArray()) + stage->preamble;
             source.params = params;
             source.colors = colors;
-            source.graphStage = true;
+            // The GraphPass block, and empty tab images: every stage of a
+            // script graph, and a compute pass of a pack.
+            source.graphStage = !spec.pack || pass.kind == GraphPass::Kind::Compute;
             source.depthOutput = !pass.auxOutput.isEmpty();
             source.computeStage = pass.kind == GraphPass::Kind::Compute;
             source.localSize = pass.localSize;
@@ -780,8 +841,9 @@ std::shared_ptr<ShaderProgram> ShaderProgram::compileGraph(const GraphSpec& spec
             }
         }
         if (!program) {
+            // A pack's message names its file, as the baker gives it.
             if (error)
-                *error = QStringLiteral("Pass %1: %2").arg(pass.name, passError);
+                *error = spec.pack ? passError : QStringLiteral("Pass %1: %2").arg(pass.name, passError);
             return nullptr;
         }
         GraphProgram::Pass compiledPass;
@@ -801,6 +863,10 @@ std::shared_ptr<ShaderProgram> ShaderProgram::compileGraph(const GraphSpec& spec
             }
             compiledPass.channels.push_back(channel);
         }
+        if (pass.depth)
+            compiledPass.depth = {pass.depth->previous ? GraphProgram::Channel::Source::Previous
+                                                       : GraphProgram::Channel::Source::Current,
+                                  targets.at(pass.depth->target)};
         compiledPass.output = last || compiledPass.compute ? -1 : targets.at(pass.output);
         compiledPass.aux = pass.auxOutput.isEmpty() ? -1 : targets.at(pass.auxOutput);
         for (const QString& read : reads) {
@@ -837,6 +903,83 @@ std::shared_ptr<ShaderProgram> ShaderProgram::compileGraph(const GraphSpec& spec
     out->m_windowBackground = spec.windowBackground;
     out->m_graph = std::move(compiled);
     return out;
+}
+
+GraphSpec packGraph(const ShaderProgramSource& source)
+{
+    GraphSpec spec;
+    spec.id = source.id;
+    spec.pack = true;
+    spec.windowBackground = source.windowBackground;
+    spec.includeDirs = source.includeDirs;
+    const auto name = [](const char* prefix, std::size_t i) {
+        return QLatin1String(prefix) + QString::number(i);
+    };
+    const std::size_t count = source.buffers.size();
+    const auto depthOutput = [&](std::size_t i) {
+        return source.useDepthBuffer || source.buffers[i].depthBuffer;
+    };
+    // uDepthBuffer before pass @p index: the depth output of the newest
+    // earlier pass that has one, else the last frame of buffer 0's.
+    const auto depthBefore = [&](std::size_t index) -> std::optional<GraphInput> {
+        for (std::size_t i = index; i-- > 0;)
+            if (depthOutput(i))
+                return GraphInput{GraphInput::Kind::Target, name("depth", i), false};
+        if (count > 0 && depthOutput(0))
+            return GraphInput{GraphInput::Kind::Target, name("depth", 0), true};
+        return std::nullopt;
+    };
+    // Channel j of pass @p index: buffer j, this frame's when an earlier pass
+    // wrote it. The names sort as the channels: at most 8 buffers.
+    const auto channels = [&](std::size_t index) {
+        std::map<QString, GraphInput> inputs;
+        for (std::size_t j = 0; j < count; ++j)
+            inputs[name("buffer", j)] = GraphInput{GraphInput::Kind::Target, name("buffer", j), j >= index};
+        return inputs;
+    };
+    for (std::size_t i = 0; i < count; ++i) {
+        const ShaderBufferSource& buffer = source.buffers[i];
+        const bool mesh = !buffer.geometry.vertexCode.isEmpty();
+        GraphTarget target;
+        target.scale = buffer.scale;
+        target.format = buffer.halfFloat ? GraphFormat::Rgba16f : GraphFormat::Rgba8;
+        target.nearest = buffer.nearest;
+        target.wrap = buffer.wrap;
+        target.feedback = buffer.feedback;
+        target.samples = buffer.geometry.samples;
+        spec.targets[name("buffer", i)] = target;
+        GraphPass pass;
+        pass.name = name("buffer", i);
+        pass.kind = mesh ? GraphPass::Kind::Mesh : GraphPass::Kind::Fragment;
+        pass.code = buffer.code;
+        pass.directory = buffer.directory;
+        pass.inputs = channels(i);
+        pass.output = name("buffer", i);
+        if (depthOutput(i)) {
+            spec.targets[name("depth", i)] = target;
+            pass.auxOutput = name("depth", i);
+        }
+        pass.depth = depthBefore(i);
+        // The mesh as the pack gives it: validate() refuses a mesh on a pass
+        // with no vertex stage.
+        pass.vertex = buffer.geometry.vertexCode;
+        pass.vertexDirectory = buffer.geometry.directory;
+        pass.vertexCount = buffer.geometry.vertexCount;
+        pass.instances = buffer.geometry.instances;
+        pass.vertices = buffer.geometry.vertices;
+        pass.objects = buffer.geometry.objects;
+        spec.passes.push_back(std::move(pass));
+    }
+    GraphPass final;
+    final.name = QStringLiteral("final");
+    final.code = source.code;
+    final.quadVertex = source.vertexCode;
+    final.directory = source.directory;
+    final.inputs = channels(count);
+    final.output = OutName;
+    final.depth = depthBefore(count);
+    spec.passes.push_back(std::move(final));
+    return spec;
 }
 
 } // namespace AfterglowRender

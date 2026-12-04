@@ -3242,7 +3242,7 @@ TEST_F(Render, BufferInstanceLimitUsesTransparentFallback)
     QString error;
     auto program = ShaderProgram::compile(src, &error);
     ASSERT_TRUE(program);
-    // Each step of the chain is an occurrence (PostChain::runBuffers): 32 of
+    // Each step of the chain is an occurrence (PostChain::runGraph): 32 of
     // them get their buffers, and the last one draws its opaque red. The
     // 33rd gets a transparent buffer, and the chain ends in it.
     for (const int copies : {32, 33}) {
@@ -4327,7 +4327,8 @@ TEST_F(Render, WindowMeshCameraRemainsContinuousAcrossScaledSplits)
         QString error;
         auto program = ShaderProgram::compile(source, &error);
         ASSERT_TRUE(program) << error.toStdString();
-        ASSERT_FLOAT_EQ(program->bufferSettings(0).scale, scale);
+        ASSERT_TRUE(program->graph());
+        ASSERT_FLOAT_EQ(program->graph()->targets()[0].settings.scale, scale);
         ShaderChains chains;
         chains.pane = {program->instance(QStringLiteral("mesh"))};
         renderer->setShaderChains(chains);

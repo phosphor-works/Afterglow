@@ -3,6 +3,8 @@
 
 #include <AfterglowRender/ShaderProgram.h>
 
+#include <AfterglowRender/GraphProgram.h>
+
 #include <PhosphorShaders/ShaderEntryPoint.h>
 #include <PhosphorShaders/ShaderIncludeResolver.h>
 #include <PhosphorShaders/ShaderParamPreamble.h>
@@ -469,7 +471,32 @@ void ShaderProgram::sceneMatrices(const std::vector<ShaderSceneObject>& objects,
 
 std::shared_ptr<ShaderProgram> ShaderProgram::compile(const ShaderProgramSource& source, QString* error)
 {
-    return compileStage(source, error, false);
+    // PostChain draws a final pass on targets with one colour attachment and
+    // no depth: a mesh or a second output there fails pipeline creation.
+    if (!source.geometry.vertexCode.isEmpty() || source.depthOutput) {
+        if (error)
+            *error = QStringLiteral("Meshes and depth outputs need a buffer pass");
+        return nullptr;
+    }
+    if (source.computeStage) {
+        if (error)
+            *error = QStringLiteral("A compute stage is an earlier pass of a graph, with no vertex stage");
+        return nullptr;
+    }
+    if (source.buffers.size() > MaxShaderBuffers) {
+        if (error)
+            *error = QStringLiteral("Too many buffer passes");
+        return nullptr;
+    }
+    for (const auto& buffer : source.buffers) {
+        if (buffer.code.isEmpty() || !std::isfinite(buffer.scale) || buffer.scale < .125f || buffer.scale > 1.f) {
+            if (error)
+                *error = QStringLiteral("Buffer needs code and scale 0.125..1");
+            return nullptr;
+        }
+    }
+    // The shape keys become a graph in memory, which runs as every graph runs.
+    return compileGraph(packGraph(source), 0, &source, error);
 }
 
 std::shared_ptr<ShaderProgram> ShaderProgram::compileStage(const ShaderProgramSource& source, QString* error,
@@ -482,22 +509,9 @@ std::shared_ptr<ShaderProgram> ShaderProgram::compileStage(const ShaderProgramSo
             *error = QStringLiteral("Meshes and depth outputs need a buffer pass");
         return nullptr;
     }
-    const auto& buffers = source.buffers;
-    if (buffers.size() > MaxShaderBuffers) {
-        if (error)
-            *error = QStringLiteral("Too many buffer passes");
-        return nullptr;
-    }
-    for (const auto& buffer : buffers) {
-        if (buffer.code.isEmpty() || !std::isfinite(buffer.scale) || buffer.scale < .125f || buffer.scale > 1.f) {
-            if (error)
-                *error = QStringLiteral("Buffer needs code and scale 0.125..1");
-            return nullptr;
-        }
-    }
     const auto& geometry = source.geometry;
     if (!geometry.vertexCode.isEmpty()) {
-        if (!buffers.empty() || geometry.vertexCount < 3 || geometry.vertexCount > MaxMeshVertices
+        if (!source.buffers.empty() || geometry.vertexCount < 3 || geometry.vertexCount > MaxMeshVertices
             || (geometry.samples != 1 && geometry.samples != 2 && geometry.samples != 4 && geometry.samples != 8)
             || geometry.vertexCount % 3 || geometry.instances < 1 || geometry.instances > MaxMeshInstances
             || qint64(geometry.vertexCount) * geometry.instances > MaxMeshDrawnVertices
@@ -644,36 +658,6 @@ std::shared_ptr<ShaderProgram> ShaderProgram::compileStage(const ShaderProgramSo
     program->m_colors = source.colors;
     program->m_images = source.images;
     program->m_imagePaths = source.imagePaths;
-    for (const auto& settings : buffers) {
-        ShaderProgramSource bufferSource;
-        bufferSource.id = source.id;
-        bufferSource.directory = settings.directory;
-        bufferSource.includeDirs = source.includeDirs;
-        bufferSource.parameterPreamble = source.parameterPreamble;
-        bufferSource.params = source.params;
-        bufferSource.colors = source.colors;
-        bufferSource.images = source.images;
-        bufferSource.imagePaths = source.imagePaths;
-        bufferSource.code = settings.code;
-        bufferSource.geometry = settings.geometry;
-        bufferSource.depthOutput = source.useDepthBuffer || settings.depthBuffer;
-        auto buffer = compileStage(bufferSource, error, true);
-        if (!buffer)
-            return nullptr;
-        program->m_animated |= settings.feedback || buffer->animated();
-        program->m_eventAges |= buffer->eventAges();
-        program->m_readsPreviousText |= buffer->readsPreviousText();
-        program->m_readsScrollback |= buffer->readsScrollback();
-        program->m_readsMouse |= buffer->readsMouse();
-        program->m_requiresAudio |= buffer->requiresAudio();
-        program->m_buffers.push_back(std::move(buffer));
-        // The compiled pass holds the code and geometry; instance() copies
-        // the settings for every occurrence, so keep them small.
-        auto stored = settings;
-        stored.geometry = {};
-        stored.code.clear();
-        program->m_bufferSettings.push_back(std::move(stored));
-    }
     return program;
 }
 
