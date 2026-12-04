@@ -119,7 +119,7 @@ Request IDs must contain 1 to 64 UTF-16 units.
 Use different IDs for requests that require separate tracking.
 IDs that start with `afterglow.await:` are reserved for `afterglow.await`.
 Afterglow refuses an effect with such an ID that `afterglow.await` did not give. The effect gets no result.
-The `exec` and `read_file` helpers use the task name as the request ID.
+The `exec`, `read_file` and `read_bytes` helpers use the task name as the request ID.
 So their results also reach `on_result` when you do not wait for them.
 
 A helper that takes a pane uses the event's pane when the pane is `nil`.
@@ -487,6 +487,7 @@ A one-shot timer stays active until its `on_timer` call starts. A cancel before 
 | `timer(name, delay_ms, repeat_ms?)` | Calls `on_timer` with `ev.name` |
 | `exec(name, argv, options?)` | Starts an asynchronous process and returns a result with the task name |
 | `read_file(name, path, options?)` | Reads a regular file asynchronously and returns `text` and `truncated` |
+| `read_bytes(name, path, options?)` | Reads a range of a regular file asynchronously and returns its bytes as a Luau `buffer`. See [read bytes](#read-bytes) |
 | `watch_file(name, path)` | Monitors an existing regular file and calls `on_file_changed` |
 
 A script that has 16 active tasks, or a total of 128 active tasks, gets `rate_limited`.
@@ -505,7 +506,7 @@ A tick that comes while that call waits for CPU time adds no call (see [CPU time
 Watcher events contain `name`, `path` and `exists`.
 Watchers handle atomic file replacement and combine changes within 250 ms.
 
-`read_file` and `watch_file` need an absolute path of at most 4,096 characters.
+`read_file`, `read_bytes` and `watch_file` need an absolute path of at most 4,096 characters.
 Process options include `cwd`, `env`, `timeout_ms` and `max_bytes`.
 `cwd` must be an absolute path.
 Without `cwd`, the process runs in the working directory of Afterglow.
@@ -533,6 +534,53 @@ On `process_failed`, that `data` also has `exit_code`.
 When the process ends, Afterglow stops the other processes of its process group.
 Timeout, cancellation and unload also stop the process group.
 Afterglow discards callbacks for retired instances.
+
+### Read bytes
+
+`read_bytes` reads a range of a regular file, for binary data that `read_file` cannot give as text.
+It uses the same paths, slots, timeout and errors as `read_file`.
+
+| Option | Value |
+| --- | --- |
+| `offset` | Bytes from the start of the file, from 0 to 2^53 - 1. Default: 0 |
+| `length` | Bytes to read, from 1 to 1,048,576. Default: 65,536 |
+| `inflate` | `"zlib"`: the bytes start with one zlib stream, and the result is its inflated data. Default: none |
+| `records` | With `inflate`, `"u32le"`: the bytes are records. Each record is a 4-byte little-endian length, then that many bytes of one zlib stream. Each record inflates alone, and the results follow each other. Default: none |
+| `max_output` | With `inflate`, the most bytes of output, from 1 to 1,048,576. Default: 1,048,576 |
+| `timeout_ms` | As for `read_file` |
+
+| Result field | Value |
+| --- | --- |
+| `bytes` | A Luau `buffer` with the data |
+| `size` | The size of the file in bytes |
+| `records` | With `records`: the count of whole records in `bytes` |
+| `next` | The file offset after the last byte or the last whole record that was used |
+
+A read at or past the end of the file gives an empty `buffer`, and `next` is `offset`.
+Without `inflate`, `bytes` has the bytes from `offset` to the end of the range or of the file.
+With `inflate` alone, `next` is the offset after the zlib stream. Bytes after the stream are not used.
+With `records`, the read stops before a record that does not end within `length` bytes.
+The read also stops before a record that would make the output longer than `max_output`.
+Use `next` as the `offset` of the next read.
+
+| Error | When |
+| --- | --- |
+| `invalid_effect` | An option is not in its range, or `records` or `max_output` has no `inflate` |
+| `output_limit` | The zlib stream, or the first record, inflates to more than `max_output` bytes |
+| `operation_failed` | The data is not valid zlib data, or the stream or the first record does not end within the range or the file |
+| `io_error` | The file cannot be opened or read, or it is not a regular file |
+
+The example reads the records of a file in steps of 1 MiB:
+
+```luau
+local data = afterglow.await(afterglow.read_bytes("frames", path, {
+    offset = offset, length = 1048576, inflate = "zlib", records = "u32le",
+}))
+if data then
+    -- data.records frames are in data.bytes, one after the other.
+    offset = data.next
+end
+```
 
 ## Native UI
 
@@ -930,7 +978,7 @@ When its handler waits at that moment, these steps occur:
    An `open_project` that the handler waits for does not stop. Its session and its window still open.
    In the window of a mux session, a `split`, `new_tab` or `detach_tab` does not stop either. The pane still opens or moves.
    The same is true for a `move_pane` to `new-window` or to another session.
-2. The processes (`exec`) and file reads (`read_file`) that it waits for stop. Its sleeps stop. Their task names and sleep slots are free again.
+2. The processes (`exec`) and file reads (`read_file`, `read_bytes`) that it waits for stop. Its sleeps stop. Their task names and sleep slots are free again.
 3. The handler resumes once, as from `afterglow.await`, with `nil` and the error code `cancelled`. The error message tells why the run ended.
 4. `afterglow.await_all` gives the results that came before the end, and `cancelled` for the others. An effect that applied, but that had no result yet, also gives `cancelled`.
 
@@ -1553,6 +1601,7 @@ The [typed declarations](../afterglow/src/scripting/afterglow.d.luau) give the s
 | `afterglow.cancel` | `(name: string) -> Effect` |
 | `afterglow.exec` | `(name: string, command: string \| { string }, options: { env: {[string]: string \| false}?, cwd: string?, timeout_ms: number?, max_bytes: number? }?) -> Effect` |
 | `afterglow.read_file` | `(name: string, path: string, options: { timeout_ms: number?, max_bytes: number? }?) -> Effect` |
+| `afterglow.read_bytes` | `(name: string, path: string, options: ReadBytesOptions?) -> Effect` |
 | `afterglow.watch_file` | `(name: string, path: string) -> Effect` |
 | `afterglow.set_commands` | `(commands: {[string]: CommandSpec}) -> Effect` |
 | `afterglow.output` | `(run: string \| CommandEvent, text: string) -> Effect` |

@@ -5,6 +5,7 @@
 #include "scripting/OverlaySpec.h"
 #include "scripting/ScriptTasks.h"
 #include "scripting/ScriptState.h"
+#include <AfterglowProto/Zlib.h>
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QProcess>
@@ -1672,6 +1673,215 @@ TEST(ScriptTasksTest, FileReadsAreBoundedAndRejectSpecialFiles)
     EXPECT_EQ(results[QStringLiteral("fifo")].code, QStringLiteral("io_error"));
 }
 
+namespace {
+QByteArray zlib(const QByteArray& bytes)
+{
+    const auto out = AfterglowProto::zlibCompress(std::string_view(bytes.constData(), std::size_t(bytes.size())));
+    return QByteArray(out.data(), qsizetype(out.size()));
+}
+/// A record of read_bytes: a 4-byte little-endian length, then that many bytes.
+QByteArray record(const QByteArray& data)
+{
+    const auto size = quint32(data.size());
+    QByteArray out;
+    for (int shift = 0; shift < 32; shift += 8)
+        out.append(char((size >> shift) & 0xff));
+    return out + data;
+}
+/// Runs one read_bytes of @p file with @p options and waits for its result.
+ScriptHost::EffectResult readBytes(const QString& file, QVariantMap options)
+{
+    ScriptTasks tasks;
+    options.insert(QStringLiteral("kind"), QStringLiteral("read_bytes"));
+    options.insert(QStringLiteral("name"), QStringLiteral("read"));
+    options.insert(QStringLiteral("path"), file);
+    std::optional<ScriptHost::EffectResult> result;
+    const auto applied = tasks.apply(QStringLiteral("owner"), options,
+                                     [&](auto finished) {
+                                         result = finished;
+                                     },
+                                     {});
+    if (!applied.deferred)
+        return applied;
+    await([&] {
+        return result.has_value();
+    });
+    return result.value_or(ScriptHost::EffectResult{QStringLiteral("no result"), {}, QStringLiteral("none")});
+}
+}
+
+TEST(ScriptTasksTest, ReadBytesGivesARangeOfTheFile)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("data"));
+    const QByteArray bytes(
+        "ab\x00\xff\x80"
+        "fgh",
+        8);
+    QFile file(path);
+    ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+    file.write(bytes);
+    file.close();
+
+    auto result = readBytes(path, {{QStringLiteral("offset"), 2}, {QStringLiteral("length"), 3}});
+    EXPECT_TRUE(result.error.isEmpty()) << result.error.toStdString();
+    EXPECT_EQ(result.data[QStringLiteral("bytes")].toByteArray(), bytes.mid(2, 3));
+    EXPECT_EQ(result.data[QStringLiteral("size")].toLongLong(), 8);
+    EXPECT_EQ(result.data[QStringLiteral("next")].toLongLong(), 5);
+    EXPECT_FALSE(result.data.contains(QStringLiteral("records")));
+    // The default length passes the end: the bytes stop at the end of the file.
+    result = readBytes(path, {{QStringLiteral("offset"), 6}});
+    EXPECT_EQ(result.data[QStringLiteral("bytes")].toByteArray(), QByteArray("gh"));
+    EXPECT_EQ(result.data[QStringLiteral("next")].toLongLong(), 8);
+    // Past the end, the read gives no bytes, and next stays at the offset.
+    result = readBytes(path, {{QStringLiteral("offset"), 100}});
+    EXPECT_TRUE(result.error.isEmpty()) << result.error.toStdString();
+    EXPECT_TRUE(result.data[QStringLiteral("bytes")].toByteArray().isEmpty());
+    EXPECT_EQ(result.data[QStringLiteral("next")].toLongLong(), 100);
+    // The rules of read_file: a special file or a missing one is an io_error.
+    const auto fifo = dir.filePath(QStringLiteral("fifo"));
+    ASSERT_EQ(::mkfifo(QFile::encodeName(fifo).constData(), 0600), 0);
+    EXPECT_EQ(readBytes(fifo, {}).code, QStringLiteral("io_error"));
+    EXPECT_EQ(readBytes(dir.filePath(QStringLiteral("missing")), {}).code, QStringLiteral("io_error"));
+    EXPECT_EQ(readBytes(QStringLiteral("relative"), {}).code, QStringLiteral("invalid_effect"));
+}
+
+TEST(ScriptTasksTest, ReadBytesRefusesOptionsOutsideTheirRanges)
+{
+    const QList<QVariantMap> refused = {
+        {{QStringLiteral("offset"), -1}},
+        {{QStringLiteral("offset"), 1.5}},
+        {{QStringLiteral("offset"), 9007199254740992.0}},
+        {{QStringLiteral("length"), 0}},
+        {{QStringLiteral("length"), 1024 * 1024 + 1}},
+        {{QStringLiteral("inflate"), QStringLiteral("gzip")}},
+        {{QStringLiteral("inflate"), QStringLiteral("zlib")}, {QStringLiteral("records"), QStringLiteral("u16le")}},
+        {{QStringLiteral("records"), QStringLiteral("u32le")}},
+        {{QStringLiteral("max_output"), 10}},
+        {{QStringLiteral("inflate"), QStringLiteral("zlib")}, {QStringLiteral("max_output"), 0}},
+        {{QStringLiteral("inflate"), QStringLiteral("zlib")}, {QStringLiteral("max_output"), 1024 * 1024 + 1}},
+    };
+    for (const auto& options : refused) {
+        // Refused before the file is opened: no file is needed.
+        const auto result = readBytes(QStringLiteral("/nonexistent/afterglow-test"), options);
+        EXPECT_EQ(result.code, QStringLiteral("invalid_effect"))
+            << QJsonDocument::fromVariant(options).toJson().toStdString();
+    }
+}
+
+TEST(ScriptTasksTest, ReadBytesInflatesOneZlibStream)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QByteArray plain = QByteArray("frame ").repeated(1000);
+    const QByteArray stream = zlib(plain);
+    auto write = [&](const QString& name, const QByteArray& bytes) {
+        QFile file(dir.filePath(name));
+        EXPECT_TRUE(file.open(QIODevice::WriteOnly));
+        file.write(bytes);
+        return file.fileName();
+    };
+    // A header before the stream and bytes after it: next is the end of the stream.
+    const QString path = write(QStringLiteral("one"), "head" + stream + "tail");
+    const QVariantMap inflate{{QStringLiteral("offset"), 4}, {QStringLiteral("inflate"), QStringLiteral("zlib")}};
+    auto result = readBytes(path, inflate);
+    EXPECT_TRUE(result.error.isEmpty()) << result.error.toStdString();
+    EXPECT_EQ(result.data[QStringLiteral("bytes")].toByteArray(), plain);
+    EXPECT_EQ(result.data[QStringLiteral("next")].toLongLong(), 4 + stream.size());
+    // max_output is the size of the output: one byte less fails.
+    auto limited = inflate;
+    limited.insert(QStringLiteral("max_output"), plain.size());
+    EXPECT_TRUE(readBytes(path, limited).error.isEmpty());
+    limited.insert(QStringLiteral("max_output"), plain.size() - 1);
+    result = readBytes(path, limited);
+    EXPECT_EQ(result.code, QStringLiteral("output_limit"));
+    EXPECT_FALSE(result.data.contains(QStringLiteral("bytes")));
+    // A length that ends inside the stream, and a file that ends inside it.
+    auto cut = inflate;
+    cut.insert(QStringLiteral("length"), stream.size() - 1);
+    EXPECT_EQ(readBytes(path, cut).code, QStringLiteral("operation_failed"));
+    const QString shortFile = write(QStringLiteral("short"), "head" + stream.left(stream.size() / 2));
+    EXPECT_EQ(readBytes(shortFile, inflate).code, QStringLiteral("operation_failed"));
+    // Bytes that are not zlib data.
+    const QString garbage = write(QStringLiteral("garbage"), "head" + QByteArray(64, '\x5a'));
+    EXPECT_EQ(readBytes(garbage, inflate).code, QStringLiteral("operation_failed"));
+}
+
+TEST(ScriptTasksTest, ReadBytesInflatesWholeRecordsWithinItsLimits)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QList<QByteArray> frames = {QByteArray(100, 'a'), QByteArray(200, 'b'), QByteArray(300, 'c')};
+    QList<QByteArray> records;
+    for (const auto& frame : frames)
+        records.append(record(zlib(frame)));
+    auto write = [&](const QString& name, const QByteArray& bytes) {
+        QFile file(dir.filePath(name));
+        EXPECT_TRUE(file.open(QIODevice::WriteOnly));
+        file.write(bytes);
+        return file.fileName();
+    };
+    const QString path = write(QStringLiteral("records"), "header\n" + records.join());
+    const qint64 start = 7;
+    const QVariantMap options{{QStringLiteral("offset"), start},
+                              {QStringLiteral("inflate"), QStringLiteral("zlib")},
+                              {QStringLiteral("records"), QStringLiteral("u32le")}};
+    auto result = readBytes(path, options);
+    EXPECT_TRUE(result.error.isEmpty()) << result.error.toStdString();
+    EXPECT_EQ(result.data[QStringLiteral("bytes")].toByteArray(), frames.join());
+    EXPECT_EQ(result.data[QStringLiteral("records")].toInt(), 3);
+    EXPECT_EQ(result.data[QStringLiteral("next")].toLongLong(), start + records.join().size());
+
+    // max_output stops before the record that would pass it, also when the limit is in its middle.
+    auto limited = options;
+    limited.insert(QStringLiteral("max_output"), 400);
+    result = readBytes(path, limited);
+    EXPECT_TRUE(result.error.isEmpty()) << result.error.toStdString();
+    EXPECT_EQ(result.data[QStringLiteral("bytes")].toByteArray(), frames[0] + frames[1]);
+    EXPECT_EQ(result.data[QStringLiteral("records")].toInt(), 2);
+    EXPECT_EQ(result.data[QStringLiteral("next")].toLongLong(), start + records[0].size() + records[1].size());
+    // The next read starts at next and gets the rest.
+    auto rest = options;
+    rest.insert(QStringLiteral("offset"), result.data[QStringLiteral("next")]);
+    result = readBytes(path, rest);
+    EXPECT_EQ(result.data[QStringLiteral("bytes")].toByteArray(), frames[2]);
+    EXPECT_EQ(result.data[QStringLiteral("records")].toInt(), 1);
+
+    // A length that ends inside the third record stops before it.
+    auto cut = options;
+    cut.insert(QStringLiteral("length"), records[0].size() + records[1].size() + 6);
+    result = readBytes(path, cut);
+    EXPECT_EQ(result.data[QStringLiteral("records")].toInt(), 2);
+    EXPECT_EQ(result.data[QStringLiteral("next")].toLongLong(), start + records[0].size() + records[1].size());
+
+    // A first record that passes max_output, or that length cuts, would stop every read at the same offset.
+    limited.insert(QStringLiteral("max_output"), 99);
+    EXPECT_EQ(readBytes(path, limited).code, QStringLiteral("output_limit"));
+    cut.insert(QStringLiteral("length"), 3);
+    EXPECT_EQ(readBytes(path, cut).code, QStringLiteral("operation_failed"));
+
+    // At the end of the file there are no records, and that is not an error.
+    auto end = options;
+    end.insert(QStringLiteral("offset"), start + records.join().size());
+    result = readBytes(path, end);
+    EXPECT_TRUE(result.error.isEmpty()) << result.error.toStdString();
+    EXPECT_EQ(result.data[QStringLiteral("records")].toInt(), 0);
+
+    // A file that ends inside a record, a record that is not zlib data, and
+    // a record with bytes after its stream.
+    const QString cutFile = write(QStringLiteral("cut"), "header\n" + records[0].left(records[0].size() - 1));
+    EXPECT_EQ(readBytes(cutFile, options).code, QStringLiteral("operation_failed"));
+    const QString bad = write(QStringLiteral("bad"), "header\n" + records[0] + record(QByteArray(20, 'x')));
+    result = readBytes(bad, options);
+    EXPECT_EQ(result.code, QStringLiteral("operation_failed"));
+    EXPECT_TRUE(result.error.contains(QString::number(start + records[0].size()))) << result.error.toStdString();
+    const QString padded = write(QStringLiteral("padded"), "header\n" + record(zlib(frames[0]) + "xx"));
+    EXPECT_EQ(readBytes(padded, options).code, QStringLiteral("operation_failed"));
+    const QString empty = write(QStringLiteral("empty"), "header\n" + record({}));
+    EXPECT_EQ(readBytes(empty, options).code, QStringLiteral("operation_failed"));
+}
+
 TEST(ScriptTasksTest, OwnerCleanupStopsTimersAndDropsAsyncCallbacks)
 {
     if (!childrenListed())
@@ -1735,7 +1945,7 @@ TEST(ScriptTasksTest, FileTasksRefuseRelativeResourceLongAndNulPaths)
     const QString withNul = dir.path() + QChar(0) + QStringLiteral("watch");
     // ":/x" is a Qt resource, which QDir::isAbsolutePath takes for absolute.
     for (const QString& path : {QStringLiteral("relative"), QStringLiteral(":/x"), tooLong, withNul}) {
-        for (const char* kind : {"watch_file", "read_file"}) {
+        for (const char* kind : {"watch_file", "read_file", "read_bytes"}) {
             const auto result = tasks.apply(QStringLiteral("owner"),
                                             {{QStringLiteral("kind"), QString::fromLatin1(kind)},
                                              {QStringLiteral("name"), QStringLiteral("watch")},
@@ -7095,6 +7305,62 @@ return {
         return !rec.applied.isEmpty();
     }));
     EXPECT_EQ(rec.applied[0][QStringLiteral("text")], QStringLiteral("note:hello"));
+}
+
+TEST_F(ScriptHostTest, ReadBytesGivesTheScriptABuffer)
+{
+    QByteArray file("head");
+    file += record(zlib(QByteArray("\x00\x01\xfe\xff", 4)));
+    file += record(zlib(QByteArray("\x80", 1)));
+    WRITE(files, QStringLiteral("frames.bin"), file);
+    WRITE(user, QStringLiteral("bytes.luau"),
+          QStringLiteral(R"(
+return {
+    on_bell = function()
+        local data, err = afterglow.await(afterglow.read_bytes("frames", "%1",
+            {offset = 4, inflate = "zlib", records = "u32le"}))
+        if not data then return afterglow.copy("error:" .. err.code) end
+        local b = data.bytes
+        local out = {type(b), buffer.len(b), data.records, data.next, data.size}
+        for i = 0, buffer.len(b) - 1 do
+            out[#out + 1] = buffer.readu8(b, i)
+        end
+        return afterglow.copy(table.concat(out, ","))
+    end,
+    on_result = function(ev) end,
+}
+)")
+              .arg(files.filePath(QStringLiteral("frames.bin")))
+              .toUtf8());
+    host->setEnabled(true);
+    host->dispatch(QStringLiteral("on_bell"), 7);
+    ASSERT_TRUE(await([&] {
+        return !rec.applied.isEmpty();
+    }));
+    EXPECT_EQ(rec.applied[0][QStringLiteral("text")],
+              QStringLiteral("buffer,5,2,%1,%1,0,1,254,255,128").arg(file.size()));
+}
+
+TEST_F(ScriptHostTest, ReadBytesRefusesAnOptionOutsideItsRange)
+{
+    WRITE(files, QStringLiteral("data"), "abc");
+    WRITE(user, QStringLiteral("bytes.luau"),
+          QStringLiteral(R"(
+return {
+    on_bell = function()
+        local _, err = afterglow.await(afterglow.read_bytes("data", "%1", {records = "u32le"}))
+        return afterglow.copy(err and err.code or "read")
+    end,
+}
+)")
+              .arg(files.filePath(QStringLiteral("data")))
+              .toUtf8());
+    host->setEnabled(true);
+    host->dispatch(QStringLiteral("on_bell"), 7);
+    ASSERT_TRUE(await([&] {
+        return !rec.applied.isEmpty();
+    }));
+    EXPECT_EQ(rec.applied[0][QStringLiteral("text")], QStringLiteral("invalid_effect"));
 }
 
 TEST_F(ScriptHostTest, ExamplePackagesLoad)

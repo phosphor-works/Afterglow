@@ -393,6 +393,11 @@ afterglow = {
         return {kind="read_file", name=name, request_id=name, path=path,
             timeout_ms=o.timeout_ms or 30000, max_bytes=o.max_bytes or 65536}
     end,
+    read_bytes = function(name, path, options)
+        local o = options or {}
+        return {kind="read_bytes", name=name, request_id=name, path=path, offset=o.offset, length=o.length,
+            inflate=o.inflate, records=o.records, max_output=o.max_output, timeout_ms=o.timeout_ms or 30000}
+    end,
     watch_file = function(name, path) return {kind="watch_file", name=name, path=path} end,
     -- Commands that the script adds at runtime, beside those of its manifest:
     -- a table of command names to their fields, as in the manifest.

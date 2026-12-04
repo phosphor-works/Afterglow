@@ -497,6 +497,12 @@ const EffectKind Kinds[] = {
     {"cancel", false, false, {"name"}, false},
     {"exec", false, false, {"name", "cwd"}, true, {"timeout_ms", "max_bytes"}},
     {"read_file", false, false, {"name", "path"}, false, {"timeout_ms", "max_bytes"}},
+    {"read_bytes",
+     false,
+     false,
+     {"name", "path", "inflate", "records"},
+     false,
+     {"timeout_ms", "offset", "length", "max_output"}},
     {"watch_file", false, false, {"name", "path"}, false},
     {"set_commands", false, false, {}, false},
     {"output", false, false, {"run", "text"}, false},
@@ -2381,8 +2387,9 @@ void ScriptHost::applyEffect(const ScriptPtr& script, const QVariantMap& raw, qu
     if (forged) {
         error = QStringLiteral("Request IDs that start with %1 belong to afterglow.await").arg(AwaitPrefix);
     } else if (requestValue.isValid() && !validRequest) {
-        // exec and read_file take their task name as the request ID: name what the script gave.
-        const bool task = (kind == QLatin1String("exec") || kind == QLatin1String("read_file"))
+        // exec, read_file and read_bytes take their task name as the request ID: name what the script gave.
+        const bool task =
+            (kind == QLatin1String("exec") || kind == QLatin1String("read_file") || kind == QLatin1String("read_bytes"))
             && requestValue == raw.value(QStringLiteral("name"));
         error = task ? QStringLiteral("task name must contain 1 to 64 characters")
                      : QStringLiteral("request_id must be a nonempty string of at most 64 characters");
@@ -2411,7 +2418,7 @@ void ScriptHost::applyEffect(const ScriptPtr& script, const QVariantMap& raw, qu
         // A task's name names it in on_timer and cancel: a number would come back as a string.
         const bool task = kind == QLatin1String("timer") || kind == QLatin1String("cancel")
             || kind == QLatin1String("exec") || kind == QLatin1String("read_file")
-            || kind == QLatin1String("watch_file");
+            || kind == QLatin1String("read_bytes") || kind == QLatin1String("watch_file");
         if (task && raw.value(QStringLiteral("name")).typeId() != QMetaType::QString)
             error = QStringLiteral("task name must contain 1 to 64 characters");
         if (str(effect, "cwd").contains(QChar::Null))
@@ -2912,7 +2919,8 @@ void ScriptHost::applyEffect(const ScriptPtr& script, const QVariantMap& raw, qu
                                   });
             }
         } else if (kind == QLatin1String("timer") || kind == QLatin1String("cancel") || kind == QLatin1String("exec")
-                   || kind == QLatin1String("read_file") || kind == QLatin1String("watch_file")) {
+                   || kind == QLatin1String("read_file") || kind == QLatin1String("read_bytes")
+                   || kind == QLatin1String("watch_file")) {
             result = m_tasks->apply(script->owner, effect, completion(script, request, kind, eventPane, false),
                                     [this, weak = std::weak_ptr<Script>(script),
                                      eventPane](const QString& handler, QVariantMap event, quint64 task) {
