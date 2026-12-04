@@ -261,10 +261,13 @@ public:
     /// no chain holds its program, through setChains() and through
     /// setPaneChains() with a new program for the same graph.
     void endGraph(std::uint64_t graph);
-    /// Some graph keeps state here.
+    /// Some script graph keeps state here. The state of a pack goes with
+    /// its chain, so it does not count.
     bool hasGraphs() const noexcept
     {
-        return !m_graphs.empty();
+        return std::any_of(m_graphs.begin(), m_graphs.end(), [](const auto& item) {
+            return item.first.owner == GraphStateKey::Owner::Script;
+        });
     }
     /// The script graphs whose targets release() freed since the last call,
     /// once each. Their targets and buffers start as zeros at their next step.
@@ -483,9 +486,12 @@ private:
     /// The program that @p region adds at @p step of its own part of @p chain
     /// (setPaneChains), or null.
     const ShaderProgram* paneStep(const ShaderRegionState& region, PaneChain chain, std::size_t step) const;
-    /// The GPU state of @p program and of its buffer passes, which no chain
+    /// The GPU state of @p program and of its graph's passes, which no chain
     /// holds any more: their addresses can come back for new programs.
     void forgetProgram(const ShaderProgram& program);
+    /// Erases the states of the packs of @p program, or of all packs when it
+    /// is null, and gives their bytes back to the buffer budget.
+    void forgetPackStates(const ShaderProgram* program);
     /// Runs the programs that @p regions add to @p chain, as one pass for
     /// each step. A region with no program at a step keeps its pixels. In a
     /// layer (@p layer), the pass draws them through, because its target
@@ -501,10 +507,6 @@ private:
     /// and render passes, so they and their contents stay.
     void releaseTargets();
     void releaseTabImages();
-    /// One render-pass descriptor per attachment layout, shared by every
-    /// buffer state with that layout, so their pipelines are shared too.
-    QRhiRenderPassDescriptor* bufferPass(QRhiTextureRenderTarget* target, int format, int samples, bool depthOutput,
-                                         bool hardwareDepth);
     QRhiGraphicsPipeline* pipeline(const ShaderProgram& program, QRhiRenderPassDescriptor* pass);
     /// The pipeline of @p program's overview card stage, for the pick target.
     QRhiGraphicsPipeline* pickPipeline(const ShaderProgram& program);
@@ -522,10 +524,16 @@ private:
         /// The GraphPass block of a graph pass (binding 27). bindings()
         /// writes it into the pass's own buffer.
         GraphPassUniforms graphPass;
+        /// The channels (bit i: channel i) that read the last frame of a
+        /// pack target with no feedback: they bind an empty texture, zeros.
+        std::uint32_t emptyChannels = 0;
     };
+    /// @p values: the program whose images and parameter overrides the
+    /// pass binds, the step's program for a pass of a graph. Null: @p program.
     QRhiShaderResourceBindings* bindings(int ubo, int texture, const ShaderRegionState* region = nullptr,
                                          const ShaderProgram* program = nullptr, const BufferInputs* buffers = nullptr,
-                                         QRhiResourceUpdateBatch* updates = nullptr, QRhiTexture* input = nullptr);
+                                         QRhiResourceUpdateBatch* updates = nullptr, QRhiTexture* input = nullptr,
+                                         const ShaderProgram* values = nullptr);
     QRhiTexture* localTexture(QRhiTexture* source, const QRect& rect, QRhiResourceUpdateBatch* updates);
     /// Runs @p chain over @p regions of texture @p current, as the pane chain
     /// runs, and returns the texture with the result. @p scope keys buffers.
@@ -557,32 +565,27 @@ private:
     /// region's place in the window.
     void fillScaled(TerminalUniforms& u, const ShaderRegionState& region, QSize size, const ShaderFrameTime& time,
                     const ShaderProgram& program, const BufferInputs* buffers) const;
-    struct BufferState;
-    std::vector<BufferInputs> runBuffers(RenderFrame& frame, const ShaderProgram& program, int scope, int step,
-                                         int input, const std::vector<ShaderRegionState>& regions,
-                                         const ShaderFrameTime& time, int& ubo);
-    // Declared before m_buffers: the buffer targets use these descriptors.
-    std::map<std::tuple<int, int, bool, bool>, std::unique_ptr<QRhiRenderPassDescriptor>> m_bufferPasses;
-    /// Imported mesh vertices, once per buffer pass program however many panes draw it.
+    /// Imported mesh vertices, once per mesh pass program however many panes draw it.
     struct MeshVertices
     {
         std::unique_ptr<QRhiBuffer> buffer;
         bool uploaded = false;
     };
     std::map<const ShaderProgram*, MeshVertices> m_meshVertices;
-    using BufferKey = std::tuple<const ShaderProgram*, int, int, std::uint64_t>;
-    std::map<BufferKey, std::array<std::unique_ptr<BufferState>, MaxShaderBuffers>> m_buffers;
+    /// The occurrences (program, chain, step) of packs with targets in the
+    /// window: at most 32 (runGraph()).
     std::set<std::tuple<const ShaderProgram*, int, int>> m_bufferInstances;
     /// Runs the passes of graph @p program before its last one, over
     /// @p region, one time in each frame (GraphState::stepped). @p scope
-    /// keys its state: by pane, or one state for the window. Returns the
+    /// keys its state: by pane, or one state for the window. A pack also
+    /// keys it by @p chain and @p step, and by the pane region. Returns the
     /// inputs of the last pass, which the caller draws as the step's program,
     /// or nothing when the graph cannot run: the step then shows its input.
     std::optional<BufferInputs> runGraph(RenderFrame& frame, const ShaderProgram& program, int input,
                                          const ShaderRegionState& region, const ShaderFrameTime& time, int& ubo,
-                                         GraphStateKey::Scope scope);
+                                         GraphStateKey::Scope scope, int chain, int step);
     /// The inputs of one step of a configured chain over @p regions: the
-    /// buffers of a pack (runBuffers()), or the passes of a graph. Sets
+    /// passes of its graph (runGraph()), a pack's or a script's. Sets
     /// @p drawn to the program that each region draws: the step's program, or
     /// the passthrough where a graph cannot run.
     std::vector<BufferInputs> runStep(RenderFrame& frame, const ShaderProgram& program, int scope, int step, int input,

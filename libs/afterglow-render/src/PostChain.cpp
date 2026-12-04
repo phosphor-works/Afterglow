@@ -116,36 +116,6 @@ struct CompositeUniforms
 
 } // namespace
 
-// Textures precede their dependants so targets/pass descriptors die first.
-struct PostChain::BufferState
-{
-    std::unique_ptr<QRhiTexture> textures[2];
-    std::unique_ptr<QRhiTexture> depths[2];
-    std::unique_ptr<QRhiRenderBuffer> hardwareDepth;
-    std::unique_ptr<QRhiTexture> multisampleColor;
-    std::unique_ptr<QRhiTexture> multisampleAuxiliary;
-    std::unique_ptr<QRhiSampler> sampler;
-    QRhiRenderPassDescriptor* pass = nullptr; ///< shared, owned by PostChain::m_bufferPasses
-    std::unique_ptr<QRhiTextureRenderTarget> targets[2];
-    QRhiBuffer* vertices = nullptr; ///< shared, owned by PostChain::m_meshVertices
-    std::vector<HistoryRegion> regions;
-    QSize size;
-    QSize wanted; // the size the pass asks for; `size` is smaller when the budget is short
-    int read = 0;
-    int frame = 0;
-    double time = 0;
-    bool blocked = false;
-    /// What the budget log last said about this pass, carried to the state
-    /// that replaces it so a moving rectangle logs only a change of outcome.
-    enum class Logged {
-        None,
-        Shrunk,
-        Blocked
-    } logged = Logged::None;
-    std::uint64_t bytes = 0, used = 0;
-    std::uint64_t stepped = 0; ///< the frame (m_frame) that last drew it
-};
-
 /// One target of a graph. A feedback target has two textures: the side that
 /// the last frame wrote, which inputs read as previous, and the side that
 /// this frame writes. Other targets have one.
@@ -217,6 +187,32 @@ struct PostChain::GraphState
     bool suspended = false; ///< the last step did not fit the memory limit
     bool refused = false; ///< a pass reads more storage buffers than the device has: logged once
     bool computeRefused = false; ///< a compute pass that the device cannot run now: logged once
+
+    // A pack (Owner::Pack) keeps the rules of pack buffers: its state is the
+    // state of one program at one step of a chain, it starts again from zeros
+    // when its region changes or the clock goes back, and its targets fit the
+    // buffer budget of the window, smaller or blocked.
+    const ShaderProgram* program = nullptr; ///< the program of the step
+    std::vector<HistoryRegion> identity; ///< the region of the last step
+    double time = 0; ///< the shader time of the last step
+    std::uint64_t used = 0; ///< the frame (m_frame) that last ran or drew it
+    /// The budget of one pass of a pack: the size that its targets want, the
+    /// size that they have, and what they hold of PostChain::m_bufferBytes.
+    struct PackPass
+    {
+        QSize wanted;
+        QSize size;
+        bool blocked = false; ///< no room: 1x1 targets of zeros, and the pass does not run
+        /// What the budget log last said about this pass, so that a moving
+        /// rectangle logs only a change of outcome.
+        enum class Logged {
+            None,
+            Shrunk,
+            Blocked
+        } logged = Logged::None;
+        std::uint64_t bytes = 0;
+    };
+    std::map<QString, PackPass> packPasses; ///< by the name of the pass
 
     /// Takes the readbacks that completed: the newest data of each buffer,
     /// when it comes from the current generation. Readbacks complete in
@@ -400,9 +396,8 @@ void PostChain::setChains(ShaderChains chains)
     m_pipelines.clear();
     m_computePipelines.clear();
     m_bindings.clear(); // they bind textures released below
-    m_buffers.clear();
+    forgetPackStates(nullptr);
     m_meshVertices.clear();
-    m_bufferInstances.clear();
     m_localTextures.clear();
     m_parameterTextures.clear();
     m_emptyTexture.reset();
@@ -455,44 +450,17 @@ void PostChain::forgetProgram(const ShaderProgram& program)
     };
     if (held(&program))
         return;
-    // Bindings of this frame can name the buffers' textures: none is recorded between frames.
+    // Bindings of this frame can name the states' textures: none is recorded between frames.
     m_bindings.clear();
-    for (auto it = m_buffers.begin(); it != m_buffers.end();) {
-        if (std::get<0>(it->first) == &program) {
-            for (const auto& pass : it->second)
-                if (pass)
-                    m_bufferBytes -= pass->bytes;
-            it = m_buffers.erase(it);
-        } else
-            ++it;
-    }
-    std::erase_if(m_bufferInstances, [&](const auto& instance) {
-        return std::get<0>(instance) == &program;
-    });
+    forgetPackStates(&program);
     std::erase_if(m_pipelines, [&](const auto& item) {
         return item.first.first == &program;
     });
     m_computePipelines.erase(&program);
-    // A buffer pass is shared with the other copies of its pack: it goes only
-    // when no program that a chain holds has it.
-    for (const auto& pass : program.buffers()) {
-        const bool shared = [&] {
-            const auto uses = [&](const ShaderProgram& other) {
-                return std::any_of(other.buffers().begin(), other.buffers().end(), [&](const auto& b) {
-                    return b == pass;
-                });
-            };
-            return m_chains.any(uses) || anyPaneChain(uses);
-        }();
-        if (shared)
-            continue;
-        std::erase_if(m_pipelines, [&](const auto& item) {
-            return item.first.first == pass.get();
-        });
-        m_meshVertices.erase(pass.get());
-    }
-    // The passes of a graph go with the last program that ends it. The
-    // graph's targets stay: they are the graph's, not the program's (endGraph()).
+    // The passes of a graph go with the last program that ends it: the
+    // copies of a pack (instance(), withValues()) share them. The targets
+    // of a script graph stay: they are the graph's, not the program's
+    // (endGraph()). Those of a pack went above with its program.
     if (const GraphProgram* graph = program.graph()) {
         const auto ends = [graph](const ShaderProgram& other) {
             return other.graph() == graph;
@@ -508,6 +476,30 @@ void PostChain::forgetProgram(const ShaderProgram& program)
             m_computePipelines.erase(pass.program.get());
             m_meshVertices.erase(pass.program.get());
         }
+    }
+}
+
+void PostChain::forgetPackStates(const ShaderProgram* program)
+{
+    // Bindings of this frame can name the targets' textures.
+    m_bindings.clear();
+    for (auto it = m_graphs.begin(); it != m_graphs.end();) {
+        if (it->first.owner == GraphStateKey::Owner::Pack && (!program || it->second->program == program)) {
+            for (const auto& [name, pass] : it->second->packPasses)
+                m_bufferBytes -= pass.bytes;
+            it = m_graphs.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (program) {
+        std::erase_if(m_bufferInstances, [&](const auto& instance) {
+            return std::get<0>(instance) == program;
+        });
+    } else {
+        // The imported vertices of the shared mesh buffers counted too.
+        m_bufferInstances.clear();
+        m_bufferBytes = 0;
     }
 }
 
@@ -575,12 +567,10 @@ void PostChain::releaseTabImages()
 
 void PostChain::releaseTextures()
 {
-    m_bindings.clear(); // they bind the buffers' textures
-    m_buffers.clear();
+    m_bindings.clear(); // they bind the targets of packs
+    forgetPackStates(nullptr);
     m_meshVertices.clear();
-    m_bufferInstances.clear();
     m_parameterTextures.clear();
-    m_bufferBytes = 0;
     releaseTargets();
 }
 
@@ -643,7 +633,6 @@ void PostChain::release()
         }
     }
     m_composite.reset();
-    m_bufferPasses.clear();
     // A graph keeps its program and its place, and loses the contents of its
     // targets and buffers: it starts again from zeros, and its owner hears
     // of it. Readbacks in flight finish into their own objects.
@@ -691,13 +680,14 @@ QRhiTextureRenderTarget* PostChain::prepare(const QSize& size)
     std::erase_if(m_parameterTextures, [this](const auto& item) {
         return item.second.used + 1 < m_frame;
     });
+    // The state of a pack goes after a frame that did not use it, as the
+    // buffers of a pack went. A script graph keeps its state until it ends.
     bool expired = false;
-    for (auto it = m_buffers.begin(); it != m_buffers.end();) {
-        if (it->second[0] && it->second[0]->used + 1 < m_frame) {
-            for (const auto& pass : it->second)
-                if (pass)
-                    m_bufferBytes -= pass->bytes;
-            it = m_buffers.erase(it);
+    for (auto it = m_graphs.begin(); it != m_graphs.end();) {
+        if (it->first.owner == GraphStateKey::Owner::Pack && it->second->used + 1 < m_frame) {
+            for (const auto& [name, pass] : it->second->packPasses)
+                m_bufferBytes -= pass.bytes;
+            it = m_graphs.erase(it);
             expired = true;
         } else
             ++it;
@@ -705,11 +695,12 @@ QRhiTextureRenderTarget* PostChain::prepare(const QSize& size)
     if (expired) {
         // Pipelines stay: the descriptors they were made for are shared and live on.
         m_bufferInstances.clear();
-        for (const auto& [key, passes] : m_buffers) {
-            if (std::any_of(passes.begin(), passes.end(), [](const auto& pass) {
-                    return pass && !pass->blocked;
-                }))
-                m_bufferInstances.emplace(std::get<0>(key), std::get<1>(key), std::get<2>(key));
+        for (const auto& [key, state] : m_graphs) {
+            if (key.owner == GraphStateKey::Owner::Pack
+                && std::any_of(state->packPasses.begin(), state->packPasses.end(), [](const auto& item) {
+                       return !item.second.blocked;
+                   }))
+                m_bufferInstances.emplace(state->program, int(key.id >> 32), int(std::uint32_t(key.id)));
         }
     }
     const bool resized = size != m_size;
@@ -1077,8 +1068,13 @@ QRhiTexture* PostChain::parameterTexture(const QImage& image, QRhiResourceUpdate
 
 QRhiShaderResourceBindings* PostChain::bindings(int ubo, int texture, const ShaderRegionState* region,
                                                 const ShaderProgram* program, const BufferInputs* buffers,
-                                                QRhiResourceUpdateBatch* updates, QRhiTexture* source)
+                                                QRhiResourceUpdateBatch* updates, QRhiTexture* source,
+                                                const ShaderProgram* values)
 {
+    // The images and their overrides are the step's program's: a pass of a
+    // graph has none of its own.
+    if (!values)
+        values = program;
     auto slot = std::unique_ptr<QRhiShaderResourceBindings>(m_device.rhi()->newShaderResourceBindings());
     // A compute pass of a graph binds the same resources to its one stage.
     const QRhiShaderResourceBinding::StageFlags stage = program && program->computeStage()
@@ -1129,19 +1125,24 @@ QRhiShaderResourceBindings* PostChain::bindings(int ubo, int texture, const Shad
             QRhiShaderResourceBinding::sampledTexture(Bindings::TabImage, stage, tabImage, m_sampler.get()),
             QRhiShaderResourceBinding::sampledTexture(Bindings::TabAtlas, stage, tabAtlas, m_sampler.get()),
         });
-    for (int i = 0; i < MaxShaderBuffers; ++i)
+    for (int i = 0; i < MaxShaderBuffers; ++i) {
+        QRhiTexture* channel = buffers && buffers->textures[i] ? buffers->textures[i] : input;
+        // The last frame of a pack target with no feedback: zeros.
+        if (buffers && (buffers->emptyChannels & (1u << i)) && updates)
+            channel = parameterTexture({}, updates);
         entries.push_back(QRhiShaderResourceBinding::sampledTexture(
-            B::kChannelBase + i, stage, buffers && buffers->textures[i] ? buffers->textures[i] : input,
+            B::kChannelBase + i, stage, channel,
             buffers && buffers->samplers[i] ? buffers->samplers[i] : m_sampler.get()));
+    }
     const ShaderParameterValues* overrides = nullptr;
-    if (program && region) {
-        if (auto it = region->shaderParameters.constFind(program->instanceId()); it != region->shaderParameters.cend())
+    if (values && region) {
+        if (auto it = region->shaderParameters.constFind(values->instanceId()); it != region->shaderParameters.cend())
             overrides = &*it;
     }
     for (int i = 0; i < MaxShaderImages; ++i) {
         QRhiTexture* image = input;
         if (updates)
-            image = parameterTexture(program ? imageFor(*program, overrides, i) : QImage(), updates);
+            image = parameterTexture(values ? imageFor(*values, overrides, i) : QImage(), updates);
         entries.push_back(
             QRhiShaderResourceBinding::sampledTexture(B::kUserTextureBase + i, stage, image, m_sampler.get()));
     }
@@ -1172,15 +1173,6 @@ QRhiShaderResourceBindings* PostChain::bindings(int ubo, int texture, const Shad
     auto* result = slot.get();
     m_bindings.push_back(std::move(slot));
     return result;
-}
-
-QRhiRenderPassDescriptor* PostChain::bufferPass(QRhiTextureRenderTarget* target, int format, int samples,
-                                                bool depthOutput, bool hardwareDepth)
-{
-    auto& pass = m_bufferPasses[{format, samples, depthOutput, hardwareDepth}];
-    if (!pass)
-        pass.reset(target->newCompatibleRenderPassDescriptor());
-    return pass.get();
 }
 
 QRhiGraphicsPipeline* PostChain::pipeline(const ShaderProgram& program, QRhiRenderPassDescriptor* pass)
@@ -1516,289 +1508,6 @@ QRhiTextureRenderTarget* PostChain::layerTarget(Layer layer)
     return m_layerTargets[i].get();
 }
 
-std::vector<PostChain::BufferInputs> PostChain::runBuffers(RenderFrame& frame, const ShaderProgram& program, int scope,
-                                                           int step, int input,
-                                                           const std::vector<ShaderRegionState>& regions,
-                                                           const ShaderFrameTime& time, int& ubo)
-{
-    auto* cb = frame.commands();
-    std::vector<BufferInputs> result(regions.size());
-    if (program.buffers().empty())
-        return result;
-    auto* rhi = m_device.rhi();
-    const auto instance = std::make_tuple(&program, scope, step);
-    const bool overflow = !m_bufferInstances.contains(instance) && m_bufferInstances.size() >= 32;
-    if (!overflow)
-        m_bufferInstances.insert(instance);
-    for (std::size_t regionIndex = 0; regionIndex < regions.size(); ++regionIndex) {
-        const auto& region = regions[regionIndex];
-        if (region.rect.isEmpty())
-            continue;
-        const bool sharedBackground = scope == 0 && program.windowBackground();
-        const std::uint64_t identitySnapshot =
-            sharedBackground || !region.snapshot ? 0 : region.snapshot->identity.value();
-        auto& passes = m_buffers[{&program, scope, step, identitySnapshot}];
-        auto& samples = result[regionIndex];
-        // A pane's buffers are its own, with a popup over it or not.
-        const std::vector<HistoryRegion> identity{
-            {identitySnapshot, region.rect, region.snapshot ? region.snapshot->defaultBg : 0,
-             region.snapshot ? region.snapshot->defaultFg : 0, region.cellSize, region.backgroundOpacity, QRect()}};
-        // The window's one background buffer set steps once a frame, for the
-        // frame's own panes and with their colours. The panes under fading
-        // overlays composite first: they read it as the last frame left it.
-        // Only where it does not exist yet (the first frame, a new size) do
-        // they make and step it, and the frame's own panes take that result.
-        // A pane's own set steps once a frame too: under a fading popup the
-        // pane shows twice with one snapshot, and the second takes what the
-        // first stepped.
-        const std::size_t passCount = program.buffers().size();
-        const bool made = std::all_of(passes.begin(), passes.begin() + passCount, [](const auto& p) {
-            return bool(p);
-        });
-        if (made
-            && (sharedBackground ? region.overlayHost || passes[0]->stepped == m_frame
-                                 : passes[0]->stepped == m_frame && passes[0]->regions == identity)) {
-            for (std::size_t index = 0; index < passCount; ++index) {
-                auto& buffer = *passes[index];
-                buffer.used = m_frame;
-                samples.textures[index] = buffer.textures[buffer.read].get();
-                samples.samplers[index] = buffer.sampler.get();
-                samples.sizes[index] = buffer.size;
-                if (buffer.depths[buffer.read])
-                    samples.depth = buffer.depths[buffer.read].get();
-            }
-            continue;
-        }
-        // Initialise every pass before running any of them. Earlier passes
-        // read later passes' previous frames; later passes read earlier current frames.
-        for (std::size_t index = 0; index < program.buffers().size(); ++index) {
-            const auto& settings = program.bufferSettings(index);
-            auto& state = passes[index];
-            const QSize wanted(std::max(1, qRound(region.rect.width() * settings.scale)),
-                               std::max(1, qRound(region.rect.height() * settings.scale)));
-            const auto& passProgram = *program.buffers()[index];
-            const int sampleCount = meshSamples(passProgram, rhi);
-            const std::uint64_t pixelBytes = (settings.halfFloat ? 8 : 4) * (2 + (sampleCount > 1 ? sampleCount : 0))
-                    * (passProgram.depthOutput() ? 2 : 1)
-                + (passProgram.meshPass() ? 8 * sampleCount : 0);
-            // Imported vertices are shared by every pane that draws the pass,
-            // so they count once: only the first state to need them pays.
-            const bool meshVertices = passProgram.meshPass() && !passProgram.geometry().vertices.empty();
-            const std::uint64_t fixedBytes = meshVertices && !m_meshVertices.contains(&passProgram)
-                ? passProgram.geometry().vertices.size() * sizeof(ShaderMeshVertex)
-                : 0;
-            const auto bytesFor = [&](QSize size) {
-                return std::uint64_t(size.width()) * size.height() * pixelBytes + fixedBytes;
-            };
-            // The size that fits in @p room bytes: both sides shrink by the same
-            // factor, and a side below MinimumBufferSide blocks the pass.
-            const auto fitted = [&](std::uint64_t room) {
-                if (bytesFor(wanted) <= room)
-                    return wanted;
-                const double fit = room > fixedBytes
-                    ? std::sqrt(double(room - fixedBytes) / double(bytesFor(wanted) - fixedBytes))
-                    : 0.0;
-                const QSize size(int(wanted.width() * fit), int(wanted.height() * fit));
-                return std::min(size.width(), size.height()) < MinimumBufferSide ? QSize() : size;
-            };
-            // A pass that was shrunk or blocked to fit grows back once the
-            // budget has room: to full size, or by at least an eighth per side,
-            // so it does not reallocate every frame for a few pixels.
-            bool canGrow = false;
-            if (state && state->wanted == wanted && state->size != wanted && !overflow) {
-                const QSize room = fitted(BufferBudget - m_bufferBytes + state->bytes);
-                canGrow = room == wanted
-                    || (!room.isEmpty()
-                        && (state->blocked
-                            || (room.width() >= state->size.width() + state->size.width() / 8
-                                && room.height() >= state->size.height() + state->size.height() / 8)));
-            }
-            const auto logged = state ? state->logged : BufferState::Logged::None;
-            if (state && (state->wanted != wanted || canGrow)) {
-                m_bufferBytes -= state->bytes;
-                state.reset(); // the shared descriptor and the pipelines made for it stay
-            }
-            if (!state) {
-                state = std::make_unique<BufferState>();
-                state->wanted = state->size = wanted;
-                const QSize size = fitted(overflow ? 0 : BufferBudget - m_bufferBytes);
-                state->blocked = size.isEmpty();
-                state->size = state->blocked ? QSize(1, 1) : size;
-                // Log a change of outcome, not every new rectangle of an animation.
-                state->logged = state->blocked ? BufferState::Logged::Blocked
-                    : state->size != wanted    ? BufferState::Logged::Shrunk
-                                               : BufferState::Logged::None;
-                if (state->logged != logged && overflow) {
-                    qCWarning(lcRender,
-                              "More than 32 buffer effect occurrences in this window; %s uses a transparent buffer",
-                              qPrintable(program.id()));
-                } else if (state->logged != logged && state->logged == BufferState::Logged::Blocked) {
-                    qCWarning(lcRender, "Shader buffer budget exceeded for %s; using a transparent buffer",
-                              qPrintable(program.id()));
-                } else if (state->logged != logged && state->logged == BufferState::Logged::Shrunk) {
-                    qCWarning(lcRender, "Shader buffer budget exceeded for %s; rendering it at %dx%d instead of %dx%d",
-                              qPrintable(program.id()), state->size.width(), state->size.height(), wanted.width(),
-                              wanted.height());
-                }
-                if (!state->blocked) {
-                    state->bytes = bytesFor(state->size) - fixedBytes;
-                    m_bufferBytes += bytesFor(state->size);
-                }
-                const auto filter = settings.nearest ? QRhiSampler::Nearest : QRhiSampler::Linear;
-                const auto wrap = settings.wrap == ShaderWrap::Repeat ? QRhiSampler::Repeat
-                    : settings.wrap == ShaderWrap::Mirror             ? QRhiSampler::Mirror
-                                                                      : QRhiSampler::ClampToEdge;
-                state->sampler.reset(rhi->newSampler(filter, filter, QRhiSampler::None, wrap, wrap));
-                if (!state->sampler->create())
-                    throw std::runtime_error("shader buffer sampler failed");
-                if (passProgram.meshPass()) {
-                    state->hardwareDepth.reset(
-                        rhi->newRenderBuffer(QRhiRenderBuffer::DepthStencil, state->size, sampleCount));
-                    if (!state->hardwareDepth->create())
-                        throw std::runtime_error("mesh depth allocation failed");
-                    if (!state->blocked && meshVertices) {
-                        auto& shared = m_meshVertices[&passProgram];
-                        if (!shared.buffer) {
-                            shared.buffer.reset(rhi->newBuffer(
-                                QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer,
-                                quint32(passProgram.geometry().vertices.size() * sizeof(ShaderMeshVertex))));
-                            if (!shared.buffer->create())
-                                throw std::runtime_error("mesh vertex allocation failed");
-                        }
-                        state->vertices = shared.buffer.get();
-                    }
-                }
-                if (sampleCount > 1) {
-                    const auto format = settings.halfFloat ? QRhiTexture::RGBA16F : QRhiTexture::RGBA8;
-                    state->multisampleColor.reset(
-                        rhi->newTexture(format, state->size, sampleCount, QRhiTexture::RenderTarget));
-                    if (!state->multisampleColor->create())
-                        throw std::runtime_error("mesh multisample allocation failed");
-                    if (passProgram.depthOutput()) {
-                        state->multisampleAuxiliary.reset(
-                            rhi->newTexture(format, state->size, sampleCount, QRhiTexture::RenderTarget));
-                        if (!state->multisampleAuxiliary->create())
-                            throw std::runtime_error("mesh auxiliary multisample allocation failed");
-                    }
-                }
-                for (int side = 0; side < 2; ++side) {
-                    state->textures[side].reset(
-                        rhi->newTexture(settings.halfFloat ? QRhiTexture::RGBA16F : QRhiTexture::RGBA8, state->size, 1,
-                                        QRhiTexture::RenderTarget));
-                    if (!state->textures[side]->create())
-                        throw std::runtime_error("shader buffer allocation failed");
-                    QRhiTextureRenderTargetDescription description(state->textures[side].get());
-                    if (state->hardwareDepth)
-                        description.setDepthStencilBuffer(state->hardwareDepth.get());
-                    if (program.buffers()[index]->depthOutput()) {
-                        state->depths[side].reset(
-                            rhi->newTexture(settings.halfFloat ? QRhiTexture::RGBA16F : QRhiTexture::RGBA8, state->size,
-                                            1, QRhiTexture::RenderTarget));
-                        if (!state->depths[side]->create())
-                            throw std::runtime_error("shader depth allocation failed");
-                        description.setColorAttachments({state->textures[side].get(), state->depths[side].get()});
-                    }
-                    if (state->multisampleColor) {
-                        QRhiColorAttachment color(state->multisampleColor.get());
-                        color.setResolveTexture(state->textures[side].get());
-                        if (state->multisampleAuxiliary) {
-                            QRhiColorAttachment auxiliary(state->multisampleAuxiliary.get());
-                            auxiliary.setResolveTexture(state->depths[side].get());
-                            description.setColorAttachments({color, auxiliary});
-                        } else
-                            description.setColorAttachments({color});
-                    }
-                    state->targets[side].reset(rhi->newTextureRenderTarget(description));
-                    if (!state->pass) {
-                        state->pass = bufferPass(state->targets[side].get(), settings.halfFloat ? 1 : 0, sampleCount,
-                                                 passProgram.depthOutput(), state->hardwareDepth != nullptr);
-                    }
-                    state->targets[side]->setRenderPassDescriptor(state->pass);
-                    if (!state->targets[side]->create())
-                        throw std::runtime_error("shader buffer target failed");
-                }
-            }
-            auto& buffer = *state;
-            buffer.used = buffer.stepped = m_frame;
-            const bool reset = buffer.frame == 0 || buffer.regions != identity || time.time < buffer.time;
-            // The pass below clears the side it draws; only the side passes
-            // read as "previous" needs clearing here.
-            if (reset || !settings.feedback) {
-                frame.beginPass(buffer.targets[buffer.read].get(), Qt::transparent, {1.f, 0});
-                frame.endPass();
-                if (reset)
-                    buffer.frame = 0;
-            }
-            buffer.regions = identity;
-            buffer.time = time.time;
-            samples.textures[index] = buffer.textures[buffer.read].get();
-            samples.samplers[index] = buffer.sampler.get();
-            samples.sizes[index] = buffer.size;
-        }
-        for (std::size_t index = 0; index < program.buffers().size(); ++index) {
-            auto& buffer = *passes[index];
-            if (buffer.blocked)
-                continue;
-            const auto size = buffer.size;
-            TerminalUniforms uniforms;
-            fillScaled(uniforms, region, size, time, program, &samples);
-            uniforms.base.iFrame = buffer.frame;
-            auto* updates = frame.stage(rhi->nextResourceUpdateBatch());
-            updates->updateDynamicBuffer(uniformBuffer(ubo), 0, sizeof uniforms, &uniforms);
-            const auto& objects = program.buffers()[index]->geometry().objects;
-            if (!objects.empty()) {
-                ShaderParameterValues values;
-                values.params = program.params();
-                if (auto it = region.shaderParameters.constFind(program.instanceId());
-                    it != region.shaderParameters.cend())
-                    values.merge(*it);
-                TerminalSceneUniforms scene{};
-                ShaderProgram::sceneMatrices(objects, values.params, time.time, scene);
-                updates->updateDynamicBuffer(sceneBuffer(ubo), 0, sizeof scene, &scene);
-            }
-            if (index == 0)
-                samples.depth = buffer.depths[buffer.read].get();
-            auto* resources = bindings(ubo++, input, &region, &program, &samples, updates);
-            const int out = 1 - buffer.read;
-            if (buffer.vertices) {
-                auto& shared = m_meshVertices[program.buffers()[index].get()];
-                if (!shared.uploaded) {
-                    updates->uploadStaticBuffer(buffer.vertices, program.buffers()[index]->geometry().vertices.data());
-                    shared.uploaded = true;
-                }
-            }
-            frame.beginPass(buffer.targets[out].get(), Qt::transparent, {1.f, 0}, updates);
-            cb->setGraphicsPipeline(pipeline(*program.buffers()[index], buffer.pass));
-            cb->setViewport({0, 0, float(size.width()), float(size.height())});
-            cb->setScissor(scissorFor(QRect(QPoint(), size), size));
-            cb->setShaderResources(resources);
-            if (buffer.vertices) {
-                const QRhiCommandBuffer::VertexInput binding(buffer.vertices, 0);
-                cb->setVertexInput(0, 1, &binding);
-            }
-            const auto& geometry = program.buffers()[index]->geometry();
-            if (geometry.objects.empty()) {
-                cb->draw(program.buffers()[index]->vertexCount(), geometry.instances);
-            } else {
-                // One draw per object with vertices; the first instance is its index.
-                for (std::size_t object = 0; object < geometry.objects.size(); ++object) {
-                    const auto& node = geometry.objects[object];
-                    if (node.vertexCount > 0)
-                        cb->draw(quint32(node.vertexCount), 1, quint32(node.firstVertex), quint32(object));
-                }
-            }
-            frame.endPass();
-            buffer.read = out;
-            if (buffer.frame < std::numeric_limits<int>::max())
-                ++buffer.frame;
-            samples.textures[index] = buffer.textures[out].get();
-            if (buffer.depths[out])
-                samples.depth = buffer.depths[out].get();
-        }
-    }
-    return result;
-}
-
 void PostChain::fillScaled(TerminalUniforms& u, const ShaderRegionState& region, QSize size,
                            const ShaderFrameTime& time, const ShaderProgram& program, const BufferInputs* buffers) const
 {
@@ -1839,20 +1548,63 @@ QRhiRenderPassDescriptor* PostChain::graphPass(QRhiTextureRenderTarget* target, 
 
 std::optional<PostChain::BufferInputs> PostChain::runGraph(RenderFrame& frame, const ShaderProgram& program, int input,
                                                            const ShaderRegionState& region, const ShaderFrameTime& time,
-                                                           int& ubo, GraphStateKey::Scope scope)
+                                                           int& ubo, GraphStateKey::Scope scope, int chain,
+                                                           int chainStep)
 {
+    // A program with no graph (the passthrough, a program made without
+    // compile()) draws over the step's input, as a pack with one pass does.
+    if (!program.graph())
+        return BufferInputs();
     const GraphProgram& graph = *program.graph();
+    const bool pack = graph.pack();
+    // A pack with one pass and no buffers draws its program over the step's
+    // input: it has no state, and no inputs.
+    if (pack && graph.passes().size() == 1 && graph.buffers().empty())
+        return BufferInputs();
     if (region.rect.isEmpty())
         return std::nullopt;
+    const bool windowBackground = scope == GraphStateKey::Scope::WindowBackground;
+    // The region of a pack's state: its pane's identity, its rectangle and
+    // its colors. When it changes, the pack starts again from zeros.
+    const std::uint64_t identitySnapshot = windowBackground || !region.snapshot ? 0 : region.snapshot->identity.value();
+    const std::vector<HistoryRegion> identity{
+        {identitySnapshot, region.rect, region.snapshot ? region.snapshot->defaultBg : 0,
+         region.snapshot ? region.snapshot->defaultFg : 0, region.cellSize, region.backgroundOpacity, QRect()}};
     // A pane graph: one state on each pane that runs it, whatever chain it
     // is in, and whichever program of the graph runs. A window graph and a
-    // window background: one state for the window, on the window canvas.
-    const GraphStateKey key{GraphStateKey::Owner::Script, scope, graph.id(),
-                            scope == GraphStateKey::Scope::Pane ? region.pane : 0, 0};
+    // window background: one state for the window, on the window canvas. A
+    // pack: one state for each step of each chain (@p chain, @p chainStep),
+    // and on a pane chain one for each pane region, as pack buffers had.
+    const bool pane = scope == GraphStateKey::Scope::Pane;
+    const GraphStateKey key = pack
+        ? GraphStateKey{GraphStateKey::Owner::Pack, scope,
+                        std::uint64_t(std::uint32_t(chain)) << 32 | std::uint32_t(chainStep), pane ? region.pane : 0,
+                        pane ? identitySnapshot : 0}
+        : GraphStateKey{GraphStateKey::Owner::Script, scope, graph.id(), pane ? region.pane : 0, 0};
     std::unique_ptr<GraphState>& slot = m_graphs[key];
-    if (!slot)
+    // A pack's state belongs to its program: another program at the step
+    // starts from zeros.
+    if (slot && pack && slot->program != &program) {
+        for (const auto& [name, pass] : slot->packPasses)
+            m_bufferBytes -= pass.bytes;
+        slot.reset();
+    }
+    if (!slot) {
         slot = std::make_unique<GraphState>(m_device.graphMemory());
+        if (pack)
+            slot->program = &program;
+    }
     GraphState& state = *slot;
+    state.used = m_frame;
+    // More than 32 occurrences of packs with buffers in the window: the
+    // new ones get transparent buffers.
+    bool overflow = false;
+    if (pack && !graph.targets().empty()) {
+        const auto instance = std::make_tuple(&program, chain, chainStep);
+        overflow = !m_bufferInstances.contains(instance) && m_bufferInstances.size() >= 32;
+        if (!overflow)
+            m_bufferInstances.insert(instance);
+    }
     // The owner checks the spec against the device (GraphProgram::validate()):
     // a pass that reads more buffers than the device binds has no pipeline.
     if (graph.storagePerPass() > m_device.graphStoragePerPass()) {
@@ -1978,7 +1730,9 @@ std::optional<PostChain::BufferInputs> PostChain::runGraph(RenderFrame& frame, c
     };
     // A window background steps for the frame's own panes. The panes under
     // fading overlays draw first, and read it as the last frame left it,
-    // unless it has no step yet (the rule of windowBackground packs).
+    // unless it has no step yet (the rule of windowBackground packs). A pack
+    // on another region in the same frame steps again from zeros, as its
+    // buffers did.
     const bool ready = state.stepped != 0
         && std::all_of(graph.targets().begin(), graph.targets().end(),
                        [&](const GraphProgram::Target& target) {
@@ -1987,12 +1741,155 @@ std::optional<PostChain::BufferInputs> PostChain::runGraph(RenderFrame& frame, c
         && std::all_of(graph.buffers().begin(), graph.buffers().end(), [&](const GraphProgram::Buffer& buffer) {
                            return state.buffers.contains(buffer.name);
                        });
-    const bool step =
-        state.stepped != m_frame && !(scope == GraphStateKey::Scope::WindowBackground && region.overlayHost && ready);
+    const bool step = (state.stepped != m_frame || (pack && !windowBackground && state.identity != identity))
+        && !(windowBackground && region.overlayHost && ready);
+    // The storage buffers that this program has and the state does not: they
+    // start as zeros.
+    const auto makeBuffers = [&] {
+        for (const GraphProgram::Buffer& buffer : graph.buffers()) {
+            GraphStorageState& b = state.buffers[buffer.name];
+            if (b.buffer)
+                continue;
+            // Static: QRhi has no Dynamic storage buffer. Its writes go
+            // through a staging copy for each frame in flight, which
+            // GraphProgram::memory() counts.
+            b.buffer.reset(
+                rhi->newBuffer(QRhiBuffer::Static, QRhiBuffer::StorageBuffer, quint32(buffer.settings.bytes)));
+            if (!b.buffer->create())
+                throw std::runtime_error("graph buffer allocation failed");
+            // Vulkan gives no contents: a new buffer starts as zeros.
+            const QByteArray zeros(qsizetype(buffer.settings.bytes), '\0');
+            uploadBatch()->uploadStaticBuffer(b.buffer.get(), 0, quint32(zeros.size()), zeros.constData());
+        }
+    };
+    // A new texture for target @p settings at @p size, its sides as zeros.
+    const auto makeTarget = [&](GraphTargetState& t, const GraphTarget& settings, QSize size) {
+        t = GraphTargetState();
+        t.size = size;
+        t.settings.format = settings.format;
+        for (int side = 0; side < (settings.feedback ? 2 : 1); ++side) {
+            t.textures[side].reset(rhi->newTexture(format(settings.format), t.size, 1, QRhiTexture::RenderTarget));
+            if (!t.textures[side]->create())
+                throw std::runtime_error("graph texture allocation failed");
+        }
+        // An input reads this side as the last frame before a pass writes it.
+        frame.beginPass(renderTarget(t, t.read, nullptr, 0, nullptr), Qt::transparent, {1.0f, 0});
+        frame.endPass();
+    };
     if (step) {
-        state.collectReadbacks();
         if (state.made < 0)
             state.made = time.time;
+    }
+    if (step && pack) {
+        // The targets of each pass fit the buffer budget of the window
+        // (BufferBudget), as pack buffers do: smaller, or blocked when a
+        // side would be below MinimumBufferSide. A pass and its auxiliary
+        // output count as one, with the attachments of a mesh.
+        const QSize canvas = region.rect.size();
+        const auto texel = [](const GraphTarget& target) -> std::uint64_t {
+            return target.format == GraphFormat::Rgba16f ? 8 : 4;
+        };
+        for (const GraphProgram::Pass& pass : graph.passes()) {
+            if (!pass.program || pass.compute)
+                continue;
+            const GraphProgram::Target& out = graph.targets()[std::size_t(pass.output)];
+            const GraphProgram::Target* aux = pass.aux >= 0 ? &graph.targets()[std::size_t(pass.aux)] : nullptr;
+            const ShaderProgram& passProgram = *pass.program;
+            const QSize wanted = GraphProgram::targetSize(out.settings, canvas);
+            const auto samples = std::uint64_t(meshSamples(passProgram, rhi));
+            // The count of pack buffers, which had two sides with or without
+            // feedback: the same count keeps the same sizes under the budget.
+            const std::uint64_t pixelBytes = texel(out.settings) * (2 + (samples > 1 ? samples : 0)) * (aux ? 2 : 1)
+                + (passProgram.meshPass() ? 8 * samples : 0);
+            // Imported vertices are shared by every pane that draws the pass,
+            // so they count once: only the first state to need them pays.
+            const bool meshVertices = passProgram.meshPass() && !passProgram.geometry().vertices.empty();
+            const std::uint64_t fixedBytes = meshVertices && !m_meshVertices.contains(&passProgram)
+                ? passProgram.geometry().vertices.size() * sizeof(ShaderMeshVertex)
+                : 0;
+            const auto bytesFor = [&](QSize size) {
+                return std::uint64_t(size.width()) * std::uint64_t(size.height()) * pixelBytes + fixedBytes;
+            };
+            // The size that fits in @p room bytes: both sides shrink by the
+            // same factor, and a side below MinimumBufferSide blocks the pass.
+            const auto fitted = [&](std::uint64_t room) {
+                if (bytesFor(wanted) <= room)
+                    return wanted;
+                const double fit = room > fixedBytes
+                    ? std::sqrt(double(room - fixedBytes) / double(bytesFor(wanted) - fixedBytes))
+                    : 0.0;
+                const QSize size(int(wanted.width() * fit), int(wanted.height() * fit));
+                return std::min(size.width(), size.height()) < MinimumBufferSide ? QSize() : size;
+            };
+            GraphState::PackPass& budget = state.packPasses[pass.name];
+            bool made = state.targets.contains(out.name) && (!aux || state.targets.contains(aux->name));
+            // A pass that was shrunk or blocked to fit grows back once the
+            // budget has room: to full size, or by at least an eighth per
+            // side, so it does not make its targets again every frame for a
+            // few pixels.
+            bool canGrow = false;
+            if (made && budget.wanted == wanted && budget.size != wanted && !overflow) {
+                const QSize room = fitted(BufferBudget - m_bufferBytes + budget.bytes);
+                canGrow = room == wanted
+                    || (!room.isEmpty()
+                        && (budget.blocked
+                            || (room.width() >= budget.size.width() + budget.size.width() / 8
+                                && room.height() >= budget.size.height() + budget.size.height() / 8)));
+            }
+            if (made && (budget.wanted != wanted || canGrow)) {
+                m_bufferBytes -= std::exchange(budget.bytes, 0);
+                made = false;
+            }
+            if (made)
+                continue;
+            // Render targets name the textures that go here.
+            state.renderTargets.clear();
+            const auto logged = budget.logged;
+            budget.wanted = wanted;
+            const QSize size = fitted(overflow ? 0 : BufferBudget - m_bufferBytes);
+            budget.blocked = size.isEmpty();
+            budget.size = budget.blocked ? QSize(1, 1) : size;
+            // Log a change of outcome, not every new rectangle of an animation.
+            budget.logged = budget.blocked ? GraphState::PackPass::Logged::Blocked
+                : budget.size != wanted    ? GraphState::PackPass::Logged::Shrunk
+                                           : GraphState::PackPass::Logged::None;
+            if (budget.logged != logged && overflow) {
+                qCWarning(lcRender,
+                          "More than 32 buffer effect occurrences in this window; %s uses a transparent buffer",
+                          qPrintable(program.id()));
+            } else if (budget.logged != logged && budget.logged == GraphState::PackPass::Logged::Blocked) {
+                qCWarning(lcRender, "Shader buffer budget exceeded for %s; using a transparent buffer",
+                          qPrintable(program.id()));
+            } else if (budget.logged != logged && budget.logged == GraphState::PackPass::Logged::Shrunk) {
+                qCWarning(lcRender, "Shader buffer budget exceeded for %s; rendering it at %dx%d instead of %dx%d",
+                          qPrintable(program.id()), budget.size.width(), budget.size.height(), wanted.width(),
+                          wanted.height());
+            }
+            if (!budget.blocked) {
+                budget.bytes = bytesFor(budget.size) - fixedBytes;
+                m_bufferBytes += bytesFor(budget.size);
+            }
+            makeTarget(state.targets[out.name], out.settings, budget.size);
+            if (aux)
+                makeTarget(state.targets[aux->name], aux->settings, budget.size);
+        }
+        makeBuffers();
+        // A new region, a clock that goes back, or the first step: the last
+        // frames of the targets are zeros, and iFrame starts again.
+        if (state.frame == 0 || state.identity != identity || time.time < state.time) {
+            for (const GraphProgram::Target& target : graph.targets()) {
+                GraphTargetState& t = state.targets.at(target.name);
+                if (!target.settings.feedback)
+                    continue;
+                frame.beginPass(renderTarget(t, t.read, nullptr, 0, nullptr), Qt::transparent, {1.0f, 0});
+                frame.endPass();
+            }
+            state.frame = 0;
+        }
+        state.identity = identity;
+        state.time = time.time;
+    } else if (step) {
+        state.collectReadbacks();
         // The targets and buffers take the shape of this program. A target
         // with the same name, format and size keeps its contents, and so
         // does a buffer with the same name, size and layout. A canvas target
@@ -2045,9 +1942,10 @@ std::optional<PostChain::BufferInputs> PostChain::runGraph(RenderFrame& frame, c
             for (const GraphProgram::Target& target : graph.targets()) {
                 GraphTargetState& t = state.targets[target.name];
                 if (!kept(target)) {
-                    t = GraphTargetState();
-                    t.size = GraphProgram::targetSize(target.settings, canvas);
-                } else if (t.settings.feedback && !target.settings.feedback) {
+                    makeTarget(t, target.settings, GraphProgram::targetSize(target.settings, canvas));
+                    continue;
+                }
+                if (t.settings.feedback && !target.settings.feedback) {
                     // Feedback goes: the side with the last frame stays.
                     if (t.read == 1)
                         std::swap(t.textures[0], t.textures[1]);
@@ -2082,24 +1980,12 @@ std::optional<PostChain::BufferInputs> PostChain::runGraph(RenderFrame& frame, c
                 const GraphProgram::Buffer* buffer = graph.buffer(item.first);
                 return !buffer || !keptBuffer(*buffer);
             });
-            for (const GraphProgram::Buffer& buffer : graph.buffers()) {
-                GraphStorageState& b = state.buffers[buffer.name];
-                if (b.buffer)
-                    continue;
-                // Static: QRhi has no Dynamic storage buffer. Its writes go
-                // through a staging copy for each frame in flight, which
-                // GraphProgram::memory() counts.
-                b.buffer.reset(
-                    rhi->newBuffer(QRhiBuffer::Static, QRhiBuffer::StorageBuffer, quint32(buffer.settings.bytes)));
-                if (!b.buffer->create())
-                    throw std::runtime_error("graph buffer allocation failed");
-                // Vulkan gives no contents: a new buffer starts as zeros.
-                const QByteArray zeros(qsizetype(buffer.settings.bytes), '\0');
-                uploadBatch()->uploadStaticBuffer(b.buffer.get(), 0, quint32(zeros.size()), zeros.constData());
-            }
+            makeBuffers();
         }
         if (std::exchange(state.suspended, false))
             m_graphMemoryChanges.push_back({graph.id(), false});
+    }
+    if (step) {
         for (const GraphProgram::Target& target : graph.targets()) {
             GraphTargetState& t = state.targets.at(target.name);
             if (!t.sampler || t.settings.nearest != target.settings.nearest
@@ -2128,7 +2014,8 @@ std::optional<PostChain::BufferInputs> PostChain::runGraph(RenderFrame& frame, c
                 return std::get<2>(item.first) != nullptr;
             });
         // The writes that wait for this graph, in order.
-        if (const auto waiting = m_graphWrites.find(graph.id()); waiting != m_graphWrites.end()) {
+        if (const auto waiting = pack ? m_graphWrites.end() : m_graphWrites.find(graph.id());
+            waiting != m_graphWrites.end()) {
             for (const GraphBufferWrite& write : waiting->second) {
                 const auto buffer = state.buffers.find(write.buffer);
                 if (buffer == state.buffers.end() || write.offset % GraphLimits::WriteAlignment
@@ -2161,10 +2048,23 @@ std::optional<PostChain::BufferInputs> PostChain::runGraph(RenderFrame& frame, c
                 continue;
             }
             const GraphTargetState& t = *targets[std::size_t(source.target)];
+            inputs.sizes[channel] = t.size;
+            // The last frame of a target with no feedback, in a pack: zeros.
+            if (source.source == GraphProgram::Channel::Source::Previous && !t.settings.feedback) {
+                inputs.emptyChannels |= 1u << channel;
+                continue;
+            }
             const int side = source.source == GraphProgram::Channel::Source::Current ? t.read : t.previous;
             inputs.textures[channel] = t.textures[side].get();
             inputs.samplers[channel] = t.sampler.get();
-            inputs.sizes[channel] = t.size;
+        }
+        // uDepthBuffer of a pack: zeros without a target, or for the last
+        // frame of a target with no feedback.
+        if (pass.depth.target >= 0) {
+            const GraphTargetState& t = *targets[std::size_t(pass.depth.target)];
+            const bool current = pass.depth.source == GraphProgram::Channel::Source::Current;
+            if (current || t.settings.feedback)
+                inputs.depth = t.textures[current ? t.read : t.previous].get();
         }
         for (std::size_t i = 0; i < pass.buffers.size(); ++i)
             inputs.storage[i] = buffers[std::size_t(pass.buffers[i])]->buffer.get();
@@ -2198,6 +2098,10 @@ std::optional<PostChain::BufferInputs> PostChain::runGraph(RenderFrame& frame, c
         for (const GraphProgram::Pass& pass : graph.passes()) {
             if (!pass.program)
                 break;
+            // A pack pass with no room in the budget keeps its targets of zeros.
+            if (const auto budget = state.packPasses.find(pass.name);
+                budget != state.packPasses.end() && budget->second.blocked)
+                continue;
             if (pass.compute) {
                 // The canvas of a compute pass is the pane: iResolution and
                 // uTerminalRect describe it.
@@ -2208,7 +2112,7 @@ std::optional<PostChain::BufferInputs> PostChain::runGraph(RenderFrame& frame, c
                 QRhiResourceUpdateBatch* updates = frame.stage(rhi->nextResourceUpdateBatch());
                 updates->updateDynamicBuffer(uniformBuffer(ubo), 0, sizeof u, &u);
                 QRhiShaderResourceBindings* resources =
-                    bindings(ubo++, input, &region, pass.program.get(), &inputs, updates);
+                    bindings(ubo++, input, &region, pass.program.get(), &inputs, updates, nullptr, &program);
                 // One QRhi pass for each compute pass. QRhi puts the barriers
                 // between passes, from what each pass binds.
                 frame.beginComputePass(updates);
@@ -2262,7 +2166,7 @@ std::optional<PostChain::BufferInputs> PostChain::runGraph(RenderFrame& frame, c
                 vertices = shared.buffer.get();
             }
             QRhiShaderResourceBindings* resources =
-                bindings(ubo++, input, &region, pass.program.get(), &inputs, updates);
+                bindings(ubo++, input, &region, pass.program.get(), &inputs, updates, nullptr, &program);
             frame.beginPass(target, Qt::transparent, {1.0f, 0}, updates);
             cb->setGraphicsPipeline(pipeline(passProgram, target->renderPassDescriptor()));
             cb->setViewport({0, 0, float(out.size.width()), float(out.size.height())});
@@ -2310,8 +2214,6 @@ std::vector<PostChain::BufferInputs> PostChain::runStep(RenderFrame& frame, cons
                                                         std::vector<const ShaderProgram*>& drawn)
 {
     drawn.assign(regions.size(), &program);
-    if (!program.graph())
-        return runBuffers(frame, program, scope, step, input, regions, time, ubo);
     // The window chain (scope 4) has one region, the window. A window
     // background in the background layer (scope 0) runs on the window region
     // that runLayerChain() gives it. Every other step runs on each pane.
@@ -2320,7 +2222,7 @@ std::vector<PostChain::BufferInputs> PostChain::runStep(RenderFrame& frame, cons
                                                        : GraphStateKey::Scope::Pane;
     std::vector<BufferInputs> inputs(regions.size());
     for (std::size_t i = 0; i < regions.size(); ++i) {
-        if (auto graph = runGraph(frame, program, input, regions[i], time, ubo, graphScope))
+        if (auto graph = runGraph(frame, program, input, regions[i], time, ubo, graphScope, scope, step))
             inputs[i] = *graph;
         else
             drawn[i] = ShaderProgram::passthrough().get();
@@ -2417,40 +2319,18 @@ int PostChain::runPaneSteps(RenderFrame& frame, PaneChain chain, int current,
                 return p == nullptr;
             }))
             return current;
-        // The buffers of each program, over the regions that run it. The
-        // step counts on from the window's chain, so that a pane's buffers
-        // never meet the window's.
+        // The passes of each region's program. The step counts on from the
+        // window's chain, so that a pane's state never meets the window's.
         std::vector<BufferInputs> buffers(regions.size());
-        // The regions whose graph cannot run: the step shows their input.
-        std::vector<std::size_t> stopped;
         for (std::size_t i = 0; i < regions.size(); ++i) {
-            if (!programs[i]
-                || std::find(programs.begin(), programs.begin() + std::ptrdiff_t(i), programs[i])
-                    != programs.begin() + std::ptrdiff_t(i))
+            if (!programs[i])
                 continue;
-            std::vector<ShaderRegionState> group;
-            std::vector<std::size_t> members;
-            for (std::size_t j = i; j < regions.size(); ++j)
-                if (programs[j] == programs[i]) {
-                    group.push_back(regions[j]);
-                    members.push_back(j);
-                }
-            if (programs[i]->graph()) {
-                for (const std::size_t member : members) {
-                    if (auto inputs = runGraph(frame, *programs[i], current, regions[member], time, ubo,
-                                               GraphStateKey::Scope::Pane))
-                        buffers[member] = *inputs;
-                    else
-                        stopped.push_back(member);
-                }
-                continue;
-            }
-            auto inputs = runBuffers(frame, *programs[i], scope, int(firstStep + step), current, group, time, ubo);
-            for (std::size_t k = 0; k < members.size(); ++k)
-                buffers[members[k]] = inputs[k];
+            if (auto inputs = runGraph(frame, *programs[i], current, regions[i], time, ubo, GraphStateKey::Scope::Pane,
+                                       scope, int(firstStep + step)))
+                buffers[i] = *inputs;
+            else
+                programs[i] = &through; // the graph cannot run: the step shows its input
         }
-        for (const std::size_t member : stopped)
-            programs[member] = &through;
         int out = 0;
         if (layer) {
             out = FirstLayerTexture;

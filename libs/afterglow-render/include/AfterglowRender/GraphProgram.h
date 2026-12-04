@@ -27,6 +27,10 @@ namespace AfterglowRender {
 // a chain: a pane's own chain (PostChain::setPaneChains), or a chain of the
 // window (PostChain::setChains). It keeps the targets and storage buffers in
 // a GraphState that outlives the program.
+//
+// A shader pack is a graph too (GraphSpec::pack): the loader turns the shape
+// keys of its metadata into a graph in memory (packGraph()), and PostChain
+// runs packs and script graphs on one path.
 
 /// The pixel format of a graph target.
 enum class GraphFormat : std::uint8_t {
@@ -85,7 +89,11 @@ struct GraphInput
     };
     Kind kind = Kind::Terminal;
     QString target; ///< Kind::Target: the name of the target
-    bool previous = false; ///< Kind::Target: the last frame of a feedback target
+    /// Kind::Target: the last frame of a feedback target. In a pack, the
+    /// last frame of a target with no feedback reads as zeros, as a pack
+    /// buffer without bufferFeedback does.
+    bool previous = false;
+    bool operator==(const GraphInput&) const = default;
 };
 
 struct GraphUniform
@@ -155,6 +163,15 @@ struct GraphPass
     /// Mesh only: the objects of the mesh, each a range of the imported
     /// vertices with a transform in the scene block (terminal_scene.glsl).
     std::vector<ShaderSceneObject> objects;
+    /// A pack only: the directory where the quoted includes of code and
+    /// quadVertex resolve, and the directory of those of vertex. A script
+    /// graph takes its quoted includes from GraphSpec::includes.
+    QString directory;
+    QString vertexDirectory;
+    /// A pack only: the target that the pass reads as uDepthBuffer
+    /// (terminal_multipass.glsl), an auxiliary output. Without it the pass
+    /// reads zeros there.
+    std::optional<GraphInput> depth;
 };
 
 struct GraphSpec
@@ -173,6 +190,16 @@ struct GraphSpec
     std::map<QString, GraphTarget> targets;
     std::map<QString, GraphBuffer> buffers;
     std::vector<GraphPass> passes; ///< in the order they run; the last pass writes "out"
+    /// A shader pack, not a script graph. Its passes are files of the pack:
+    /// they can define their own main() and #version, and they resolve
+    /// their quoted includes in GraphPass::directory. They have no GraphPass
+    /// block and no multipass include of their own (a compute pass has the
+    /// block). The tab image and the tab atlas are not empty in them. The
+    /// pack limits apply in place of the graph limits: no GLSL size limit,
+    /// two targets for each pack buffer (GraphLimits::PackTargets), and in
+    /// PostChain the buffer budget of the window in place of the memory limit
+    /// of the process.
+    bool pack = false;
 };
 
 /// Where the state of a graph lives: the targets and the storage buffers that
@@ -201,6 +228,8 @@ struct GraphStateKey
 namespace GraphLimits {
 inline constexpr int Passes = 16;
 inline constexpr int Targets = 8;
+/// The targets of a pack: a color and an auxiliary target for each buffer.
+inline constexpr int PackTargets = 2 * MaxShaderBuffers;
 inline constexpr int Inputs = MaxShaderBuffers;
 inline constexpr int Includes = 16;
 inline constexpr int NumberUniforms = 32; ///< the parameter slots of a pack: customParams
@@ -309,6 +338,8 @@ public:
         /// that holds this graph.
         ShaderProgramPtr program;
         std::vector<Channel> channels; ///< iChannel0 onwards
+        /// A pack: the target behind uDepthBuffer, or target -1 for zeros.
+        Channel depth{Channel::Source::Previous, -1};
         int output = -1; ///< into targets(), or -1 for "out"
         int aux = -1; ///< into targets(), or -1 for none
         /// Into buffers(): the storage buffers that the pass reads or
@@ -354,6 +385,11 @@ public:
     {
         return m_id;
     }
+    /// The graph of a shader pack (GraphSpec::pack).
+    bool pack() const noexcept
+    {
+        return m_pack;
+    }
     const std::vector<Pass>& passes() const noexcept
     {
         return m_passes;
@@ -396,10 +432,22 @@ private:
     friend class ShaderProgram;
 
     std::uint64_t m_id = 0;
+    bool m_pack = false;
     std::vector<Pass> m_passes;
     std::vector<Target> m_targets;
     std::vector<Buffer> m_buffers;
     int m_storagePerPass = 0;
 };
+
+/// The graph of a pack with the shape keys of its metadata, which @p source
+/// holds (bufferShaders and its settings, depthBuffer, vertexShader and
+/// geometryPasses, windowBackground). Buffer i is pass "buffer<i>", which
+/// writes target "buffer<i>", and with a depth output target "depth<i>".
+/// Pass i reads buffer j as channel j: the current frame of an earlier
+/// buffer, and the last frame of the others. The last pass, "final", reads
+/// the current frame of each buffer, and writes "out". uDepthBuffer is the
+/// newest depth output before the pass, else the last frame of buffer 0's.
+/// ShaderProgram::compile() compiles this graph.
+AFTERGLOWRENDER_EXPORT GraphSpec packGraph(const ShaderProgramSource& source);
 
 } // namespace AfterglowRender
