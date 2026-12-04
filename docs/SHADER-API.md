@@ -8,7 +8,7 @@ Afterglow uses Phosphor ShaderRegistry metadata, source containment, include res
 Terminal shaders are a Phosphor shader family, like Phosphor's animation, pointer and surface families and Phosphor's `overlay` shader family.
 In the rest of this document, an overlay is a program that runs over a pane. See [overlay transitions](#overlay-transitions).
 Afterglow's PostChain renders them in terminal QRhi composition passes.
-Afterglow reads its own metadata keys from pack metadata: `highDynamicRange`, `windowBackground`, `settleSeconds`, `overviewNavigation` and `geometryPasses`.
+Afterglow reads its own metadata keys from pack metadata: `highDynamicRange`, `settleSeconds`, `overviewNavigation` and `graph`.
 
 ## The terminal contract
 
@@ -22,7 +22,7 @@ See [pack locations](SHADERS.md#pack-locations) for where packs and shared inclu
 | `terminal_uniforms.glsl` | Uniform block, `uTerminal`, `uTexture0` to `uTexture3` and cursor shape constants. | Automatic. |
 | `terminal_color.glsl` | sRGB and linear conversions. | Automatic. |
 | `terminal_lib.glsl` | The two headers above and helper functions. | Automatic. |
-| `terminal_multipass.glsl` | `iChannel0` to `iChannel7` and `uDepthBuffer`. | For buffers. |
+| `terminal_multipass.glsl` | `iChannel0` to `iChannel7` and `uDepthBuffer`. | For the inputs of a graph pass. |
 | `terminal_audio.glsl` | `uAudioSpectrum` and the audio helpers. | Enables audio capture. |
 | `terminal_history.glsl` | `uPreviousText`. | Enables text history. |
 | `terminal_scene.glsl` | Object matrices and helpers for mesh passes with `objects`. | For object hierarchies. |
@@ -30,26 +30,27 @@ See [pack locations](SHADERS.md#pack-locations) for where packs and shared inclu
 
 ### Entry points
 
-Each stage defines one entry function. The final pass can also define a pointer map.
+Each stage defines one entry function. The final pass, which writes `out`, can also define a pointer map.
 Afterglow adds `terminal_lib.glsl`, the parameter definitions and `main()`.
 
 | Stage | Function |
 | --- | --- |
-| Final and buffer passes | `vec4 pTerminal(vec2 uv)` returns premultiplied color for `uv`. |
-| `vertexShader` | `vec4 pVertex(vec2 uv)` returns the clip position of the canvas quad's corner at `uv`. |
+| Fragment passes and the fragment stage of a mesh pass | `vec4 pTerminal(vec2 uv)` returns premultiplied color for `uv`. |
+| `quadVertexShader` | `vec4 pVertex(vec2 uv)` returns the clip position of the canvas quad's corner at `uv`. |
 | Mesh vertex shader | `vec4 pMesh()` returns the clip position of the current vertex. |
+| Compute passes | `void pCompute(uvec3 id)` runs one time for each invocation. See [compute passes](#compute-passes-and-storage-buffers). |
 | Final pass, optional | `vec2 pPointerMap(vec2 uv)` returns where the content shown at `uv` comes from. See [pointer maps](#pointer-maps). |
 | Overview pack, optional | `float pOverviewCard(vec2 p)` returns the card that the pack draws at a window pixel, plus one, or 0 for none. See [panes and the overview](#panes-and-the-overview). |
 
-A stage can define `main()` instead. Afterglow then adds only the parameter definitions.
+A stage can define `main()` instead, except a compute stage. Afterglow then adds only the parameter definitions.
 That stage must declare `#version 450`, its includes and its outputs.
 
 ### Coordinates
 
 All coordinates are top-down. Y increases downwards in positions, rectangles and texture coordinates.
 `uv` covers the canvas from (0, 0) at its top-left corner to (1, 1) at its bottom-right corner.
-The canvas is the layer, pane, window or buffer that the pass shades.
-Canvas pixels are device pixels, scaled by `bufferScale` in a buffer pass.
+The canvas is the layer, pane, window or graph target that the pass shades.
+Canvas pixels are device pixels, scaled by the `scale` of the target in an earlier pass of a graph.
 Use `terminalPixel(uv)` and `terminalUv(pixel)` to convert.
 Sample the canvas with `terminalTexel(uv)`.
 
@@ -64,9 +65,9 @@ The uniform block starts with Phosphor's `BaseUniforms` and continues with the t
 | `iResolution` | Canvas size in canvas pixels. |
 | `iMouse` | Pointer in canvas pixels (`.xy`) and normalized (`.zw`). All components are -1 off the canvas. |
 | `uWindowMouse` | Pointer in window pixels, for a scene that spans panes. -1 outside the window. |
-| `customParams`, `customColors` | Parameter values. Use the `p_<id>` names. |
-| `uTerminalRect`, `uWindowSize` | The shaded region in window pixels and the window size. Buffer scaling does not change them. |
-| `uGridRect` | The pane's grid in window pixels, without the docks of the pane. Outside a pane, the same as `uTerminalRect`. Buffer scaling does not change it. |
+| `customParams`, `customColors` | Parameter values. Use the `p_<id>` names, or their aliases `u_<id>`. |
+| `uTerminalRect`, `uWindowSize` | The shaded region in window pixels and the window size. The scale of a target does not change them. |
+| `uGridRect` | The pane's grid in window pixels, without the docks of the pane. Outside a pane, the same as `uTerminalRect`. The scale of a target does not change it. |
 | `uCellSize` | One character cell in canvas pixels. |
 | `uCursorRect`, `uPreviousCursorRect` | The cursor and its previous position, in canvas pixels. |
 | `uCursorColor`, `uPreviousCursorColor` | The cursor colors as drawn. |
@@ -77,7 +78,7 @@ The uniform block starts with Phosphor's `BaseUniforms` and continues with the t
 | `uSelectionBackgroundColor`, `uSelectionForegroundColor` | Theme selection colors. |
 | `uPalette` | The 256-color palette. |
 | `uSignal`, `uScrollback`, `uAudioLevels` | Script signals, history counts and audio levels. See [Shaders](SHADERS.md). |
-| `uOverlayTransition` | In every pass of the [overlay transition](#overlay-transitions) pack, its buffer passes too: `.x` the progress, `.w` 1. All zeros in other passes. |
+| `uOverlayTransition` | In every pass of the [overlay transition](#overlay-transitions) pack, its earlier graph passes too: `.x` the progress, `.w` 1. All zeros in other passes. |
 
 Helpers in `terminal_lib.glsl` include `cursorVisible()`, `paneFocused()`, `cursorCenter()`, `cursorAge()`, `focusAge()`, `signalValue()`, `signalAge()` and `paletteColor()`.
 
@@ -95,7 +96,7 @@ The window renders continuously while an active shader does one of these:
 - Reads `iTime`, `iTimeDelta`, `iTimeHi`, `iFrame` or `iDate`.
 - Calls `timeAngle()`, `timeCycle()` or `timeSeconds()`.
 - Includes `terminal_history.glsl`.
-- Sets `bufferFeedback`, or spins a scene object.
+- Has a graph target with `feedback`, has a compute pass that writes a storage buffer that keeps its contents, or spins a scene object.
 
 A name in a comment does not count.
 
@@ -122,38 +123,126 @@ A shader that reads `iMouse` or `uWindowMouse`, and nothing in the lists above, 
 
 | Field | Supported values |
 | --- | --- |
-| `multipass` | `true` enables multiple passes. |
-| `bufferShaders` | Up to eight buffer shaders. Afterglow uses the first eight and logs a warning. |
-| `bufferFeedback` | Retain previous buffer values. The pack then renders continuously. |
-| `bufferScale` | 0.125–1. A value above 1 uses 1. A value below 0.125 rejects the pack. |
-| `halfFloatBuffers` | RGBA16F by default. `false` selects clamped RGBA8. |
-| `bufferWrap`, `bufferWraps` | `clamp`, `repeat`, `mirror`. |
-| `bufferFilter`, `bufferFilters` | `linear`, `nearest`. |
-| `depthBuffer` | `true` adds an auxiliary color attachment to each buffer pass. |
-| `vertexShader` | Path to a stage that defines `pVertex`. |
-| `geometryPasses` | One mesh object or `null` per buffer shader. |
+| `graph` | The passes of the pack, their targets and storage buffers. See [render graphs](#render-graphs). Without it, the pack has one pass, `fragmentShader`. |
 | `highDynamicRange` | `true` keeps values above 1 between passes. |
-| `windowBackground` | `true` shares one background across the window's panes. |
 | `settleSeconds` | Above 0, at most 600. The default is 2. How long a shader that reads only event ages renders after an event. A value outside the range rejects the pack. |
 | `overviewNavigation` | `order` or `direction`, for an overview pack. The default is `order`. See [panes and the overview](#panes-and-the-overview). Another value rejects the pack. |
+
+Afterglow refuses a pack with one of the keys that described its passes before the `graph` key.
+The message names the field of `graph` that replaces it.
+
+| Old key | Replacement |
+| --- | --- |
+| `multipass` | `graph.passes` |
+| `bufferShader`, `bufferShaders` | `graph.passes[].fragmentShader` |
+| `bufferFeedback` | `graph.targets.<name>.feedback` |
+| `bufferScale` | `graph.targets.<name>.scale` |
+| `halfFloatBuffers` | `graph.targets.<name>.format` |
+| `bufferWrap`, `bufferWraps` | `graph.targets.<name>.wrap` |
+| `bufferFilter`, `bufferFilters` | `graph.targets.<name>.filter` |
+| `depthBuffer` | `graph.passes[].auxOutput` |
+| `vertexShader` | `graph.passes[].quadVertexShader` |
+| `geometryPasses` | `graph.passes[]` of kind `mesh` |
+| `windowBackground` | `graph.windowBackground` |
+
+The Phosphor schema keeps these keys, because other apps of the suite read them. Only Afterglow refuses them.
+
+## Render graphs
+
+The `graph` key gives the passes of a pack, in the order they run, and the textures and buffers that they keep from frame to frame.
+A script graph (`afterglow.graph`) has the same fields, with these differences:
+the keys are camelCase, each stage is a file of the pack, the pack's `parameters` are its uniforms,
+and the configuration or `push_shader` names its chain.
+
+```json
+{
+  "fragmentShader": "effect.frag",
+  "graph": {
+    "targets": {
+      "trail": {"scale": 0.5, "feedback": true}
+    },
+    "passes": [
+      {
+        "name": "trail",
+        "kind": "fragment",
+        "fragmentShader": "trail.frag",
+        "inputs": {"last": {"kind": "target", "name": "trail", "previous": true}},
+        "output": "trail"
+      },
+      {"name": "final", "kind": "fragment", "inputs": {"trail": {"kind": "target", "name": "trail"}}, "output": "out"}
+    ]
+  }
+}
+```
+
+| Field | Value |
+| --- | --- |
+| `windowBackground` | `true` shares one graph across the window's panes, in a background chain. See [pass order](#pass-order-and-coordinates). The default is `false`. |
+| `targets` | The textures of the graph, by name. At most 16. |
+| `buffers` | The [storage buffers](#compute-passes-and-storage-buffers) of the graph, by name. At most 8. |
+| `passes` | 1 to 16 passes. The last pass writes `out`. Without `passes`, the graph has one fragment pass, `fragmentShader`, which writes `out`. |
+
+`chain`, `uniforms`, `includes` and `frameRate` are not for packs, and reject the pack.
+A name of a target or a pass has 1 to 32 characters of `a`-`z`, `0`-`9` and `_`.
+
+A target:
+
+| Field | Value |
+| --- | --- |
+| `size` | `[width, height]` in pixels, 16 to 4096 on each side. Without it, the target follows the canvas. |
+| `scale` | 0.125 to 1 of the canvas, when `size` is absent. The default is 1. |
+| `format` | `rgba16f` (the default), `rgba8` (clamped to 0 to 1) or `r32f`. |
+| `filter` | `linear` (the default) or `nearest`. |
+| `wrap` | `clamp` (the default), `repeat` or `mirror`. |
+| `feedback` | `true` keeps the last frame, for inputs with `previous`. The pack then renders continuously. The default is `false`. |
+| `samples` | 1, 2, 4 or 8, for the target of a mesh pass. The default is 1. |
+
+A pass:
+
+| Field | Value |
+| --- | --- |
+| `name` | The name of the pass. |
+| `kind` | `fragment`, `mesh` or `compute`. |
+| `fragmentShader` | Fragment and mesh passes: the file that defines `pTerminal`. The last pass uses the top-level `fragmentShader`. It can name the same file, or leave the field out. |
+| `vertexShader` | Mesh passes: the file that defines `pMesh`. See [mesh passes](#mesh-passes). |
+| `computeShader` | Compute passes: the file that defines `pCompute`. |
+| `quadVertexShader` | The last pass only: the file that defines `pVertex`. See [vertex stage](#vertex-stage). |
+| `inputs` | At most 8 inputs, by name. `{"kind": "terminal"}` is the chain input of the step, as `uTerminal`. `{"kind": "target", "name": ..., "previous": true}` is a target: this frame, or with `previous` its last frame. |
+| `output` | Fragment and mesh passes: the target that the pass writes, or `out` in the last pass. |
+| `auxOutput` | Fragment and mesh passes before the last: a second target, written as `depthBuffer`. See [auxiliary depth](#auxiliary-depth). |
+| `depth` | The target that the pass reads as `uDepthBuffer`, an input of kind `target`. Without it, `uDepthBuffer` reads zeros. |
+| `reads`, `writes` | The storage buffers that the pass reads, and that a compute pass writes. |
+| `invocations`, `localSize` | Compute passes: see [compute passes](#compute-passes-and-storage-buffers). |
+| `vertexCount`, `instances`, `mesh`, `objects` | Mesh passes: see [mesh passes](#mesh-passes). |
+
+A key that a pass of that kind does not have rejects the pack.
+The paths of the stage files are relative to the pack, and stay inside it.
+The quoted includes of a stage resolve in the directory of its file.
+The last pass resolves them in the pack directory.
+
+The pass sees each input as `iChannel0` to `iChannel7`, in the order of the input names, and as `in_<name>`.
+For example, inputs named `field` and `trail` are `iChannel0` and `iChannel1`.
+Include `terminal_multipass.glsl` to declare them.
+An input with `previous` reads the target as the last frame left it.
+A target without `feedback` has no last frame: the input reads zeros, and `iChannelResolution` still gives the size of the target.
+An input without `previous` reads the target as an earlier pass of this frame wrote it.
+A target has one writer.
+
+The parameters of the pack are the uniforms of its passes. `u_<id>` is an alias of `p_<id>`.
 
 ## Pass order and coordinates
 
 `uTerminal` contains the current terminal or layer input in every pass.
-Include `terminal_multipass.glsl` to read the buffers as `iChannel0` through `iChannel7`.
-Passes execute in metadata order.
-Earlier buffers contain the current frame's result. The current and later buffers contain the previous frame.
-Without feedback, Afterglow clears previous values each frame.
-The final image pass receives all current-frame buffers.
+Passes execute in the order of `graph.passes`. Each pass reads its [inputs](#render-graphs) as `iChannel0` through `iChannel7`.
 
 Input textures are local to the region, and every texture is top-down.
 Raw `texelFetch` addresses local texture pixels.
 
-Buffer passes use scaled buffer pixels for `iResolution`, cell, cursor and mouse coordinates.
+A pass before the last uses the scaled pixels of its target for `iResolution`, cell, cursor and mouse coordinates.
 The final pass uses full-resolution pixels.
 `uTerminalRect` keeps the pane rectangle in window pixels: X, Y, width and height.
 `uWindowSize` keeps the window width and height.
-Buffer scaling does not change these two inputs. Use them for a camera or effect that spans split panes.
+The scale of a target does not change these two inputs. Use them for a camera or effect that spans split panes.
 The window size includes the [docked areas](SCRIPTING.md#docked-areas) of scripts.
 Afterglow draws the window areas (areas with the `window` scope) after every chain, so no shader changes them. Under them, a layer input is transparent, and the first pack of the window chain sees the clear color.
 Later packs and the overview, tab transition and pane effects see what the passes before them drew there.
@@ -161,13 +250,13 @@ A [pane area](SCRIPTING.md#pane-areas) is part of its pane. It is inside `uTermi
 `uGridRect` gives the pane's grid without its pane areas.
 `insideGrid(uv)` is true where `uv` is in that grid, and `gridUvRect()` gives the grid in canvas coordinates: left, top, right and bottom.
 A pack that reads only the text of the grid, and not the text of the pane areas, masks its input with `insideGrid(uv)`.
-Buffer `iFrame` starts at zero after reset. Final-pass `iFrame` keeps the window frame counter.
+In a pass before the last, `iFrame` starts at zero after reset. Final-pass `iFrame` keeps the window frame counter.
 `iTime` is the shared host clock.
 
-Set `"windowBackground": true` on a background pack to share
-one set of buffers across the window. The buffer passes run once per frame.
-The image pass uses window coordinates. Afterglow clips it to visible panes.
-Split changes do not resize these buffers or reset their history.
+Set `"windowBackground": true` in the `graph` of a background pack to share
+one set of targets and buffers across the window. The passes before the last run once per frame.
+The last pass uses window coordinates. Afterglow clips it to visible panes.
+Split changes do not resize these targets or reset their history.
 Window resize, shader reload, and changes to source colors, cell size or opacity still reset history.
 The focused pane supplies the palette, cursor, signals and parameter overrides.
 If no pane has focus, the first visible pane supplies these values.
@@ -176,9 +265,10 @@ Use it for scene backgrounds and their lens passes, including effects that sampl
 
 ## Auxiliary depth
 
-With depth enabled, write `depthBuffer = vec4(...)` in `pTerminal`.
-`uDepthBuffer` samples the preceding pass's auxiliary output.
-The first buffer samples its own previous depth. The image pass samples the final buffer's depth.
+A pass with `auxOutput` writes `depthBuffer = vec4(...)` in `pTerminal`, beside its color.
+The auxiliary target has the size of the `output` target.
+A later pass reads it as an input, or as `uDepthBuffer` with its `depth` field.
+`depth` can read the last frame of a target with `feedback`, as an input can.
 Initial depth values are zero.
 This color attachment stores arbitrary shader data.
 Mesh passes use a separate hardware depth attachment for visibility tests.
@@ -197,7 +287,7 @@ It returns the clip position of the canvas quad's corner at `uv`, from -1 to 1.
 `terminalQuadPosition(uv)` is the undeformed position.
 The stage can use terminal inputs, parameters and samplers.
 Afterward, the host maps the position into the current pane. Scissoring still isolates panes.
-Buffer passes use fullscreen geometry unless `geometryPasses` selects a mesh.
+The `quadVertexShader` of the last pass is this file. Passes before the last use fullscreen geometry, except mesh passes.
 The vertex stage applies only to the final pass.
 The final pass computes `uv` from the pixel position, not from the quad.
 A deformed quad changes which pixels run. It does not move the content.
@@ -253,25 +343,33 @@ The map moves only the pointer. These stay where the layout has them:
 
 ## Mesh passes
 
-A buffer pass can draw triangle meshes with hardware depth testing and depth writes.
-The final pass samples the result through `iChannel0` to `iChannel7`.
+A pass of kind `mesh` draws triangle meshes with hardware depth testing and depth writes.
+A later pass samples the result through an input.
 It can combine mesh output with terminal content and other effects.
 Existing ray-marched shaders continue to work.
-
-Add `geometryPasses` to pack metadata. Supply one entry per `bufferShaders` entry.
-Use `null` for a fullscreen pass.
 
 ```json
 {
   "fragmentShader": "effect.frag",
-  "multipass": true,
-  "bufferShaders": ["surface.frag", "blur.frag"],
-  "geometryPasses": [
-    {"vertexShader": "mesh.vert", "mesh": "model.obj", "instances": 4},
-    null
-  ]
+  "graph": {
+    "targets": {"scene": {"scale": 0.75, "samples": 4}},
+    "passes": [
+      {
+        "name": "scene",
+        "kind": "mesh",
+        "vertexShader": "mesh.vert",
+        "fragmentShader": "surface.frag",
+        "mesh": "model.obj",
+        "instances": 4,
+        "output": "scene"
+      },
+      {"name": "final", "kind": "fragment", "inputs": {"scene": {"kind": "target", "name": "scene"}}, "output": "out"}
+    ]
+  }
 }
 ```
+
+The last pass is a fragment pass. A mesh pass is an earlier pass.
 
 A mesh vertex shader defines `vec4 pMesh()`, which returns the clip position.
 Imported meshes provide `meshPosition` (`vec3`), `meshNormal` (`vec3`) and `meshUV` (`vec2`).
@@ -289,11 +387,11 @@ Replace `mesh` with `vertexCount` to generate vertices in the shader.
 Use `gl_VertexIndex` to select a vertex and `gl_InstanceIndex` to select an object.
 `vertexCount` must be a multiple of three.
 Both modes support `instances`, which defaults to one.
-Set `samples` to 1, 2, 4 or 8 to select multisample antialiasing. The default is 1.
+Set `samples` on the target of the pass to 1, 2, 4 or 8 to select multisample antialiasing. The default is 1.
 Other values reject the pack. A count that the GPU does not support uses 1.
 The renderer resolves multisample color before another pass samples it.
-Multisampling increases buffer memory use.
-Use `bufferScale` to reduce the target size when necessary.
+Multisampling increases target memory use.
+Use the `scale` of the target to reduce its size when necessary.
 Afterglow does not import OBJ materials.
 
 Both shader stages can read terminal uniforms, audio, images and script-controlled parameters.
@@ -304,7 +402,7 @@ Each mesh pass has its own depth attachment, cleared to 1 once per pass.
 All instances and objects in that pass share depth. Separate passes do not share visibility tests.
 Depth comparison uses strict `less`. Surfaces at equal depth keep the first fragment.
 Feedback retains color and auxiliary data, but does not retain hardware depth.
-To pass visible depth to another shader, enable `depthBuffer` and write
+To pass visible depth to another shader, give the mesh pass an `auxOutput` and write
 `depthBuffer = vec4(gl_FragCoord.z)` in the mesh fragment shader.
 
 OBJ files must contain triangles. Export triangulated faces from the modeling application.
@@ -334,14 +432,16 @@ Afterglow computes each object's world transform on every frame and draws each o
 
 ```json
 {
-  "geometryPasses": [{
-    "vertexShader": "scene.vert",
-    "objects": [
-      {"id": "sun", "mesh": "sphere.obj", "spin": [0, 8, 0]},
-      {"id": "orbit", "spin": [0, "$orbitSpeed", 0]},
-      {"id": "planet", "parent": "orbit", "mesh": "sphere.obj", "translate": [4, 0, 0], "scale": 0.5}
-    ]
-  }]
+  "name": "scene",
+  "kind": "mesh",
+  "vertexShader": "scene.vert",
+  "fragmentShader": "scene.frag",
+  "objects": [
+    {"id": "sun", "mesh": "sphere.obj", "spin": [0, 8, 0]},
+    {"id": "orbit", "spin": [0, "$orbitSpeed", 0]},
+    {"id": "planet", "parent": "orbit", "mesh": "sphere.obj", "translate": [4, 0, 0], "scale": 0.5}
+  ],
+  "output": "scene"
 }
 ```
 
@@ -372,6 +472,40 @@ Include `terminal_scene.glsl` in the mesh vertex shader:
 The pack still applies its own camera and projection.
 Send `objectIndex()` to the fragment stage in a flat output when that stage needs it.
 [Orrery](../examples/shaders/orrery/metadata.json) demonstrates a sun, an orbiting planet and its moon.
+
+## Compute passes and storage buffers
+
+A pass of kind `compute` runs `void pCompute(uvec3 id)` one time for each invocation, and writes storage buffers.
+It has no `output`. The last pass is a fragment pass.
+
+| Field | Value |
+| --- | --- |
+| `invocations` | `[x, y, z]`, at least 1 on each axis. At most 16,777,216 for a pass, and 67,108,864 for all compute passes of the graph. |
+| `localSize` | `[x, y, z]`, the invocations of one group. The default is `[64, 1, 1]`. At most 1024 together, and the limits of the device. |
+| `writes` | The buffers that the pass reads and writes. |
+| `reads` | The buffers that the pass only reads. |
+
+Afterglow writes `main()`, which returns for an invocation past `invocations`.
+A compute stage cannot define `main()`.
+The `GraphPass` block gives `uInvocations` and `uGraphFrame` (`.x` the steps of the graph, `.y` the index of the pass).
+A compute pass reads its inputs, the parameters, the signals, the time inputs and `uAudioSpectrum` as a fragment pass does.
+
+A storage buffer:
+
+| Field | Value |
+| --- | --- |
+| `bytes` | 16 to 33,554,432, a multiple of 16. |
+| `layout` | The members of a std430 block, such as `"uint count; float values[];"`. |
+| `clear` | `frame` sets the buffer to zeros before the first pass of each frame. `never`, the default, keeps the contents from frame to frame. |
+
+A pass that names a buffer in `reads` or `writes` sees it as a block with the buffer's name, at the bindings from 23 in the order of the names.
+For example, `hits.count[0]` reads the member `count` of the buffer `hits`.
+Fragment and mesh passes read buffers. Only compute passes write them.
+A pass reads and writes at most 4 buffers, fewer on a device with fewer storage buffers for each stage.
+A buffer starts as zeros. Only the passes of its pack write it.
+Atomics are the core atomics on `int` and `uint`.
+`Shaders.compute` turns compute passes off. A pack with a compute pass, or with a buffer that clears each frame, then shows its input.
+`readback` is for script graphs. A pack has no script to read it.
 
 ## Panes and the overview
 
@@ -509,12 +643,12 @@ A fade that starts keeps the text history that the pane had.
 When a fade out starts after the overlay has shown whole, the pane under the overlay has no text history yet. Its `uPreviousText` is transparent in that frame.
 When a popup's fade out starts after the popup has shown whole, the pane under it also has no text history yet. The history of the pane with its popup is not the history of the pane under it.
 When a popup opens or closes without a fade, the text history of every pane starts again, as when a full-pane overlay opens or closes.
-A pane's own buffers step once a frame, also while a popup over it fades. The pane under the popup steps them, and the pane with the popup reads that step.
+A pane's own graphs step once a frame, also while a popup over it fades. The pane under the popup steps them, and the pane with the popup reads that step.
 When the overlay has faded out, the pane's text history goes on from what it drew under the overlay. If a fade on another pane runs in that frame, this history starts again.
 When a fade on another pane starts or ends, the text history of each pane whose fade goes on starts again.
-A [`windowBackground`](#pass-order-and-coordinates) pack's buffers step once a frame, for the panes that show.
-The pane under the overlay reads those buffers as the last frame left them.
-When the buffers do not exist yet, the pane under the overlay makes them. They then step once in that frame.
+A [`windowBackground`](#pass-order-and-coordinates) graph steps once a frame, for the panes that show.
+The pane under the overlay reads its targets as the last frame left them.
+When the targets do not exist yet, the pane under the overlay makes them. They then step once in that frame.
 `uScrollback` counts the history of the pane under the overlay, also in the overlay's passes. The overlay's own history does not count.
 The window shaders take the focused pane's inputs, such as its cursor and palette, from the pane under the overlay until the fade is halfway.
 After that, they take them from the overlay.
@@ -526,7 +660,7 @@ The fade stops the first time that it reaches its target. A curve that overshoot
 `Animation.overlayCurve` and `Animation.overlayDuration` time it. The fade out runs the same pack back to 0, from where the fade is.
 Draw the pane at progress 0 and the overlay at 1. The fade then starts and ends without a jump.
 `overlayTransitionActive()` is true in every pass of this pack and false in every other pass.
-The pack's buffer passes can use all three helpers.
+The pack's earlier graph passes can use all three helpers.
 A full-pane overlay hides the pane under it: that pane is drawn only while a fade runs. It goes into the window-sized tab image. Its text history lives until the frame after the last fade.
 A popup does not hide its pane: the pane and the popup are drawn in every frame. While a popup fades, the pane as it shows without the popup also goes into the tab image.
 The overview, a tab switch and a closing pane also use that image.
@@ -553,7 +687,7 @@ Image transitions change at completion. Numeric and color transitions interpolat
 
 ## Color and alpha
 
-RGBA16F stores arbitrary buffer data. RGBA8 clamps buffer data.
+An `rgba16f` target stores arbitrary data. An `rgba8` target clamps its data.
 Neither format enables display HDR.
 Terminal input and final output use encoded sRGB with premultiplied alpha.
 The host does not convert transfer functions automatically.
@@ -603,8 +737,9 @@ A pack of your own can do the same to change only the colors.
 
 ## Ownership and reset
 
-Each effect occurrence, scope and pane owns two alternating textures per buffer.
-Depth adds two auxiliary textures. A pass does not sample a texture while it writes that texture.
+Each effect occurrence, scope and pane owns the targets and storage buffers of its graph.
+A target with `feedback` has two alternating textures, and other targets have one.
+An auxiliary output is a target too. A pass does not sample a texture while it writes that texture.
 
 These changes reset history:
 
@@ -617,38 +752,41 @@ These changes reset history:
 - Clock rewind.
 
 Live parameter updates retain history.
-Focus changes can reset window-scoped buffers because their terminal context changes.
-Chain removal, window destruction or GPU resource release destroys the buffers.
-Afterglow also destroys the buffers when no chain runs after a frame in which one ran.
+Focus changes can reset window-scoped targets because their terminal context changes.
+Chain removal, window destruction or GPU resource release destroys the targets and buffers.
+Afterglow also destroys them when no chain runs after a frame in which one ran.
 This happens, for example, when the last overview, tab transition or pane effect ends and no other chain is set.
 
 ## Memory limits
 
 | Storage | Limit and behavior |
 | --- | --- |
-| Persistent buffers | 256 MiB per window and 32 effect occurrences. A buffer that does not fit renders smaller and logs a warning. A buffer that would shrink below 16 pixels on a side, or past the 32nd occurrence, is transparent. |
+| Graph targets and storage buffers | 256 MiB per window and 32 effect occurrences. A target that does not fit renders smaller and logs a warning. A target that would shrink below 16 pixels on a side, or past the 32nd occurrence, is transparent. Storage buffers cannot be smaller: a pack whose storage buffers do not fit shows its input and logs a warning. |
 | Region input copies and uploaded images | A separate 256 MiB GPU cache. Excess inputs become transparent and log a warning. |
 | Decoded live images | 256 MiB per window, including transition endpoints. Excess updates are rejected atomically. Shared images count once. |
 
-A blocked buffer recovers when a size of at least 16 pixels on a side fits the limit.
-A smaller buffer grows when its full size fits, or when a size at least one eighth larger on each side fits.
+A blocked target recovers when a size of at least 16 pixels on a side fits the limit.
+A smaller target grows when its full size fits, or when a size at least one eighth larger on each side fits.
 Unused GPU cache entries expire after one idle frame.
 These limits count resident pixels.
 Driver allocations, frames in flight, render targets, terminal textures, uniforms and pipelines require additional memory.
 
-Each buffer uses:
+The limit counts each pass that writes a target as:
 
 ```text
 2 × rounded(width × scale) × rounded(height × scale) × bytesPerPixel
 ```
 
-Auxiliary depth doubles this amount. Add the amounts for all panes and passes.
-The feedback-glow half-resolution RGBA16F pair uses approximately 31.6 MiB at 4K or 7.9 MiB at 1080p.
+An auxiliary output doubles this amount. The count is two textures also for a target without `feedback`, which has one.
+Each storage buffer counts 3 times its `bytes`: the buffer and the 2 copies that Qt keeps for its writes.
+Add the amounts for all panes and passes.
+The feedback-glow half-resolution RGBA16F target counts approximately 31.6 MiB at 4K or 7.9 MiB at 1080p.
 
 ## Examples
 
 The [example packs](../examples/shaders/README.md) are in the source repository. Afterglow does not install them.
 
-- [Feedback Glow](../examples/shaders/feedback-glow/README.md): one buffer with retained bright pixels.
-- [Depth Trails](../examples/shaders/depth-trails/README.md): two buffers, depth, a vertex stage and an image parameter.
+- [Feedback Glow](../examples/shaders/feedback-glow/README.md): one target with feedback, which keeps bright pixels.
+- [Depth Trails](../examples/shaders/depth-trails/README.md): two passes, auxiliary depth outputs, a quad vertex stage and an image parameter.
+- [Orrery](../examples/shaders/orrery/metadata.json) and [Mesh Reactor](../examples/shaders/mesh-reactor/README.md): mesh passes.
 - [The Phosphor scene](../examples/phosphor/README.md): a complete reactive scene.

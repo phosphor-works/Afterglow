@@ -20,8 +20,8 @@ Afterglow loads the pack without a restart.
 | --- | --- | --- |
 | [crt-curve](crt-curve) | `Shaders.pane` or `Shaders.window` | A bent screen with a [pointer map](../../docs/SHADER-API.md#pointer-maps). |
 | [tilt](tilt) | `Shaders.pane` | A screen in perspective with a pointer map. |
-| [feedback-glow](feedback-glow/README.md) | `Shaders.pane` or `Shaders.text` | One buffer pass that keeps bright pixels. |
-| [depth-trails](depth-trails/README.md) | `Shaders.background` | Two buffer passes, depth, a vertex stage and an image parameter. |
+| [feedback-glow](feedback-glow/README.md) | `Shaders.pane` or `Shaders.text` | One graph pass with feedback that keeps bright pixels. |
+| [depth-trails](depth-trails/README.md) | `Shaders.background` | A graph of three passes, auxiliary depth, a quad vertex stage and an image parameter. |
 | [orrery](orrery) | `Shaders.background` | A mesh pass with an object hierarchy. |
 | [mesh-reactor](mesh-reactor/README.md) | `Shaders.background` | Instanced geometry with audio, scrollback and script input. |
 | [pane-deck](pane-deck) | `Shaders.overview` | The pane overview as a carousel of cards in 3D. |

@@ -165,7 +165,8 @@ Native desktop tests use KDE Plasma and KWin. Other compositors and screen reade
 - Packs that react only to event ages (`cursorAge()`, `focusAge()`, `signalAge()`) stop drawing once their animation has settled. A pack sets the time with `settleSeconds`.
 - `uGridRect` and `insideGrid(uv)` in the shader contract, so that a pack can read the text of a pane's grid without the text of its pane areas.
 - `panePreviousContext()` in the shader contract, so that a pack can blend from where a pane's shell ran before.
-- Up to eight buffer passes, four image parameters, auxiliary depth, vertex stages and instanced OBJ or generated meshes.
+- Render graphs in pack metadata (the `graph` key): up to 16 fragment, mesh and compute passes, with targets that keep their last frame and storage buffers.
+- Four image parameters, auxiliary depth outputs, quad vertex stages and instanced OBJ or generated meshes.
 - Object hierarchies for mesh passes, with transforms that follow parameters, scripts and transitions.
 - System audio input through CAVA, with its framerate, smoothing and frequency range in `Audio` settings.
 - Scrollback-driven inputs and parameter transitions with Phosphor curves.

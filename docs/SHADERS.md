@@ -169,7 +169,8 @@ It does not change display output or convert color spaces.
 The chain must tone-map its radiance before final output.
 The Phosphor scene does this in its `phosphor-lens` pass, before text composition.
 
-Packs support eight buffers, four image parameters, auxiliary depth output and a vertex stage.
+Packs support render graphs (the `graph` key of their metadata): up to 16 fragment, mesh and compute passes, with targets and storage buffers.
+They also support four image parameters, auxiliary depth outputs and a quad vertex stage.
 Mesh passes add imported or shader-generated triangles, instancing and hardware depth testing.
 [Mesh Reactor](../examples/shaders/mesh-reactor/README.md) demonstrates this path.
 See the [shader API](SHADER-API.md) for pass order, coordinates, reset conditions and memory limits.

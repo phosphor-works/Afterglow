@@ -1596,10 +1596,11 @@ std::optional<PostChain::BufferInputs> PostChain::runGraph(RenderFrame& frame, c
     }
     GraphState& state = *slot;
     state.used = m_frame;
-    // More than 32 occurrences of packs with buffers in the window: the
-    // new ones get transparent buffers.
+    // More than 32 occurrences of packs with targets or storage buffers in
+    // the window: the new ones get transparent targets, and do not run with
+    // storage buffers.
     bool overflow = false;
-    if (pack && !graph.targets().empty()) {
+    if (pack && (!graph.targets().empty() || !graph.buffers().empty())) {
         const auto instance = std::make_tuple(&program, chain, chainStep);
         overflow = !m_bufferInstances.contains(instance) && m_bufferInstances.size() >= 32;
         if (!overflow)
@@ -1779,6 +1780,32 @@ std::optional<PostChain::BufferInputs> PostChain::runGraph(RenderFrame& frame, c
     if (step) {
         if (state.made < 0)
             state.made = time.time;
+    }
+    if (step && pack && !graph.buffers().empty()) {
+        // The storage buffers of a pack count in the buffer budget of the
+        // window too, each with its staging copies (GraphLimits::StagingCopies).
+        // A buffer cannot be smaller, so a pack whose buffers do not fit does
+        // not run. Their entry has a name that no pass has.
+        GraphState::PackPass& storage = state.packPasses[QString()];
+        if (storage.bytes == 0) {
+            std::uint64_t bytes = 0;
+            for (const GraphProgram::Buffer& buffer : graph.buffers())
+                bytes += std::uint64_t(buffer.settings.bytes) * (1 + GraphLimits::StagingCopies);
+            const auto logged = storage.logged;
+            storage.blocked = overflow || m_bufferBytes + bytes > BufferBudget;
+            storage.logged =
+                storage.blocked ? GraphState::PackPass::Logged::Blocked : GraphState::PackPass::Logged::None;
+            if (storage.blocked) {
+                if (logged != storage.logged)
+                    qCWarning(lcRender,
+                              "Shader buffer budget exceeded for %s; its storage buffers do not fit, so it "
+                              "does not run",
+                              qPrintable(program.id()));
+                return std::nullopt;
+            }
+            storage.bytes = bytes;
+            m_bufferBytes += bytes;
+        }
     }
     if (step && pack) {
         // The targets of each pass fit the buffer budget of the window

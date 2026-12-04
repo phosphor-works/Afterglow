@@ -28,8 +28,8 @@ namespace AfterglowRender {
 // window (PostChain::setChains). It keeps the targets and storage buffers in
 // a GraphState that outlives the program.
 //
-// A shader pack is a graph too (GraphSpec::pack): the loader turns the shape
-// keys of its metadata into a graph in memory (packGraph()), and PostChain
+// A shader pack is a graph too (GraphSpec::pack): the graph key of its
+// metadata, or one pass when it has none (ShaderProgram::compile()). PostChain
 // runs packs and script graphs on one path.
 
 /// The pixel format of a graph target.
@@ -90,8 +90,7 @@ struct GraphInput
     Kind kind = Kind::Terminal;
     QString target; ///< Kind::Target: the name of the target
     /// Kind::Target: the last frame of a feedback target. In a pack, the
-    /// last frame of a target with no feedback reads as zeros, as a pack
-    /// buffer without bufferFeedback does.
+    /// last frame of a target with no feedback reads as zeros.
     bool previous = false;
     bool operator==(const GraphInput&) const = default;
 };
@@ -438,16 +437,5 @@ private:
     std::vector<Buffer> m_buffers;
     int m_storagePerPass = 0;
 };
-
-/// The graph of a pack with the shape keys of its metadata, which @p source
-/// holds (bufferShaders and its settings, depthBuffer, vertexShader and
-/// geometryPasses, windowBackground). Buffer i is pass "buffer<i>", which
-/// writes target "buffer<i>", and with a depth output target "depth<i>".
-/// Pass i reads buffer j as channel j: the current frame of an earlier
-/// buffer, and the last frame of the others. The last pass, "final", reads
-/// the current frame of each buffer, and writes "out". uDepthBuffer is the
-/// newest depth output before the pass, else the last frame of buffer 0's.
-/// ShaderProgram::compile() compiles this graph.
-AFTERGLOWRENDER_EXPORT GraphSpec packGraph(const ShaderProgramSource& source);
 
 } // namespace AfterglowRender

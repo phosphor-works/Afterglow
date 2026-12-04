@@ -198,18 +198,6 @@ struct ShaderGeometry
     /// gl_InstanceIndex is its index; `instances` must be 1.
     std::vector<ShaderSceneObject> objects;
 };
-struct ShaderBufferSource
-{
-    QByteArray code; ///< defines `vec4 pTerminal(vec2 uv)` or its own main()
-    QString directory; ///< resolves the code's quoted includes
-    bool feedback = false;
-    bool halfFloat = true;
-    float scale = 1.0f;
-    bool nearest = false;
-    ShaderWrap wrap = ShaderWrap::Clamp;
-    bool depthBuffer = false;
-    ShaderGeometry geometry;
-};
 /// What a terminal shader is built from: pack sources as written, which the
 /// compiler completes with the terminal contract (terminal_lib.glsl and the
 /// generated main()), expands and bakes. A stage that defines main() itself is
@@ -221,7 +209,6 @@ struct ShaderProgramSource
     QByteArray vertexCode; ///< optional: defines `vec4 pVertex(vec2 uv)`, the canvas quad's clip position
     QString directory; ///< resolves quoted includes of code and vertexCode
     QStringList includeDirs; ///< searched for <...> includes after the terminal contract
-    bool useDepthBuffer = false; ///< auxiliary RGBA depth data on buffer passes
     bool depthOutput = false; ///< internal compiled MRT pass
     /// Internal: a pass of a render graph. The tab image and the tab atlas
     /// are empty in it: they hold other panes.
@@ -236,9 +223,7 @@ struct ShaderProgramSource
     bool computeStage = false;
     std::array<std::uint32_t, 3> localSize{64, 1, 1};
     ShaderGeometry geometry; ///< internal compiled mesh pass
-    std::vector<ShaderBufferSource> buffers;
     bool highDynamicRange = false; ///< metadata `highDynamicRange`: keep values above 1 between passes
-    bool windowBackground = false; ///< metadata `windowBackground`: one background for the whole window
     float settleSeconds = 2.0f; ///< metadata `settleSeconds`: see ShaderProgram::settleSeconds()
     /// Metadata `overviewNavigation` "direction": see ShaderProgram::overviewByDirection().
     bool overviewByDirection = false;
@@ -295,11 +280,18 @@ using ShaderParameterMap = QHash<QString, ShaderParameterValues>;
 class AFTERGLOWRENDER_EXPORT ShaderProgram
 {
 public:
-    /// Compiles the pack @p source as a graph (packGraph()): its buffers are
-    /// the passes before the last one. Returns nullptr and sets @p error on
-    /// failure. A final pass (this source) may not carry mesh geometry or a
-    /// depth output: those belong to buffer passes.
+    /// Compiles the pack @p source with one pass: its code, which writes
+    /// "out". Returns nullptr and sets @p error on failure. The source may
+    /// not carry mesh geometry or a depth output: those belong to an earlier
+    /// pass of a graph.
     static std::shared_ptr<ShaderProgram> compile(const ShaderProgramSource& source, QString* error);
+    /// Compiles the pack @p source with the passes of @p graph, the graph
+    /// key of its metadata (GraphSpec::pack). The passes come from the
+    /// graph: the code, vertexCode and directory of @p source are not read.
+    /// The source gives the rest: the id, the include directories, the
+    /// parameters, the images and the flags.
+    static std::shared_ptr<ShaderProgram> compile(const ShaderProgramSource& source, const GraphSpec& graph,
+                                                  QString* error);
     /// Compiles the passes of @p spec, a render graph with the ID @p graph.
     /// Returns the pass that writes "out", which holds the others (graph()),
     /// or nullptr with @p error set. PostChain runs it as a step of a pane's
@@ -448,8 +440,8 @@ public:
     /// The window must keep rendering frames while the shader is active. Any
     /// of these makes a program animated: iTime, iTimeDelta, iTimeHi, iFrame
     /// or iDate in the author's code (comments aside); the helpers timeAngle,
-    /// timeCycle and timeSeconds; including terminal_history.glsl; a buffer
-    /// with bufferFeedback; a scene object that spins. Event ages are not:
+    /// timeCycle and timeSeconds; including terminal_history.glsl; a graph
+    /// target with feedback; a scene object that spins. Event ages are not:
     /// see eventAges().
     bool animated() const noexcept
     {
