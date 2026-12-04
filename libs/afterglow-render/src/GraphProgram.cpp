@@ -3,10 +3,14 @@
 
 #include <AfterglowRender/GraphProgram.h>
 
+#include "ShaderBindings.h"
+
 #include <PhosphorShaders/ShaderEntryPoint.h>
 
 #include <QRegularExpression>
+#include <rhi/qshaderdescription.h>
 
+#include <algorithm>
 #include <cmath>
 #include <map>
 
@@ -59,6 +63,36 @@ bool validTarget(const QString& name, const GraphTarget& target, QString* error)
     } else if (!std::isfinite(target.scale) || target.scale < GraphLimits::MinimumScale || target.scale > 1.0f) {
         return fail(error, QStringLiteral("Target %1: its scale is 0.125 to 1").arg(name));
     }
+    return true;
+}
+
+bool validBuffer(const QString& name, const GraphBuffer& buffer, QString* error)
+{
+    // The name is the instance name of the block in GLSL: an identifier that
+    // GLSL does not keep for itself.
+    if (!validName(name) || !name.front().isLetter() || name.startsWith(QLatin1String("gl_"))
+        || name.contains(QLatin1String("__")))
+        return fail(error,
+                    QStringLiteral("Buffer \"%1\": a name is 1 to 32 characters of a-z, 0-9 and _, starts with a "
+                                   "letter, does not start with gl_ and has no __")
+                        .arg(name));
+    if (buffer.bytes < GraphLimits::MinimumBufferBytes || buffer.bytes > GraphLimits::MaximumBufferBytes
+        || buffer.bytes % GraphLimits::BufferAlignment)
+        return fail(error, QStringLiteral("Buffer %1: its size is 16 to 33,554,432 bytes, a multiple of 16").arg(name));
+    if (buffer.readback > GraphLimits::Readback || buffer.readback > buffer.bytes)
+        return fail(error, QStringLiteral("Buffer %1: its readback is 0 to 256 bytes, inside the buffer").arg(name));
+    if (buffer.layout.trimmed().isEmpty())
+        return fail(error, QStringLiteral("Buffer %1 has no layout").arg(name));
+    if (buffer.layout.size() > GraphLimits::StageBytes)
+        return fail(error, QStringLiteral("Buffer %1: its layout is over 64 KiB").arg(name));
+    // The layout goes between the braces of the block that Afterglow
+    // declares: it cannot close the block, open another declaration, or
+    // hide the rest of the stage in a comment or a directive.
+    for (const char* token : {"{", "}", "#", "\\", "//", "/*"})
+        if (buffer.layout.contains(token))
+            return fail(error,
+                        QStringLiteral("Buffer %1: a layout is members only, with no %2")
+                            .arg(name, QString::fromLatin1(token)));
     return true;
 }
 
@@ -162,8 +196,9 @@ QString lane(int lane)
 
 } // namespace
 
-bool GraphProgram::validate(const GraphSpec& spec, QString* error)
+bool GraphProgram::validate(const GraphSpec& spec, QString* error, int storagePerPass)
 {
+    storagePerPass = std::clamp(storagePerPass, 0, GraphLimits::StoragePerPass);
     if (spec.passes.empty() || spec.passes.size() > std::size_t(GraphLimits::Passes))
         return fail(error, QStringLiteral("A graph has 1 to 16 passes"));
     if (spec.targets.size() > std::size_t(GraphLimits::Targets))
@@ -183,6 +218,13 @@ bool GraphProgram::validate(const GraphSpec& spec, QString* error)
     for (const auto& [name, target] : spec.targets)
         if (!validTarget(name, target, error))
             return false;
+    if (spec.buffers.size() > std::size_t(GraphLimits::Buffers))
+        return fail(error, QStringLiteral("A graph has at most 8 buffers"));
+    for (const auto& [name, buffer] : spec.buffers) {
+        if (!validBuffer(name, buffer, error))
+            return false;
+        bytes += buffer.layout.size();
+    }
     int numbers = 0, colors = 0;
     for (const auto& [name, uniform] : spec.uniforms) {
         if (!validUniform(name, uniform, error))
@@ -260,6 +302,16 @@ bool GraphProgram::validate(const GraphSpec& spec, QString* error)
                                 .arg(pass.name, name, input.target));
             }
         }
+        if (pass.reads.size() > storagePerPass)
+            return fail(
+                error, QStringLiteral("Pass %1 reads more than %2 storage buffers").arg(pass.name).arg(storagePerPass));
+        for (qsizetype read = 0; read < pass.reads.size(); ++read) {
+            const QString& name = pass.reads[read];
+            if (!spec.buffers.contains(name))
+                return fail(error, QStringLiteral("Pass %1 reads \"%2\", which is not a buffer").arg(pass.name, name));
+            if (pass.reads.indexOf(name) != read)
+                return fail(error, QStringLiteral("Pass %1 reads %2 two times").arg(pass.name, name));
+        }
         for (const QString& written : {pass.output, pass.auxOutput}) {
             if (written.isEmpty() || written == OutName)
                 continue;
@@ -276,6 +328,51 @@ bool GraphProgram::validate(const GraphSpec& spec, QString* error)
     if (bytes > GraphLimits::GraphBytes)
         return fail(error, QStringLiteral("The GLSL of the graph is over 256 KiB with its includes"));
     return true;
+}
+
+bool GraphProgram::validateWrite(const GraphSpec& spec, const GraphBufferWrite& write, QString* error)
+{
+    const auto buffer = spec.buffers.find(write.buffer);
+    if (buffer == spec.buffers.end())
+        return fail(error, QStringLiteral("The graph has no buffer \"%1\"").arg(write.buffer));
+    if (write.offset % GraphLimits::WriteAlignment)
+        return fail(error, QStringLiteral("A write to %1: its offset is a multiple of 4").arg(write.buffer));
+    if (std::uint64_t(write.offset) + std::uint64_t(write.data.size()) > buffer->second.bytes)
+        return fail(error,
+                    QStringLiteral("A write to %1 ends at byte %2, past the end of the buffer (%3 bytes)")
+                        .arg(write.buffer)
+                        .arg(std::uint64_t(write.offset) + std::uint64_t(write.data.size()))
+                        .arg(buffer->second.bytes));
+    return true;
+}
+
+QSize GraphProgram::targetSize(const GraphTarget& target, QSize canvas)
+{
+    return target.size ? *target.size
+                       : QSize(std::max(1, qRound(canvas.width() * target.scale)),
+                               std::max(1, qRound(canvas.height() * target.scale)));
+}
+
+const GraphProgram::Buffer* GraphProgram::buffer(const QString& name) const
+{
+    const auto it = std::find_if(m_buffers.begin(), m_buffers.end(), [&](const Buffer& buffer) {
+        return buffer.name == name;
+    });
+    return it == m_buffers.end() ? nullptr : &*it;
+}
+
+std::uint64_t GraphProgram::memory(QSize canvas) const
+{
+    std::uint64_t bytes = 0;
+    for (const Target& target : m_targets) {
+        const QSize size = targetSize(target.settings, canvas);
+        const std::uint64_t texel = target.settings.format == GraphFormat::Rgba16f ? 8 : 4;
+        bytes +=
+            std::uint64_t(size.width()) * std::uint64_t(size.height()) * texel * (target.settings.feedback ? 2 : 1);
+    }
+    for (const Buffer& buffer : m_buffers)
+        bytes += std::uint64_t(buffer.settings.bytes) * (1 + GraphLimits::StagingCopies);
+    return bytes;
 }
 
 std::optional<GraphStage> GraphProgram::stage(const GraphSpec& spec, std::size_t index, QString* error)
@@ -314,6 +411,14 @@ std::optional<GraphStage> GraphProgram::stage(const GraphSpec& spec, std::size_t
             break;
         }
     }
+    // The buffers that the pass reads, in the order of their names. The
+    // block goes in the fragment stage and in the quad vertex.
+    QStringList reads = pass.reads;
+    reads.sort();
+    for (qsizetype i = 0; i < reads.size(); ++i)
+        preamble += QStringLiteral("layout(std430, binding = %1) readonly buffer GraphBuffer_%2 {\n%3\n} %2;\n")
+                        .arg(Bindings::GraphBuffers + i)
+                        .arg(reads[i], QString::fromUtf8(spec.buffers.at(reads[i]).layout));
     stage.preamble = preamble.toUtf8();
     return stage;
 }
@@ -328,6 +433,11 @@ std::shared_ptr<ShaderProgram> ShaderProgram::compileGraph(const GraphSpec& spec
     for (const auto& [name, settings] : spec.targets) {
         targets.emplace(name, int(compiled->m_targets.size()));
         compiled->m_targets.push_back({name, settings});
+    }
+    std::map<QString, int> buffers;
+    for (const auto& [name, settings] : spec.buffers) {
+        buffers.emplace(name, int(compiled->m_buffers.size()));
+        compiled->m_buffers.push_back({name, settings});
     }
     // Numbers take the lanes of customParams, colors the slots of
     // customColors, each in the order of their names (GraphProgram::stage()).
@@ -362,7 +472,34 @@ std::shared_ptr<ShaderProgram> ShaderProgram::compileGraph(const GraphSpec& spec
             source.colors = colors;
             source.graphStage = true;
             source.depthOutput = !pass.auxOutput.isEmpty();
+            source.storageBuffers = int(pass.reads.size());
             program = compileStage(source, &passError, !last);
+        }
+        QStringList reads = pass.reads;
+        reads.sort();
+        if (program) {
+            // A block with a fixed size larger than its buffer would read past
+            // the end in every invocation.
+            for (const QShader* shader : {&program->shader(), &program->vertexShader()}) {
+                if (!shader->isValid())
+                    continue;
+                for (const QShaderDescription::StorageBlock& block : shader->description().storageBlocks()) {
+                    const int index = block.binding - Bindings::GraphBuffers;
+                    if (index < 0 || index >= reads.size())
+                        continue;
+                    const std::uint32_t bytes = spec.buffers.at(reads[index]).bytes;
+                    if (block.knownSize > 0 && std::uint64_t(block.knownSize) > bytes) {
+                        passError = QStringLiteral("the layout of buffer %1 takes %2 bytes, more than its %3")
+                                        .arg(reads[index])
+                                        .arg(block.knownSize)
+                                        .arg(bytes);
+                        program.reset();
+                        break;
+                    }
+                }
+                if (!program)
+                    break;
+            }
         }
         if (!program) {
             if (error)
@@ -382,6 +519,9 @@ std::shared_ptr<ShaderProgram> ShaderProgram::compileGraph(const GraphSpec& spec
         }
         compiledPass.output = last ? -1 : targets.at(pass.output);
         compiledPass.aux = pass.auxOutput.isEmpty() ? -1 : targets.at(pass.auxOutput);
+        for (const QString& read : reads)
+            compiledPass.buffers.push_back(buffers.at(read));
+        compiled->m_storagePerPass = std::max(compiled->m_storagePerPass, int(reads.size()));
         if (last)
             out = std::move(program);
         else

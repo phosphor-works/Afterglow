@@ -3,6 +3,8 @@
 
 #include <AfterglowRender/GpuDevice.h>
 
+#include <AfterglowRender/GraphProgram.h>
+
 #include <QLoggingCategory>
 #include <QVulkanFunctions>
 #include <QVersionNumber>
@@ -107,6 +109,19 @@ void GpuDevice::createWakeMemory()
     m_wakeWord = static_cast<volatile std::uint32_t*>(mapped);
 }
 
+void GpuDevice::readGraphLimits()
+{
+    // QRhi gives no count of storage buffers for each stage: Vulkan's is at
+    // least 4, and every pass of a graph binds the pane cards beside its own.
+    const auto* handles = static_cast<const QRhiVulkanNativeHandles*>(m_rhi->nativeHandles());
+    if (!handles || !handles->physDev)
+        return;
+    VkPhysicalDeviceProperties properties{};
+    m_vulkan.functions()->vkGetPhysicalDeviceProperties(handles->physDev, &properties);
+    const std::uint32_t perStage = properties.limits.maxPerStageDescriptorStorageBuffers;
+    m_graphStoragePerPass = perStage > 0 ? int(std::min<std::uint32_t>(perStage - 1, GraphLimits::StoragePerPass)) : 0;
+}
+
 void GpuDevice::releaseWakeMemory()
 {
     if (!m_wakeMemory)
@@ -176,6 +191,7 @@ QRhi* GpuDevice::rhi(QWindow* window)
     }
     qCInfo(lcGpu) << "Vulkan device:" << m_rhi->driverInfo().deviceName;
     createWakeMemory();
+    readGraphLimits();
 
     m_sampler.reset(m_rhi->newSampler(QRhiSampler::Nearest, QRhiSampler::Nearest, QRhiSampler::None,
                                       QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge));

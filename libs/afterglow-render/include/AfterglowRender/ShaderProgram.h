@@ -221,6 +221,9 @@ struct ShaderProgramSource
     /// Internal: a pass of a render graph. The tab image and the tab atlas
     /// are empty in it: they hold other panes.
     bool graphStage = false;
+    /// Internal: the storage buffers that a graph stage declares, at the
+    /// bindings from 23 (GraphProgram::stage()).
+    int storageBuffers = 0;
     ShaderGeometry geometry; ///< internal compiled mesh pass
     std::vector<ShaderBufferSource> buffers;
     bool highDynamicRange = false; ///< metadata `highDynamicRange`: keep values above 1 between passes
@@ -393,6 +396,12 @@ public:
     {
         return m_graphStage;
     }
+    /// The storage buffers of a graph stage, at the bindings from 23: the
+    /// layout of its pipeline has them.
+    int storageBuffers() const noexcept
+    {
+        return m_storageBuffers;
+    }
     const QString& instanceId() const noexcept
     {
         return m_instanceId;
@@ -507,6 +516,7 @@ private:
     QShader m_vertexShader;
     bool m_depthOutput = false;
     bool m_graphStage = false;
+    int m_storageBuffers = 0;
     std::shared_ptr<const GraphProgram> m_graph;
     ShaderGeometry m_geometry;
     QString m_id;

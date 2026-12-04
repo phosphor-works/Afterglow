@@ -4,6 +4,7 @@
 #include <AfterglowRender/RenderFrame.h>
 
 #include "GpuTestDevice.h"
+#include "GraphReadback.h"
 
 #include <AfterglowProto/Base64.h>
 #include <AfterglowRender/GpuDevice.h>
@@ -35,6 +36,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
+#include <initializer_list>
 #include <limits>
 #include <map>
 #include <memory>
@@ -6945,6 +6948,269 @@ TEST_F(Render, AGraphPassWritesTwoTargetsAndTheLastPassMovesTheQuad)
     EXPECT_PIXEL(image, cellCenter(Cols - 2, 2), plain.pixel(cellCenter(Cols - 2, 2)));
     renderer->setPaneChains(1, {});
     renderer->endGraph(5);
+}
+
+namespace {
+
+/// The bytes of @p values, as a storage buffer holds them.
+template<typename T>
+QByteArray bytesOf(std::initializer_list<T> values)
+{
+    QByteArray bytes(qsizetype(values.size() * sizeof(T)), '\0');
+    std::memcpy(bytes.data(), values.begin(), std::size_t(bytes.size()));
+    return bytes;
+}
+
+GraphBufferWrite graphWrite(const char* buffer, std::uint32_t offset, QByteArray data)
+{
+    GraphBufferWrite write;
+    write.buffer = QString::fromLatin1(buffer);
+    write.offset = offset;
+    write.data = std::move(data);
+    return write;
+}
+
+/// A graph with one buffer, "data": a color, the corners of the quad in
+/// clip space, and four marks. "tint" copies the red of the color into a
+/// target. The last pass shows that red and the green of the color, over
+/// the quad. The readback is the first 48 bytes.
+ShaderProgramPtr bufferGraph(std::uint64_t id, std::uint32_t readback = 48)
+{
+    GraphSpec spec;
+    spec.id = QStringLiteral("buffers");
+    GraphBuffer data;
+    data.bytes = 64;
+    data.layout = "vec4 color; vec4 quad; uint marks[4];";
+    data.readback = readback;
+    spec.buffers[QStringLiteral("data")] = data;
+    GraphTarget tint;
+    tint.size = QSize(16, 16);
+    tint.format = GraphFormat::Rgba8;
+    spec.targets[QStringLiteral("tint")] = tint;
+    GraphPass first = graphPassOf("tint", "tint", "vec4 pTerminal(vec2 uv){return vec4(data.color.r,0,0,1);}");
+    first.reads = {QStringLiteral("data")};
+    spec.passes.push_back(first);
+    GraphPass show =
+        graphPassOf("show", "out", "vec4 pTerminal(vec2 uv){return vec4(texture(in_tint,uv).r,data.color.g,0,1);}",
+                    {{QStringLiteral("tint"), graphTarget("tint")}});
+    show.quadVertex = "vec4 pVertex(vec2 uv){return vec4(mix(data.quad.xy,data.quad.zw,uv),0,1);}";
+    show.reads = {QStringLiteral("data")};
+    spec.passes.push_back(show);
+    QString error;
+    auto program = ShaderProgram::compileGraph(spec, id, &error);
+    EXPECT_TRUE(program) << error.toStdString();
+    return program ? program->instance(QStringLiteral("graph-%1").arg(id)) : nullptr;
+}
+
+} // namespace
+
+TEST_F(Render, AGraphReadsWritesAtOffsetsInItsFragmentAndVertexStages)
+{
+    const QImage plain = render("\x1b[?25l\x1b]11;rgb:00/00/80\x1b\\");
+    const QSize size(Cols * cw, Rows * ch);
+    PaneSnapshot other = snapshot;
+    WindowRenderer::Pane pane{&snapshot, {}}, away{&other, {}};
+    pane.params.id = 1;
+    away.params.id = 2;
+    pane.params.rect = away.params.rect = QRect(QPoint(0, 0), size);
+    PaneShaderChains chains;
+    chains.pane = {bufferGraph(6)};
+    ASSERT_TRUE(chains.pane.front());
+    renderer->setPaneChains(1, chains);
+    const QPoint left = cellCenter(2, 2), right = cellCenter(Cols - 2, 2);
+    // The buffer starts as zeros: the quad has no area, and the pane shows.
+    QImage image = renderer->renderToImage(size, {pane}, {}, 0xff000000u);
+    EXPECT_PIXEL(image, left, plain.pixel(left));
+    // Three writes in one call, at three offsets: the color, the quad over
+    // the left half, and two marks. They go in before the next step.
+    renderer->writeGraphBuffers(6,
+                                {graphWrite("data", 0, bytesOf<float>({1, 1, 0, 1})),
+                                 graphWrite("data", 16, bytesOf<float>({-1, -1, 0, 1})),
+                                 graphWrite("data", 36, bytesOf<std::uint32_t>({7, 9}))});
+    image = renderer->renderToImage(size, {pane}, {}, 0xff000000u);
+    EXPECT_PIXEL(image, left, qRgb(255, 255, 0));
+    EXPECT_PIXEL(image, right, plain.pixel(right));
+    // A write over part of the color: green goes, red stays.
+    renderer->writeGraphBuffers(6, {graphWrite("data", 4, bytesOf<float>({0}))});
+    image = renderer->renderToImage(size, {pane}, {}, 0xff000000u);
+    EXPECT_PIXEL(image, left, qRgb(255, 0, 0));
+    // A write while the pane does not show waits for its next step.
+    renderer->writeGraphBuffers(6, {graphWrite("data", 0, bytesOf<float>({0, 1}))});
+    for (int i = 0; i < 3; ++i)
+        renderer->renderToImage(size, {away}, {}, 0xff000000u);
+    image = renderer->renderToImage(size, {pane}, {}, 0xff000000u);
+    EXPECT_PIXEL(image, left, qRgb(0, 255, 0));
+    // A write that the program has no place for is dropped, and the rest go in.
+    renderer->writeGraphBuffers(6,
+                                {graphWrite("data", 62, bytesOf<float>({1})), graphWrite("none", 0, "1234"),
+                                 graphWrite("data", 0, bytesOf<float>({1}))});
+    image = renderer->renderToImage(size, {pane}, {}, 0xff000000u);
+    EXPECT_PIXEL(image, left, qRgb(255, 255, 0));
+    // The readback has the bytes of the writes, a few frames later.
+    for (int i = 0; i < 4; ++i)
+        renderer->renderToImage(size, {pane}, {}, 0xff000000u);
+    const std::map<QString, QByteArray> readbacks = renderer->graphReadbacks(6);
+    ASSERT_EQ(readbacks.size(), 1u);
+    EXPECT_EQ(readbacks.at(QStringLiteral("data")),
+              bytesOf<float>({1, 1, 0, 1, -1, -1, 0, 1}) + bytesOf<std::uint32_t>({0, 7, 9, 0}));
+    EXPECT_TRUE(renderer->takeGraphMemoryChanges().empty());
+    renderer->setPaneChains(1, {});
+    renderer->endGraph(6);
+    EXPECT_TRUE(renderer->graphReadbacks(6).empty());
+}
+
+TEST_F(Render, AGraphKeepsItsBuffersThroughAnUpdateAndStartsAgainAfterARelease)
+{
+    render("\x1b[?25l");
+    const QSize size(Cols * cw, Rows * ch);
+    WindowRenderer::Pane pane{&snapshot, {}};
+    pane.params.id = 1;
+    pane.params.rect = QRect(QPoint(0, 0), size);
+    PaneShaderChains chains;
+    chains.pane = {bufferGraph(7)};
+    ASSERT_TRUE(chains.pane.front());
+    renderer->setPaneChains(1, chains);
+    renderer->writeGraphBuffers(7, {graphWrite("data", 0, bytesOf<float>({1, 1, 0, 1, -1, -1, 1, 1}))});
+    const QPoint inside = cellCenter(2, 2);
+    EXPECT_PIXEL(renderer->renderToImage(size, {pane}, {}, 0xff000000u), inside, qRgb(255, 255, 0));
+    // A new program with the same buffer keeps its contents. Its readback
+    // is shorter: that is not part of the shape.
+    chains.pane = {bufferGraph(7, 16)};
+    renderer->setPaneChains(1, chains);
+    EXPECT_PIXEL(renderer->renderToImage(size, {pane}, {}, 0xff000000u), inside, qRgb(255, 255, 0));
+    for (int i = 0; i < 4; ++i)
+        renderer->renderToImage(size, {pane}, {}, 0xff000000u);
+    EXPECT_EQ(renderer->graphReadbacks(7).at(QStringLiteral("data")), bytesOf<float>({1, 1, 0, 1}));
+    // The window frees its GPU resources: the buffer starts again as zeros,
+    // and no readback from before arrives.
+    renderer->releaseSwapChain();
+    EXPECT_EQ(renderer->takeGraphResets(), std::vector<std::uint64_t>{7});
+    EXPECT_TRUE(renderer->graphReadbacks(7).empty());
+    for (int i = 0; i < 4; ++i)
+        renderer->renderToImage(size, {pane}, {}, 0xff000000u);
+    EXPECT_EQ(renderer->graphReadbacks(7).at(QStringLiteral("data")), QByteArray(16, '\0'));
+    renderer->setPaneChains(1, {});
+    renderer->endGraph(7);
+}
+
+TEST_F(Render, AGraphIsSuspendedWhileItsCanvasTargetsPassTheMemoryLimit)
+{
+    const QImage plain = render("\x1b[?25l\x1b]11;rgb:00/00/80\x1b\\");
+    const QSize size(Cols * cw, Rows * ch);
+    GraphMemory& memory = s_device->graphMemory();
+    const std::uint64_t before = memory.used();
+    const std::uint64_t limit = memory.limit();
+    GraphSpec spec;
+    spec.id = QStringLiteral("memory");
+    GraphTarget canvas;
+    canvas.format = GraphFormat::Rgba8;
+    spec.targets[QStringLiteral("canvas")] = canvas;
+    GraphBuffer data;
+    data.bytes = 16;
+    data.layout = "vec4 color;";
+    spec.buffers[QStringLiteral("data")] = data;
+    GraphPass fill = graphPassOf("fill", "canvas", "vec4 pTerminal(vec2 uv){return data.color;}");
+    fill.reads = {QStringLiteral("data")};
+    spec.passes.push_back(fill);
+    spec.passes.push_back(graphPassOf("show", "out", "vec4 pTerminal(vec2 uv){return texture(in_canvas,uv);}",
+                                      {{QStringLiteral("canvas"), graphTarget("canvas")}}));
+    QString error;
+    const ShaderProgramPtr graph = ShaderProgram::compileGraph(spec, 8, &error);
+    ASSERT_TRUE(graph) << error.toStdString();
+    const QSize half(size.width() / 2, size.height());
+    // Room for the graph on half of the window, and not on all of it.
+    memory.setLimit(before + graph->graph()->memory(half));
+    PaneShaderChains chains;
+    chains.pane = {graph};
+    renderer->setPaneChains(1, chains);
+    renderer->writeGraphBuffers(8, {graphWrite("data", 0, bytesOf<float>({0, 1, 0, 1}))});
+    WindowRenderer::Pane pane{&snapshot, {}};
+    pane.params.id = 1;
+    pane.params.rect = QRect(QPoint(0, 0), half);
+    const QPoint inside = cellCenter(2, 2);
+    EXPECT_PIXEL(renderer->renderToImage(size, {pane}, {}, 0xff000000u), inside, qRgb(0, 255, 0));
+    EXPECT_EQ(memory.used(), before + graph->graph()->memory(half));
+    // The pane grows: the canvas target does not fit, and the pane shows
+    // through. The buffer keeps its contents.
+    pane.params.rect = QRect(QPoint(0, 0), size);
+    EXPECT_PIXEL(renderer->renderToImage(size, {pane}, {}, 0xff000000u), inside, plain.pixel(inside));
+    EXPECT_PIXEL(renderer->renderToImage(size, {pane}, {}, 0xff000000u), inside, plain.pixel(inside));
+    EXPECT_EQ(renderer->takeGraphMemoryChanges(), (std::vector<PostChain::GraphMemoryChange>{{8, true}}));
+    EXPECT_EQ(memory.used(), before + graph->graph()->memory(half));
+    // It shrinks again: the graph runs on, with the buffer that it kept.
+    pane.params.rect = QRect(QPoint(0, 0), half);
+    EXPECT_PIXEL(renderer->renderToImage(size, {pane}, {}, 0xff000000u), inside, qRgb(0, 255, 0));
+    EXPECT_EQ(renderer->takeGraphMemoryChanges(), (std::vector<PostChain::GraphMemoryChange>{{8, false}}));
+    // The end of the graph gives its memory back.
+    renderer->setPaneChains(1, {});
+    renderer->endGraph(8);
+    EXPECT_EQ(memory.used(), before);
+    memory.setLimit(limit);
+}
+
+TEST_F(Render, AReadbackOutlivesTheGraphThatDropsItUntilQtCompletesIt)
+{
+    // Under AddressSanitizer. An offscreen frame of the renderer waits for
+    // its readbacks before it ends, so here the graph goes inside the frame,
+    // as it can between frames of a window.
+    QRhi* rhi = s_device->rhi();
+    ASSERT_TRUE(rhi);
+    std::unique_ptr<QRhiBuffer> storage(rhi->newBuffer(QRhiBuffer::Static, QRhiBuffer::StorageBuffer, 64));
+    ASSERT_TRUE(storage->create());
+    QRhiCommandBuffer* cb = nullptr;
+    ASSERT_EQ(rhi->beginOffscreenFrame(&cb), QRhi::FrameOpSuccess);
+    QRhiResourceUpdateBatch* updates = rhi->nextResourceUpdateBatch();
+    const QByteArray bytes = bytesOf<std::uint32_t>({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16});
+    updates->uploadStaticBuffer(storage.get(), 0, quint32(bytes.size()), bytes.constData());
+    std::shared_ptr<GraphReadback> kept = GraphReadback::start(updates, storage.get(), 32, QStringLiteral("kept"), 1);
+    std::shared_ptr<GraphReadback> dropped =
+        GraphReadback::start(updates, storage.get(), 16, QStringLiteral("dropped"), 1);
+    const std::weak_ptr<GraphReadback> watch = dropped;
+    dropped.reset();
+    EXPECT_FALSE(watch.expired()) << "Qt still holds the address of its result";
+    cb->resourceUpdate(updates);
+    ASSERT_EQ(rhi->endOffscreenFrame(), QRhi::FrameOpSuccess);
+    // Its callback ran and let it go. The other has its data.
+    EXPECT_TRUE(watch.expired());
+    EXPECT_TRUE(kept->done);
+    EXPECT_FALSE(kept->result.completed);
+    EXPECT_EQ(kept->result.data, bytes.left(32));
+    const std::weak_ptr<GraphReadback> watchKept = kept;
+    kept.reset();
+    EXPECT_TRUE(watchKept.expired());
+}
+
+TEST_F(Render, AGraphEndsOrItsWindowGoesWhileItsReadbacksAreInFlight)
+{
+    // Under AddressSanitizer: the readbacks complete into their own objects,
+    // after the state that made them has gone.
+    render("\x1b[?25l");
+    const QSize size(Cols * cw, Rows * ch);
+    WindowRenderer::Pane pane{&snapshot, {}};
+    pane.params.id = 1;
+    pane.params.rect = QRect(QPoint(0, 0), size);
+    for (const bool window : {false, true}) {
+        SCOPED_TRACE(window ? "the window goes" : "the graph ends");
+        PaneShaderChains chains;
+        chains.pane = {bufferGraph(9)};
+        ASSERT_TRUE(chains.pane.front());
+        renderer->setPaneChains(1, chains);
+        renderer->writeGraphBuffers(9, {graphWrite("data", 0, bytesOf<float>({1, 1, 0, 1}))});
+        // Each frame starts a readback, and the newest have not completed.
+        for (int i = 0; i < 3; ++i)
+            renderer->renderToImage(size, {pane}, {}, 0xff000000u);
+        if (window) {
+            renderer.reset();
+            renderer = std::make_unique<WindowRenderer>(*s_device, nullptr);
+        } else {
+            renderer->setPaneChains(1, {});
+            renderer->endGraph(9);
+        }
+        // Later frames of the device complete the readbacks.
+        for (int i = 0; i < 4; ++i)
+            renderer->renderToImage(size, {pane}, {}, 0xff000000u);
+        EXPECT_TRUE(renderer->graphReadbacks(9).empty());
+    }
 }
 
 int main(int argc, char** argv)
