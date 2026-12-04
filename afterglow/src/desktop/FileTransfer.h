@@ -53,6 +53,13 @@ public:
     /// Reports the bytes that wait in the PTY input queue. Called on the GUI thread.
     /// Outgoing data pauses while it is large.
     void setInputBacklog(std::function<std::size_t()> backlog);
+    /// The bytes of the commands that handle() took and the worker has not
+    /// handled yet. Thread-safe.
+    qsizetype queuedInput() const;
+    /// Called on the worker thread each time that it takes a command off the
+    /// input queue. A pane resumes its PTY's output with it (Pane::ptyData).
+    /// Set it before the first handle().
+    void setInputTaken(std::function<void()> taken);
 Q_SIGNALS:
     void sessionClosed(const QString& token);
     void reply(const QByteArray& bytes);

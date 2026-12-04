@@ -630,6 +630,7 @@ struct FileTransfer::Worker
     QThread thread;
     QObject* context = new QObject;
     std::atomic<qsizetype> queuedBytes{0};
+    std::function<void()> inputTaken; ///< set before the first command
     // The fences that the worker sent through the GUI thread, and the last
     // one that came back.
     quint64 fencesSent = 0, fencesPassed = 0;
@@ -1253,6 +1254,8 @@ void FileTransfer::handle(const QByteArray& command)
     }
     QMetaObject::invokeMethod(m_worker->context, [w = m_worker.get(), command, cancelled] {
         w->queuedBytes.fetch_sub(command.size());
+        if (w->inputTaken)
+            w->inputTaken();
         w->handle(command, cancelled);
         if (!cancelled.isEmpty())
             w->forgetCancel(cancelled);
@@ -1306,6 +1309,14 @@ void FileTransfer::setDeltaLimit(qint64 bytes)
 void FileTransfer::setInputBacklog(std::function<std::size_t()> backlog)
 {
     m_worker->backlog = std::move(backlog);
+}
+qsizetype FileTransfer::queuedInput() const
+{
+    return m_worker->queuedBytes.load();
+}
+void FileTransfer::setInputTaken(std::function<void()> taken)
+{
+    m_worker->inputTaken = std::move(taken);
 }
 bool FileTransfer::deliveryWindowFull() const
 {

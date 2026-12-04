@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
@@ -700,6 +701,56 @@ TEST(PaneDownload, TheProgramWaitsForTheAnswerAndTheFileStreamsToItsPlace)
     run({}, "refused");
     EXPECT_EQ(QDir(dir.path()).entryList(QDir::Files),
               (QStringList{QStringLiteral("got.bin"), QStringLiteral("source")}));
+}
+
+// The commands of a file transfer that come faster than the GUI thread takes
+// them hold the program, as the daemon holds a session's program: the
+// pane's reader pauses the PTY past the bound and resumes at half. None is
+// lost, and the program goes on once the window takes them.
+TEST(PaneProtocolHold, TransferCommandsThatTheWindowDoesNotTakeHoldTheProgram)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    // More than the 16 MiB that the pane holds for the GUI thread: 1,200
+    // commands of about 16 KiB.
+    constexpr int Commands = 1200;
+    const QString file = dir.filePath(QStringLiteral("commands"));
+    {
+        QFile f(file);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+        const QByteArray command = "\x1b]5113;ac=data;id=t1;d=" + QByteArray(16000, 'A') + "\x1b\\";
+        for (int i = 0; i < Commands; ++i)
+            f.write(command);
+    }
+    Pane pane{AfterglowVt::TerminalOptions{}};
+    int taken = 0;
+    int gaps = 0;
+    QObject::connect(&pane, &Pane::terminalProtocolRequested, [&](int code, const QByteArray&) {
+        if (code == 5113)
+            ++taken;
+    });
+    QObject::connect(&pane, &Pane::terminalProtocolLost, [&](DragDrop::Lost, bool) {
+        ++gaps;
+    });
+    AfterglowPty::SpawnOptions options;
+    options.argv = {"/bin/sh", "-c", "cat \"$0\"; printf E''ND; exec cat", QFile::encodeName(file).toStdString()};
+    QString error;
+    ASSERT_TRUE(pane.start(options, QStringLiteral("xterm-256color"), 40, 5, 10, 20, &error)) << error.toStdString();
+    // A GUI thread that takes nothing for a second: the reader thread reads
+    // on, and holds the program once the commands pass their bound.
+    std::this_thread::sleep_for(std::chrono::seconds(1));
+    const auto ended = [&] {
+        pane.refreshSnapshot();
+        return pane.text(AfterglowVt::Terminal::TextScope::Screen).contains(QLatin1String("END"));
+    };
+    EXPECT_FALSE(ended());
+    for (int i = 0; i < 6 && !(ended() && (taken == Commands || gaps > 0)); ++i)
+        waitFor([&] {
+            return ended() && (taken == Commands || gaps > 0);
+        });
+    EXPECT_TRUE(ended());
+    EXPECT_EQ(gaps, 0);
+    EXPECT_EQ(taken, Commands);
 }
 
 TEST(PaneDownload, APaneThatClosesWhileItsProgramWaitsForAnAnswerClosesAtOnce)

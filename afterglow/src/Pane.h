@@ -1015,6 +1015,20 @@ private:
     void loseProtocolCommands(DragDrop::Lost lost, bool reset);
     /// GUI thread: writes reports that waited, and frees their budget.
     void writeReports(const std::string& reports);
+    /// The bytes that wait for the GUI thread (m_protocolBytes) and for the
+    /// file transfer worker. Thread-safe.
+    qsizetype protocolWaiting() const;
+    /// Any thread: resumes the PTY's output that ptyData() paused for the
+    /// protocol commands, once half of what waited went.
+    void releaseProtocolHold();
+    /// The file transfer of the pane, for protocolWaiting() on the reader
+    /// thread: set once it exists, cleared before it goes.
+    std::atomic<FileTransfer*> m_transferQueue{nullptr};
+    /// ptyData() paused the PTY's output: the transfer and drag commands that
+    /// wait passed their bound. As a window's own terminal, the pane drops
+    /// none of them for a reader that is fast: the program waits instead.
+    std::atomic<bool> m_protocolHeld{false};
+    bool m_protocolFed = false; ///< guarded by m_mutex: the feed queued a protocol command
     /// GUI thread: the file transfer worker wrote the replies of one command.
     void endAnswerHold();
     // The posted protocol commands that have not run, and the file transfer
