@@ -9327,6 +9327,32 @@ std::string floodCommand(int lines, const std::string& tail, const std::string& 
         + file + "'\n";
 }
 
+/// Types @p command (a line) into the shell of @p w to run in the background
+/// once the file @p go exists, with @p foreground after it in the
+/// foreground, and waits until the shell answered the line and the daemon
+/// has the credit of the frames so far. Then it keeps the credit of the next
+/// frames (creditOnReceipt off) and makes @p go. The frames of the command go
+/// only on the window's credit: the credit that came back ended the frames
+/// that the typed line gives past it (Attach::InputFrameCredit). The shell
+/// needs no job control and no sleep in its PATH.
+[[nodiscard]] bool startLaterHoldingCredit(Window& w, std::string command, const std::string& go,
+                                           const std::string& foreground = {})
+{
+    command.pop_back();
+    if (!w.type("(until [ -e '" + go + "' ]; do :; done; " + command + ") & echo RE''ADY; " + foreground + "\n")
+        || !w.until([&] {
+               return contains(w.screen(), "READY");
+           }))
+        return false;
+    // The daemon reads the actions in their order: the credit of the frames
+    // so far came back before the answers.
+    if (!w.roundTrip())
+        return false;
+    w.creditOnReceipt = false;
+    std::ofstream(go).put('x');
+    return true;
+}
+
 } // namespace
 
 // A window that has not given the credit of its frames back gets no more
@@ -9342,13 +9368,9 @@ TEST(MuxAttach, OutputWithoutCreditComesInOneFrameWithTheLastState)
     ASSERT_TRUE(w.until([&] {
         return contains(w.screen(), "$ ");
     }));
-    // The daemon reads the actions in their order: the credit of the frames
-    // so far came back before the answers.
-    ASSERT_TRUE(w.roundTrip());
-    w.creditOnReceipt = false;
-    const int before = w.frames;
     const std::string written = daemon.dir() + "/written";
-    ASSERT_TRUE(w.type(floodCommand(5000, "echo E''ND", written)));
+    ASSERT_TRUE(startLaterHoldingCredit(w, floodCommand(5000, "echo E''ND", written), written + ".go"));
+    const int before = w.frames;
     ASSERT_TRUE(waitFor(
         [&] {
             return exists(written);
@@ -9374,6 +9396,72 @@ TEST(MuxAttach, OutputWithoutCreditComesInOneFrameWithTheLastState)
     EXPECT_TRUE(contains(w.screen(), "l4999 ")) << w.screen();
 }
 
+// The echo of a key goes at once, also when a flood took all the credit of
+// the pane: the key lets frames go past the credit, at most
+// Attach::InputFrameCredit of them until the window gives credit back,
+// however many keys come.
+TEST(MuxAttach, TheEchoOfAKeyGoesWhenAFloodTookTheCredit)
+{
+    TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    ASSERT_TRUE(shellSession(daemon, "sh")) << daemon.lastError();
+    Window w;
+    ASSERT_EQ(w.attach(daemon, "sh"), "");
+    ASSERT_TRUE(w.until([&] {
+        return contains(w.screen(), "$ ");
+    }));
+    // A flood in the background once the credit is held, which no input
+    // starts, and a read of a key in the foreground, which the shell echoes.
+    const std::string written = daemon.dir() + "/written";
+    ASSERT_TRUE(startLaterHoldingCredit(w, floodCommand(5000, "echo E''ND", written), written + ".go",
+                                        "read k; echo go''t $k"));
+    const int before = w.frames;
+    ASSERT_TRUE(waitFor(
+        [&] {
+            return exists(written);
+        },
+        20s));
+    (void)w.until(
+        [] {
+            return false;
+        },
+        300ms);
+    // The flood took the credit: the window has not seen its end.
+    ASSERT_EQ(w.frames - before, int(Attach::FrameCredit));
+    ASSERT_FALSE(contains(w.screen(), "\nEND")) << w.screen();
+    // A key now: its echo comes with no credit back, in a frame that has
+    // all of the flood too.
+    ASSERT_TRUE(w.type("k\n"));
+    ASSERT_TRUE(w.until([&] {
+        return contains(w.screen(), "got k");
+    })) << w.screen();
+    EXPECT_TRUE(contains(w.screen(), "l4999 ")) << w.screen();
+    EXPECT_LE(w.frames - before, int(Attach::FrameCredit + Attach::InputFrameCredit));
+    // More keys, each with an echo of its own, give no frames past the cap
+    // while the credit is out.
+    for (int i = 0; i < 2 * int(Attach::InputFrameCredit); ++i) {
+        ASSERT_TRUE(w.type("#" + std::to_string(i) + "\n"));
+        (void)w.until(
+            [] {
+                return false;
+            },
+            10ms);
+    }
+    ASSERT_TRUE(w.type("echo L''AST\n"));
+    (void)w.until(
+        [] {
+            return false;
+        },
+        300ms);
+    EXPECT_EQ(w.frames - before, int(Attach::FrameCredit + Attach::InputFrameCredit));
+    EXPECT_FALSE(contains(w.screen(), "\nLAST")) << w.screen();
+    // The credit back: the frames go on.
+    ASSERT_TRUE(w.payOwed(w.pane));
+    ASSERT_TRUE(w.until([&] {
+        return contains(w.screen(), "\nLAST");
+    })) << w.screen();
+}
+
 // What changes while the window has no credit comes once it gives credit
 // back: the title, the size that the window measured, and a bell after the
 // text that rang it, in their order.
@@ -9387,10 +9475,9 @@ TEST(MuxAttach, NoChangeIsLostWhileTheCreditIsOut)
     ASSERT_TRUE(w.until([&] {
         return contains(w.screen(), "$ ");
     }));
-    ASSERT_TRUE(w.roundTrip());
-    w.creditOnReceipt = false;
     const std::string written = daemon.dir() + "/written";
-    ASSERT_TRUE(w.type(floodCommand(5000, "printf 'be''fore\\a\\033]2;flooded\\007af''ter\\n'", written)));
+    ASSERT_TRUE(startLaterHoldingCredit(
+        w, floodCommand(5000, "printf 'be''fore\\a\\033]2;flooded\\007af''ter\\n'", written), written + ".go"));
     ASSERT_TRUE(waitFor(
         [&] {
             return exists(written);
@@ -9414,9 +9501,12 @@ TEST(MuxAttach, NoChangeIsLostWhileTheCreditIsOut)
     const std::size_t bell = firstOf(w, Host::Kind::Bell);
     ASSERT_LT(bell, w.callSentAfter.size());
     EXPECT_GE(w.callSentAfter[bell], std::uint64_t(w.markerFrame));
-    // The credit flows on: the shell still answers.
+    // The credit flows on: the shell still answers. An empty line first
+    // takes a notice of the shell that the flood's job ended, which would
+    // push the answer off the small screen.
     w.creditOnReceipt = true;
     ASSERT_TRUE(w.payOwed(w.pane));
+    ASSERT_TRUE(w.type("\n"));
     ASSERT_TRUE(w.type("echo st''ill\n"));
     ASSERT_TRUE(w.until([&] {
         return contains(w.screen(), "still");
@@ -9441,13 +9531,11 @@ TEST(MuxAttach, ASlowWindowDoesNotSlowAFastOne)
         }));
         ASSERT_TRUE(w->roundTrip());
     }
-    slow.creditOnReceipt = false;
-    const int before = slow.frames;
     const std::string slowWritten = daemon.dir() + "/slow";
     const std::string fastWritten = daemon.dir() + "/fast";
-    ASSERT_TRUE(slow.type(floodCommand(5000, "echo E''ND", slowWritten)));
+    ASSERT_TRUE(startLaterHoldingCredit(slow, floodCommand(5000, "echo E''ND", slowWritten), slowWritten + ".go"));
+    const int before = slow.frames;
     ASSERT_TRUE(fast.type(floodCommand(5000, "echo E''ND", fastWritten)));
-    ASSERT_TRUE(slow.stream->flush(2000));
     // The fast window gets all of its pane while the slow one reads nothing.
     ASSERT_TRUE(fast.until(
         [&] {
@@ -9487,11 +9575,8 @@ TEST(MuxAttach, ADetachWhileFramesAreOnTheirWayLeavesTheNextWindowItsCredit)
     ASSERT_TRUE(first.until([&] {
         return contains(first.screen(), "$ ");
     }));
-    ASSERT_TRUE(first.roundTrip());
-    first.creditOnReceipt = false;
     const std::string written = daemon.dir() + "/written";
-    ASSERT_TRUE(first.type(floodCommand(5000, "echo E''ND", written)));
-    ASSERT_TRUE(first.stream->flush(2000));
+    ASSERT_TRUE(startLaterHoldingCredit(first, floodCommand(5000, "echo E''ND", written), written + ".go"));
     ASSERT_TRUE(waitFor(
         [&] {
             return exists(written);

@@ -19424,7 +19424,11 @@ TEST_F(NativeWindow, ASessionWindowTakesFramesAsItDrawsThem)
     client->setStats(nullptr);
     shown->removeEventFilter(&draws);
     EXPECT_GT(draws.count, 0);
-    EXPECT_LE(stats.frames, std::uint64_t(AfterglowMux::Attach::FrameCredit) * std::uint64_t(draws.count + 1))
+    // The typed command adds AfterglowMux::Attach::InputFrameCredit frames
+    // until the first draw.
+    EXPECT_LE(stats.frames,
+              std::uint64_t(AfterglowMux::Attach::FrameCredit) * std::uint64_t(draws.count + 1)
+                  + AfterglowMux::Attach::InputFrameCredit)
         << stats.frames << " frames, " << draws.count << " draws";
     EXPECT_TRUE(screenOf(pane).contains(QStringLiteral("l19999\nEND"))) << screenOf(pane).toStdString();
     destroyWindow(shown);

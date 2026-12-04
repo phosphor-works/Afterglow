@@ -411,6 +411,11 @@ bool Attachment::deliver(Session* session, const Attach::Input& message, bool wi
         const MuxPane::Input written = pane->input(message.bytes);
         if (question && written == MuxPane::Input::Written)
             pane->uploadAnswered(*question);
+        // What the user typed: the frames with its echo go also when a flood
+        // took the pane's credit.
+        if (message.type == Attach::InputType::Bytes && written == MuxPane::Input::Written)
+            if (const auto link = m_panes.find(message.pane); link != m_panes.end())
+                link->second.inputCredit = Attach::InputFrameCredit - link->second.inputFrames;
         if (written != MuxPane::Input::Full)
             return true;
         if (windowLeft)
@@ -577,10 +582,13 @@ void Attachment::readInput(Session& session)
                 // The credit of a link that went is nothing. A pane that links
                 // again, after a move away and back, may get the credit of the
                 // frames of its last link: it keeps FrameCredit at most.
+                // The frames past the credit for the input end here: the
+                // window drew, and the credit goes on.
                 if (const auto link = m_panes.find(action->pane); link != m_panes.end()) {
                     std::uint32_t& credit = link->second.credit;
                     credit = std::uint32_t(
                         std::min<std::uint64_t>(std::uint64_t(credit) + action->credit, Attach::FrameCredit));
+                    link->second.inputCredit = link->second.inputFrames = 0;
                 }
                 continue;
             }
@@ -947,8 +955,9 @@ bool Attachment::sendFrame(PaneLink& l, MuxPane& pane)
     // pane stays changed (takeChanged()), and its host calls wait in it for
     // the frame that holds the text before them. The last frames of a
     // program that exited go without credit: the window may be on its way
-    // out (a finished attachment), and they are few.
-    if (l.credit == 0 && !l.closed)
+    // out (a finished attachment), and they are few. The window's input
+    // lets frames go past the credit (inputCredit).
+    if (l.credit == 0 && l.inputCredit == 0 && !l.closed)
         return false;
     // The first frame of a pane carries everything; later ones what
     // changed, and the history that waits.
@@ -994,6 +1003,10 @@ bool Attachment::sendFrame(PaneLink& l, MuxPane& pane)
         // before any newer one.
         if (l.credit > 0)
             --l.credit;
+        else if (l.inputCredit > 0) {
+            --l.inputCredit;
+            ++l.inputFrames;
+        }
         const WriteResult result = l.writer->tryWrite(frame);
         if (result == WriteResult::WouldBlock) {
             if (m_stats)
@@ -1193,10 +1206,11 @@ bool Attachment::busy() const
         // the images of a pane that the window does not show: they wait for
         // its screens. Nor a frame without credit: the window's Credit
         // wakes the poll.
-        if (!l.closed && !m_finish && !l.deferred && l.credit > 0 && l.screens && l.state.pending())
+        const bool credit = l.credit > 0 || l.inputCredit > 0;
+        if (!l.closed && !m_finish && !l.deferred && credit && l.screens && l.state.pending())
             return true;
         // A pane that shows now: its screens catch up.
-        if (!l.closed && !m_finish && !l.deferred && l.credit > 0 && l.shown && l.state.screensHeld())
+        if (!l.closed && !m_finish && !l.deferred && credit && l.shown && l.state.screensHeld())
             return true;
     }
     return false;

@@ -36,8 +36,11 @@
 // the window gives the credit of each frame back with Credit. Until then the
 // changes wait in the daemon's terminal, and the next frame carries all of
 // them: a window that draws at its display's rate gets about that many
-// frames, whatever the program writes. The events on channel 0 take no
-// credit, and neither do the last frames of a pane whose program exited.
+// frames, whatever the program writes. After the window's input for a pane,
+// the pane's frames go past the credit until the next Credit
+// (InputFrameCredit), so that the echo goes at once. The events on channel
+// 0 take no credit, and neither do the last frames of a pane whose program
+// exited.
 
 namespace AfterglowMux::Attach {
 
@@ -76,6 +79,17 @@ inline constexpr int StreamStartWaitMs = 5000;
 /// that comes in a few writes in one display frame, and a key's echo after
 /// them, each go at once: the credit runs out only under a flood.
 inline constexpr std::uint32_t FrameCredit = 8;
+
+/// The frames of a pane that the daemon may send past its credit after the
+/// window's input for the pane, between two Credit inputs. A flood takes the
+/// credit early in a display frame, and the echo of a key that comes after
+/// it must not wait for the next one. The program echoes after it read the
+/// key, behind the output that the PTY and the daemon hold, so the echo can
+/// come many passes of the PTY after the key, each with a frame: under a
+/// full-screen flood, about 50 (5 ms). 8 frames ran out before the echo in
+/// most cases. More input does not add to them: however fast the user types
+/// or pastes, a window gets at most this many frames more for each draw.
+inline constexpr std::uint32_t InputFrameCredit = 64;
 
 enum class EventType : std::uint8_t {
     PaneOpened = 1, ///< a pane exists, and its state comes on `channel`
