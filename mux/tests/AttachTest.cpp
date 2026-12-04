@@ -1850,6 +1850,66 @@ TEST(MuxAttach, ADownloadAsksTheWindowAndStreamsItsData)
     EXPECT_FALSE(contains(w.screen(), AfterglowProto::base64Encode(payload.substr(0, 12)))) << w.screen();
 }
 
+// The commands of a file transfer that come faster than the window takes
+// them hold the program's output, as a window's own terminal does: none is
+// lost, and the window does not end the transfer with ENOMEM. A window that
+// stops reading its events for a moment (a long frame, a busy GUI thread)
+// does this to an upload at full speed.
+TEST(MuxAttach, TransferCommandsThatFillTheQueueHoldTheProgram)
+{
+    TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    ASSERT_TRUE(shellSession(daemon, "sh")) << daemon.lastError();
+    Window w;
+    // A small window of the stream and the smallest queue: the commands
+    // fill them soon.
+    w.streamWindow = std::size_t(64) << 10;
+    ASSERT_EQ(w.attach(daemon, "sh", true, std::size_t(MinEventQueue)), "");
+    ASSERT_TRUE(w.until([&] {
+        return w.pane != 0 && contains(w.screen(), "$ ");
+    })) << w.screen();
+    // Four times the queue in commands of about 4 KiB, each with its number.
+    constexpr std::size_t Commands = 1024;
+    const std::string file = daemon.dir() + "/commands";
+    {
+        std::ofstream out(file, std::ios::binary);
+        for (std::size_t i = 0; i < Commands; ++i)
+            out << "\033]5113;ac=data;id=t1;n=" << i << ";d=" << std::string(4000, 'A') << "\033\\";
+    }
+    // A window that reads no events: the commands fill the channel and the
+    // queue, and the program waits for room.
+    w.readEvents = false;
+    ASSERT_TRUE(w.type("cat " + file + "; echo E''ND\n"));
+    // A program that waits in its write shows only by what it does not
+    // print. A slow run can only pass here wrongly, never fail.
+    EXPECT_FALSE(w.until(
+        [&] {
+            return contains(w.screen(), "\nEND");
+        },
+        1s))
+        << w.screen();
+    w.readEvents = true;
+    // A loss ends the wait: the commands after it never come.
+    ASSERT_TRUE(w.until(
+        [&] {
+            return contains(w.screen(), "\nEND")
+                && (countOf(w, Host::Kind::TerminalProtocol) == Commands || hasCall(w, Host::Kind::ProtocolLost));
+        },
+        30s))
+        << countOf(w, Host::Kind::TerminalProtocol) << " commands";
+    EXPECT_FALSE(hasCall(w, Host::Kind::ProtocolLost));
+    EXPECT_EQ(countOf(w, Host::Kind::TerminalProtocol), Commands);
+    // All of them, in their order.
+    std::size_t next = 0;
+    for (const Host::Call& c : w.calls) {
+        if (c.kind != Host::Kind::TerminalProtocol)
+            continue;
+        EXPECT_EQ(c.number, 5113);
+        EXPECT_TRUE(c.text.starts_with("ac=data;id=t1;n=" + std::to_string(next) + ";")) << c.text.substr(0, 40);
+        ++next;
+    }
+}
+
 // A refusal lets the program go on, and no data or end of the download
 // comes, also a pass later.
 TEST(MuxAttach, ARefusedDownloadSendsNothing)

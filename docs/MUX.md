@@ -1081,7 +1081,7 @@ As a result, the window drops a notification and an OSC 52 clipboard write that 
 These requests are exceptions:
 
 - The window drops an answer to a query that does not fit, as it drops one past its own limit.
-- When commands of file transfer and drag and drop do not fit, the window ends the transfer or the drag. It does the same for its own panes.
+- Commands of file transfer and drag and drop always fit. When the queue of the pane is full, the program waits until the window took enough of them.
 - A download always fits. When the queue of the pane is full, the program waits until the window took enough of the data.
 - An upload request that does not fit gets no answer, and the program waits until you stop it.
 

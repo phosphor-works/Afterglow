@@ -1072,6 +1072,7 @@ The `Mux.MuxAttach.*` tests cover these cases:
 - A stream that comes together with the attach call, which the daemon refuses, and other calls that it refuses
 - The calls of the pane's terminal to its host reach the window: a bell, an OSC 52 write and a file transfer, in their order
 - With a window, the daemon writes no refusal of a file transfer or a drag and drop query to the program
+- File transfer commands that fill the queue of a window that reads no events hold the program: none is lost, and they come in their order
 - A frame that waits for a decode holds the calls of the pane behind it: a bell comes after the frame with its text
 - A clipboard read waits for the window's answer, and the daemon gives none
 - The answer to a query (DA1) comes after the drag and drop query before it

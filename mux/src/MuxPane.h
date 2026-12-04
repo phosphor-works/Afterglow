@@ -59,7 +59,7 @@ namespace AfterglowMux {
 /// m_mutex go and the terminal stays its own: the daemon's thread does not
 /// wait for it. A frame then waits, and a change waits for the end of the
 /// feed, which makes it, or for the pause of a download in that feed
-/// (pauseForDownload()), which makes it first. Input after a change that
+/// (pauseForWindow()), which makes it first. Input after a change that
 /// waits waits behind it, in the pane, up to half of the PTY's queue.
 class MuxPane final : public AfterglowVt::ITerminalHost, public AfterglowPty::IPtyListener
 {
@@ -474,26 +474,28 @@ private:
     bool decodeOutsideLock(std::string_view data, ImageFormats formats, std::uint32_t& width, std::uint32_t& height,
                            std::vector<std::uint8_t>& rgba);
     /// ptyData(), m_mutex held: pauses the PTY's output while a download's
-    /// question holds it or its data fills the window's queue, and feeds
-    /// what the terminal held once an answer let it go. True when it ran
-    /// changes or a frame that waited for a decode (runDeferredLocked()).
-    bool pauseForDownload();
+    /// question holds it, or while the calls that are never dropped (a
+    /// download's data, the commands of a transfer or a drag) fill the
+    /// window's queue past its bound, and feeds what the terminal held once
+    /// an answer let it go. True when it ran changes or a frame that waited
+    /// for a decode (runDeferredLocked()).
+    bool pauseForWindow();
     /// Makes the changes of the daemon's thread that waited for the feed,
     /// and writes the input after them, in their order. True when there
     /// were any, or a frame waited for a decode: the daemon must wake for
     /// them. Reader thread, m_mutex held.
     bool runDeferredLocked();
-    /// The output that pauseForDownload() paused goes on, after a change that
+    /// The output that pauseForWindow() paused goes on, after a change that
     /// can end the pause: the PTY then calls ptyData() with no bytes, which
     /// looks again. Thread-safe.
     void resumeOutput();
-    /// The output that waits for room in the window's queue for a
-    /// download's data may go on: the queue is down to half of its bound.
-    /// The pause comes past the bound, so the reader does not pause and go
-    /// on again for each call of data. m_hostMutex held.
-    bool downloadRoomLocked() const
+    /// The output that waits for room in the window's queue may go on: the
+    /// queue is down to half of its bound. The pause comes past the bound,
+    /// so the reader does not pause and go on again for each call.
+    /// m_hostMutex held.
+    bool queueRoomLocked() const
     {
-        return m_downloadFull && m_hostBytes <= m_hostLimit / 2;
+        return m_queueFull && m_hostBytes <= m_hostLimit / 2;
     }
     /// Runs @p decode on the reader thread with m_mutex let go, as a decode
     /// can take seconds.
@@ -658,10 +660,10 @@ private:
     /// The download waits for its answer (DownloadReply::Accept or Refuse);
     /// else its data streams (DownloadReply::Stop).
     bool m_downloadAsking = false;
-    /// The reader thread paused the output for room in the window's queue
-    /// for the download's data: takeHostCalls() resumes it once the queue
-    /// is down to half of m_hostLimit (downloadRoomLocked()).
-    bool m_downloadFull = false;
+    /// The reader thread paused the output for room in the window's queue:
+    /// takeHostCalls() resumes it once the queue is down to half of
+    /// m_hostLimit (queueRoomLocked()).
+    bool m_queueFull = false;
     std::size_t m_hostLimit = 0;
     std::deque<WaitingCall> m_hostCalls;
     std::size_t m_hostBytes = 0;
@@ -685,6 +687,10 @@ private:
     /// what they held for drag and drop (Host::LostNothing...), and whether
     /// one was a reset.
     bool m_protocolLostWaiting = false;
+    /// A command of a transfer or a drag went past m_hostLimit since the
+    /// queue was last within it: pauseForWindow() holds the output, as for a
+    /// download's data.
+    bool m_protocolOver = false;
     int m_protocolLost = Host::LostNothing;
     bool m_protocolLostReset = false;
     /// The window has the question of an upload, waiting or shown, and has
