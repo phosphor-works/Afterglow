@@ -1019,14 +1019,19 @@ private:
     /// file transfer worker. Thread-safe.
     qsizetype protocolWaiting() const;
     /// Any thread: resumes the PTY's output that ptyData() paused for the
-    /// protocol commands, once half of what waited went.
+    /// protocol commands, or the session's events that
+    /// holdSessionProtocol() held, once half of what waited went.
     void releaseProtocolHold();
+    /// GUI thread, for a session pane: holds the session's events while the
+    /// transfer and drag commands that wait pass their bound.
+    void holdSessionProtocol();
     /// The file transfer of the pane, for protocolWaiting() on the reader
     /// thread: set once it exists, cleared before it goes.
     std::atomic<FileTransfer*> m_transferQueue{nullptr};
-    /// ptyData() paused the PTY's output: the transfer and drag commands that
-    /// wait passed their bound. As a window's own terminal, the pane drops
-    /// none of them for a reader that is fast: the program waits instead.
+    /// ptyData() paused the PTY's output, or holdSessionProtocol() held the
+    /// session's events: the transfer and drag commands that wait passed
+    /// their bound. The pane drops none of them for a reader that is fast:
+    /// the program waits instead.
     std::atomic<bool> m_protocolHeld{false};
     bool m_protocolFed = false; ///< guarded by m_mutex: the feed queued a protocol command
     /// GUI thread: the file transfer worker wrote the replies of one command.

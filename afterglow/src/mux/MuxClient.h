@@ -375,21 +375,32 @@ public:
     /// download whose data comes (Attach::InputType::DownloadAnswer). It
     /// goes on the action channel, past the input that waits for a program.
     void answerDownload(std::uint32_t id, AfterglowMux::Attach::DownloadReply reply);
-    /// While pane @p id holds them, the window reads no more of the
-    /// session's events: the download of a pane whose disk is slower than
-    /// its program. The daemon then holds them, and past Mux.eventQueue it
-    /// pauses the pane's output (MuxPane::downloadData). The frames of the
-    /// panes that the window has still come. A pane that the window lets
-    /// go holds none.
+    /// Why a pane holds the session's events (holdEvents). Each reason holds
+    /// them until it ends, also while the other ends.
+    enum class EventHold : std::uint8_t {
+        /// The download's data waits for the disk (Pane::createDownload).
+        Download = 1,
+        /// The transfer and drag commands wait for the GUI thread and the
+        /// file transfer worker (Pane::holdSessionProtocol).
+        Protocol = 2,
+    };
+    /// While pane @p id holds them for a @p reason, the window reads no more
+    /// of the session's events: the download of a pane whose disk is slower
+    /// than its program, or the transfer commands that the file transfer
+    /// worker writes to a disk that is slower than its program. The daemon
+    /// then holds them, and past Mux.eventQueue it pauses the pane's output
+    /// (MuxPane::pauseForWindow). The frames of the panes that the window
+    /// has still come. A pane that the window lets go holds none.
     /// The hold is of every event, of every pane: the events come in one
     /// stream, in their order, which the window keeps. Meanwhile the host
     /// calls of the other panes wait, and so do a pane that the session
     /// opens (a new split gets no frames until then), the end of a pane or
     /// of the session, the answers to Refresh, the control calls of the
     /// session and the command connections of `aglow run` in it. The
-    /// writer of the download ends the hold once half its queue is on the
-    /// disk.
-    void holdEvents(std::uint32_t id, bool hold);
+    /// writer of the download ends its hold once half its queue is on the
+    /// disk, and the pane ends the hold of its commands once half of them
+    /// went.
+    void holdEvents(std::uint32_t id, EventHold reason, bool hold);
     /// Whether the user can see pane @p id: its terminal in the daemon
     /// reports a change to the program (mode 2033), and the daemon holds the
     /// screens of a pane that the user cannot see (StateWriter::updateHeld)
@@ -688,8 +699,9 @@ private:
     /// Those of m_released that went to another session (breakOutLater): their
     /// calls that reach this window get answerMoved().
     std::set<std::uint32_t> m_movedOut;
-    /// The panes that hold the session's events (holdEvents).
-    std::set<std::uint32_t> m_eventsHeld;
+    /// The panes that hold the session's events (holdEvents), each with
+    /// its reasons (EventHold bits).
+    std::map<std::uint32_t, std::uint8_t> m_eventsHeld;
     /// The size that each pane has in the daemon: the last that went, or the
     /// one that newPane started it with.
     std::map<std::uint32_t, AfterglowMux::PaneSize> m_sentSizes;

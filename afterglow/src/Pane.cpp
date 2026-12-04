@@ -33,6 +33,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QSysInfo>
+#include <QThread>
 
 #include <algorithm>
 #include <cerrno>
@@ -1911,8 +1912,10 @@ namespace {
 constexpr qsizetype ProtocolBudget = 16 * 1024 * 1024;
 /// The bytes of protocol commands that wait for the GUI thread and the file
 /// transfer worker, past which the reader of a pane's PTY pauses its output
-/// (Pane::ptyData). It resumes at half. Below ProtocolBudget and below the
-/// worker's input queue, with room for one read of the PTY past it.
+/// (Pane::ptyData), and a session pane holds its session's events
+/// (Pane::holdSessionProtocol). It resumes at half. Below ProtocolBudget and
+/// below the worker's input queue, with room for one read of the PTY past
+/// it.
 constexpr qsizetype ProtocolHold = 8 * 1024 * 1024;
 } // namespace
 
@@ -2170,6 +2173,7 @@ void Pane::applySessionHostCall(const AfterglowMux::Host::Call& call)
         break;
     case Kind::TerminalProtocol:
         terminalProtocol(call.number, call.text);
+        holdSessionProtocol();
         break;
     case Kind::PointerShape:
         pointerShapeChanged(call.text);
@@ -2201,7 +2205,7 @@ void Pane::applySessionHostCall(const AfterglowMux::Host::Call& call)
                     m_session->answerDownload(m_sessionPane, AfterglowMux::Attach::DownloadReply::Stop);
             } else if (m_session) {
                 m_download->pauseIfFull([this] {
-                    m_session->holdEvents(m_sessionPane, true);
+                    m_session->holdEvents(m_sessionPane, MuxClient::EventHold::Download, true);
                 });
             }
         }
@@ -3153,7 +3157,7 @@ std::unique_ptr<DownloadFile> Pane::createDownload(const QString& path, quint64 
                 this,
                 [this] {
                     if (m_session)
-                        m_session->holdEvents(m_sessionPane, false);
+                        m_session->holdEvents(m_sessionPane, MuxClient::EventHold::Download, false);
                 },
                 Qt::QueuedConnection);
     };
@@ -3434,10 +3438,43 @@ qsizetype Pane::protocolWaiting() const
     return m_protocolBytes.load() + (transfer ? transfer->queuedInput() : 0);
 }
 
+void Pane::holdSessionProtocol()
+{
+    // As ptyData() holds the output of a pane's own PTY: the daemon holds
+    // the events that the window does not read, and past Mux.eventQueue it
+    // pauses the program. The worker that waits for a slow disk does not
+    // take the commands past its input queue, which would end every
+    // transfer of the pane with ENOMEM.
+    if (!m_session || m_protocolHeld.load() || protocolWaiting() <= ProtocolHold)
+        return;
+    m_protocolHeld.store(true);
+    m_session->holdEvents(m_sessionPane, MuxClient::EventHold::Protocol, true);
+    // The look after the hold catches a worker that took enough before it.
+    releaseProtocolHold();
+}
+
 void Pane::releaseProtocolHold()
 {
-    if (m_protocolHeld.load() && protocolWaiting() <= ProtocolHold / 2 && m_protocolHeld.exchange(false) && m_pty)
-        m_pty->pauseOutput(false);
+    if (!m_protocolHeld.load() || protocolWaiting() > ProtocolHold / 2)
+        return;
+    if (m_pty) {
+        if (m_protocolHeld.exchange(false))
+            m_pty->pauseOutput(false);
+        return;
+    }
+    // A session pane: the GUI thread decides, so that a hold that it makes
+    // again in the meantime is not let go by a release from the worker.
+    if (QThread::currentThread() != thread()) {
+        QMetaObject::invokeMethod(
+            this,
+            [this] {
+                releaseProtocolHold();
+            },
+            Qt::QueuedConnection);
+        return;
+    }
+    if (m_protocolHeld.exchange(false) && m_session)
+        m_session->holdEvents(m_sessionPane, MuxClient::EventHold::Protocol, false);
 }
 
 void Pane::postProtocolCommand(std::function<void()> command)

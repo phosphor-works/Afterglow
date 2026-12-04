@@ -363,6 +363,7 @@ The table gives medians at 1080p.
 The image round trip is mostly the decode of the PNG in a decoding process.
 When the window takes the transfer commands more slowly than the program writes them, Afterglow stops reading the output of the program until the window takes them.
 In a session pane the daemon does this at `Mux.eventQueue`, and in a pane that runs its program in the window the pane does it at 8 MiB of commands.
+When a disk that is slower than the program holds back the commands in the window, a session pane stops reading the events of its session at 8 MiB of commands, and the daemon then holds the program.
 The build of this data set did not hold the program yet. It dropped the commands that did not fit, and the transfer stopped with the error `ENOMEM`.
 As a result, 3 of 21 transfers of random bytes on the session paths stopped.
 The runner made each of these transfers again, and the table gives only the transfers that completed.

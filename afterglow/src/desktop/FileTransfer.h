@@ -88,12 +88,17 @@ Q_SIGNALS:
                              bool othersRefused);
 
 private:
-    friend struct FileTransferTestPeer; ///< PaneProtocolTest reads deliveryWindowFull()
+    /// PaneProtocolTest reads deliveryWindowFull(), and MuxClientTest holds
+    /// the worker with runOnWorker().
+    friend struct FileTransferTestPeer;
 
     /// True while outgoing packets wait because the GUI thread has not yet
     /// taken the replies posted to it: the worker reads no more of a file
     /// until it does. From any thread, for a test that runs no events.
     bool deliveryWindowFull() const;
+    /// Runs @p work on the worker thread, after the commands that handle()
+    /// queued before. A test holds the worker with it, as a slow disk does.
+    void runOnWorker(std::function<void()> work);
 
     struct Worker;
     std::unique_ptr<Worker> m_worker;
