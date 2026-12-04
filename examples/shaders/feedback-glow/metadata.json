@@ -6,13 +6,21 @@
   "author": "afterglow",
   "version": "1.0",
   "fragmentShader": "effect.frag",
-  "multipass": true,
-  "bufferShaders": ["buffer.frag"],
-  "bufferFeedback": true,
-  "bufferScale": 0.5,
-  "halfFloatBuffers": true,
-  "bufferWrap": "clamp",
-  "bufferFilter": "linear",
+  "graph": {
+    "targets": {
+      "glow": {"scale": 0.5, "feedback": true}
+    },
+    "passes": [
+      {
+        "name": "glow",
+        "kind": "fragment",
+        "fragmentShader": "buffer.frag",
+        "inputs": {"glow": {"kind": "target", "name": "glow", "previous": true}},
+        "output": "glow"
+      },
+      {"name": "final", "kind": "fragment", "inputs": {"glow": {"kind": "target", "name": "glow"}}, "output": "out"}
+    ]
+  },
   "parameters": [
     {"id":"decay","name":"Decay per second","type":"float","default":4.0,"min":0.5,"max":12.0,"slot":0},
     {"id":"strength","name":"Intensity","type":"float","default":0.15,"min":0.0,"max":0.5,"slot":1}

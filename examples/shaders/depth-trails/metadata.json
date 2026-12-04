@@ -2,19 +2,44 @@
   "id": "depth-trails",
   "name": "Depth Trails",
   "category": "Background",
-  "description": "A moving field with trails glows under the terminal. The pack is an example of buffer passes with feedback, a depth buffer, an image parameter and a vertex stage.",
+  "description": "A moving field with trails glows under the terminal. The pack is an example of a render graph with feedback, auxiliary depth outputs, an image parameter and a quad vertex stage.",
   "author": "afterglow",
   "version": "1.0",
   "fragmentShader": "effect.frag",
-  "vertexShader": "effect.vert",
-  "multipass": true,
-  "bufferShaders": ["field.frag", "trail.frag"],
-  "bufferWraps": ["mirror", "clamp"],
-  "bufferFilters": ["linear", "linear"],
-  "bufferFeedback": true,
-  "bufferScale": 0.5,
-  "depthBuffer": true,
-  "halfFloatBuffers": true,
+  "graph": {
+    "targets": {
+      "field": {"scale": 0.5, "wrap": "mirror"},
+      "field_depth": {"scale": 0.5, "wrap": "mirror"},
+      "trail": {"scale": 0.5, "feedback": true},
+      "trail_depth": {"scale": 0.5}
+    },
+    "passes": [
+      {"name": "field", "kind": "fragment", "fragmentShader": "field.frag", "output": "field", "auxOutput": "field_depth"},
+      {
+        "name": "trail",
+        "kind": "fragment",
+        "fragmentShader": "trail.frag",
+        "inputs": {
+          "field": {"kind": "target", "name": "field"},
+          "trail": {"kind": "target", "name": "trail", "previous": true}
+        },
+        "depth": {"kind": "target", "name": "field_depth"},
+        "output": "trail",
+        "auxOutput": "trail_depth"
+      },
+      {
+        "name": "final",
+        "kind": "fragment",
+        "quadVertexShader": "effect.vert",
+        "inputs": {
+          "field": {"kind": "target", "name": "field"},
+          "trail": {"kind": "target", "name": "trail"}
+        },
+        "depth": {"kind": "target", "name": "trail_depth"},
+        "output": "out"
+      }
+    ]
+  },
   "parameters": [
     {"id": "strength", "name": "Intensity", "type": "float", "default": 0.25, "min": 0, "max": 1},
     {"id": "image", "name": "Optional image path", "type": "image", "default": ""}

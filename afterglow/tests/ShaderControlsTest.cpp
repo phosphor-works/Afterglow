@@ -77,7 +77,7 @@ TEST_F(ShaderControlsTest, EveryBundledAndExamplePackCompiles)
         ShaderLibrary::Refs refs;
         refs.background = {pack};
         const auto result = library.build(refs, {});
-        ASSERT_EQ(result.background.size(), 1);
+        ASSERT_EQ(result.background.size(), 1) << library.problems().join(QLatin1Char('\n')).toStdString();
         EXPECT_TRUE(result.background.front()->shader().isValid());
     }
 }
@@ -98,7 +98,9 @@ std::string graphShape(const ShaderProgram& program)
         parts << QStringLiteral("%1 %2 %3 %4 %5%6 x%7")
                      .arg(target.name)
                      .arg(double(t.scale))
-                     .arg(t.format == GraphFormat::Rgba16f ? QStringLiteral("rgba16f") : QStringLiteral("rgba8"))
+                     .arg(t.format == GraphFormat::Rgba16f    ? QStringLiteral("rgba16f")
+                              : t.format == GraphFormat::R32f ? QStringLiteral("r32f")
+                                                              : QStringLiteral("rgba8"))
                      .arg(t.nearest ? QStringLiteral("nearest") : QStringLiteral("linear"))
                      .arg(t.wrap == ShaderWrap::Repeat       ? QStringLiteral("repeat")
                               : t.wrap == ShaderWrap::Mirror ? QStringLiteral("mirror")
@@ -134,32 +136,29 @@ std::string graphShape(const ShaderProgram& program)
 }
 } // namespace
 
-// The loader turns the shape keys of each pack (bufferShaders and the keys
-// beside them) into a graph in memory: buffer i is pass and target
-// "buffer<i>", channel j reads buffer j at this frame when an earlier pass
-// wrote it and at the last frame otherwise, and the pack's own shader is the
-// pass "final", which reads every buffer at this frame. Buffers are
-// rgba16f unless halfFloatBuffers is false.
+// The loader reads the graph key of each pack (SHADER-API.md, "Render
+// graphs"). The packs of the repository with more than one pass declare these
+// graphs. Each other pack has no graph key, and is one pass, its own shader.
 TEST_F(ShaderControlsTest, EveryPackOfTheRepositoryBecomesItsExpectedGraph)
 {
     const std::map<QString, std::string> expected{
         {QStringLiteral("phosphor-depths"),
-         "buffer0 0.5 rgba16f linear clamp x1; buffer0 fragment [p buffer0] depth none -> buffer0; final fragment [c "
-         "buffer0] depth none -> out"},
+         "glow 0.5 rgba16f linear clamp x1; glow fragment [] depth none -> glow; final fragment [c glow] depth none -> "
+         "out"},
         {QStringLiteral("orrery"),
-         "buffer0 0.5 rgba16f linear clamp x4; buffer0 mesh [p buffer0] depth none -> buffer0; final fragment [c "
-         "buffer0] depth none -> out"},
+         "scene 0.5 rgba16f linear clamp x4; scene mesh [] depth none -> scene; final fragment [c scene] depth none -> "
+         "out"},
         {QStringLiteral("mesh-reactor"),
-         "buffer0 0.75 rgba16f linear clamp x2; buffer0 mesh [p buffer0] depth none -> buffer0; final fragment [c "
-         "buffer0] depth none -> out"},
+         "scene 0.75 rgba16f linear clamp x2; scene mesh [] depth none -> scene; final fragment [c scene] depth none "
+         "-> out"},
         {QStringLiteral("feedback-glow"),
-         "buffer0 0.5 rgba16f linear clamp feedback x1; buffer0 fragment [p buffer0] depth none -> buffer0; final "
-         "fragment [c buffer0] depth none -> out"},
+         "glow 0.5 rgba16f linear clamp feedback x1; glow fragment [p glow] depth none -> glow; final fragment [c "
+         "glow] depth none -> out"},
         {QStringLiteral("depth-trails"),
-         "buffer0 0.5 rgba16f linear mirror feedback x1; buffer1 0.5 rgba16f linear clamp feedback x1; depth0 0.5 "
-         "rgba16f linear mirror feedback x1; depth1 0.5 rgba16f linear clamp feedback x1; buffer0 fragment [p "
-         "buffer0, p buffer1] depth p depth0 -> buffer0 + depth0; buffer1 fragment [c buffer0, p buffer1] depth c "
-         "depth0 -> buffer1 + depth1; final fragment [c buffer0, c buffer1] depth c depth1 -> out"},
+         "field 0.5 rgba16f linear mirror x1; field_depth 0.5 rgba16f linear mirror x1; trail 0.5 rgba16f linear clamp "
+         "feedback x1; trail_depth 0.5 rgba16f linear clamp x1; field fragment [] depth none -> field + field_depth; "
+         "trail fragment [c field, p trail] depth c field_depth -> trail + trail_depth; final fragment [c field, c "
+         "trail] depth c trail_depth -> out"},
     };
     ASSERT_FALSE(copiedPacks.isEmpty());
     for (const auto& pack : std::as_const(copiedPacks)) {
@@ -167,7 +166,7 @@ TEST_F(ShaderControlsTest, EveryPackOfTheRepositoryBecomesItsExpectedGraph)
         ShaderLibrary::Refs refs;
         refs.background = {pack};
         const auto result = library.build(refs, {});
-        ASSERT_EQ(result.background.size(), 1u);
+        ASSERT_EQ(result.background.size(), 1u) << library.problems().join(QLatin1Char('\n')).toStdString();
         const ShaderProgram& program = *result.background.front();
         ASSERT_TRUE(program.graph());
         EXPECT_TRUE(program.graph()->pack());
@@ -175,6 +174,9 @@ TEST_F(ShaderControlsTest, EveryPackOfTheRepositoryBecomesItsExpectedGraph)
         // A pack with no buffers is one pass, its own shader.
         EXPECT_EQ(graphShape(program),
                   it != expected.end() ? it->second : std::string("final fragment [] depth none -> out"));
+        // graph.windowBackground, also on a graph with no passes of its own.
+        EXPECT_EQ(program.windowBackground(),
+                  pack == QLatin1String("mesh-reactor") || pack == QLatin1String("phosphor-lens"));
     }
     for (const auto& [pack, shape] : expected)
         EXPECT_TRUE(copiedPacks.contains(pack)) << pack.toStdString();
@@ -584,7 +586,11 @@ int main(int argc, char** argv)
     if (!multi.open(QIODevice::WriteOnly))
         return 1;
     multi.write(
-        R"({"id":"passes","name":"Passes","multipass":true,"fragmentShader":"effect.frag","bufferShaders":["a.frag","b.frag"],"bufferWraps":["repeat","mirror"],"bufferFilters":["nearest","linear"],"bufferFeedback":true})");
+        R"({"id":"passes","name":"Passes","fragmentShader":"effect.frag","graph":{"targets":{)"
+        R"("a":{"wrap":"repeat","filter":"nearest","feedback":true},"b":{"wrap":"mirror","feedback":true}},"passes":[)"
+        R"({"name":"a","kind":"fragment","fragmentShader":"a.frag","inputs":{"a":{"kind":"target","name":"a","previous":true}},"output":"a"},)"
+        R"({"name":"b","kind":"fragment","fragmentShader":"b.frag","inputs":{"b":{"kind":"target","name":"b","previous":true}},"output":"b"},)"
+        R"({"name":"final","kind":"fragment","inputs":{"a":{"kind":"target","name":"a"}},"output":"out"}]}})");
     multi.close();
     for (const auto& name : {QStringLiteral("effect.frag"), QStringLiteral("a.frag"), QStringLiteral("b.frag")}) {
         QFile f(passes + QLatin1Char('/') + name);
@@ -638,7 +644,7 @@ TEST_F(ShaderControlsTest, ImagesLoadTransactionallyAndTransitionAtCompletion)
         library.presetParameters(QStringLiteral("types"), saved[QStringLiteral("id")].toString(), values).isEmpty());
     EXPECT_EQ(values[QStringLiteral("photo")].toString(), QStringLiteral("blue.png"));
 }
-TEST_F(ShaderControlsTest, MultipleBufferMetadataPreservesSamplerModes)
+TEST_F(ShaderControlsTest, GraphTargetsKeepTheirSamplerModes)
 {
     ShaderLibrary::Refs refs;
     refs.background = {QStringLiteral("passes")};
@@ -896,28 +902,28 @@ TEST(ShaderGeometryPacks, LoadsImportedMeshesAndRejectsInvalidMetadata)
         QFile file(path);
         return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
     };
+    // The keys of the mesh pass, after its vertexShader and fragmentShader.
     const std::vector<std::pair<QByteArray, bool>> cases{
-        {R"([{"vertexShader":"mesh.vert","mesh":"mesh.obj","instances":2}])", true},
-        {R"([{"vertexShader":"mesh.vert","vertexCount":3}])", true},
-        {R"([{"vertexShader":"mesh.vert","vertexCount":3.5}])", false},
-        {R"([{"vertexShader":"mesh.vert","vertexCount":3,"instances":0}])", false},
-        {R"([{"vertexShader":"mesh.vert","mesh":"mesh.obj","vertexCount":3}])", false},
-        {R"([{"vertexShader":"mesh.vert","mesh":"../mesh-outside.obj"}])", false},
-        {R"([{"vertexShader":"mesh.vert","mesh":"escape.obj"}])", false},
-        {R"([{"vertexShader":"mesh.vert","vertexCount":3,"typo":true}])", false},
-        {R"([])", false},
-        {R"([true])", false},
-        {R"([{"vertexShader":"mesh.vert","objects":[{"id":"pivot","spin":[0,"$angle",0]},
-            {"id":"body","parent":"pivot","mesh":"mesh.obj","translate":[1,0,0],"scale":2}]}])",
+        {R"("mesh":"mesh.obj","instances":2)", true},
+        {R"("vertexCount":3)", true},
+        {R"("vertexCount":3.5)", false},
+        {R"("vertexCount":3,"instances":0)", false},
+        {R"("mesh":"mesh.obj","vertexCount":3)", false},
+        {R"("mesh":"../mesh-outside.obj")", false},
+        {R"("mesh":"escape.obj")", false},
+        {R"("vertexCount":3,"typo":true)", false},
+        {R"("instances":2)", false},
+        {R"("vertexCount":3,"invocations":[1,1,1])", false},
+        {R"("objects":[{"id":"pivot","spin":[0,"$angle",0]},
+            {"id":"body","parent":"pivot","mesh":"mesh.obj","translate":[1,0,0],"scale":2}])",
          true},
-        {R"([{"vertexShader":"mesh.vert","objects":[{"id":"body","parent":"missing","mesh":"mesh.obj"}]}])", false},
-        {R"([{"vertexShader":"mesh.vert","objects":[{"id":"a","mesh":"mesh.obj"},{"id":"a","mesh":"mesh.obj"}]}])",
-         false},
-        {R"([{"vertexShader":"mesh.vert","objects":[{"id":"a","mesh":"mesh.obj","rotate":[0,"$unknown",0]}]}])", false},
-        {R"([{"vertexShader":"mesh.vert","objects":[{"id":"a","mesh":"mesh.obj","scale":[1,2]}]}])", false},
-        {R"([{"vertexShader":"mesh.vert","instances":2,"objects":[{"id":"a","mesh":"mesh.obj"}]}])", false},
-        {R"([{"vertexShader":"mesh.vert","objects":[{"id":"pivot"}]}])", false},
-        {R"([{"vertexShader":"mesh.vert","objects":[{"id":"a","mesh":"escape.obj"}]}])", false},
+        {R"("objects":[{"id":"body","parent":"missing","mesh":"mesh.obj"}])", false},
+        {R"("objects":[{"id":"a","mesh":"mesh.obj"},{"id":"a","mesh":"mesh.obj"}])", false},
+        {R"("objects":[{"id":"a","mesh":"mesh.obj","rotate":[0,"$unknown",0]}])", false},
+        {R"("objects":[{"id":"a","mesh":"mesh.obj","scale":[1,2]}])", false},
+        {R"("instances":2,"objects":[{"id":"a","mesh":"mesh.obj"}])", false},
+        {R"("objects":[{"id":"pivot"}])", false},
+        {R"("objects":[{"id":"a","mesh":"escape.obj"}])", false},
     };
     ASSERT_TRUE(write(base + QStringLiteral("mesh-outside.obj"), "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"));
     for (std::size_t i = 0; i < cases.size(); ++i) {
@@ -927,11 +933,12 @@ TEST(ShaderGeometryPacks, LoadsImportedMeshesAndRejectsInvalidMetadata)
         ASSERT_TRUE(
             write(dir + QStringLiteral("/metadata.json"),
                   "{\"id\":\"" + name.toUtf8() + "\",\"name\":\"" + name.toUtf8()
-                      + "\",\"fragmentShader\":\"effect.frag\",\"multipass\":true,\"bufferShaders\":[\"effect.frag\"],"
+                      + "\",\"fragmentShader\":\"effect.frag\","
                         "\"parameters\":[{\"id\":\"angle\",\"name\":\"Angle\",\"type\":\"float\",\"default\":0,\"min\":"
                         "0,\"max\":360}],"
-                        "\"geometryPasses\":"
-                      + cases[i].first + "}"));
+                        "\"graph\":{\"targets\":{\"scene\":{}},\"passes\":[{\"name\":\"scene\",\"kind\":\"mesh\","
+                        "\"vertexShader\":\"mesh.vert\",\"fragmentShader\":\"effect.frag\",\"output\":\"scene\","
+                      + cases[i].first + "},{\"name\":\"final\",\"kind\":\"fragment\",\"output\":\"out\"}]}}"));
         ASSERT_TRUE(write(dir + QStringLiteral("/effect.frag"), "vec4 pTerminal(vec2 uv){return vec4(1);}"));
         ASSERT_TRUE(write(dir + QStringLiteral("/mesh.vert"), "vec4 pMesh(){return vec4(0,0,0,1);}"));
         ASSERT_TRUE(write(dir + QStringLiteral("/mesh.obj"), "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"));
@@ -959,6 +966,133 @@ TEST(ShaderGeometryPacks, LoadsImportedMeshesAndRejectsInvalidMetadata)
         // Do not expose intentionally invalid fixtures to the bundled-pack test.
         ASSERT_TRUE(QDir(dir).removeRecursively());
     }
+}
+
+namespace {
+/// Writes the pack @p name to the user's shader directory: @p metadata with
+/// the id and name in front, and @p files. Builds it on the background chain,
+/// and gives the program, or null with the problems of the build in @p problems.
+AfterglowRender::ShaderProgramPtr buildPack(const QString& name, const QByteArray& metadata,
+                                            const std::map<QString, QByteArray>& files, QString& problems)
+{
+    const QString dir =
+        qEnvironmentVariable("XDG_CONFIG_HOME") + QStringLiteral("/phosphor-works/afterglow/shaders/") + name;
+    QDir(dir).removeRecursively();
+    QDir().mkpath(dir);
+    const auto write = [](const QString& path, const QByteArray& bytes) {
+        QFile file(path);
+        return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+    };
+    bool written = write(dir + QStringLiteral("/metadata.json"),
+                         "{\"id\":\"" + name.toUtf8() + "\",\"name\":\"" + name.toUtf8() + "\"," + metadata + "}");
+    for (const auto& [file, bytes] : files)
+        written = written && write(dir + QLatin1Char('/') + file, bytes);
+    EXPECT_TRUE(written);
+    ShaderLibrary library;
+    ShaderLibrary::Refs refs;
+    refs.background = {name};
+    const auto chains = library.build(refs, {});
+    problems = library.problems().join(QLatin1Char('\n'));
+    QDir(dir).removeRecursively();
+    return chains.background.empty() ? nullptr : chains.background.front();
+}
+
+const QByteArray PlainStage = "vec4 pTerminal(vec2 uv){return vec4(1);}";
+} // namespace
+
+// Afterglow refuses each shape key of the old metadata, and the message
+// names the field of the graph key that replaces it.
+TEST(ShaderGraphPacks, EachOldShapeKeyIsRefusedWithItsReplacement)
+{
+    const std::vector<std::pair<QByteArray, QString>> keys{
+        {R"("multipass":true)", QStringLiteral("graph.passes")},
+        {R"("bufferShader":"buffer.frag")", QStringLiteral("graph.passes[].fragmentShader")},
+        {R"("bufferShaders":["buffer.frag"])", QStringLiteral("graph.passes[].fragmentShader")},
+        {R"("bufferFeedback":true)", QStringLiteral("graph.targets.<name>.feedback")},
+        {R"("bufferScale":0.5)", QStringLiteral("graph.targets.<name>.scale")},
+        {R"("halfFloatBuffers":false)", QStringLiteral("graph.targets.<name>.format")},
+        {R"("bufferWrap":"repeat")", QStringLiteral("graph.targets.<name>.wrap")},
+        {R"("bufferWraps":["repeat"])", QStringLiteral("graph.targets.<name>.wrap")},
+        {R"("bufferFilter":"nearest")", QStringLiteral("graph.targets.<name>.filter")},
+        {R"("bufferFilters":["nearest"])", QStringLiteral("graph.targets.<name>.filter")},
+        {R"("depthBuffer":true)", QStringLiteral("graph.passes[].auxOutput")},
+        {R"("vertexShader":"effect.vert")", QStringLiteral("graph.passes[].quadVertexShader")},
+        {R"("geometryPasses":[null])", QStringLiteral("graph.passes[] of kind \"mesh\"")},
+        {R"("windowBackground":true)", QStringLiteral("graph.windowBackground")},
+    };
+    for (const auto& [key, replacement] : keys) {
+        SCOPED_TRACE(key.toStdString());
+        QString problems;
+        const auto program = buildPack(QStringLiteral("old-key"), "\"fragmentShader\":\"effect.frag\"," + key,
+                                       {{QStringLiteral("effect.frag"), PlainStage},
+                                        {QStringLiteral("buffer.frag"), PlainStage},
+                                        {QStringLiteral("effect.vert"), "vec4 pVertex(vec2 uv){return vec4(uv,0,1);}"}},
+                                       problems);
+        EXPECT_FALSE(program);
+        const QString name = QString::fromUtf8(key.mid(1, key.indexOf('"', 1) - 1));
+        EXPECT_TRUE(problems.contains(QStringLiteral("metadata key %1 is gone: use %2").arg(name, replacement)))
+            << problems.toStdString();
+    }
+}
+
+// The fields of a script graph that a pack takes from elsewhere, and the keys
+// that no graph has, are refused with a message.
+TEST(ShaderGraphPacks, TheGraphKeyRefusesWhatAPackCannotHave)
+{
+    const std::vector<std::pair<QByteArray, const char*>> cases{
+        {R"({"chain":"text"})", "graph.chain is not for packs"},
+        {R"({"uniforms":{}})", "graph.uniforms is not for packs"},
+        {R"({"includes":{}})", "graph.includes is not for packs"},
+        {R"({"frameRate":30})", "graph.frameRate is not for packs"},
+        {R"({"typo":1})", "Unknown graph setting: typo"},
+        {R"({"buffers":{"data":{"bytes":16,"layout":"uint a[];","readback":16}}})", "readback is for script graphs"},
+        {R"({"targets":{"a":{"format":"rgb8"}}})", "format is"},
+        {R"({"passes":[{"name":"final","kind":"fragment","fragmentShader":"other.frag","output":"out"}]})",
+         "uses the top-level fragmentShader"},
+        {R"({"passes":[{"name":"a","kind":"fragment","output":"a"},{"name":"final","kind":"fragment","output":"out"}]})",
+         "a fragment pass needs fragmentShader"},
+        {R"({"passes":[{"name":"a","kind":"compute","fragmentShader":"other.frag"},{"name":"final","kind":"fragment","output":"out"}]})",
+         "a compute pass has no fragmentShader"},
+        {R"({"passes":[{"name":"final","kind":"fragment","inputs":{"x":{"kind":"target"}},"output":"out"}]})",
+         "An input is"},
+        {R"({"passes":[]})", "1 to 16 passes"},
+    };
+    for (const auto& [graph, words] : cases) {
+        SCOPED_TRACE(graph.toStdString());
+        QString problems;
+        const auto program = buildPack(
+            QStringLiteral("graph-refused"), "\"fragmentShader\":\"effect.frag\",\"graph\":" + graph,
+            {{QStringLiteral("effect.frag"), PlainStage}, {QStringLiteral("other.frag"), PlainStage}}, problems);
+        EXPECT_FALSE(program);
+        EXPECT_TRUE(problems.contains(QLatin1String(words))) << problems.toStdString();
+    }
+}
+
+// A pack graph with a compute pass and a storage buffer loads and bakes. Its
+// parameters are its uniforms: p_<id>, and u_<id> as in a script graph.
+TEST(ShaderGraphPacks, APackGraphWithAComputePassLoadsAndBakes)
+{
+    QString problems;
+    const auto program = buildPack(
+        QStringLiteral("graph-compute"),
+        R"("fragmentShader":"effect.frag","parameters":[{"id":"gain","name":"Gain","type":"float","default":0.5,"min":0,"max":1}],)"
+        R"("graph":{"buffers":{"hits":{"bytes":64,"layout":"uint count[];","clear":"frame"}},"passes":[)"
+        R"({"name":"count","kind":"compute","computeShader":"count.comp","invocations":[16,1,1],"localSize":[16,1,1],"writes":["hits"]},)"
+        R"({"name":"final","kind":"fragment","reads":["hits"],"output":"out"}]})",
+        {{QStringLiteral("effect.frag"),
+          "vec4 pTerminal(vec2 uv){return vec4(float(hits.count[0]) * u_gain * p_gain);}"},
+         {QStringLiteral("count.comp"), "void pCompute(uvec3 id){ atomicAdd(hits.count[0], 1u); }"}},
+        problems);
+    ASSERT_TRUE(program) << problems.toStdString();
+    const GraphProgram* graph = program->graph();
+    ASSERT_TRUE(graph);
+    EXPECT_TRUE(graph->pack());
+    ASSERT_EQ(graph->passes().size(), 2u);
+    EXPECT_TRUE(graph->passes()[0].compute);
+    EXPECT_EQ(graph->passes()[0].groups, (std::array<std::uint32_t, 3>{1, 1, 1}));
+    ASSERT_EQ(graph->buffers().size(), 1u);
+    EXPECT_TRUE(graph->buffers()[0].settings.clearEachFrame);
+    EXPECT_TRUE(graph->hasCompute());
 }
 
 namespace {

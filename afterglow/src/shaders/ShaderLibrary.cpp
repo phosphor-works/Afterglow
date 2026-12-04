@@ -6,6 +6,7 @@
 #include "app/BuildTree.h"
 #include "config/AppPaths.h"
 #include "scripting/ScriptNames.h"
+#include <AfterglowRender/GraphProgram.h>
 
 #include <PhosphorAnimation/CurveRegistry.h>
 #include <PhosphorFsLoader/ContainedFileReader.h>
@@ -33,6 +34,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <initializer_list>
 #include <limits>
 
 Q_LOGGING_CATEGORY(lcShaders, "afterglow.shaders", QtInfoMsg)
@@ -263,108 +265,485 @@ QString loadSceneObjects(const QString& pack, const QJsonArray& list, const QHas
     return {};
 }
 
-/// Afterglow's own metadata keys: the scene flags, the settle time and the mesh passes.
-QString loadPackMetadata(const QString& pack, AfterglowRender::ShaderProgramSource& source, const QStringList& includes,
-                         const QHash<QString, int>& scalarSlots, QStringList& watched)
+/// The metadata keys that described the shape of a pack before the graph
+/// key, and the field of the graph key that replaces each. Afterglow refuses
+/// a pack that has one. The Phosphor schema keeps them for the other apps of
+/// the suite.
+struct RemovedKey
+{
+    QLatin1String key;
+    QLatin1String replacement;
+};
+constexpr RemovedKey RemovedKeys[] = {
+    {QLatin1String("multipass"), QLatin1String("graph.passes")},
+    {QLatin1String("bufferShader"), QLatin1String("graph.passes[].fragmentShader")},
+    {QLatin1String("bufferShaders"), QLatin1String("graph.passes[].fragmentShader")},
+    {QLatin1String("bufferFeedback"), QLatin1String("graph.targets.<name>.feedback")},
+    {QLatin1String("bufferScale"), QLatin1String("graph.targets.<name>.scale")},
+    {QLatin1String("halfFloatBuffers"), QLatin1String("graph.targets.<name>.format")},
+    {QLatin1String("bufferWrap"), QLatin1String("graph.targets.<name>.wrap")},
+    {QLatin1String("bufferWraps"), QLatin1String("graph.targets.<name>.wrap")},
+    {QLatin1String("bufferFilter"), QLatin1String("graph.targets.<name>.filter")},
+    {QLatin1String("bufferFilters"), QLatin1String("graph.targets.<name>.filter")},
+    {QLatin1String("depthBuffer"), QLatin1String("graph.passes[].auxOutput")},
+    {QLatin1String("vertexShader"), QLatin1String("graph.passes[].quadVertexShader")},
+    {QLatin1String("geometryPasses"), QLatin1String("graph.passes[] of kind \"mesh\"")},
+    {QLatin1String("windowBackground"), QLatin1String("graph.windowBackground")},
+};
+
+/// Refuses a key of @p object that is not in @p known, with @p what in the message.
+QString unknownKey(const QJsonObject& object, std::initializer_list<const char*> known, const QString& what)
+{
+    for (auto it = object.begin(); it != object.end(); ++it)
+        if (std::none_of(known.begin(), known.end(), [&](const char* key) {
+                return it.key() == QLatin1String(key);
+            }))
+            return QStringLiteral("Unknown %1 setting: %2").arg(what, it.key());
+    return {};
+}
+
+/// A whole number in [@p low, @p high], or @p fallback when @p value is absent.
+bool readInteger(const QJsonValue& value, qint64 low, qint64 high, qint64 fallback, qint64& out)
+{
+    if (value.isUndefined()) {
+        out = fallback;
+        return true;
+    }
+    const double n = value.toDouble(std::numeric_limits<double>::quiet_NaN());
+    if (!value.isDouble() || !(n >= double(low) && n <= double(high)) || n != std::floor(n))
+        return false;
+    out = qint64(n);
+    return true;
+}
+
+/// A list of 3 whole numbers in [1, 2^32 - 1], or @p fallback when absent.
+bool readAxes(const QJsonValue& value, std::array<std::uint32_t, 3> fallback, std::array<std::uint32_t, 3>& out)
+{
+    if (value.isUndefined()) {
+        out = fallback;
+        return true;
+    }
+    const QJsonArray list = value.toArray();
+    if (!value.isArray() || list.size() != 3)
+        return false;
+    for (int axis = 0; axis < 3; ++axis) {
+        qint64 n = 0;
+        if (!readInteger(list[axis], 1, std::numeric_limits<std::uint32_t>::max(), 1, n))
+            return false;
+        out[std::size_t(axis)] = std::uint32_t(n);
+    }
+    return true;
+}
+
+/// A list of names, each a string.
+bool readNames(const QJsonValue& value, QStringList& out)
+{
+    if (value.isUndefined())
+        return true;
+    if (!value.isArray())
+        return false;
+    for (const QJsonValue& name : value.toArray()) {
+        if (!name.isString())
+            return false;
+        out << name.toString();
+    }
+    return true;
+}
+
+/// A graph input: {"kind": "terminal"}, or {"kind": "target", "name": ..., "previous": ...}.
+QString readGraphInput(const QJsonValue& value, AfterglowRender::GraphInput& input)
+{
+    const QJsonObject object = value.toObject();
+    if (!value.isObject())
+        return QStringLiteral("An input must be an object");
+    if (auto error = unknownKey(object, {"kind", "name", "previous"}, QStringLiteral("input")); !error.isEmpty())
+        return error;
+    const QString kind = object.value(QStringLiteral("kind")).toString();
+    const QJsonValue previous = object.value(QStringLiteral("previous"));
+    if (kind == QLatin1String("terminal")) {
+        if (object.contains(QStringLiteral("name")) || object.contains(QStringLiteral("previous")))
+            return QStringLiteral("A terminal input has no name and no previous");
+        input = {};
+        return {};
+    }
+    if (kind != QLatin1String("target") || !object.value(QStringLiteral("name")).isString()
+        || (!previous.isUndefined() && !previous.isBool()))
+        return QStringLiteral(
+            "An input is {\"kind\": \"terminal\"} or {\"kind\": \"target\", \"name\": ..., \"previous\": true or "
+            "false}");
+    input.kind = AfterglowRender::GraphInput::Kind::Target;
+    input.target = object.value(QStringLiteral("name")).toString();
+    input.previous = previous.toBool(false);
+    return {};
+}
+
+QString readGraphTarget(const QJsonValue& value, AfterglowRender::GraphTarget& target)
+{
+    const QJsonObject object = value.toObject();
+    if (!value.isObject())
+        return QStringLiteral("must be an object");
+    if (auto error = unknownKey(object, {"size", "scale", "format", "filter", "wrap", "feedback", "samples"},
+                                QStringLiteral("target"));
+        !error.isEmpty())
+        return error;
+    if (const QJsonValue size = object.value(QStringLiteral("size")); !size.isUndefined()) {
+        const QJsonArray sides = size.toArray();
+        qint64 width = 0, height = 0;
+        if (!size.isArray() || sides.size() != 2 || !readInteger(sides[0], 1, 65536, 0, width)
+            || !readInteger(sides[1], 1, 65536, 0, height))
+            return QStringLiteral("size is [width, height] in pixels");
+        target.size = QSize(int(width), int(height));
+    }
+    if (const QJsonValue scale = object.value(QStringLiteral("scale")); !scale.isUndefined()) {
+        if (!scale.isDouble())
+            return QStringLiteral("scale is a number");
+        target.scale = float(scale.toDouble());
+    }
+    const auto choice = [&](const char* key, std::initializer_list<const char*> values, const char* fallback,
+                            QString& out) {
+        const QJsonValue v = object.value(QLatin1String(key));
+        out = v.isUndefined() ? QLatin1String(fallback) : v.toString();
+        return std::any_of(values.begin(), values.end(), [&](const char* allowed) {
+            return out == QLatin1String(allowed);
+        });
+    };
+    QString format, filter, wrap;
+    if (!choice("format", {"rgba8", "rgba16f", "r32f"}, "rgba16f", format))
+        return QStringLiteral("format is \"rgba8\", \"rgba16f\" or \"r32f\"");
+    if (!choice("filter", {"linear", "nearest"}, "linear", filter))
+        return QStringLiteral("filter is \"linear\" or \"nearest\"");
+    if (!choice("wrap", {"clamp", "repeat", "mirror"}, "clamp", wrap))
+        return QStringLiteral("wrap is \"clamp\", \"repeat\" or \"mirror\"");
+    target.format = format == QLatin1String("rgba8") ? AfterglowRender::GraphFormat::Rgba8
+        : format == QLatin1String("r32f")            ? AfterglowRender::GraphFormat::R32f
+                                                     : AfterglowRender::GraphFormat::Rgba16f;
+    target.nearest = filter == QLatin1String("nearest");
+    target.wrap = wrap == QLatin1String("repeat") ? AfterglowRender::ShaderWrap::Repeat
+        : wrap == QLatin1String("mirror")         ? AfterglowRender::ShaderWrap::Mirror
+                                                  : AfterglowRender::ShaderWrap::Clamp;
+    const QJsonValue feedback = object.value(QStringLiteral("feedback"));
+    if (!feedback.isUndefined() && !feedback.isBool())
+        return QStringLiteral("feedback is true or false");
+    target.feedback = feedback.toBool(false);
+    qint64 samples = 1;
+    if (!readInteger(object.value(QStringLiteral("samples")), 1, 8, 1, samples))
+        return QStringLiteral("samples is 1, 2, 4 or 8");
+    target.samples = int(samples);
+    return {};
+}
+
+QString readGraphBuffer(const QJsonValue& value, AfterglowRender::GraphBuffer& buffer)
+{
+    const QJsonObject object = value.toObject();
+    if (!value.isObject())
+        return QStringLiteral("must be an object");
+    // readback has no reader in a pack: a pack has no script.
+    if (object.contains(QStringLiteral("readback")))
+        return QStringLiteral("readback is for script graphs: a pack has no script to read it");
+    if (auto error = unknownKey(object, {"bytes", "layout", "clear"}, QStringLiteral("buffer")); !error.isEmpty())
+        return error;
+    qint64 bytes = 0;
+    if (!readInteger(object.value(QStringLiteral("bytes")), 1, std::numeric_limits<std::uint32_t>::max(), 0, bytes)
+        || bytes == 0)
+        return QStringLiteral("bytes is the size in bytes, a whole number");
+    buffer.bytes = std::uint32_t(bytes);
+    if (!object.value(QStringLiteral("layout")).isString())
+        return QStringLiteral("layout is the members of a std430 block, as a string");
+    buffer.layout = object.value(QStringLiteral("layout")).toString().toUtf8();
+    const QJsonValue clear = object.value(QStringLiteral("clear"));
+    if (!clear.isUndefined() && clear != QJsonValue(QStringLiteral("never"))
+        && clear != QJsonValue(QStringLiteral("frame")))
+        return QStringLiteral("clear is \"never\" or \"frame\"");
+    buffer.clearEachFrame = clear == QJsonValue(QStringLiteral("frame"));
+    return {};
+}
+
+/// What the passes of a pack graph read from the pack.
+struct PackFiles
+{
+    QString pack; ///< the pack directory
+    QString fragment; ///< the top-level fragmentShader, which the pass that writes "out" uses
+    const QStringList& includes;
+    const QHash<QString, int>& scalarSlots;
+    QStringList& watched;
+    qint64 geometryBytes = 0; ///< the imported vertices of all mesh passes
+};
+
+/// The stage file @p name of the pack, its includes watched. @p directory is
+/// where its quoted includes resolve: the file's own directory.
+QString readPackStage(PackFiles& files, const QString& name, QByteArray& code, QString& directory)
+{
+    QString error;
+    const auto file = PhosphorFsLoader::readFileWithinDirectory(name, files.pack, AbsolutePathPolicy::Reject,
+                                                                ShaderIncludeResolver::MaxIncludeBytes, &error);
+    if (!file) {
+        files.watched << QDir::cleanPath(QDir(files.pack).absoluteFilePath(name));
+        return QStringLiteral("Cannot read shader %1: a stage is a file inside the pack, at most %2 KiB: %3")
+            .arg(name)
+            .arg(ShaderIncludeResolver::MaxIncludeBytes / 1024)
+            .arg(error);
+    }
+    files.watched << file->path;
+    code = file->bytes;
+    directory = QFileInfo(file->path).absolutePath();
+    watchIncludes(code, file->path, files.includes, files.watched);
+    return {};
+}
+
+/// The mesh of mesh pass @p object: "mesh", "objects" or "vertexCount", with "instances".
+QString readGraphMesh(PackFiles& files, const QJsonObject& object, AfterglowRender::GraphPass& pass)
+{
+    AfterglowRender::ShaderGeometry geometry;
+    qint64 instances = 1;
+    if (!readInteger(object.value(QStringLiteral("instances")), 1, 3 * 1024 * 1024, 1, instances))
+        return QStringLiteral("instances is a whole number, at least 1");
+    if (object.contains(QStringLiteral("objects"))) {
+        if (object.contains(QStringLiteral("mesh")) || object.contains(QStringLiteral("vertexCount"))
+            || object.contains(QStringLiteral("instances")))
+            return QStringLiteral("Use objects, or use mesh or vertexCount with instances, not both");
+        if (auto error = loadSceneObjects(files.pack, object.value(QStringLiteral("objects")).toArray(),
+                                          files.scalarSlots, geometry, files.watched);
+            !error.isEmpty())
+            return error;
+    } else if (object.contains(QStringLiteral("mesh"))) {
+        if (object.contains(QStringLiteral("vertexCount")))
+            return QStringLiteral("Use mesh or vertexCount, not both");
+        QByteArray data;
+        QString path;
+        auto error = readGeometryAsset(files.pack, object.value(QStringLiteral("mesh")).toString(), data, path);
+        files.watched << path;
+        if (!error.isEmpty())
+            return error;
+        if (!AfterglowRender::ShaderProgram::loadObj(data, geometry, &error))
+            return error;
+    } else {
+        qint64 count = 0;
+        if (!readInteger(object.value(QStringLiteral("vertexCount")), 1, 3 * 1024 * 1024, 0, count) || count == 0)
+            return QStringLiteral("A mesh pass needs mesh, objects or vertexCount, a whole number");
+        geometry.vertexCount = int(count);
+    }
+    files.geometryBytes += qint64(geometry.vertices.size() * sizeof(AfterglowRender::ShaderMeshVertex));
+    if (files.geometryBytes > 96 * 1024 * 1024)
+        return QStringLiteral("Pack geometry exceeds 96 MiB");
+    pass.vertexCount = geometry.vertexCount;
+    pass.instances = int(instances);
+    pass.vertices = std::move(geometry.vertices);
+    pass.objects = std::move(geometry.objects);
+    return {};
+}
+
+QString readGraphPass(PackFiles& files, const QJsonValue& value, bool last, AfterglowRender::GraphPass& pass)
+{
+    using AfterglowRender::GraphPass;
+    const QJsonObject object = value.toObject();
+    if (!value.isObject())
+        return QStringLiteral("A pass must be an object");
+    pass.name = object.value(QStringLiteral("name")).toString();
+    const QString name = pass.name.isEmpty() ? QStringLiteral("(no name)") : pass.name;
+    const auto failed = [&](const QString& error) {
+        return QStringLiteral("Pass %1: %2").arg(name, error);
+    };
+    if (auto error = unknownKey(object,
+                                {"name", "kind", "fragmentShader", "vertexShader", "computeShader", "quadVertexShader",
+                                 "inputs", "output", "auxOutput", "depth", "reads", "writes", "invocations",
+                                 "localSize", "vertexCount", "instances", "mesh", "objects"},
+                                QStringLiteral("pass"));
+        !error.isEmpty())
+        return failed(error);
+    const QString kind = object.value(QStringLiteral("kind")).toString();
+    if (kind == QLatin1String("fragment"))
+        pass.kind = GraphPass::Kind::Fragment;
+    else if (kind == QLatin1String("mesh"))
+        pass.kind = GraphPass::Kind::Mesh;
+    else if (kind == QLatin1String("compute"))
+        pass.kind = GraphPass::Kind::Compute;
+    else
+        return failed(QStringLiteral("kind is \"fragment\", \"mesh\" or \"compute\""));
+    const bool compute = pass.kind == GraphPass::Kind::Compute;
+    const bool mesh = pass.kind == GraphPass::Kind::Mesh;
+    // The keys of the other kinds of pass.
+    for (const auto& [key, allowed] :
+         {std::pair{"fragmentShader", !compute}, std::pair{"computeShader", compute}, std::pair{"vertexShader", mesh},
+          std::pair{"vertexCount", mesh}, std::pair{"instances", mesh}, std::pair{"mesh", mesh},
+          std::pair{"objects", mesh}, std::pair{"invocations", compute}, std::pair{"localSize", compute},
+          std::pair{"writes", compute}, std::pair{"output", !compute}, std::pair{"auxOutput", !compute}})
+        if (!allowed && object.contains(QLatin1String(key)))
+            return failed(QStringLiteral("a %1 pass has no %2").arg(kind, QLatin1String(key)));
+    for (const char* key :
+         {"fragmentShader", "vertexShader", "computeShader", "quadVertexShader", "output", "auxOutput"})
+        if (object.contains(QLatin1String(key)) && !object.value(QLatin1String(key)).isString())
+            return failed(QStringLiteral("%1 is a string").arg(QLatin1String(key)));
+    QString error;
+    if (last) {
+        // The pass that writes "out" is the pack's own shader: the top-level
+        // fragmentShader, which the Phosphor registry reads too.
+        const QJsonValue fragment = object.value(QStringLiteral("fragmentShader"));
+        if (!fragment.isUndefined()
+            && QDir::cleanPath(QDir(files.pack).absoluteFilePath(fragment.toString()))
+                != QDir::cleanPath(files.fragment))
+            return failed(QStringLiteral("the pass that writes \"out\" uses the top-level fragmentShader"));
+        // Its quoted includes resolve in the pack, as they did before graphs.
+        error = readStage(files.fragment, files.includes, files.watched, pass.code);
+        pass.directory = files.pack;
+    } else {
+        const char* key = compute ? "computeShader" : "fragmentShader";
+        if (!object.contains(QLatin1String(key)))
+            return failed(QStringLiteral("a %1 pass needs %2").arg(kind, QLatin1String(key)));
+        error = readPackStage(files, object.value(QLatin1String(key)).toString(), pass.code, pass.directory);
+    }
+    if (!error.isEmpty())
+        return error;
+    if (const QJsonValue quad = object.value(QStringLiteral("quadVertexShader")); !quad.isUndefined()) {
+        QString directory;
+        if (error = readPackStage(files, quad.toString(), pass.quadVertex, directory); !error.isEmpty())
+            return error;
+    }
+    if (mesh) {
+        if (!object.contains(QStringLiteral("vertexShader")))
+            return failed(QStringLiteral("a mesh pass needs vertexShader"));
+        if (error = readPackStage(files, object.value(QStringLiteral("vertexShader")).toString(), pass.vertex,
+                                  pass.vertexDirectory);
+            !error.isEmpty())
+            return error;
+        if (error = readGraphMesh(files, object, pass); !error.isEmpty())
+            return failed(error);
+    }
+    if (compute) {
+        if (!object.contains(QStringLiteral("invocations")))
+            return failed(QStringLiteral("a compute pass needs invocations"));
+        if (!readAxes(object.value(QStringLiteral("invocations")), {}, pass.invocations))
+            return failed(QStringLiteral("invocations is [x, y, z], whole numbers, at least 1"));
+        if (!readAxes(object.value(QStringLiteral("localSize")), {64, 1, 1}, pass.localSize))
+            return failed(QStringLiteral("localSize is [x, y, z], whole numbers, at least 1"));
+    }
+    if (const QJsonValue inputs = object.value(QStringLiteral("inputs")); !inputs.isUndefined()) {
+        if (!inputs.isObject())
+            return failed(QStringLiteral("inputs is an object of inputs by name"));
+        const QJsonObject list = inputs.toObject();
+        for (auto it = list.begin(); it != list.end(); ++it) {
+            AfterglowRender::GraphInput input;
+            if (error = readGraphInput(it.value(), input); !error.isEmpty())
+                return failed(QStringLiteral("input %1: %2").arg(it.key(), error));
+            pass.inputs[it.key()] = input;
+        }
+    }
+    if (const QJsonValue depth = object.value(QStringLiteral("depth")); !depth.isUndefined()) {
+        AfterglowRender::GraphInput input;
+        if (error = readGraphInput(depth, input); !error.isEmpty())
+            return failed(QStringLiteral("depth: %1").arg(error));
+        if (input.kind != AfterglowRender::GraphInput::Kind::Target)
+            return failed(QStringLiteral("depth reads a target"));
+        pass.depth = input;
+    }
+    pass.output = object.value(QStringLiteral("output")).toString();
+    pass.auxOutput = object.value(QStringLiteral("auxOutput")).toString();
+    if (!readNames(object.value(QStringLiteral("reads")), pass.reads)
+        || !readNames(object.value(QStringLiteral("writes")), pass.writes))
+        return failed(QStringLiteral("reads and writes are lists of buffer names"));
+    return {};
+}
+
+/// The graph key of a pack's metadata (SHADER-API.md, "Render graphs"). A
+/// pack with no graph key, or a graph with no passes, has one fragment pass:
+/// the top-level fragmentShader, which writes "out".
+QString loadPackGraph(PackFiles& files, const QJsonValue& value, AfterglowRender::GraphSpec& graph)
+{
+    const QJsonObject object = value.toObject();
+    if (!value.isUndefined()) {
+        if (!value.isObject())
+            return QStringLiteral("graph must be an object");
+        // The fields of a script graph that a pack takes from elsewhere.
+        for (const auto& [key, reason] :
+             {std::pair{"chain", "the configuration, or push_shader, names the chain of a pack"},
+              std::pair{"uniforms", "the parameters of a pack are its uniforms"},
+              std::pair{"includes", "a pack includes its own files"}, std::pair{"frameRate", "a pack has no script"},
+              std::pair{"frame_rate", "a pack has no script"}})
+            if (object.contains(QLatin1String(key)))
+                return QStringLiteral("graph.%1 is not for packs: %2").arg(QLatin1String(key), QLatin1String(reason));
+        if (auto error =
+                unknownKey(object, {"windowBackground", "targets", "buffers", "passes"}, QStringLiteral("graph"));
+            !error.isEmpty())
+            return error;
+    }
+    const QJsonValue windowBackground = object.value(QStringLiteral("windowBackground"));
+    if (!windowBackground.isUndefined() && !windowBackground.isBool())
+        return QStringLiteral("graph.windowBackground must be true or false");
+    graph.windowBackground = windowBackground.toBool(false);
+    for (const auto& [key, isTargets] : {std::pair{"targets", true}, std::pair{"buffers", false}}) {
+        const QJsonValue list = object.value(QLatin1String(key));
+        if (list.isUndefined())
+            continue;
+        if (!list.isObject())
+            return QStringLiteral("graph.%1 must be an object, by name").arg(QLatin1String(key));
+        const QJsonObject items = list.toObject();
+        for (auto it = items.begin(); it != items.end(); ++it) {
+            const QString error = isTargets ? readGraphTarget(it.value(), graph.targets[it.key()])
+                                            : readGraphBuffer(it.value(), graph.buffers[it.key()]);
+            if (!error.isEmpty())
+                return QStringLiteral("graph.%1.%2: %3").arg(QLatin1String(key), it.key(), error);
+        }
+    }
+    const QJsonValue passes = object.value(QStringLiteral("passes"));
+    if (passes.isUndefined()) {
+        AfterglowRender::GraphPass pass;
+        pass.name = QStringLiteral("final");
+        pass.output = QStringLiteral("out");
+        if (auto error = readStage(files.fragment, files.includes, files.watched, pass.code); !error.isEmpty())
+            return error;
+        pass.directory = files.pack;
+        graph.passes.push_back(std::move(pass));
+        return {};
+    }
+    if (!passes.isArray())
+        return QStringLiteral("graph.passes must be a list of passes");
+    const QJsonArray list = passes.toArray();
+    if (list.size() > AfterglowRender::GraphLimits::Passes)
+        return QStringLiteral("A graph has 1 to %1 passes").arg(AfterglowRender::GraphLimits::Passes);
+    for (qsizetype i = 0; i < list.size(); ++i) {
+        AfterglowRender::GraphPass pass;
+        if (auto error = readGraphPass(files, list[i], i + 1 == list.size(), pass); !error.isEmpty())
+            return error;
+        graph.passes.push_back(std::move(pass));
+    }
+    return {};
+}
+
+/// Afterglow's own metadata keys: the scene flags, the settle time and the graph.
+QString loadPackMetadata(PackFiles& files, AfterglowRender::ShaderProgramSource& source,
+                         AfterglowRender::GraphSpec& graph)
 {
     QByteArray data;
     QString path;
-    auto error = readGeometryAsset(pack, QStringLiteral("metadata.json"), data, path);
-    watched << path;
+    auto error = readGeometryAsset(files.pack, QStringLiteral("metadata.json"), data, path);
+    files.watched << path;
     if (!error.isEmpty())
         return error;
     QJsonParseError parse;
     const auto document = QJsonDocument::fromJson(data, &parse);
     if (parse.error != QJsonParseError::NoError || !document.isObject())
         return QStringLiteral("Invalid pack metadata");
-    for (const auto& [key, flag] : {std::pair{QStringLiteral("highDynamicRange"), &source.highDynamicRange},
-                                    std::pair{QStringLiteral("windowBackground"), &source.windowBackground}}) {
-        const auto value = document.object().value(key);
-        if (!value.isUndefined() && !value.isBool())
-            return QStringLiteral("%1 must be true or false").arg(key);
-        *flag = value.toBool(false);
-    }
-    if (const auto settle = document.object().value(QStringLiteral("settleSeconds")); !settle.isUndefined()) {
+    const QJsonObject root = document.object();
+    for (const RemovedKey& removed : RemovedKeys)
+        if (root.contains(removed.key))
+            return QStringLiteral("The metadata key %1 is gone: use %2 (SHADER-API.md, \"Render graphs\")")
+                .arg(removed.key, removed.replacement);
+    const auto value = root.value(QStringLiteral("highDynamicRange"));
+    if (!value.isUndefined() && !value.isBool())
+        return QStringLiteral("highDynamicRange must be true or false");
+    source.highDynamicRange = value.toBool(false);
+    if (const auto settle = root.value(QStringLiteral("settleSeconds")); !settle.isUndefined()) {
         const double seconds = settle.toDouble(-1);
         if (!settle.isDouble() || !(seconds > 0 && seconds <= 600))
             return QStringLiteral("settleSeconds must be a number above 0, at most 600");
         source.settleSeconds = float(seconds);
     }
-    if (const auto navigation = document.object().value(QStringLiteral("overviewNavigation"));
-        !navigation.isUndefined()) {
+    if (const auto navigation = root.value(QStringLiteral("overviewNavigation")); !navigation.isUndefined()) {
         const QString how = navigation.toString();
         if (how != QLatin1String("order") && how != QLatin1String("direction"))
             return QStringLiteral("overviewNavigation must be \"order\" or \"direction\"");
         source.overviewByDirection = how == QLatin1String("direction");
     }
-    const auto value = document.object().value(QStringLiteral("geometryPasses"));
-    if (value.isUndefined())
-        return {};
-    if (!value.isArray() || value.toArray().size() != qsizetype(source.buffers.size()))
-        return QStringLiteral("geometryPasses must have one entry per buffer shader (null for fullscreen)");
-    const auto passes = value.toArray();
-    qint64 totalBytes = 0;
-    for (int i = 0; i < passes.size(); ++i) {
-        if (passes[i].isNull())
-            continue;
-        if (!passes[i].isObject())
-            return QStringLiteral("Geometry pass must be an object or null");
-        const auto object = passes[i].toObject();
-        for (auto it = object.begin(); it != object.end(); ++it)
-            if (it.key() != QLatin1String("vertexShader") && it.key() != QLatin1String("mesh")
-                && it.key() != QLatin1String("objects") && it.key() != QLatin1String("vertexCount")
-                && it.key() != QLatin1String("instances") && it.key() != QLatin1String("samples"))
-                return QStringLiteral("Unknown geometry setting: %1").arg(it.key());
-        auto& geometry = source.buffers[i].geometry;
-        error = readGeometryAsset(pack, object.value(QStringLiteral("vertexShader")).toString(), data, path);
-        watched << path;
-        if (!error.isEmpty())
-            return error;
-        watchIncludes(data, path, includes, watched);
-        geometry.vertexCode = data;
-        geometry.directory = QFileInfo(path).absolutePath();
-        if (geometry.vertexCode.trimmed().isEmpty())
-            return QStringLiteral("Empty mesh vertex shader");
-        auto integer = [&](const char* key, int fallback, int& out) {
-            const auto v = object.value(QLatin1String(key));
-            if (v.isUndefined()) {
-                out = fallback;
-                return true;
-            }
-            const double n = v.toDouble(-1);
-            if (!v.isDouble() || n < 1 || n > 3 * 1024 * 1024 || n != std::floor(n))
-                return false;
-            out = int(n);
-            return true;
-        };
-        if (!integer("instances", 1, geometry.instances))
-            return QStringLiteral("Invalid geometry instance count");
-        if (!integer("samples", 1, geometry.samples))
-            return QStringLiteral("Invalid geometry sample count");
-        if (object.contains(QStringLiteral("objects"))) {
-            if (object.contains(QStringLiteral("mesh")) || object.contains(QStringLiteral("vertexCount"))
-                || object.contains(QStringLiteral("instances")))
-                return QStringLiteral("Use objects, or use mesh or vertexCount with instances, not both");
-            error = loadSceneObjects(pack, object.value(QStringLiteral("objects")).toArray(), scalarSlots, geometry,
-                                     watched);
-            if (!error.isEmpty())
-                return error;
-        } else if (object.contains(QStringLiteral("mesh"))) {
-            if (object.contains(QStringLiteral("vertexCount")))
-                return QStringLiteral("Use mesh or vertexCount, not both");
-            error = readGeometryAsset(pack, object.value(QStringLiteral("mesh")).toString(), data, path);
-            watched << path;
-            if (!error.isEmpty())
-                return error;
-            if (!AfterglowRender::ShaderProgram::loadObj(data, geometry, &error))
-                return error;
-        } else if (!integer("vertexCount", 0, geometry.vertexCount))
-            return QStringLiteral("Invalid geometry vertex count");
-        totalBytes += qint64(geometry.vertices.size() * sizeof(AfterglowRender::ShaderMeshVertex));
-        if (totalBytes > 96 * 1024 * 1024)
-            return QStringLiteral("Pack geometry exceeds 96 MiB");
-    }
-    return {};
+    return loadPackGraph(files, root.value(QStringLiteral("graph")), graph);
 }
 
 bool isFileReference(const QString& ref)
@@ -1154,49 +1533,29 @@ ShaderLibrary::Compiled ShaderLibrary::compile(const QString& ref)
         qCInfo(lcShaders).noquote() << "available shader packs:" << packIds().join(QStringLiteral(", "));
         return fail(QStringLiteral("no shader pack named \"%1\"").arg(ref));
     }
-    if (info.bufferShaderPaths.size() > AfterglowRender::MaxShaderBuffers)
-        return fail(QStringLiteral("Too many buffer passes"));
     const QStringList includes = includeDirs(info.packDir);
     AfterglowRender::ShaderProgramSource src;
     src.id = ref;
     src.directory = info.packDir;
     src.includeDirs = includes;
-    src.useDepthBuffer = info.useDepthBuffer;
     watched << QDir(info.packDir).filePath(QStringLiteral("metadata.json"));
-    if (const auto error = readStage(info.sourcePath, includes, watched, src.code); !error.isEmpty())
-        return fail(error);
-    if (!info.vertexShaderPath.isEmpty()) {
-        if (const auto error = readStage(info.vertexShaderPath, includes, watched, src.vertexCode); !error.isEmpty())
-            return fail(error);
-    }
-    for (int index = 0; index < info.bufferShaderPaths.size(); ++index) {
-        const auto bufferPath = info.bufferShaderPaths[index];
-        AfterglowRender::ShaderBufferSource pass;
-        if (const auto error = readStage(bufferPath, includes, watched, pass.code); !error.isEmpty())
-            return fail(error);
-        pass.directory = QFileInfo(bufferPath).absolutePath();
-        pass.feedback = info.bufferFeedback;
-        pass.halfFloat = info.halfFloatBuffers;
-        pass.scale = float(info.bufferScale);
-        const auto filter = info.bufferFilters.value(index, info.bufferFilter);
-        const auto wrap = info.bufferWraps.value(index, info.bufferWrap);
-        if ((filter != QLatin1String("linear") && filter != QLatin1String("nearest"))
-            || (wrap != QLatin1String("clamp") && wrap != QLatin1String("repeat") && wrap != QLatin1String("mirror"))) {
-            return fail(QStringLiteral("Invalid buffer filter/wrap"));
-        }
-        pass.nearest = filter == QLatin1String("nearest");
-        pass.wrap = wrap == QLatin1String("repeat") ? AfterglowRender::ShaderWrap::Repeat
-            : wrap == QLatin1String("mirror")       ? AfterglowRender::ShaderWrap::Mirror
-                                                    : AfterglowRender::ShaderWrap::Clamp;
-        src.buffers.push_back(std::move(pass));
-    }
     QHash<QString, int> scalarSlots;
     for (const auto& p : info.parameters)
         if (p.slot >= 0 && p.slot < 32 && (p.type == QLatin1String("float") || p.type == QLatin1String("int")))
             scalarSlots.insert(p.id, p.slot);
-    if (const auto error = loadPackMetadata(info.packDir, src, includes, scalarSlots, watched); !error.isEmpty())
+    PackFiles files{info.packDir, info.sourcePath, includes, scalarSlots, watched};
+    AfterglowRender::GraphSpec graph;
+    if (const auto error = loadPackMetadata(files, src, graph); !error.isEmpty())
         return fail(error);
-    src.parameterPreamble = PhosphorShaders::ShaderRegistry::paramPreamble(info).toUtf8();
+    // A pack's parameters are the uniforms of its graph: p_<id>, and u_<id>
+    // as in a script graph.
+    const QString preamble = PhosphorShaders::ShaderRegistry::paramPreamble(info);
+    QString aliases;
+    static const QRegularExpression parameter(QStringLiteral(R"(^#define p_(\w+)\b)"),
+                                              QRegularExpression::MultilineOption);
+    for (auto it = parameter.globalMatch(preamble); it.hasNext();)
+        aliases += QStringLiteral("#define u_%1 p_%1\n").arg(it.next().captured(1));
+    src.parameterPreamble = (preamble + aliases).toUtf8();
     // The pack's defaults, in phosphor's slot layout. configure() lays the config's values over them.
     const auto defaults = m_registry->validateAndCoerceParams(info.id, {});
     for (const auto& p : info.parameters) {
@@ -1231,7 +1590,7 @@ ShaderLibrary::Compiled ShaderLibrary::compile(const QString& ref)
     }
 
     QString error;
-    auto program = AfterglowRender::ShaderProgram::compile(src, &error);
+    auto program = AfterglowRender::ShaderProgram::compile(src, graph, &error);
     if (!program) {
         qCWarning(lcShaders).noquote() << "shader" << ref << "failed to compile:\n" << error;
         result.error = error;

@@ -471,11 +471,27 @@ void ShaderProgram::sceneMatrices(const std::vector<ShaderSceneObject>& objects,
 
 std::shared_ptr<ShaderProgram> ShaderProgram::compile(const ShaderProgramSource& source, QString* error)
 {
-    // PostChain draws a final pass on targets with one colour attachment and
-    // no depth: a mesh or a second output there fails pipeline creation.
+    // A pack with no graph key: one fragment pass, its own shader.
+    GraphSpec graph;
+    GraphPass pass;
+    pass.name = QStringLiteral("final");
+    pass.code = source.code;
+    pass.quadVertex = source.vertexCode;
+    pass.directory = source.directory;
+    pass.output = QStringLiteral("out");
+    graph.passes.push_back(std::move(pass));
+    return compile(source, graph, error);
+}
+
+std::shared_ptr<ShaderProgram> ShaderProgram::compile(const ShaderProgramSource& source, const GraphSpec& graph,
+                                                      QString* error)
+{
+    // PostChain draws the pass that writes "out" on targets with one colour
+    // attachment and no depth: a mesh or a second output there fails
+    // pipeline creation. The passes of the graph carry their own.
     if (!source.geometry.vertexCode.isEmpty() || source.depthOutput) {
         if (error)
-            *error = QStringLiteral("Meshes and depth outputs need a buffer pass");
+            *error = QStringLiteral("Meshes and depth outputs need an earlier pass of the graph");
         return nullptr;
     }
     if (source.computeStage) {
@@ -483,20 +499,11 @@ std::shared_ptr<ShaderProgram> ShaderProgram::compile(const ShaderProgramSource&
             *error = QStringLiteral("A compute stage is an earlier pass of a graph, with no vertex stage");
         return nullptr;
     }
-    if (source.buffers.size() > MaxShaderBuffers) {
-        if (error)
-            *error = QStringLiteral("Too many buffer passes");
-        return nullptr;
-    }
-    for (const auto& buffer : source.buffers) {
-        if (buffer.code.isEmpty() || !std::isfinite(buffer.scale) || buffer.scale < .125f || buffer.scale > 1.f) {
-            if (error)
-                *error = QStringLiteral("Buffer needs code and scale 0.125..1");
-            return nullptr;
-        }
-    }
-    // The shape keys become a graph in memory, which runs as every graph runs.
-    return compileGraph(packGraph(source), 0, &source, error);
+    GraphSpec spec = graph;
+    spec.id = source.id;
+    spec.pack = true;
+    spec.includeDirs = source.includeDirs;
+    return compileGraph(spec, 0, &source, error);
 }
 
 std::shared_ptr<ShaderProgram> ShaderProgram::compileStage(const ShaderProgramSource& source, QString* error,
@@ -506,12 +513,12 @@ std::shared_ptr<ShaderProgram> ShaderProgram::compileStage(const ShaderProgramSo
     // no depth: a mesh or a second output there fails pipeline creation.
     if (!bufferPass && (!source.geometry.vertexCode.isEmpty() || source.depthOutput)) {
         if (error)
-            *error = QStringLiteral("Meshes and depth outputs need a buffer pass");
+            *error = QStringLiteral("Meshes and depth outputs need an earlier pass of the graph");
         return nullptr;
     }
     const auto& geometry = source.geometry;
     if (!geometry.vertexCode.isEmpty()) {
-        if (!source.buffers.empty() || geometry.vertexCount < 3 || geometry.vertexCount > MaxMeshVertices
+        if (geometry.vertexCount < 3 || geometry.vertexCount > MaxMeshVertices
             || (geometry.samples != 1 && geometry.samples != 2 && geometry.samples != 4 && geometry.samples != 8)
             || geometry.vertexCount % 3 || geometry.instances < 1 || geometry.instances > MaxMeshInstances
             || qint64(geometry.vertexCount) * geometry.instances > MaxMeshDrawnVertices
@@ -642,7 +649,6 @@ std::shared_ptr<ShaderProgram> ShaderProgram::compileStage(const ShaderProgramSo
     program->m_readsPreviousText = includesModule(expanded, QLatin1String("AFTERGLOW_TERMINAL_HISTORY_GLSL"));
     program->m_requiresAudio = includesModule(expanded, QLatin1String("AFTERGLOW_TERMINAL_AUDIO_GLSL"));
     program->m_requiresHdr = source.highDynamicRange;
-    program->m_windowBackground = source.windowBackground;
     program->m_overviewByDirection = source.overviewByDirection;
     program->m_readsScrollback = author.contains(usesScrollback);
     program->m_readsMouse = author.contains(usesMouse);

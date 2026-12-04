@@ -5,6 +5,7 @@
 
 #include "GpuTestDevice.h"
 #include "GraphReadback.h"
+#include "PackBuffers.h"
 
 #include <AfterglowProto/Base64.h>
 #include <AfterglowRender/GpuDevice.h>
@@ -51,6 +52,7 @@
 #include <vector>
 
 using namespace AfterglowRender;
+using namespace AfterglowRender::Test;
 
 namespace {
 
@@ -2509,9 +2511,9 @@ TEST_F(Render, TheGridRectLeavesOutThePaneDocks)
     ASSERT_TRUE(compiledShader(plain));
     ASSERT_TRUE(compiledShader(masked));
     // A buffer pass: the coverage of the grid alone, which the final pass shows.
-    ShaderProgramSource src;
+    PackSource src;
     src.id = QStringLiteral("grid-buffer");
-    ShaderBufferSource buffer;
+    PackBuffer buffer;
     buffer.scale = .5f;
     buffer.code =
         "vec4 pTerminal(vec2 uv){return terminalTexel(uv).a > 0.5 && insideGrid(uv) ? vec4(0,1,0,1) : "
@@ -2519,7 +2521,7 @@ TEST_F(Render, TheGridRectLeavesOutThePaneDocks)
     src.buffers = {buffer};
     src.code = "#include <terminal_multipass.glsl>\nvec4 pTerminal(vec2 uv){return texture(iChannel0,uv);}";
     QString error;
-    const auto compiled = ShaderProgram::compile(src, &error);
+    const auto compiled = compilePack(src, &error);
     ASSERT_TRUE(compiled) << error.toStdString();
     const QRgb green = qRgb(0, 255, 0);
     auto run = [&](const ShaderProgramPtr& program, bool layer) {
@@ -2929,9 +2931,9 @@ TEST_F(Render, PersistentBufferAccumulatesAcrossFramesAndAllScopes)
     pane.params.rect = QRect(QPoint(0, 0), size);
     for (bool half : {false, true})
         for (int scope = 0; scope < 5; ++scope) {
-            ShaderProgramSource src;
+            PackSource src;
             src.id = QStringLiteral("feedback");
-            ShaderBufferSource buffer;
+            PackBuffer buffer;
             buffer.feedback = true;
             buffer.halfFloat = half;
             buffer.scale = .5f;
@@ -2941,7 +2943,7 @@ TEST_F(Render, PersistentBufferAccumulatesAcrossFramesAndAllScopes)
             src.buffers = {buffer};
             src.code = "#include <terminal_multipass.glsl>\nvec4 pTerminal(vec2 uv){return texture(iChannel0,uv);}";
             QString error;
-            auto compiled = ShaderProgram::compile(src, &error);
+            auto compiled = compilePack(src, &error);
             ASSERT_TRUE(compiled) << error.toStdString();
             auto program = compiled->instance(QStringLiteral("feedback-live"));
             ShaderChains chains;
@@ -2975,9 +2977,9 @@ TEST_F(Render, PersistentBufferAccumulatesAcrossFramesAndAllScopes)
 
 TEST_F(Render, PersistentBufferIsolatesPanesAndResetsIdentityAndTheme)
 {
-    ShaderProgramSource src;
+    PackSource src;
     src.id = QStringLiteral("isolation");
-    ShaderBufferSource buffer;
+    PackBuffer buffer;
     buffer.feedback = true;
     buffer.scale = .375f;
     buffer.code =
@@ -2987,7 +2989,7 @@ TEST_F(Render, PersistentBufferIsolatesPanesAndResetsIdentityAndTheme)
     src.buffers = {buffer};
     src.code = "#include <terminal_multipass.glsl>\nvec4 pTerminal(vec2 uv){return texture(iChannel0,uv);}";
     QString error;
-    auto p = ShaderProgram::compile(src, &error);
+    auto p = compilePack(src, &error);
     ASSERT_TRUE(p) << error.toStdString();
     auto program = p->instance(QStringLiteral("isolation"));
     ShaderChains chains;
@@ -3054,9 +3056,9 @@ ShaderProgramPtr solidProgram(const char* id, const char* color)
 
 TEST_F(Render, PaneChainsRunOnTheirPaneAndLeaveTheOtherPanesBuffers)
 {
-    ShaderProgramSource src;
+    PackSource src;
     src.id = QStringLiteral("accumulate");
-    ShaderBufferSource buffer;
+    PackBuffer buffer;
     buffer.feedback = true;
     buffer.scale = .375f;
     buffer.code =
@@ -3065,7 +3067,7 @@ TEST_F(Render, PaneChainsRunOnTheirPaneAndLeaveTheOtherPanesBuffers)
     src.buffers = {buffer};
     src.code = "#include <terminal_multipass.glsl>\nvec4 pTerminal(vec2 uv){return texture(iChannel0,uv);}";
     QString error;
-    auto p = ShaderProgram::compile(src, &error);
+    auto p = compilePack(src, &error);
     ASSERT_TRUE(p) << error.toStdString();
     auto program = p->instance(QStringLiteral("accumulate"));
     ShaderChains chains;
@@ -3158,9 +3160,9 @@ TEST_F(Render, APaneChainAloneTurnsShadersOnAndOffForItsPane)
 TEST_F(Render, BufferFormatRetainsHdrAndNonfeedbackClears)
 {
     for (bool half : {false, true}) {
-        ShaderProgramSource src;
+        PackSource src;
         src.id = QStringLiteral("buffer-format");
-        ShaderBufferSource buffer;
+        PackBuffer buffer;
         buffer.halfFloat = half;
         // Red goes past 1, which only a half-float buffer keeps. Green stays
         // below 1 in both: a buffer that kept its last frame would double it.
@@ -3172,7 +3174,7 @@ TEST_F(Render, BufferFormatRetainsHdrAndNonfeedbackClears)
             "#include <terminal_multipass.glsl>\nvec4 pTerminal(vec2 uv){vec4 t=texture(iChannel0,uv);return "
             "vec4(t.r/4.,t.g,0,1);}";
         QString error;
-        auto program = ShaderProgram::compile(src, &error);
+        auto program = compilePack(src, &error);
         ASSERT_TRUE(program);
         ShaderChains chains;
         chains.pane = {program};
@@ -3188,9 +3190,9 @@ TEST_F(Render, FeedbackBufferGoesOnWhileAnHdrEventChainStartsAndEnds)
 {
     // The HDR overview changes the window textures' format; the always-on
     // window chain's feedback buffer has its own and keeps accumulating.
-    ShaderProgramSource src;
+    PackSource src;
     src.id = QStringLiteral("feedback-under-hdr");
-    ShaderBufferSource buffer;
+    PackBuffer buffer;
     buffer.feedback = true;
     buffer.code =
         "#include <terminal_multipass.glsl>\n"
@@ -3198,7 +3200,7 @@ TEST_F(Render, FeedbackBufferGoesOnWhileAnHdrEventChainStartsAndEnds)
     src.buffers = {buffer};
     src.code = "#include <terminal_multipass.glsl>\nvec4 pTerminal(vec2 uv){return texture(iChannel0,uv);}";
     QString error;
-    auto compiled = ShaderProgram::compile(src, &error);
+    auto compiled = compilePack(src, &error);
     ASSERT_TRUE(compiled) << error.toStdString();
     auto program = compiled->instance(QStringLiteral("feedback-under-hdr"));
     ShaderChains chains;
@@ -3232,15 +3234,15 @@ TEST_F(Render, FeedbackBufferGoesOnWhileAnHdrEventChainStartsAndEnds)
 
 TEST_F(Render, BufferInstanceLimitUsesTransparentFallback)
 {
-    ShaderProgramSource src;
+    PackSource src;
     src.id = QStringLiteral("bounded");
-    ShaderBufferSource buffer;
+    PackBuffer buffer;
     buffer.feedback = true;
     buffer.code = "vec4 pTerminal(vec2 uv){return vec4(.5,0,0,1);}";
     src.buffers = {buffer};
     src.code = "#include <terminal_multipass.glsl>\nvec4 pTerminal(vec2 uv){return texture(iChannel0,uv);}";
     QString error;
-    auto program = ShaderProgram::compile(src, &error);
+    auto program = compilePack(src, &error);
     ASSERT_TRUE(program);
     // Each step of the chain is an occurrence (PostChain::runGraph): 32 of
     // them get their buffers, and the last one draws its opaque red. The
@@ -3258,7 +3260,7 @@ TEST_F(Render, BufferInstanceLimitUsesTransparentFallback)
         EXPECT_EQ(image.pixelColor(cellCenter(2, 2)).alpha(), alpha);
     }
     src.buffers.front().scale = 0;
-    EXPECT_FALSE(ShaderProgram::compile(src, &error));
+    EXPECT_FALSE(compilePack(src, &error));
 }
 
 TEST_F(Render, ExplicitColorConversionsPreserveAlphaAndLinearLight)
@@ -4016,17 +4018,17 @@ TEST_F(Render, ShaderUniformsUseResolvedCursorAndSelectionColors)
 
 TEST_F(Render, MultipleBuffersCarryDepthAndSamplerHelpers)
 {
-    ShaderProgramSource source;
+    PackSource source;
     source.id = QStringLiteral("multipass-depth");
     source.useDepthBuffer = true;
     // The first buffer holds its own x in red, and repeats: the second reads
     // it at 2.25 through a helper, which gives 0.25 (a clamp would give
     // about 1). The depth goes from the first buffer through the second.
-    ShaderBufferSource first;
+    PackBuffer first;
     first.code = "vec4 pTerminal(vec2 uv){ depthBuffer=vec4(0.25,0.5,0.75,1); return vec4(uv.x,0,0,1); }";
     first.wrap = ShaderWrap::Repeat;
     first.nearest = true;
-    ShaderBufferSource second;
+    PackBuffer second;
     second.code =
         "#include <terminal_multipass.glsl>\nvec4 sampleIt(sampler2D s,vec2 uv){return texture(s,uv);} "
         "vec4 pTerminal(vec2 uv){depthBuffer=texture(uDepthBuffer,vec2(0.5)); return "
@@ -4037,7 +4039,7 @@ TEST_F(Render, MultipleBuffersCarryDepthAndSamplerHelpers)
         "#include <terminal_multipass.glsl>\nvec4 pTerminal(vec2 uv){ vec4 d=texture(uDepthBuffer,vec2(0.5));"
         " return vec4(texture(iChannel1,vec2(0.5)).r,d.g,d.b,1); }";
     QString error;
-    const auto program = ShaderProgram::compile(source, &error);
+    const auto program = compilePack(source, &error);
     ASSERT_TRUE(program) << error.toStdString();
     ShaderChains chains;
     chains.window = {program};
@@ -4117,9 +4119,9 @@ TEST_F(Render, ImageOverridesAreLiveAndDefaultsReturnInTheSameChain)
 TEST_F(Render, BufferRepeatAndMirrorWorkThroughSamplerHelpers)
 {
     for (const auto wrap : {ShaderWrap::Repeat, ShaderWrap::Mirror}) {
-        ShaderProgramSource source;
+        PackSource source;
         source.id = QStringLiteral("wrap-helper");
-        ShaderBufferSource buffer;
+        PackBuffer buffer;
         buffer.wrap = wrap;
         buffer.nearest = true;
         // The buffer holds its own x in red: at 1.25, Repeat reads 0.25,
@@ -4131,7 +4133,7 @@ TEST_F(Render, BufferRepeatAndMirrorWorkThroughSamplerHelpers)
             "vec4 readBuffer(sampler2D s,vec2 uv){return texture(s,uv);} vec4 pTerminal(vec2 uv){return "
             "readBuffer(iChannel0,vec2(1.25,.5));}";
         QString error;
-        auto program = ShaderProgram::compile(source, &error);
+        auto program = compilePack(source, &error);
         ASSERT_TRUE(program) << error.toStdString();
         ShaderChains chains;
         chains.pane = {program};
@@ -4184,10 +4186,10 @@ TEST_F(Render, KittyTransparentColorsReplaceThePaneFill)
 
 TEST_F(Render, MeshInstancesUseHardwareDepthAndClearBetweenFrames)
 {
-    ShaderProgramSource source;
+    PackSource source;
     source.id = QStringLiteral("mesh-depth");
     source.code = "#include <terminal_multipass.glsl>\nvec4 pTerminal(vec2 uv){return texture(iChannel0,uv);}";
-    ShaderBufferSource pass;
+    PackBuffer pass;
     pass.geometry.vertexCount = 3;
     pass.geometry.instances = 2;
     pass.geometry.vertexCode = R"(
@@ -4203,7 +4205,7 @@ TEST_F(Render, MeshInstancesUseHardwareDepthAndClearBetweenFrames)
         vec4 pTerminal(vec2 uv){return objectId==0 ? vec4(0,1,0,1) : vec4(1,0,0,1);})";
     source.buffers = {pass};
     QString error;
-    auto program = ShaderProgram::compile(source, &error);
+    auto program = compilePack(source, &error);
     ASSERT_TRUE(program) << error.toStdString();
     ShaderChains chains;
     chains.pane = {program->instance(QStringLiteral("mesh"))};
@@ -4238,11 +4240,11 @@ TEST_F(Render, WindowBackgroundKeepsMeshHistoryAcrossSplitAnimationAndFocus)
     terminal->feed("\x1b[?25l");
     snapshot.capture(*terminal);
     PaneSnapshot otherSnapshot = snapshot;
-    ShaderProgramSource source;
+    PackSource source;
     source.id = QStringLiteral("shared-background");
     source.windowBackground = true;
     source.code = "#include <terminal_multipass.glsl>\nvec4 pTerminal(vec2 uv){return texture(iChannel0,uv);}";
-    ShaderBufferSource pass;
+    PackBuffer pass;
     pass.feedback = true;
     pass.scale = .5f;
     pass.geometry.vertexCount = 3;
@@ -4259,7 +4261,7 @@ TEST_F(Render, WindowBackgroundKeepsMeshHistoryAcrossSplitAnimationAndFocus)
         })";
     source.buffers = {pass};
     QString error;
-    auto program = ShaderProgram::compile(source, &error);
+    auto program = compilePack(source, &error);
     ASSERT_TRUE(program) << error.toStdString();
     ASSERT_TRUE(program->windowBackground());
     ShaderChains chains;
@@ -4304,11 +4306,11 @@ TEST_F(Render, WindowMeshCameraRemainsContinuousAcrossScaledSplits)
     const QSize size(320, 240);
     WindowRenderer::Pane first{&snapshot, {}}, second{&otherSnapshot, {}};
     for (float scale : {0.5f, 0.75f}) {
-        ShaderProgramSource source;
+        PackSource source;
         source.id = QStringLiteral("window-camera");
 
         source.code = "#include <terminal_multipass.glsl>\nvec4 pTerminal(vec2 uv){return texture(iChannel0,uv);}";
-        ShaderBufferSource pass;
+        PackBuffer pass;
         pass.scale = scale;
         pass.geometry.vertexCount = 3;
         pass.geometry.vertexCode = R"(
@@ -4325,7 +4327,7 @@ TEST_F(Render, WindowMeshCameraRemainsContinuousAcrossScaledSplits)
             })";
         source.buffers = {pass};
         QString error;
-        auto program = ShaderProgram::compile(source, &error);
+        auto program = compilePack(source, &error);
         ASSERT_TRUE(program) << error.toStdString();
         ASSERT_TRUE(program->graph());
         ASSERT_FLOAT_EQ(program->graph()->targets()[0].settings.scale, scale);
@@ -4352,10 +4354,10 @@ TEST_F(Render, WindowMeshCameraRemainsContinuousAcrossScaledSplits)
 
 TEST_F(Render, ImportedMeshUsesVertexAttributesAndOcclusion)
 {
-    ShaderProgramSource source;
+    PackSource source;
     source.id = QStringLiteral("obj-depth");
     source.code = "#include <terminal_multipass.glsl>\nvec4 pTerminal(vec2 uv){return texture(iChannel0,uv);}";
-    ShaderBufferSource pass;
+    PackBuffer pass;
     QString error;
     ASSERT_TRUE(
         ShaderProgram::loadObj("v -1 -1 0.2\nv 3 -1 0.2\nv -1 3 0.2\nv -1 -1 0.8\nv 3 -1 0.8\nv -1 3 0.8\n"
@@ -4369,7 +4371,7 @@ TEST_F(Render, ImportedMeshUsesVertexAttributesAndOcclusion)
     pass.depthBuffer = true;
     pass.code.replace("return vec4(color,1);", "depthBuffer=vec4(gl_FragCoord.z);return vec4(color,1);");
     source.buffers = {pass};
-    auto program = ShaderProgram::compile(source, &error);
+    auto program = compilePack(source, &error);
     ASSERT_TRUE(program) << error.toStdString();
     ShaderChains chains;
     chains.window = {program};
@@ -4377,7 +4379,7 @@ TEST_F(Render, ImportedMeshUsesVertexAttributesAndOcclusion)
     EXPECT_PIXEL(render("\x1b[?25l"), cellCenter(10, 2), qRgb(0, 255, 128));
     source.code =
         "#include <terminal_multipass.glsl>\nvec4 pTerminal(vec2 uv){return vec4(texture(uDepthBuffer,uv).rrr,1);}";
-    program = ShaderProgram::compile(source, &error);
+    program = compilePack(source, &error);
     ASSERT_TRUE(program) << error.toStdString();
     chains.window = {program};
     renderer->setShaderChains(chains);
@@ -4524,10 +4526,10 @@ TEST(ShaderGeometry, RejectsMalformedMeshesWithoutChangingPreviousGeometry)
 
 TEST_F(Render, SceneObjectsFollowTheirParentAndLiveParameters)
 {
-    ShaderProgramSource source;
+    PackSource source;
     source.id = QStringLiteral("scene-objects");
     source.code = "#include <terminal_multipass.glsl>\nvec4 pTerminal(vec2 uv){return texture(iChannel0,uv);}";
-    ShaderBufferSource pass;
+    PackBuffer pass;
     QString error;
     // A quad over the left half of clip space.
     ASSERT_TRUE(ShaderProgram::loadObj("v -1 -1 0.5\nv 0 -1 0.5\nv 0 1 0.5\nv -1 1 0.5\nf 1 2 3\nf 1 3 4\n",
@@ -4541,7 +4543,7 @@ TEST_F(Render, SceneObjectsFollowTheirParentAndLiveParameters)
         vec4 pMesh(){return vec4(objectPosition(meshPosition),1);})";
     pass.code = "vec4 pTerminal(vec2 uv){return vec4(1,0,0,1);}";
     source.buffers = {pass};
-    auto program = ShaderProgram::compile(source, &error);
+    auto program = compilePack(source, &error);
     ASSERT_TRUE(program) << error.toStdString();
     EXPECT_FALSE(program->animated());
     ShaderChains chains;
@@ -4572,9 +4574,9 @@ TEST_F(Render, BufferOverBudgetRendersSmallerInsteadOfTransparent)
     // 2048x2048 pane asks for 320 MiB, more than the 256 MiB budget.
     if (!s_device->rhi()->supportedSampleCounts().contains(4))
         GTEST_SKIP() << "no 4x multisampling";
-    ShaderProgramSource source;
+    PackSource source;
     source.id = QStringLiteral("over-budget");
-    ShaderBufferSource pass;
+    PackBuffer pass;
     pass.halfFloat = true;
     QString error;
     ASSERT_TRUE(ShaderProgram::loadObj("v -1 -1 0.5\nv 1 -1 0.5\nv 1 1 0.5\nv -1 1 0.5\nf 1 2 3\nf 1 3 4\n",
@@ -4587,7 +4589,7 @@ TEST_F(Render, BufferOverBudgetRendersSmallerInsteadOfTransparent)
     source.code =
         "#include <terminal_multipass.glsl>\nvec4 pTerminal(vec2 uv){return vec4(texture(iChannel0,uv).r,"
         "textureSize(iChannel0,0).x < int(iResolution.x) ? 1.0 : 0.0,0,1);}";
-    auto program = ShaderProgram::compile(source, &error);
+    auto program = compilePack(source, &error);
     ASSERT_TRUE(program) << error.toStdString();
     ShaderChains chains;
     chains.pane = {program};
@@ -4611,9 +4613,9 @@ TEST_F(Render, ABufferThatDidNotFitGrowsBackWhenTheBudgetHasRoom)
     // pane fills the 256 MiB budget. A second pane then gets what is left:
     // nothing (a transparent buffer), or a smaller buffer. Once the first
     // pane is gone, its buffer expires and the second grows to full size.
-    ShaderProgramSource source;
+    PackSource source;
     source.id = QStringLiteral("grow-back");
-    ShaderBufferSource pass;
+    PackBuffer pass;
     pass.halfFloat = true;
     pass.code = "vec4 pTerminal(vec2 uv){return vec4(1,0,0,1);}";
     source.buffers = {pass};
@@ -4622,7 +4624,7 @@ TEST_F(Render, ABufferThatDidNotFitGrowsBackWhenTheBudgetHasRoom)
         "#include <terminal_multipass.glsl>\nvec4 pTerminal(vec2 uv){return vec4(texture(iChannel0,uv).r,"
         "textureSize(iChannel0,0).x < int(iResolution.x) ? 1.0 : 0.0,0,1);}";
     QString error;
-    auto program = ShaderProgram::compile(source, &error);
+    auto program = compilePack(source, &error);
     ASSERT_TRUE(program) << error.toStdString();
     terminal->feed("\x1b[?25l");
     snapshot.capture(*terminal);
@@ -5149,15 +5151,15 @@ TEST(ShaderGeometry, SceneMatricesComposeParentsParametersAndSpin)
 
 TEST(ShaderGeometry, RejectsExcessiveOrIncompleteDraws)
 {
-    ShaderProgramSource source;
+    PackSource source;
     source.code = "#include <terminal_multipass.glsl>\nvec4 pTerminal(vec2 uv){return texture(iChannel0,uv);}";
-    ShaderBufferSource pass;
+    PackBuffer pass;
     pass.code = "vec4 pTerminal(vec2 uv){return vec4(1);}";
     pass.geometry.vertexCode = "vec4 pMesh(){return vec4(0);}";
     QString error;
-    auto compileWith = [&](const ShaderBufferSource& buffer) {
+    auto compileWith = [&](const PackBuffer& buffer) {
         source.buffers = {buffer};
-        return ShaderProgram::compile(source, &error);
+        return compilePack(source, &error);
     };
     for (int count : {0, 1, 4, 3 * 1024 * 1024 + 3}) {
         pass.geometry.vertexCount = count;
@@ -5246,12 +5248,12 @@ TEST(ShaderGeometry, ObjAcceptsOptionalComponentsAndGivesFlatFacesANormal)
 
 TEST_F(Render, MeshMultisamplingResolvesPartialEdgeCoverage)
 {
-    ShaderProgramSource source;
+    PackSource source;
     source.id = QStringLiteral("mesh-antialiasing");
     source.code =
         "#include <terminal_multipass.glsl>\nvec4 pTerminal(vec2 uv){return "
         "vec4(texelFetch(iChannel0,ivec2(gl_FragCoord.xy),0).r,0,0,1);}";
-    ShaderBufferSource pass;
+    PackBuffer pass;
     pass.geometry.vertexCount = 3;
     pass.geometry.vertexCode = R"(vec4 pMesh(){
         vec2 points[3]=vec2[3](vec2(-0.8,-0.7),vec2(0.7,-0.6),vec2(-0.45,0.8));
@@ -5262,7 +5264,7 @@ TEST_F(Render, MeshMultisamplingResolvesPartialEdgeCoverage)
         pass.geometry.samples = samples;
         source.buffers = {pass};
         QString error;
-        const auto program = ShaderProgram::compile(source, &error);
+        const auto program = compilePack(source, &error);
         ASSERT_TRUE(program) << error.toStdString();
         ShaderChains chains;
         chains.window = {program};
@@ -6157,18 +6159,18 @@ TEST_F(Render, AWindowBackgroundBufferStepsOncePerFrameDuringAnOverlayFade)
     terminal->feed("\x1b[?25l");
     snapshot.capture(*terminal);
     const PaneSnapshot copy = snapshot; // the same colours, an identity of its own
-    ShaderProgramSource source;
+    PackSource source;
     source.id = QStringLiteral("stepping-background");
     source.windowBackground = true;
     source.code = "#include <terminal_multipass.glsl>\nvec4 pTerminal(vec2 uv){return texture(iChannel0,uv);}";
-    ShaderBufferSource pass;
+    PackBuffer pass;
     pass.feedback = true;
     pass.scale = .5f;
     pass.code =
         "#include <terminal_multipass.glsl>\nvec4 pTerminal(vec2 uv){return vec4(texture(iChannel0,uv).r+0.05,0,0,1);}";
     source.buffers = {pass};
     QString error;
-    const ShaderProgramPtr program = ShaderProgram::compile(source, &error);
+    const ShaderProgramPtr program = compilePack(source, &error);
     ASSERT_TRUE(program) << error.toStdString();
     ASSERT_TRUE(program->windowBackground());
     const ShaderProgramPtr fade = overlayFade();
@@ -6564,17 +6566,17 @@ TEST_F(PopupRender, APanesBufferStepsOncePerFrameWhileItsPopupFades)
 {
     // The pane under a fading popup and the pane with it carry one snapshot:
     // its buffer set steps once a frame, not once for each.
-    ShaderProgramSource source;
+    PackSource source;
     source.id = QStringLiteral("stepping-pane");
     source.code = "#include <terminal_multipass.glsl>\nvec4 pTerminal(vec2 uv){return texture(iChannel0,uv);}";
-    ShaderBufferSource pass;
+    PackBuffer pass;
     pass.feedback = true;
     pass.scale = .5f;
     pass.code =
         "#include <terminal_multipass.glsl>\nvec4 pTerminal(vec2 uv){return vec4(texture(iChannel0,uv).r+0.05,0,0,1);}";
     source.buffers = {pass};
     QString error;
-    const ShaderProgramPtr program = ShaderProgram::compile(source, &error);
+    const ShaderProgramPtr program = compilePack(source, &error);
     ASSERT_TRUE(program) << error.toStdString();
     const ShaderProgramPtr fade = overlayFade();
     ASSERT_TRUE(fade);
@@ -7320,6 +7322,62 @@ TEST_F(Render, AComputePassWritesABufferThatTheLaterPassesOfItsStepRead)
     EXPECT_EQ(words[7], 70u);
     renderer->setPaneChains(1, {});
     renderer->endGraph(20);
+}
+
+// A pack graph can have compute passes and storage buffers. Its storage
+// buffers count in the buffer budget of the window, each 3 times: a pack
+// whose buffers do not fit shows its input, as a pack that cannot run does.
+TEST_F(Render, APackGraphRunsItsComputePassAndItsBuffersFitTheBufferBudget)
+{
+    const auto pack = [](const char* id, std::uint32_t bytes, int buffers) {
+        GraphSpec spec;
+        GraphPass count =
+            computePassOf("count", "void pCompute(uvec3 id){ atomicAdd(b0.v[0], 1u); }", {1, 1, 1}, {1, 1, 1});
+        for (int i = 0; i < buffers; ++i) {
+            const QString name = QStringLiteral("b%1").arg(i);
+            spec.buffers[name] = graphBuffer(bytes, "uint v[];", 0);
+            count.writes << name;
+        }
+        spec.passes.push_back(count);
+        GraphPass show = graphPassOf("final", "out",
+                                     "vec4 pTerminal(vec2 uv){return b0.v[0] > 0u ? vec4(1,0,0,1) : vec4(0,0,1,1);}");
+        show.reads = {QStringLiteral("b0")};
+        spec.passes.push_back(show);
+        ShaderProgramSource source;
+        source.id = QString::fromLatin1(id);
+        QString error;
+        auto program = ShaderProgram::compile(source, spec, &error);
+        EXPECT_TRUE(program) << error.toStdString();
+        return program;
+    };
+    const QImage plain = render("\x1b[?25l");
+    const QPoint inside = cellCenter(2, 2);
+    // A small buffer: the compute pass counts, and the last pass shows red.
+    const ShaderProgramPtr small = pack("pack-compute", 16, 1);
+    ASSERT_TRUE(small);
+    ShaderChains chains;
+    chains.pane = {small};
+    renderer->setShaderChains(chains);
+    for (int i = 0; i < 3; ++i)
+        EXPECT_PIXEL(render(""), inside, qRgb(255, 0, 0));
+    // Three small buffers run: the device binds them in one pass.
+    const ShaderProgramPtr three = pack("pack-three", 16, 3);
+    ASSERT_TRUE(three);
+    chains.pane = {three};
+    renderer->setShaderChains(chains);
+    EXPECT_PIXEL(render(""), inside, qRgb(255, 0, 0));
+    // Three buffers of 32 MiB count 288 MiB, past the budget of 256 MiB.
+    const ShaderProgramPtr large = pack("pack-too-large", GraphLimits::MaximumBufferBytes, 3);
+    ASSERT_TRUE(large);
+    chains.pane = {large};
+    renderer->setShaderChains(chains);
+    for (int i = 0; i < 2; ++i)
+        EXPECT_PIXEL(render(""), inside, plain.pixel(inside));
+    // The budget has room again when the large pack goes.
+    chains.pane = {small};
+    renderer->setShaderChains(chains);
+    EXPECT_PIXEL(render(""), inside, qRgb(255, 0, 0));
+    renderer->setShaderChains({});
 }
 
 TEST_F(Render, ABufferThatClearsEachFrameStartsEachStepAsZerosBeforeItsWrites)

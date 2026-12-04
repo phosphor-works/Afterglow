@@ -7,20 +7,24 @@
   "version": "1.0",
   "fragmentShader": "effect.frag",
   "highDynamicRange": true,
-  "windowBackground": true,
-  "multipass": true,
-  "bufferShaders": [
-    "surface.frag"
-  ],
-  "geometryPasses": [
-    {
-      "vertexShader": "scene.vert",
-      "vertexCount": 73728,
-      "instances": 13,
-      "samples": 2
-    }
-  ],
-  "halfFloatBuffers": true,
+  "graph": {
+    "windowBackground": true,
+    "targets": {
+      "scene": {"scale": 0.75, "samples": 2}
+    },
+    "passes": [
+      {
+        "name": "scene",
+        "kind": "mesh",
+        "vertexShader": "scene.vert",
+        "fragmentShader": "surface.frag",
+        "vertexCount": 73728,
+        "instances": 13,
+        "output": "scene"
+      },
+      {"name": "final", "kind": "fragment", "inputs": {"scene": {"kind": "target", "name": "scene"}}, "output": "out"}
+    ]
+  },
   "parameters": [
     {
       "id": "exposure",
@@ -60,7 +64,5 @@
       "type": "bool",
       "default": false
     }
-  ],
-  "bufferScale": 0.75,
-  "bufferFilter": "linear"
+  ]
 }
