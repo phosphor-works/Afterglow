@@ -674,7 +674,8 @@ Give the option one of these values instead:
 | Outgoing file streams per pane | 128 | The file gets `EBUSY`. |
 | Decoded data per packet | 4,096 bytes | The file fails with an error status. |
 | Command size | 16,384 bytes | Afterglow cancels every transfer in the pane with `ENOMEM`. |
-| Input queue, output queue | 16 MiB each | Afterglow cancels every transfer in the pane with `ENOMEM`. |
+| Commands of file transfer and drag and drop that wait in a pane that runs its program in the window | 8 MiB | Afterglow stops reading the output of the program, so the program waits. Afterglow reads again when half of the commands went. |
+| Input queue, output queue | 16 MiB each | Afterglow cancels every transfer in the pane with `ENOMEM`. Only a session pane can reach the input queue limit, when the disk is slow. |
 | Path length, name length | 4,096 bytes, 255 bytes | Afterglow refuses the request. |
 | Receive listing depth | 128 directory levels | The deeper entry gets `EFBIG`. |
 | Receive listing size | 8 MiB encoded, less when other output is queued | The session gets `EFBIG`. |

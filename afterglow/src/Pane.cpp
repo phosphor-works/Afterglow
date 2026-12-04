@@ -133,6 +133,7 @@ Pane::~Pane()
     for (auto& entry : ending)
         DownloadFile::release(std::move(entry.second));
     m_dragDrop.reset();
+    m_transferQueue.store(nullptr);
     m_fileTransfers.reset();
     m_pty.reset();
     // A session pane that the user closes ends its program, or its session,
@@ -1908,6 +1909,11 @@ namespace {
 /// The bytes that the pane holds for the GUI thread: the protocol commands,
 /// and the reports that wait behind them.
 constexpr qsizetype ProtocolBudget = 16 * 1024 * 1024;
+/// The bytes of protocol commands that wait for the GUI thread and the file
+/// transfer worker, past which the reader of a pane's PTY pauses its output
+/// (Pane::ptyData). It resumes at half. Below ProtocolBudget and below the
+/// worker's input queue, with room for one read of the PTY past it.
+constexpr qsizetype ProtocolHold = 8 * 1024 * 1024;
 } // namespace
 
 void Pane::writeToPty(std::string_view bytes)
@@ -1970,6 +1976,7 @@ void Pane::writeToPty(std::string_view bytes)
 void Pane::writeReports(const std::string& reports)
 {
     m_protocolBytes.fetch_sub(qsizetype(reports.size()));
+    releaseProtocolHold();
     if (hasProgram() && !m_held.load() && !writeProgram(reports))
         reportInputFailure();
 }
@@ -2981,6 +2988,17 @@ void Pane::ptyData(std::string_view bytes)
         feedLocked(lock, [&] {
             m_terminal.feed(bytes);
         });
+        // Transfer and drag commands that wait past their bound hold the
+        // output until half of them went (releaseProtocolHold). The look
+        // after the pause catches a release that came before it.
+        if (m_pty && std::exchange(m_protocolFed, false) && protocolWaiting() > ProtocolHold) {
+            m_protocolHeld.store(true);
+            m_pty->pauseOutput(true);
+            if (protocolWaiting() <= ProtocolHold / 2) {
+                m_protocolHeld.store(false);
+                m_pty->pauseOutput(false);
+            }
+        }
         // A download's question holds the output, and so does a download's
         // data that waits for the disk: the PTY reads no more of it, so the
         // program waits, as iTerm2 pauses it, while what the user types still
@@ -3264,6 +3282,12 @@ FileTransfer* Pane::fileTransfers()
 {
     if (!m_fileTransfers) {
         m_fileTransfers = std::make_unique<FileTransfer>();
+        // The PTY's output that waits for the worker goes on as it takes the
+        // commands (ptyData). The worker ends before m_pty goes (~Pane).
+        m_fileTransfers->setInputTaken([this] {
+            releaseProtocolHold();
+        });
+        m_transferQueue.store(m_fileTransfers.get());
         // A program that reads slowly holds the transfer back before the
         // input queue fills and a refused reply ends it.
         m_fileTransfers->setInputBacklog([this] {
@@ -3366,7 +3390,10 @@ void Pane::terminalProtocol(int code, std::string_view payload)
             m_protocolStale = lostAfter(m_protocolStale, code);
             m_protocolStaleReset = m_protocolStaleReset || code == 0;
         }
+        // After the handler: a transfer command now waits for the worker.
+        releaseProtocolHold();
     });
+    m_protocolFed = true;
 }
 void Pane::loseProtocolCommands(DragDrop::Lost lost, bool reset)
 {
@@ -3399,6 +3426,18 @@ void Pane::loseProtocolCommands(DragDrop::Lost lost, bool reset)
         m_protocolStaleReset = false;
         Q_EMIT terminalProtocolLost(lost, reset);
     });
+}
+
+qsizetype Pane::protocolWaiting() const
+{
+    const FileTransfer* transfer = m_transferQueue.load();
+    return m_protocolBytes.load() + (transfer ? transfer->queuedInput() : 0);
+}
+
+void Pane::releaseProtocolHold()
+{
+    if (m_protocolHeld.load() && protocolWaiting() <= ProtocolHold / 2 && m_protocolHeld.exchange(false) && m_pty)
+        m_pty->pauseOutput(false);
 }
 
 void Pane::postProtocolCommand(std::function<void()> command)
