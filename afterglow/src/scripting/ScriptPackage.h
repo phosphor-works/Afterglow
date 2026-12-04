@@ -39,7 +39,7 @@ QString readCommands(const QVariant& table, QList<ScriptCommand>& out);
 
 /// The permissions that a package can declare in package.json, in the order
 /// that lists show them. Afterglow shows them when the user turns a package
-/// on. It does not hold a package to them yet.
+/// on, and holds the package to them (ScriptPermissions).
 QStringList packagePermissionNames();
 /// The version of the script API: api_version of a manifest, and
 /// afterglow.host.api.

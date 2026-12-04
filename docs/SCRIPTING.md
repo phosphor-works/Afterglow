@@ -154,6 +154,7 @@ end
 | `error` | Error `code` and `message`, on failure |
 
 Common errors are `invalid_effect`, `no_pane`, `rate_limited`, `operation_failed`, `busy`, `cancelled` and `unavailable`.
+An effect that needs a permission that the script does not have fails with `permission_denied` (see [permissions](PACKAGES.md#permissions)).
 The output effects of a command also give `no_run` (see [the handler](#the-handler)).
 Direct creation effects return `data.pane`, `pane_id`, `tab_id` and `window_id`.
 Other effects return an empty data table unless their reference specifies other fields.

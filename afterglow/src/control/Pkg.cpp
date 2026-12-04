@@ -12,6 +12,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 
 #include <algorithm>
 #include <cstdio>
@@ -363,6 +365,26 @@ void copyPackage(const fs::path& from, const fs::path& to, std::error_code& erro
     }
 }
 
+/// Gives the manifest in @p directory an empty `permissions` field when it
+/// has none. A bundled or installed package with no field has no
+/// permissions, but in a scripts directory the same manifest gets full
+/// trust: the copy keeps the grant of the package it copies.
+bool keepGrant(const QString& directory)
+{
+    QFile file(directory + QStringLiteral("/package.json"));
+    if (!file.open(QIODevice::ReadOnly))
+        return true;
+    QJsonObject manifest = QJsonDocument::fromJson(file.readAll()).object();
+    file.close();
+    // A manifest that does not parse fails to load in the copy too.
+    if (manifest.isEmpty() || manifest.contains(QLatin1String("permissions")))
+        return true;
+    manifest.insert(QStringLiteral("permissions"), QJsonObject());
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return false;
+    return file.write(QJsonDocument(manifest).toJson()) > 0;
+}
+
 int fork(const Args& args, Packages& packages)
 {
     const PackageEntry* entry = packages.find(args.id);
@@ -385,6 +407,8 @@ int fork(const Args& args, Packages& packages)
     fs::remove_all(native(partial), error);
     error.clear();
     copyPackage(native(entry->directory), native(partial), error);
+    if (!error && !keepGrant(partial))
+        error = std::make_error_code(std::errc::io_error);
     if (!error)
         fs::rename(native(partial), native(target), error);
     if (error) {
