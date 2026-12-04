@@ -23,8 +23,8 @@ namespace AfterglowRender {
 // A render graph: passes that a caller builds at run time, with targets of
 // their own that keep their contents from frame to frame. The fields mirror
 // the GraphSpec type of the script API. PostChain runs a graph as one step of
-// a pane's own chain (PostChain::setPaneChains), and keeps its targets in a
-// GraphState that outlives the program.
+// a pane's own chain (PostChain::setPaneChains), and keeps its targets and
+// storage buffers in a GraphState that outlives the program.
 
 /// The pixel format of a graph target.
 enum class GraphFormat : std::uint8_t {
@@ -45,6 +45,26 @@ struct GraphTarget
     /// Keeps the last frame, for inputs with previous. The target then has
     /// two textures.
     bool feedback = false;
+};
+
+/// A storage buffer of a graph: bytes that its passes read as a std430 block,
+/// and that its owner writes (PostChain::writeGraphBuffers()).
+struct GraphBuffer
+{
+    std::uint32_t bytes = 0; ///< 16 to 33,554,432, a multiple of 16
+    /// The members of the std430 block, such as "uint head; float values[];".
+    QByteArray layout;
+    /// The bytes from offset 0 that each step reads back to the CPU
+    /// (PostChain::graphReadbacks()), 0 to 256.
+    std::uint32_t readback = 0;
+};
+
+/// Bytes that go into a storage buffer before the passes of the next step.
+struct GraphBufferWrite
+{
+    QString buffer;
+    std::uint32_t offset = 0; ///< a multiple of 4
+    QByteArray data; ///< written whole
 };
 
 /// Where a pass reads a texture. The pass sees it as in_<name>.
@@ -89,6 +109,9 @@ struct GraphPass
     /// A second color target, which the pass writes through depthBuffer.
     /// Not on the pass that writes "out".
     QString auxOutput;
+    /// The storage buffers that the pass reads, as the readonly block
+    /// <name>. They take the bindings from 23 in the order of their names.
+    QStringList reads;
 };
 
 struct GraphSpec
@@ -100,11 +123,12 @@ struct GraphSpec
     QStringList includeDirs;
     std::map<QString, GraphUniform> uniforms;
     std::map<QString, GraphTarget> targets;
+    std::map<QString, GraphBuffer> buffers;
     std::vector<GraphPass> passes; ///< in the order they run; the last pass writes "out"
 };
 
-/// Where the state of a graph lives: the targets that it keeps from frame to
-/// frame. One key covers script graphs and packs, on a pane chain and on the
+/// Where the state of a graph lives: the targets and the storage buffers that
+/// it keeps from frame to frame. One key covers script graphs and packs, on a pane chain and on the
 /// window chain.
 struct GraphStateKey
 {
@@ -140,6 +164,20 @@ inline constexpr qsizetype GraphBytes = 256 * 1024; ///< all of them together, a
 inline constexpr int MinimumTargetSide = 16;
 inline constexpr int MaximumTargetSide = 4096;
 inline constexpr float MinimumScale = 0.125f;
+inline constexpr int Buffers = 8;
+/// The storage buffers that one pass reads: bindings 23 to 26. A device with
+/// fewer storage buffers for each stage allows fewer
+/// (GpuDevice::graphStoragePerPass()).
+inline constexpr int StoragePerPass = 4;
+inline constexpr std::uint32_t MinimumBufferBytes = 16;
+inline constexpr std::uint32_t MaximumBufferBytes = 32 * 1024 * 1024;
+inline constexpr std::uint32_t BufferAlignment = 16; ///< of the size of a buffer
+inline constexpr std::uint32_t WriteAlignment = 4; ///< of the offset of a write
+inline constexpr std::uint32_t Readback = 256;
+/// The copies that Qt keeps of a storage buffer for its writes, one for each
+/// frame in flight. Each copy is as large as the buffer, so the memory limit
+/// counts a buffer 1 + StagingCopies times.
+inline constexpr int StagingCopies = 2;
 } // namespace GraphLimits
 
 /// The GLSL that a pass gives to the compiler, before the terminal contract
@@ -178,16 +216,31 @@ public:
         std::vector<Channel> channels; ///< iChannel0 onwards
         int output = -1; ///< into targets(), or -1 for "out"
         int aux = -1; ///< into targets(), or -1 for none
+        /// Into buffers(): the storage buffers that the pass reads, at the
+        /// bindings from 23 in this order.
+        std::vector<int> buffers;
     };
     struct Target
     {
         QString name;
         GraphTarget settings;
     };
+    struct Buffer
+    {
+        QString name;
+        GraphBuffer settings;
+    };
 
     /// Checks @p spec against the rules and limits of a graph, with no
-    /// compile. Sets @p error to the first problem.
-    static bool validate(const GraphSpec& spec, QString* error);
+    /// compile. Sets @p error to the first problem. @p storagePerPass is the
+    /// most storage buffers that one pass may read: the device's count
+    /// (GpuDevice::graphStoragePerPass()), or the limit of the API.
+    static bool validate(const GraphSpec& spec, QString* error, int storagePerPass = GraphLimits::StoragePerPass);
+    /// Checks @p write against the buffers of @p spec: the buffer exists, the
+    /// offset is a multiple of 4, and the data ends inside the buffer.
+    static bool validateWrite(const GraphSpec& spec, const GraphBufferWrite& write, QString* error);
+    /// The pixel size of @p target on a canvas of @p canvas pixels.
+    static QSize targetSize(const GraphTarget& target, QSize canvas);
     /// The GLSL of pass @p index of a valid @p spec: its quoted includes from
     /// spec.includes, its channel and uniform names. Refuses a main(), a
     /// #version or an #extension of the pass's own.
@@ -205,6 +258,21 @@ public:
     {
         return m_targets;
     }
+    const std::vector<Buffer>& buffers() const noexcept
+    {
+        return m_buffers;
+    }
+    /// The buffer called @p name, or null.
+    const Buffer* buffer(const QString& name) const;
+    /// The most storage buffers that one pass of the graph reads.
+    int storagePerPass() const noexcept
+    {
+        return m_storagePerPass;
+    }
+    /// The GPU memory that the graph holds on a canvas of @p canvas pixels,
+    /// for GraphMemory: each target (two textures with feedback), and each
+    /// storage buffer with its staging copies (GraphLimits::StagingCopies).
+    std::uint64_t memory(QSize canvas) const;
 
 private:
     friend class ShaderProgram;
@@ -212,6 +280,8 @@ private:
     std::uint64_t m_id = 0;
     std::vector<Pass> m_passes;
     std::vector<Target> m_targets;
+    std::vector<Buffer> m_buffers;
+    int m_storagePerPass = 0;
 };
 
 } // namespace AfterglowRender

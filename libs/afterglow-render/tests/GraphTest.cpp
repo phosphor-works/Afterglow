@@ -1,10 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Phosphor Works Team
 // SPDX-License-Identifier: LGPL-2.1-or-later
 
-// The spec rules and the GLSL of render graphs. These tests need no GPU: the
-// baker makes SPIR-V on the CPU.
+// The spec rules, the GLSL and the memory of render graphs. These tests need
+// no GPU: the baker makes SPIR-V on the CPU.
 
+#include <AfterglowRender/GraphMemory.h>
 #include <AfterglowRender/GraphProgram.h>
+
+#include <rhi/qshaderdescription.h>
 
 #include <gtest/gtest.h>
 
@@ -420,4 +423,304 @@ TEST(GraphCompile, AnErrorNamesThePassAndARefusedSpecCompilesNothing)
     spec.passes.back().output = QStringLiteral("trail");
     EXPECT_FALSE(ShaderProgram::compileGraph(spec, 1, &error));
     EXPECT_EQ(ShaderProgram::bakeCount(), bakes);
+}
+
+namespace {
+
+GraphBuffer bufferOf(std::uint32_t bytes, const char* layout = "uint values[];", std::uint32_t readback = 0)
+{
+    GraphBuffer buffer;
+    buffer.bytes = bytes;
+    buffer.layout = layout;
+    buffer.readback = readback;
+    return buffer;
+}
+
+/// One pass that reads "colors" and "counts", and shows the first color.
+GraphSpec bufferSpec()
+{
+    GraphSpec spec;
+    spec.id = QStringLiteral("buffers");
+    spec.buffers[QStringLiteral("counts")] = bufferOf(64);
+    spec.buffers[QStringLiteral("colors")] = bufferOf(256, "vec4 color[16];", 16);
+    GraphPass out = passOf("show", "out", "vec4 pTerminal(vec2 uv){return colors.color[counts.values[0] % 16u];}");
+    out.reads = {QStringLiteral("counts"), QStringLiteral("colors")};
+    spec.passes = {out};
+    return spec;
+}
+
+GraphBufferWrite writeOf(const char* buffer, std::uint32_t offset, qsizetype bytes)
+{
+    GraphBufferWrite write;
+    write.buffer = QString::fromLatin1(buffer);
+    write.offset = offset;
+    write.data = QByteArray(bytes, '\x01');
+    return write;
+}
+
+} // namespace
+
+TEST(GraphBuffer, ABufferSpecIsValid)
+{
+    EXPECT_EQ(refusal(bufferSpec()), "");
+}
+
+TEST(GraphBuffer, SizesAreMultiplesOf16Within32MiB)
+{
+    for (const std::uint32_t bytes : {0u, 8u, 24u, 32u * 1024u * 1024u + 16u}) {
+        GraphSpec spec = bufferSpec();
+        spec.buffers[QStringLiteral("counts")].bytes = bytes;
+        EXPECT_REFUSED(spec, "its size is 16 to 33,554,432 bytes");
+    }
+    for (const std::uint32_t bytes : {16u, 4096u, 32u * 1024u * 1024u}) {
+        GraphSpec spec = bufferSpec();
+        spec.buffers[QStringLiteral("counts")].bytes = bytes;
+        EXPECT_EQ(refusal(spec), "") << bytes;
+    }
+}
+
+TEST(GraphBuffer, AReadbackIsAtMost256BytesInsideTheBuffer)
+{
+    GraphSpec spec = bufferSpec();
+    spec.buffers[QStringLiteral("colors")].readback = 256;
+    EXPECT_EQ(refusal(spec), "");
+    spec.buffers[QStringLiteral("colors")].readback = 257;
+    EXPECT_REFUSED(spec, "its readback is 0 to 256 bytes");
+    spec = bufferSpec();
+    spec.buffers[QStringLiteral("counts")].readback = 80;
+    EXPECT_REFUSED(spec, "inside the buffer");
+}
+
+TEST(GraphBuffer, ANameIsAnIdentifierThatGlslDoesNotKeep)
+{
+    for (const char* name : {"2nd", "_head", "gl_data", "a__b", "Upper", ""}) {
+        GraphSpec spec = bufferSpec();
+        spec.buffers[QString::fromLatin1(name)] = bufferOf(16);
+        EXPECT_REFUSED(spec, "Buffer \"") << name;
+    }
+    GraphSpec spec = bufferSpec();
+    spec.buffers[QStringLiteral("spark_heads2")] = bufferOf(16);
+    EXPECT_EQ(refusal(spec), "");
+}
+
+TEST(GraphBuffer, ALayoutIsMembersOnly)
+{
+    GraphSpec spec = bufferSpec();
+    spec.buffers[QStringLiteral("counts")].layout = "  \n";
+    EXPECT_REFUSED(spec, "has no layout");
+    for (const char* layout :
+         {"uint a; } x; layout(binding = 5) uniform sampler2D evil; buffer B { uint b;", "uint a; /*", "uint a; // x",
+          "#define X\nuint a;", "uint a; \\", "struct S { uint a; }; S s;"}) {
+        spec = bufferSpec();
+        spec.buffers[QStringLiteral("counts")].layout = layout;
+        EXPECT_REFUSED(spec, "a layout is members only") << layout;
+    }
+    spec = bufferSpec();
+    spec.buffers[QStringLiteral("counts")].layout = QByteArray(GraphLimits::StageBytes + 1, ' ') + "uint a;";
+    EXPECT_REFUSED(spec, "its layout is over 64 KiB");
+}
+
+TEST(GraphBuffer, AGraphHasAtMost8Buffers)
+{
+    GraphSpec spec = bufferSpec();
+    for (int i = 0; i < 6; ++i)
+        spec.buffers[QStringLiteral("extra%1").arg(i)] = bufferOf(16);
+    EXPECT_EQ(refusal(spec), "");
+    spec.buffers[QStringLiteral("extra6")] = bufferOf(16);
+    EXPECT_REFUSED(spec, "at most 8 buffers");
+}
+
+TEST(GraphBuffer, APassReadsBuffersOfTheGraphOneTimeEachWithinTheDeviceCount)
+{
+    GraphSpec spec = bufferSpec();
+    spec.passes.back().reads.push_back(QStringLiteral("missing"));
+    EXPECT_REFUSED(spec, "reads \"missing\", which is not a buffer");
+    spec = bufferSpec();
+    spec.passes.back().reads.push_back(QStringLiteral("counts"));
+    EXPECT_REFUSED(spec, "reads counts two times");
+    spec = bufferSpec();
+    for (int i = 0; i < 3; ++i) {
+        spec.buffers[QStringLiteral("extra%1").arg(i)] = bufferOf(16);
+        spec.passes.back().reads.push_back(QStringLiteral("extra%1").arg(i));
+    }
+    // Five: one past the four bindings, 23 to 26.
+    EXPECT_REFUSED(spec, "reads more than 4 storage buffers");
+    spec.passes.back().reads.removeLast();
+    EXPECT_EQ(refusal(spec), "");
+    // A device with 4 storage buffers for each stage binds the pane cards
+    // and 3 of a pass.
+    QString error;
+    EXPECT_FALSE(GraphProgram::validate(spec, &error, 3));
+    EXPECT_TRUE(error.contains(QStringLiteral("more than 3"))) << error.toStdString();
+    spec.passes.back().reads.removeLast();
+    EXPECT_TRUE(GraphProgram::validate(spec, &error, 3)) << error.toStdString();
+}
+
+TEST(GraphBuffer, AWriteGoesIntoABufferOfTheSpecAtAnAlignedOffset)
+{
+    const GraphSpec spec = bufferSpec();
+    QString error;
+    EXPECT_TRUE(GraphProgram::validateWrite(spec, writeOf("counts", 0, 64), &error)) << error.toStdString();
+    EXPECT_TRUE(GraphProgram::validateWrite(spec, writeOf("counts", 60, 4), &error)) << error.toStdString();
+    EXPECT_TRUE(GraphProgram::validateWrite(spec, writeOf("counts", 8, 3), &error)) << error.toStdString();
+    EXPECT_FALSE(GraphProgram::validateWrite(spec, writeOf("counts", 60, 5), &error));
+    EXPECT_TRUE(error.contains(QStringLiteral("ends at byte 65"))) << error.toStdString();
+    EXPECT_FALSE(GraphProgram::validateWrite(spec, writeOf("counts", 2, 4), &error));
+    EXPECT_TRUE(error.contains(QStringLiteral("multiple of 4"))) << error.toStdString();
+    EXPECT_FALSE(GraphProgram::validateWrite(spec, writeOf("counts", 0xFFFFFFFCu, 8), &error));
+    EXPECT_FALSE(GraphProgram::validateWrite(spec, writeOf("missing", 0, 4), &error));
+    EXPECT_TRUE(error.contains(QStringLiteral("no buffer"))) << error.toStdString();
+}
+
+TEST(GraphGlsl, BuffersAreReadonlyBlocksAtBinding23InTheOrderOfTheirNames)
+{
+    QString error;
+    const auto stage = GraphProgram::stage(bufferSpec(), 0, &error);
+    ASSERT_TRUE(stage) << error.toStdString();
+    const QByteArray preamble = stage->preamble;
+    EXPECT_TRUE(
+        preamble.contains("layout(std430, binding = 23) readonly buffer GraphBuffer_colors {\nvec4 color[16];\n} "
+                          "colors;\n"))
+        << preamble.toStdString();
+    EXPECT_TRUE(
+        preamble.contains("layout(std430, binding = 24) readonly buffer GraphBuffer_counts {\nuint values[];\n} "
+                          "counts;\n"))
+        << preamble.toStdString();
+    // A pass that reads no buffer declares none.
+    GraphSpec spec = bufferSpec();
+    spec.passes.back().reads.clear();
+    spec.passes.back().code = "vec4 pTerminal(vec2 uv){return vec4(1);}";
+    const auto plain = GraphProgram::stage(spec, 0, &error);
+    ASSERT_TRUE(plain) << error.toStdString();
+    EXPECT_FALSE(plain->preamble.contains("buffer")) << plain->preamble.toStdString();
+}
+
+TEST(GraphCompile, TheFragmentStageAndTheQuadVertexReadTheBuffers)
+{
+    GraphSpec spec = bufferSpec();
+    spec.passes.back().quadVertex =
+        "vec4 pVertex(vec2 uv){return vec4((uv * 2.0 - 1.0) * float(counts.values[1]), 0.0, 1.0);}";
+    QString error;
+    const auto program = ShaderProgram::compileGraph(spec, 9, &error);
+    ASSERT_TRUE(program) << error.toStdString();
+    EXPECT_EQ(program->storageBuffers(), 2);
+    const GraphProgram* graph = program->graph();
+    ASSERT_TRUE(graph);
+    ASSERT_EQ(graph->buffers().size(), 2u);
+    EXPECT_EQ(graph->buffers()[0].name, QStringLiteral("colors"));
+    EXPECT_EQ(graph->buffers()[0].settings.readback, 16u);
+    EXPECT_EQ(graph->storagePerPass(), 2);
+    EXPECT_EQ(graph->passes().back().buffers, (std::vector<int>{0, 1}));
+    ASSERT_TRUE(graph->buffer(QStringLiteral("counts")));
+    EXPECT_FALSE(graph->buffer(QStringLiteral("missing")));
+    const auto bindings = [](const QShader& shader) {
+        std::vector<int> result;
+        for (const auto& block : shader.description().storageBlocks())
+            if (block.binding >= 23)
+                result.push_back(block.binding);
+        std::sort(result.begin(), result.end());
+        return result;
+    };
+    EXPECT_EQ(bindings(program->shader()), (std::vector<int>{23, 24}));
+    EXPECT_EQ(bindings(program->vertexShader()), (std::vector<int>{23, 24}));
+}
+
+TEST(GraphCompile, AnEarlierPassReadsABufferAndTheLastPassReadsNone)
+{
+    GraphSpec spec = bufferSpec();
+    GraphTarget color;
+    color.format = GraphFormat::Rgba8;
+    spec.targets[QStringLiteral("color")] = color;
+    GraphPass first = spec.passes.back();
+    first.name = QStringLiteral("pick");
+    first.output = QStringLiteral("color");
+    first.reads = {QStringLiteral("colors")};
+    first.code = "vec4 pTerminal(vec2 uv){return colors.color[0];}";
+    GraphPass last = passOf("show", "out", "vec4 pTerminal(vec2 uv){return texture(in_color, uv);}");
+    last.inputs[QStringLiteral("color")] = targetInput("color");
+    spec.passes = {first, last};
+    QString error;
+    const auto program = ShaderProgram::compileGraph(spec, 10, &error);
+    ASSERT_TRUE(program) << error.toStdString();
+    EXPECT_EQ(program->storageBuffers(), 0);
+    ASSERT_TRUE(program->graph()->passes()[0].program);
+    EXPECT_EQ(program->graph()->passes()[0].program->storageBuffers(), 1);
+    EXPECT_EQ(program->graph()->passes()[0].buffers, std::vector<int>{0});
+    EXPECT_EQ(program->graph()->storagePerPass(), 1);
+}
+
+TEST(GraphCompile, ALayoutLargerThanItsBufferIsRefused)
+{
+    GraphSpec spec = bufferSpec();
+    // 16 colors of 16 bytes: 256 bytes, in a buffer of 128.
+    spec.buffers[QStringLiteral("colors")] = bufferOf(128, "vec4 color[16];");
+    QString error;
+    EXPECT_FALSE(ShaderProgram::compileGraph(spec, 11, &error));
+    EXPECT_TRUE(error.contains(QStringLiteral("the layout of buffer colors takes 256 bytes, more than its 128")))
+        << error.toStdString();
+    // A runtime array has no size of its own: any buffer holds it.
+    spec.buffers[QStringLiteral("colors")] = bufferOf(16, "vec4 color[];");
+    spec.passes.back().code = "vec4 pTerminal(vec2 uv){return colors.color[counts.values[0] % 1u];}";
+    EXPECT_TRUE(ShaderProgram::compileGraph(spec, 11, &error)) << error.toStdString();
+}
+
+TEST(GraphMemory, TheMemoryOfAGraphCountsTargetsAndEachBufferThreeTimes)
+{
+    GraphSpec spec = bufferSpec();
+    GraphTarget half;
+    half.scale = 0.5f; // RGBA16F: 8 bytes a texel
+    half.feedback = true;
+    GraphTarget fixed;
+    fixed.size = QSize(16, 32);
+    fixed.format = GraphFormat::R32f;
+    spec.targets[QStringLiteral("half")] = half;
+    spec.targets[QStringLiteral("fixed")] = fixed;
+    GraphPass first = passOf("a", "half");
+    GraphPass second = passOf("b", "fixed");
+    spec.passes.insert(spec.passes.begin(), {first, second});
+    QString error;
+    const auto program = ShaderProgram::compileGraph(spec, 12, &error);
+    ASSERT_TRUE(program) << error.toStdString();
+    const GraphProgram& graph = *program->graph();
+    EXPECT_EQ(GraphProgram::targetSize(half, QSize(201, 100)), QSize(101, 50));
+    EXPECT_EQ(GraphProgram::targetSize(fixed, QSize(201, 100)), QSize(16, 32));
+    const std::uint64_t buffers = (64 + 256) * 3;
+    EXPECT_EQ(graph.memory(QSize(200, 100)), 100u * 50 * 8 * 2 + 16u * 32 * 4 + buffers);
+    // A canvas target follows the canvas, a fixed one and the buffers do not.
+    EXPECT_EQ(graph.memory(QSize(400, 200)), 200u * 100 * 8 * 2 + 16u * 32 * 4 + buffers);
+    // The largest graph: 8 buffers of 32 MiB hold 768 MiB with their copies.
+    GraphSpec large;
+    large.id = QStringLiteral("large");
+    GraphPass only = passOf("only", "out");
+    for (int i = 0; i < GraphLimits::Buffers; ++i)
+        large.buffers[QStringLiteral("b%1").arg(i)] = bufferOf(GraphLimits::MaximumBufferBytes);
+    large.passes = {only};
+    const auto largest = ShaderProgram::compileGraph(large, 13, &error);
+    ASSERT_TRUE(largest) << error.toStdString();
+    EXPECT_EQ(largest->graph()->memory(QSize(100, 100)), 768ull * 1024 * 1024);
+}
+
+TEST(GraphMemory, ReservationsStayUnderTheLimit)
+{
+    GraphMemory memory;
+    EXPECT_EQ(memory.limit(), 256ull * 1024 * 1024);
+    memory.setLimit(1000);
+    EXPECT_TRUE(memory.reserve(600));
+    EXPECT_FALSE(memory.reserve(401));
+    EXPECT_EQ(memory.used(), 600u);
+    EXPECT_TRUE(memory.fits(400));
+    EXPECT_TRUE(memory.reserve(400));
+    EXPECT_FALSE(memory.reserve(1));
+    EXPECT_FALSE(memory.reserve(std::numeric_limits<std::uint64_t>::max()));
+    memory.release(500);
+    EXPECT_EQ(memory.used(), 500u);
+    // A lower limit frees nothing: new reservations wait.
+    memory.setLimit(400);
+    EXPECT_FALSE(memory.fits(0));
+    EXPECT_FALSE(memory.reserve(1));
+    memory.release(200);
+    EXPECT_TRUE(memory.reserve(100));
+    // More given back than held leaves nothing held.
+    memory.release(10000);
+    EXPECT_EQ(memory.used(), 0u);
 }

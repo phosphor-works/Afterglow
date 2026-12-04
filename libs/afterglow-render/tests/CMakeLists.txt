@@ -13,6 +13,9 @@ find_package(GTest REQUIRED)
 add_executable(afterglow_render_tests RenderTest.cpp BidiTest.cpp GraphTest.cpp GpuTestDevice.h)
 target_link_libraries(afterglow_render_tests PRIVATE Afterglow::Render Qt6::Gui GTest::gtest)
 set_target_properties(afterglow_render_tests PROPERTIES AUTOMOC OFF)
+# The readback object of graphs is private: a test drops its owner inside a
+# frame, which a whole frame of the renderer never does.
+target_include_directories(afterglow_render_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
 # Strings as the renderer builds them: no QString from a bare const char*.
 # The overlay transition pack and a pane effects pack, as they ship.
 target_compile_definitions(afterglow_render_tests PRIVATE

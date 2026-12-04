@@ -7,6 +7,7 @@
 #include <AfterglowRender/PostChain.h>
 #include <AfterglowRender/Snapshot.h>
 
+#include "GraphReadback.h"
 #include "ShaderBindings.h"
 
 #include <QFile>
@@ -158,15 +159,65 @@ struct PostChain::GraphTargetState
     int previous = 0; ///< the side that holds the last frame, from the start of this frame's step
 };
 
+/// One storage buffer of a graph.
+struct PostChain::GraphStorageState
+{
+    GraphBuffer settings;
+    std::unique_ptr<QRhiBuffer> buffer;
+};
+
 /// What a graph keeps from frame to frame, apart from its program: a new
-/// program for the same graph finds its targets here (GraphStateKey).
+/// program for the same graph finds its targets and buffers here
+/// (GraphStateKey).
 struct PostChain::GraphState
 {
+    explicit GraphState(GraphMemory& memory)
+        : memory(memory)
+    {
+    }
+    ~GraphState()
+    {
+        memory.release(reserved);
+    }
+    GraphState(const GraphState&) = delete;
+    GraphState& operator=(const GraphState&) = delete;
+
+    GraphMemory& memory; ///< the limit of the process (GpuDevice::graphMemory())
+    std::uint64_t reserved = 0; ///< what the targets and buffers hold of it
     std::map<QString, GraphTargetState> targets; ///< by name: the textures before the targets that use them
+    std::map<QString, GraphStorageState> buffers; ///< by name
     /// The render targets of the passes, by the textures that they write.
     std::map<std::pair<QRhiTexture*, QRhiTexture*>, std::unique_ptr<QRhiTextureRenderTarget>> renderTargets;
+    std::vector<std::shared_ptr<GraphReadback>> readbacks; ///< in flight
+    std::map<QString, QByteArray> readbackData; ///< the newest data of each buffer
+    /// Changes when the contents of the buffers go, so that a readback from
+    /// before gives nothing.
+    std::uint64_t generation = 0;
     std::uint64_t stepped = 0; ///< the frame (m_frame) that last ran the passes
     int frame = 0; ///< the steps so far: iFrame of its passes
+    bool suspended = false; ///< the last step did not fit the memory limit
+    bool refused = false; ///< a pass reads more storage buffers than the device has: logged once
+
+    /// Takes the readbacks that completed: the newest data of each buffer,
+    /// when it comes from the current generation. Readbacks complete in
+    /// the order that they were made.
+    void collectReadbacks()
+    {
+        std::erase_if(readbacks, [this](const std::shared_ptr<GraphReadback>& readback) {
+            if (!readback->done)
+                return false;
+            if (readback->generation == generation && buffers.contains(readback->buffer))
+                readbackData[readback->buffer] = std::move(readback->result.data);
+            return true;
+        });
+    }
+    /// The contents of the buffers go: readbacks in flight give nothing.
+    void forgetReadbacks()
+    {
+        ++generation;
+        readbacks.clear();
+        readbackData.clear();
+    }
 };
 
 PostChain::PostChain(GpuDevice& device)
@@ -437,11 +488,49 @@ void PostChain::endGraph(std::uint64_t graph)
         return item.first.owner == GraphStateKey::Owner::Script && item.first.id == graph;
     });
     std::erase(m_graphResets, graph);
+    m_graphWrites.erase(graph);
+    std::erase_if(m_graphMemoryChanges, [graph](const GraphMemoryChange& change) {
+        return change.graph == graph;
+    });
 }
 
 std::vector<std::uint64_t> PostChain::takeGraphResets()
 {
     return std::exchange(m_graphResets, {});
+}
+
+void PostChain::writeGraphBuffers(std::uint64_t graph, std::vector<GraphBufferWrite> writes)
+{
+    std::vector<GraphBufferWrite>& waiting = m_graphWrites[graph];
+    waiting.insert(waiting.end(), std::make_move_iterator(writes.begin()), std::make_move_iterator(writes.end()));
+}
+
+std::map<QString, QByteArray> PostChain::graphReadbacks(std::uint64_t graph)
+{
+    std::map<QString, QByteArray> result;
+    for (auto& [key, state] : m_graphs) {
+        if (key.owner != GraphStateKey::Owner::Script || key.id != graph)
+            continue;
+        state->collectReadbacks();
+        for (const auto& [name, data] : state->readbackData)
+            result[name] = data;
+    }
+    return result;
+}
+
+std::vector<PostChain::GraphMemoryChange> PostChain::takeGraphMemoryChanges()
+{
+    return std::exchange(m_graphMemoryChanges, {});
+}
+
+QRhiBuffer* PostChain::layoutStorage()
+{
+    if (!m_layoutStorage) {
+        m_layoutStorage.reset(m_device.rhi()->newBuffer(QRhiBuffer::Static, QRhiBuffer::StorageBuffer, 16));
+        if (!m_layoutStorage->create())
+            throw std::runtime_error("graph layout buffer failed");
+    }
+    return m_layoutStorage.get();
 }
 
 void PostChain::releaseTabImages()
@@ -523,18 +612,23 @@ void PostChain::release()
     m_composite.reset();
     m_bufferPasses.clear();
     // A graph keeps its program and its place, and loses the contents of its
-    // targets: it starts again from zeros, and its owner hears of it.
+    // targets and buffers: it starts again from zeros, and its owner hears
+    // of it. Readbacks in flight finish into their own objects.
     for (auto& [key, state] : m_graphs) {
-        if (state->targets.empty())
+        if (state->targets.empty() && state->buffers.empty())
             continue;
         state->renderTargets.clear();
         state->targets.clear();
+        state->buffers.clear();
+        state->forgetReadbacks();
+        state->memory.release(std::exchange(state->reserved, 0));
         state->stepped = 0;
         if (key.owner == GraphStateKey::Owner::Script
             && std::find(m_graphResets.begin(), m_graphResets.end(), key.id) == m_graphResets.end())
             m_graphResets.push_back(key.id);
     }
     m_graphPasses.clear();
+    m_layoutStorage.reset();
     m_emptyTexture.reset();
     m_ubos.clear();
     m_sceneUbos.clear();
@@ -1005,6 +1099,12 @@ QRhiShaderResourceBindings* PostChain::bindings(int ubo, int texture, const Shad
         B::kDepth, stage,
         buffers && buffers->depth ? buffers->depth : (updates ? parameterTexture({}, updates) : input),
         m_sampler.get()));
+    // The storage buffers that a graph pass declares. The layout of its
+    // pipeline has the same count (pipeline()).
+    for (int i = 0; i < (program ? program->storageBuffers() : 0); ++i)
+        entries.push_back(QRhiShaderResourceBinding::bufferLoad(
+            Bindings::GraphBuffers + i, stage,
+            buffers && buffers->storage[std::size_t(i)] ? buffers->storage[std::size_t(i)] : layoutStorage()));
     slot->setBindings(entries.begin(), entries.end());
     if (!slot->create())
         throw std::runtime_error("shader sampler bindings failed");
@@ -1052,7 +1152,8 @@ QRhiGraphicsPipeline* PostChain::pipeline(const ShaderProgram& program, QRhiRend
         const QRhiGraphicsPipeline::TargetBlend blends[2]{};
         slot->setTargetBlends(std::begin(blends), std::end(blends));
     }
-    slot->setShaderResourceBindings(bindings(0, 0));
+    // The program gives the layout its storage buffers, if it has some.
+    slot->setShaderResourceBindings(bindings(0, 0, nullptr, &program));
     slot->setRenderPassDescriptor(pass);
     if (!slot->create()) {
         throw std::runtime_error("failed to create the pipeline for shader " + program.id().toStdString());
@@ -1630,20 +1731,29 @@ QRhiRenderPassDescriptor* PostChain::graphPass(QRhiTextureRenderTarget* target, 
     return pass.get();
 }
 
-PostChain::BufferInputs PostChain::runGraph(RenderFrame& frame, const ShaderProgram& program, int input,
-                                            const ShaderRegionState& region, const ShaderFrameTime& time, int& ubo)
+std::optional<PostChain::BufferInputs> PostChain::runGraph(RenderFrame& frame, const ShaderProgram& program, int input,
+                                                           const ShaderRegionState& region, const ShaderFrameTime& time,
+                                                           int& ubo)
 {
     const GraphProgram& graph = *program.graph();
-    BufferInputs result;
     if (region.rect.isEmpty())
-        return result;
+        return std::nullopt;
     // A pane graph: one state on each pane that runs it, whatever chain it
     // is in, and whichever program of the graph runs.
     const GraphStateKey key{GraphStateKey::Owner::Script, GraphStateKey::Scope::Pane, graph.id(), region.pane, 0};
     std::unique_ptr<GraphState>& slot = m_graphs[key];
     if (!slot)
-        slot = std::make_unique<GraphState>();
+        slot = std::make_unique<GraphState>(m_device.graphMemory());
     GraphState& state = *slot;
+    // The owner checks the spec against the device (GraphProgram::validate()):
+    // a pass that reads more buffers than the device binds has no pipeline.
+    if (graph.storagePerPass() > m_device.graphStoragePerPass()) {
+        if (!std::exchange(state.refused, true))
+            qCWarning(lcRender) << "Graph" << graph.id() << "reads" << graph.storagePerPass()
+                                << "storage buffers in one pass, and the device binds" << m_device.graphStoragePerPass()
+                                << "for each pass: it does not run";
+        return std::nullopt;
+    }
     QRhi* rhi = m_device.rhi();
     const auto format = [](GraphFormat f) {
         return f == GraphFormat::Rgba8 ? QRhiTexture::RGBA8
@@ -1668,28 +1778,57 @@ PostChain::BufferInputs PostChain::runGraph(RenderFrame& frame, const ShaderProg
         }
         return target.get();
     };
-    std::vector<GraphTargetState*> targets(graph.targets().size());
+    // The uploads of this step: zeros into new buffers, then the writes
+    // that wait. They go in before the first pass.
+    QRhiResourceUpdateBatch* uploads = nullptr;
+    const auto uploadBatch = [&] {
+        if (!uploads)
+            uploads = frame.stage(rhi->nextResourceUpdateBatch());
+        return uploads;
+    };
     if (state.stepped != m_frame) {
-        // The targets take the shape of this program: one with the same
-        // name, format and size keeps its contents. A canvas target follows
-        // the canvas, and starts again from zeros when the canvas changes.
+        state.collectReadbacks();
+        // The targets and buffers take the shape of this program. A target
+        // with the same name, format and size keeps its contents, and so
+        // does a buffer with the same name, size and layout. A canvas target
+        // follows the canvas, and starts again from zeros when the canvas
+        // changes.
         const QSize canvas = region.rect.size();
-        const auto sizeOf = [&](const GraphTarget& settings) {
-            return settings.size ? *settings.size
-                                 : QSize(std::max(1, qRound(canvas.width() * settings.scale)),
-                                         std::max(1, qRound(canvas.height() * settings.scale)));
-        };
         const auto kept = [&](const GraphProgram::Target& target) {
             const auto it = state.targets.find(target.name);
-            return it != state.targets.end() && it->second.size == sizeOf(target.settings)
+            return it != state.targets.end() && it->second.size == GraphProgram::targetSize(target.settings, canvas)
                 && it->second.settings.format == target.settings.format;
         };
-        const bool same =
-            state.targets.size() == graph.targets().size()
-            && std::all_of(graph.targets().begin(), graph.targets().end(), [&](const GraphProgram::Target& target) {
-                   return kept(target) && state.targets.at(target.name).settings.feedback == target.settings.feedback;
-               });
+        const auto keptBuffer = [&](const GraphProgram::Buffer& buffer) {
+            const auto it = state.buffers.find(buffer.name);
+            return it != state.buffers.end() && it->second.settings.bytes == buffer.settings.bytes
+                && it->second.settings.layout == buffer.settings.layout;
+        };
+        const bool same = state.targets.size() == graph.targets().size()
+            && std::all_of(graph.targets().begin(), graph.targets().end(),
+                           [&](const GraphProgram::Target& target) {
+                               return kept(target)
+                                   && state.targets.at(target.name).settings.feedback == target.settings.feedback;
+                           })
+            && state.buffers.size() == graph.buffers().size()
+            && std::all_of(graph.buffers().begin(), graph.buffers().end(), keptBuffer);
         if (!same) {
+            // The new shape must fit the memory limit of the process, with
+            // what this graph holds now counted as free. When it does not,
+            // the graph keeps what it has and does not run: it does not
+            // render smaller, so its data stays correct.
+            const std::uint64_t needed = graph.memory(canvas);
+            if (needed > state.reserved && !state.memory.reserve(needed - state.reserved)) {
+                if (!std::exchange(state.suspended, true)) {
+                    qCInfo(lcRender) << "Graph" << graph.id() << "needs" << needed
+                                     << "bytes of GPU memory, past the limit of the graphs: it is suspended";
+                    m_graphMemoryChanges.push_back({graph.id(), true});
+                }
+                return std::nullopt;
+            }
+            if (needed < state.reserved)
+                state.memory.release(state.reserved - needed);
+            state.reserved = needed;
             // Render targets name textures that can go below.
             state.renderTargets.clear();
             std::erase_if(state.targets, [&](const auto& item) {
@@ -1701,7 +1840,7 @@ PostChain::BufferInputs PostChain::runGraph(RenderFrame& frame, const ShaderProg
                 GraphTargetState& t = state.targets[target.name];
                 if (!kept(target)) {
                     t = GraphTargetState();
-                    t.size = sizeOf(target.settings);
+                    t.size = GraphProgram::targetSize(target.settings, canvas);
                 } else if (t.settings.feedback && !target.settings.feedback) {
                     // Feedback goes: the side with the last frame stays.
                     if (t.read == 1)
@@ -1726,7 +1865,35 @@ PostChain::BufferInputs PostChain::runGraph(RenderFrame& frame, const ShaderProg
                     }
                 }
             }
+            // A buffer that goes, or starts again, takes its readbacks with it.
+            const bool buffersChange = std::any_of(state.buffers.begin(), state.buffers.end(), [&](const auto& item) {
+                const GraphProgram::Buffer* buffer = graph.buffer(item.first);
+                return !buffer || !keptBuffer(*buffer);
+            });
+            if (buffersChange)
+                state.forgetReadbacks();
+            std::erase_if(state.buffers, [&](const auto& item) {
+                const GraphProgram::Buffer* buffer = graph.buffer(item.first);
+                return !buffer || !keptBuffer(*buffer);
+            });
+            for (const GraphProgram::Buffer& buffer : graph.buffers()) {
+                GraphStorageState& b = state.buffers[buffer.name];
+                if (b.buffer)
+                    continue;
+                // Static: QRhi has no Dynamic storage buffer. Its writes go
+                // through a staging copy for each frame in flight, which
+                // GraphProgram::memory() counts.
+                b.buffer.reset(
+                    rhi->newBuffer(QRhiBuffer::Static, QRhiBuffer::StorageBuffer, quint32(buffer.settings.bytes)));
+                if (!b.buffer->create())
+                    throw std::runtime_error("graph buffer allocation failed");
+                // Vulkan gives no contents: a new buffer starts as zeros.
+                const QByteArray zeros(qsizetype(buffer.settings.bytes), '\0');
+                uploadBatch()->uploadStaticBuffer(b.buffer.get(), 0, quint32(zeros.size()), zeros.constData());
+            }
         }
+        if (std::exchange(state.suspended, false))
+            m_graphMemoryChanges.push_back({graph.id(), false});
         for (const GraphProgram::Target& target : graph.targets()) {
             GraphTargetState& t = state.targets.at(target.name);
             if (!t.sampler || t.settings.nearest != target.settings.nearest
@@ -1742,9 +1909,32 @@ PostChain::BufferInputs PostChain::runGraph(RenderFrame& frame, const ShaderProg
             t.settings = target.settings;
             t.previous = t.read;
         }
+        for (const GraphProgram::Buffer& buffer : graph.buffers())
+            state.buffers.at(buffer.name).settings = buffer.settings;
+        // The writes that wait for this graph, in order.
+        if (const auto waiting = m_graphWrites.find(graph.id()); waiting != m_graphWrites.end()) {
+            for (const GraphBufferWrite& write : waiting->second) {
+                const auto buffer = state.buffers.find(write.buffer);
+                if (buffer == state.buffers.end() || write.offset % GraphLimits::WriteAlignment
+                    || std::uint64_t(write.offset) + std::uint64_t(write.data.size()) > buffer->second.settings.bytes) {
+                    qCWarning(lcRender) << "Graph" << graph.id() << "drops a write of" << write.data.size()
+                                        << "bytes at" << write.offset << "into" << write.buffer
+                                        << ": its program has no such place";
+                    continue;
+                }
+                if (!write.data.isEmpty())
+                    uploadBatch()->uploadStaticBuffer(buffer->second.buffer.get(), write.offset,
+                                                      quint32(write.data.size()), write.data.constData());
+            }
+            m_graphWrites.erase(waiting);
+        }
     }
+    std::vector<GraphTargetState*> targets(graph.targets().size());
     for (std::size_t i = 0; i < targets.size(); ++i)
         targets[i] = &state.targets.at(graph.targets()[i].name);
+    std::vector<GraphStorageState*> buffers(graph.buffers().size());
+    for (std::size_t i = 0; i < buffers.size(); ++i)
+        buffers[i] = &state.buffers.at(graph.buffers()[i].name);
     const auto inputsOf = [&](const GraphProgram::Pass& pass) {
         BufferInputs inputs;
         for (std::size_t channel = 0; channel < pass.channels.size(); ++channel) {
@@ -1760,6 +1950,8 @@ PostChain::BufferInputs PostChain::runGraph(RenderFrame& frame, const ShaderProg
             inputs.samplers[channel] = t.sampler.get();
             inputs.sizes[channel] = t.size;
         }
+        for (std::size_t i = 0; i < pass.buffers.size(); ++i)
+            inputs.storage[i] = buffers[std::size_t(pass.buffers[i])]->buffer.get();
         return inputs;
     };
     // The passes run one time in each frame: a pane that shows two times
@@ -1782,7 +1974,8 @@ PostChain::BufferInputs PostChain::runGraph(RenderFrame& frame, const ShaderProg
             u.base.iFrame = state.frame;
             QRhiResourceUpdateBatch* updates = frame.stage(rhi->nextResourceUpdateBatch());
             updates->updateDynamicBuffer(uniformBuffer(ubo), 0, sizeof u, &u);
-            QRhiShaderResourceBindings* resources = bindings(ubo++, input, &region, &program, &inputs, updates);
+            QRhiShaderResourceBindings* resources =
+                bindings(ubo++, input, &region, pass.program.get(), &inputs, updates);
             frame.beginPass(target, Qt::transparent, {1.0f, 0}, updates);
             cb->setGraphicsPipeline(pipeline(*pass.program, target->renderPassDescriptor()));
             cb->setViewport({0, 0, float(out.size.width()), float(out.size.height())});
@@ -1793,6 +1986,15 @@ PostChain::BufferInputs PostChain::runGraph(RenderFrame& frame, const ShaderProg
             out.read = outSide;
             if (aux)
                 aux->read = auxSide;
+        }
+        // The readbacks come after the passes of the step. They complete in a
+        // later frame (GraphState::collectReadbacks()).
+        for (auto& [name, b] : state.buffers) {
+            if (!b.settings.readback)
+                continue;
+            QRhiResourceUpdateBatch* read = frame.stage(rhi->nextResourceUpdateBatch());
+            state.readbacks.push_back(
+                GraphReadback::start(read, b.buffer.get(), b.settings.readback, name, state.generation));
         }
         if (state.frame < std::numeric_limits<int>::max())
             ++state.frame;
@@ -1890,6 +2092,8 @@ int PostChain::runPaneSteps(RenderFrame& frame, PaneChain chain, int current,
         // step counts on from the window's chain, so that a pane's buffers
         // never meet the window's.
         std::vector<BufferInputs> buffers(regions.size());
+        // The regions whose graph cannot run: the step shows their input.
+        std::vector<std::size_t> stopped;
         for (std::size_t i = 0; i < regions.size(); ++i) {
             if (!programs[i]
                 || std::find(programs.begin(), programs.begin() + std::ptrdiff_t(i), programs[i])
@@ -1903,14 +2107,20 @@ int PostChain::runPaneSteps(RenderFrame& frame, PaneChain chain, int current,
                     members.push_back(j);
                 }
             if (programs[i]->graph()) {
-                for (const std::size_t member : members)
-                    buffers[member] = runGraph(frame, *programs[i], current, regions[member], time, ubo);
+                for (const std::size_t member : members) {
+                    if (auto inputs = runGraph(frame, *programs[i], current, regions[member], time, ubo))
+                        buffers[member] = *inputs;
+                    else
+                        stopped.push_back(member);
+                }
                 continue;
             }
             auto inputs = runBuffers(frame, *programs[i], scope, int(firstStep + step), current, group, time, ubo);
             for (std::size_t k = 0; k < members.size(); ++k)
                 buffers[members[k]] = inputs[k];
         }
+        for (const std::size_t member : stopped)
+            programs[member] = &through;
         int out = 0;
         if (layer) {
             out = FirstLayerTexture;

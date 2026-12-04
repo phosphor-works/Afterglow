@@ -1273,6 +1273,22 @@ std::vector<std::uint64_t> WindowRenderer::takeGraphResets()
     return m_post ? m_post->takeGraphResets() : std::vector<std::uint64_t>{};
 }
 
+void WindowRenderer::writeGraphBuffers(std::uint64_t graph, std::vector<GraphBufferWrite> writes)
+{
+    if (m_post)
+        m_post->writeGraphBuffers(graph, std::move(writes));
+}
+
+std::map<QString, QByteArray> WindowRenderer::graphReadbacks(std::uint64_t graph)
+{
+    return m_post ? m_post->graphReadbacks(graph) : std::map<QString, QByteArray>{};
+}
+
+std::vector<PostChain::GraphMemoryChange> WindowRenderer::takeGraphMemoryChanges()
+{
+    return m_post ? m_post->takeGraphMemoryChanges() : std::vector<PostChain::GraphMemoryChange>{};
+}
+
 void WindowRenderer::releaseUnusedPost()
 {
     if (m_post->chains().empty() && !m_post->hasPaneChains() && !m_post->hasGraphs()) {

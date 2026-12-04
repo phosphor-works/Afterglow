@@ -266,8 +266,31 @@ public:
         return !m_graphs.empty();
     }
     /// The script graphs whose targets release() freed since the last call,
-    /// once each. Their targets start as zeros at their next step.
+    /// once each. Their targets and buffers start as zeros at their next step.
     std::vector<std::uint64_t> takeGraphResets();
+    /// Queues @p writes for the storage buffers of script graph @p graph.
+    /// They go in, in order, before the passes of its next step, also when
+    /// that step is frames away (the pane does not show). A write to a buffer
+    /// that the program of that step does not have, or past the end of it,
+    /// is dropped with a log line: the owner checks writes against its spec
+    /// first (GraphProgram::validateWrite()).
+    void writeGraphBuffers(std::uint64_t graph, std::vector<GraphBufferWrite> writes);
+    /// The newest readback of each buffer of script graph @p graph that has
+    /// a readback (GraphBuffer::readback), by name. A readback arrives 1 to 3
+    /// frames after the step that made it. The data stays until a newer
+    /// readback arrives, the buffer starts again from zeros, or the graph ends.
+    std::map<QString, QByteArray> graphReadbacks(std::uint64_t graph);
+    /// A script graph that stopped or started again because its targets and
+    /// buffers did not fit, or fit again, the memory limit of the process
+    /// (GpuDevice::graphMemory()).
+    struct GraphMemoryChange
+    {
+        std::uint64_t graph = 0;
+        bool suspended = false; ///< false: it runs again
+        bool operator==(const GraphMemoryChange&) const = default;
+    };
+    /// The changes since the last call, in order.
+    std::vector<GraphMemoryChange> takeGraphMemoryChanges();
     /// Audio capture feeds a chain that runs this frame.
     bool audioReactive() const;
     bool readsScrollback() const
@@ -493,6 +516,8 @@ private:
         std::array<QRhiTexture*, MaxShaderBuffers> textures{};
         std::array<QRhiSampler*, MaxShaderBuffers> samplers{};
         std::array<QSize, MaxShaderBuffers> sizes{};
+        /// The storage buffers of a graph pass, at the bindings from 23.
+        std::array<QRhiBuffer*, GraphLimits::StoragePerPass> storage{};
     };
     QRhiShaderResourceBindings* bindings(int ubo, int texture, const ShaderRegionState* region = nullptr,
                                          const ShaderProgram* program = nullptr, const BufferInputs* buffers = nullptr,
@@ -546,17 +571,26 @@ private:
     std::set<std::tuple<const ShaderProgram*, int, int>> m_bufferInstances;
     /// Runs the passes of graph @p program before its last one, over
     /// @p region, one time in each frame (GraphState::stepped). Returns the
-    /// inputs of the last pass, which the caller draws as the step's program.
-    BufferInputs runGraph(RenderFrame& frame, const ShaderProgram& program, int input, const ShaderRegionState& region,
-                          const ShaderFrameTime& time, int& ubo);
+    /// inputs of the last pass, which the caller draws as the step's program,
+    /// or nothing when the graph cannot run: the step then shows its input.
+    std::optional<BufferInputs> runGraph(RenderFrame& frame, const ShaderProgram& program, int input,
+                                         const ShaderRegionState& region, const ShaderFrameTime& time, int& ubo);
+    /// A storage buffer of 16 bytes for the layouts of pipelines that bind
+    /// graph buffers. No pass reads it.
+    QRhiBuffer* layoutStorage();
+    std::unique_ptr<QRhiBuffer> m_layoutStorage;
     /// The render-pass descriptor of a graph pass with these formats, shared
     /// by every graph. Declared before m_graphs: their targets use them.
     QRhiRenderPassDescriptor* graphPass(QRhiTextureRenderTarget* target, int color, int aux);
     std::map<std::pair<int, int>, std::unique_ptr<QRhiRenderPassDescriptor>> m_graphPasses;
     struct GraphTargetState;
+    struct GraphStorageState;
     struct GraphState;
     std::map<GraphStateKey, std::unique_ptr<GraphState>> m_graphs;
     std::vector<std::uint64_t> m_graphResets;
+    /// The writes that wait for the next step of each script graph.
+    std::map<std::uint64_t, std::vector<GraphBufferWrite>> m_graphWrites;
+    std::vector<GraphMemoryChange> m_graphMemoryChanges;
     struct CachedTexture
     {
         std::unique_ptr<QRhiTexture> texture;

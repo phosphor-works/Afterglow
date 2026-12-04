@@ -22,11 +22,17 @@ inline constexpr int TabImage = Panes + 1;
 inline constexpr int TabAtlas = TabImage + 1;
 /// TerminalPaneCards in terminal_panes.glsl: a storage buffer of the cards.
 inline constexpr int PaneCards = TabAtlas + 1;
+/// The storage buffers of a graph pass, from here up: GraphProgram::stage()
+/// declares them, one for each buffer that the pass reads
+/// (GraphLimits::StoragePerPass).
+inline constexpr int GraphBuffers = PaneCards + 1;
 
 // The headers write these numbers out: a change to Phosphor's table must
 // not move them away from the GLSL.
 static_assert(PreviousText == 17 && Scene == 18 && Panes == 19 && TabImage == 20 && TabAtlas == 21 && PaneCards == 22
                   && PaneCards <= PhosphorShaders::Bindings::kMaxBinding,
               "the bindings of terminal_history.glsl, terminal_scene.glsl and terminal_panes.glsl");
+static_assert(GraphBuffers == 23 && GraphBuffers + 3 <= PhosphorShaders::Bindings::kMaxBinding,
+              "the storage buffers of a graph: bindings 23 to 26");
 
 } // namespace AfterglowRender::Bindings

@@ -5,6 +5,7 @@
 
 #include <AfterglowRender/FontSet.h>
 #include <AfterglowRender/GlyphCache.h>
+#include <AfterglowRender/GraphMemory.h>
 #include <AfterglowRender/afterglowrender_export.h>
 
 #include <AfterglowVt/Graphics.h>
@@ -135,6 +136,21 @@ public:
     void setFontSpec(const FontSpec& spec);
     void adjustFontSize(float deltaPoints);
 
+    /// The GPU memory of the render graphs of every window: their targets,
+    /// and their storage buffers with the staging copies of Qt
+    /// (GraphProgram::memory()). One limit for the process.
+    GraphMemory& graphMemory() noexcept
+    {
+        return m_graphMemory;
+    }
+    /// The storage buffers that one graph pass may read on this device: its
+    /// count for each stage, less the pane cards, at most 4
+    /// (GraphLimits::StoragePerPass). 0 before the device exists.
+    int graphStoragePerPass() const noexcept
+    {
+        return m_graphStoragePerPass;
+    }
+
     /// Mono, low-to-high logarithmic spectrum (50 Hz–10 kHz), 64 bars.
     static constexpr int AudioBars = 64;
     void setAudioSpectrum(std::span<const float> spectrum);
@@ -158,8 +174,11 @@ Q_SIGNALS:
 
 private:
     void createWakeMemory();
+    void readGraphLimits();
     void releaseWakeMemory();
 
+    GraphMemory m_graphMemory;
+    int m_graphStoragePerPass = 0;
     VkDeviceMemory m_wakeMemory = VK_NULL_HANDLE;
     volatile std::uint32_t* m_wakeWord = nullptr;
     std::uint32_t m_wakeCount = 0;

@@ -423,6 +423,15 @@ public:
     /// The script graphs whose targets went with the GPU resources of the
     /// window since the last call (PostChain::takeGraphResets()).
     std::vector<std::uint64_t> takeGraphResets();
+    /// Queues @p writes for the storage buffers of script graph @p graph
+    /// (PostChain::writeGraphBuffers()). Nothing when no graph runs here.
+    void writeGraphBuffers(std::uint64_t graph, std::vector<GraphBufferWrite> writes);
+    /// The newest readback of each buffer of script graph @p graph
+    /// (PostChain::graphReadbacks()).
+    std::map<QString, QByteArray> graphReadbacks(std::uint64_t graph);
+    /// The script graphs that stopped or started again for the memory limit
+    /// since the last call (PostChain::takeGraphMemoryChanges()).
+    std::vector<PostChain::GraphMemoryChange> takeGraphMemoryChanges();
     /// The host keeps scheduling frames while this is true: an always-on
     /// shader animates, the scrollback count eases, the overview or a tab
     /// transition shows, or a pane effect moves. An overlay's fade is the
