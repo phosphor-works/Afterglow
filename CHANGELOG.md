@@ -91,6 +91,7 @@ Native desktop tests use KDE Plasma and KWin. Other compositors and screen reade
 - `Control.eventInterval` sets the shortest time between two control events of one kind for a pane.
 - `Terminal.pasteReadTimeout` sets how long a paste event lets a program read the clipboard.
 - Kitty file transfers (OSC 5113) with approval, directories, links, compression and delta updates. The approval lists the paths and covers only those paths. They are the files that a program reads, or the destinations of the files that it sends. A file goes only where the approval showed, also when a link changes after it. A file that the approval did not list waits for an approval of its own, and the approved files continue meanwhile.
+- When the window or the disk takes the commands of a file transfer more slowly than the program sends them, the program waits. This is so in a session pane too. The transfer does not stop with `ENOMEM`.
 - Kitty drag and drop, including remote directory data and thumbnails.
 - `Terminal.dragAnswerWait` sets how long a drag waits for the answer of a program that uses Kitty drag and drop.
 - `Terminal.dragTreeLifetime` sets how long Afterglow keeps the files of a drag from another computer after the drop.

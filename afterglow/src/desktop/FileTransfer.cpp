@@ -1318,6 +1318,10 @@ void FileTransfer::setInputTaken(std::function<void()> taken)
 {
     m_worker->inputTaken = std::move(taken);
 }
+void FileTransfer::runOnWorker(std::function<void()> work)
+{
+    QMetaObject::invokeMethod(m_worker->context, std::move(work));
+}
 bool FileTransfer::deliveryWindowFull() const
 {
     return m_worker->windowFull.load() && m_worker->deliveryBytes.load() >= DeliveryWindow;

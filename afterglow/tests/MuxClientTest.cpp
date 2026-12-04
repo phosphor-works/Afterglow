@@ -6,13 +6,15 @@
 // that come and go, a detach, the jobs of panes, the screens that the
 // daemon holds and their refresh, a search while the history still comes,
 // the answers to control calls that wait, the answer to an upload, the
-// events that a pane holds while its download waits for the disk,
+// events that a pane holds while its download or its transfer commands wait
+// for the disk,
 // panes that start and move out without a wait of the GUI thread, and a
 // daemon that refuses the attach.
 
 #include "Pane.h"
 #include "SavedEnvironment.h"
 #include "config/Settings.h"
+#include "desktop/FileTransfer.h"
 #include "mux/MuxClient.h"
 #include "mux/MuxSessions.h"
 
@@ -24,8 +26,10 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QFile>
 #include <QGuiApplication>
 #include <QScopeGuard>
+#include <QTemporaryDir>
 #include <QTimer>
 #include <gtest/gtest.h>
 
@@ -43,6 +47,16 @@
 
 #include <poll.h>
 #include <unistd.h>
+
+namespace Afterglow {
+struct FileTransferTestPeer
+{
+    static void runOnWorker(FileTransfer& transfer, std::function<void()> work)
+    {
+        transfer.runOnWorker(std::move(work));
+    }
+};
+} // namespace Afterglow
 
 using Afterglow::MuxClient;
 using Afterglow::Pane;
@@ -1559,13 +1573,15 @@ TEST(MuxClient, AnUploadsAnswerReachesTheProgramWhole)
     EXPECT_TRUE(got == answer);
 }
 
-// MuxClient::holdEvents, as a session pane's download that waits for its
-// disk calls it: a bell of the program waits, and its pane's frames still
-// come. Once the pane lets the events go, the bell applies with no more
-// input.
+// MuxClient::holdEvents, as a session pane's download and its transfer
+// commands that wait for the disk call it: a bell of the program waits, and
+// its pane's frames still come. The bell waits until each reason lets the
+// events go: a download that ends does not let the transfer commands of the
+// pane through, and the other way around.
 TEST(MuxClient, HeldEventsWaitWhileTheFramesCome)
 {
     using AfterglowVt::Terminal;
+    using Hold = MuxClient::EventHold;
     MuxTest::TestDaemon daemon;
     ASSERT_TRUE(daemon.start()) << daemon.errors();
     Shown shown = show(daemon, "held");
@@ -1597,26 +1613,161 @@ TEST(MuxClient, HeldEventsWaitWhileTheFramesCome)
     const qint64 oneBell = free.elapsed();
 
     const std::uint32_t id = pane->sessionPaneId();
-    shown.client->holdEvents(id, true);
-    ASSERT_TRUE(pane->sendInput("before\aafter\n"));
-    ASSERT_TRUE(waitFor([&] {
-        return replica().find("beforeafter") != std::string::npos;
-    })) << replica()
-        << daemon.errors();
-    // Three times what the free bell took, were the events read. A check
-    // that nothing came can only miss a fault, never fail on a slow run.
-    waitFor(
-        [] {
-            return false;
-        },
-        int(std::max<qint64>(300, 3 * oneBell)));
-    EXPECT_EQ(bells, 1);
+    int expected = 1;
+    const std::pair<Hold, Hold> orders[] = {{Hold::Download, Hold::Protocol}, {Hold::Protocol, Hold::Download}};
+    for (const auto& [first, second] : orders) {
+        SCOPED_TRACE(first == Hold::Download ? "the download ends first" : "the commands go first");
+        shown.client->holdEvents(id, first, true);
+        shown.client->holdEvents(id, second, true);
+        const std::string line = "before" + std::to_string(expected) + "\aafter";
+        ASSERT_TRUE(pane->sendInput(line + "\n"));
+        ASSERT_TRUE(waitFor([&] {
+            return replica().find("before" + std::to_string(expected) + "after") != std::string::npos;
+        })) << replica()
+            << daemon.errors();
+        // Three times what the free bell took, were the events read. A check
+        // that nothing came can only miss a fault, never fail on a slow run.
+        const auto noBell = [&] {
+            waitFor(
+                [] {
+                    return false;
+                },
+                int(std::max<qint64>(300, 3 * oneBell)));
+            return bells == expected;
+        };
+        EXPECT_TRUE(noBell()) << bells;
+        // One reason ends: the other still holds the events.
+        shown.client->holdEvents(id, first, false);
+        EXPECT_TRUE(noBell()) << bells;
 
-    shown.client->holdEvents(id, false);
-    EXPECT_TRUE(waitFor([&] {
-        return bells == 2;
-    })) << bells
+        shown.client->holdEvents(id, second, false);
+        ++expected;
+        EXPECT_TRUE(waitFor([&] {
+            return bells == expected;
+        })) << bells
+            << daemon.errors();
+    }
+}
+
+// A session pane's file transfer whose worker waits for a slow disk: the
+// commands that the window reads would pass the worker's input queue of
+// 16 MiB, and FileTransfer would end the transfer with ENOMEM. The pane
+// holds the session's events past 8 MiB instead, so the daemon holds the
+// program, and the transfer ends whole once the worker goes on.
+TEST(MuxClient, TransferCommandsThatTheWorkerDoesNotTakeHoldTheSession)
+{
+    using AfterglowVt::Terminal;
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const auto b64 = [](const QByteArray& bytes) {
+        return bytes.toBase64(QByteArray::OmitTrailingEquals);
+    };
+    const auto command = [](const QByteArray& body) {
+        return "\x1b]5113;id=t1;" + body + "\x1b\\";
+    };
+    const QString target = dir.filePath(QStringLiteral("received"));
+    const QString startFile = dir.filePath(QStringLiteral("start"));
+    const QString dataFile = dir.filePath(QStringLiteral("data"));
+    const QString go = dir.filePath(QStringLiteral("go"));
+    {
+        QFile f(startFile);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+        f.write(command("ac=send"));
+        f.write(command("ac=file;fid=a;n=" + b64(target.toUtf8())));
+    }
+    // More than the worker's input queue of 16 MiB: 4,500 commands of about
+    // 5.5 KiB, each with 4,096 bytes of the file.
+    constexpr int Chunks = 4500;
+    constexpr int ChunkBytes = 4096;
+    QByteArray expected;
+    expected.reserve(qsizetype(Chunks) * ChunkBytes);
+    {
+        QFile f(dataFile);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+        for (int i = 0; i < Chunks; ++i) {
+            QByteArray chunk(ChunkBytes, char('a' + i % 26));
+            chunk.replace(0, 8, QByteArray::number(i).rightJustified(8, '0'));
+            expected += chunk;
+            f.write(command((i + 1 == Chunks ? "ac=end_data;fid=a;d=" : "ac=data;fid=a;d=") + b64(chunk)));
+        }
+    }
+
+    MuxTest::TestDaemon daemon;
+    ASSERT_TRUE(daemon.start()) << daemon.errors();
+    Shown shown = show(daemon, "transfer");
+    ASSERT_TRUE(shown.client && shown.first);
+    // The program drains the replies, sends the start, and the data once
+    // the test holds the worker. END says that it wrote all of it.
+    const std::string script =
+        "stty raw -echo; cat <&0 >/dev/null & cat \"$1\"; while [ ! -e \"$2\" ]; do sleep 0.02; "
+        "done; cat \"$3\"; printf E''ND; wait";
+    auto pane = newPane(*shown.client, shown.client,
+                        {"/bin/sh", "-c", script, "sh", QFile::encodeName(startFile).toStdString(),
+                         QFile::encodeName(go).toStdString(), QFile::encodeName(dataFile).toStdString()});
+    ASSERT_TRUE(pane);
+    // As the window does (TerminalWindow::addPane).
+    Afterglow::FileTransfer* transfer = pane->fileTransfers();
+    QObject::connect(pane.get(), &Pane::terminalProtocolRequested, [&](int code, const QByteArray& payload) {
+        if (code == 5113)
+            transfer->handle(payload);
+    });
+    QObject::connect(transfer, &Afterglow::FileTransfer::permissionRequested,
+                     [transfer](const QString& token, bool, const QStringList&, int, bool) {
+                         transfer->approve(token, true);
+                     });
+    QList<QByteArray> replies;
+    QObject::connect(transfer, &Afterglow::FileTransfer::reply, [&replies](const QByteArray& bytes) {
+        replies.append(bytes);
+    });
+    // The status of the session (an empty @p fid) or of a file.
+    const auto status = [&](const QByteArray& value, const QByteArray& fid = {}) {
+        return std::any_of(replies.begin(), replies.end(), [&](const QByteArray& reply) {
+            return reply.contains("st=" + b64(value)) && (fid.isEmpty() || reply.contains(";fid=" + fid + ";"));
+        });
+    };
+    ASSERT_TRUE(waitFor([&] {
+        return status("STARTED", "a");
+    })) << daemon.errors();
+
+    // A worker that waits, as for a slow disk. The guard lets it go on every
+    // path, and the worker keeps the flag while the pane ends it.
+    const auto held = std::make_shared<std::atomic<bool>>(true);
+    const auto release = qScopeGuard([held] {
+        held->store(false);
+    });
+    Afterglow::FileTransferTestPeer::runOnWorker(*transfer, [held] {
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        while (held->load() && std::chrono::steady_clock::now() < end)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    });
+    {
+        QFile f(go);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+    }
+    const auto ended = [&] {
+        return pane->readTerminal([](const Terminal& t) {
+                       return t.text(Terminal::TextScope::Screen);
+                   })
+                   .find("END")
+            != std::string::npos;
+    };
+    // The program waits in its write. A slow run can only pass here
+    // wrongly, never fail.
+    EXPECT_FALSE(waitFor(ended, 1500));
+    EXPECT_LE(transfer->queuedInput(), qsizetype(16) << 20);
+    held->store(false);
+    ASSERT_TRUE(waitFor(
+        [&] {
+            return ended() && (status("OK", "a") || status("ENOMEM"));
+        },
+        60000))
         << daemon.errors();
+    EXPECT_FALSE(status("ENOMEM"));
+    QFile received(target);
+    ASSERT_TRUE(received.open(QIODevice::ReadOnly));
+    const QByteArray got = received.readAll();
+    EXPECT_EQ(got.size(), expected.size());
+    EXPECT_TRUE(got == expected);
 }
 
 // The settings that a window sends its session: the variables of

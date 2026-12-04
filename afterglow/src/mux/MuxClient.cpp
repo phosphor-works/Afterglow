@@ -482,7 +482,8 @@ void MuxClient::bind(std::uint32_t id, Pane& pane)
 
 void MuxClient::letGo(std::uint32_t id)
 {
-    holdEvents(id, false);
+    holdEvents(id, EventHold::Download, false);
+    holdEvents(id, EventHold::Protocol, false);
     if (auto waiting = m_waitingHostCalls.extract(id); !waiting.empty())
         m_waitingHostBytes -= waiting.mapped().bytes;
     m_hostParts.erase(id);
@@ -974,16 +975,20 @@ void MuxClient::answerDownload(std::uint32_t id, Attach::DownloadReply reply)
     sendAction(input);
 }
 
-void MuxClient::holdEvents(std::uint32_t id, bool hold)
+void MuxClient::holdEvents(std::uint32_t id, EventHold reason, bool hold)
 {
+    const auto bit = std::uint8_t(reason);
     if (hold) {
         if (m_panes.contains(id))
-            m_eventsHeld.insert(id);
+            m_eventsHeld[id] |= bit;
         return;
     }
+    const auto held = m_eventsHeld.find(id);
+    if (held == m_eventsHeld.end() || (held->second &= std::uint8_t(~bit)) != 0)
+        return;
+    m_eventsHeld.erase(held);
     // The events that wait in the stream's reader: readFd() says nothing of them.
-    if (m_eventsHeld.erase(id) > 0 && m_eventsHeld.empty() && m_stream && !m_streamGone
-        && !std::exchange(m_readQueued, true))
+    if (m_eventsHeld.empty() && m_stream && !m_streamGone && !std::exchange(m_readQueued, true))
         QMetaObject::invokeMethod(this, &MuxClient::readable, Qt::QueuedConnection);
 }
 
