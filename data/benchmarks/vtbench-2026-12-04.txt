@@ -1,0 +1,79 @@
+$ afterglow_vtbench
+ascii                     421.8 MB/s  (67 MB in 0.159 s)
+ascii, no scrollback      513.2 MB/s  (67 MB in 0.131 s)
+sgr colours               351.0 MB/s  (67 MB in 0.191 s)
+unicode                   123.0 MB/s  (67 MB in 0.546 s)
+
+$ afterglow_vtbench --reflow
+short ascii 20-120       history 100000 rows filled, 99995 after resizes, 8 MB input
+short ascii 20-120       resize CPU median     1.28 ms  p95     1.36 ms  (medians of 5 runs, 24 resizes each)
+long ascii 300-3000      history 100000 rows filled, 71120 after resizes, 19 MB input
+long ascii 300-3000      resize CPU median    25.36 ms  p95    30.40 ms  (medians of 5 runs, 24 resizes each)
+long rich 300-3000       history 100000 rows filled, 71076 after resizes, 34 MB input
+long rich 300-3000       resize CPU median    95.01 ms  p95   103.40 ms  (medians of 5 runs, 24 resizes each)
+mixed rich 50% long      history 100000 rows filled, 73296 after resizes, 31 MB input
+mixed rich 50% long      resize CPU median    89.51 ms  p95    99.55 ms  (medians of 5 runs, 24 resizes each)
+
+$ afterglow_vtbench --stress
+region lf, no regions                     0.209 us per line feed    243.5 MB/s  (200000 repetitions of 51 bytes, 0.042 s CPU)
+region lf, 1024 regions                   0.215 us per line feed    237.6 MB/s  (200000 repetitions of 51 bytes, 0.043 s CPU)
+cursors 80x24, one group repeated        78.356 us per sequence     104.6 MB/s  (2000 repetitions of 8196 bytes, 0.157 s CPU)
+cursors 80x24, distinct rects           706.992 us per sequence      14.6 MB/s  (200 repetitions of 10301 bytes, 0.141 s CPU)
+
+$ afterglow_vtbench --state
+one row of a full screen          19.12 us per frame       21 bytes per frame  (20000 frames, 0.382 s CPU)
+same rows scroll                  15.98 us per frame        5 bytes per frame  (20000 frames, 0.320 s CPU)
+new rows scroll                   24.85 us per frame     1970 bytes per frame  (5000 frames, 0.124 s CPU)
+ascii flood, 4 KiB reads          33.50 us per frame     4235 bytes per frame  (2000 frames, 0.067 s CPU)
+sgr flood, 4 KiB reads            30.89 us per frame     3968 bytes per frame  (2000 frames, 0.062 s CPU)
+unicode flood, 4 KiB reads        50.69 us per frame     7141 bytes per frame  (2000 frames, 0.101 s CPU)
+
+$ afterglow_vtbench   (run 2)
+ascii                     419.7 MB/s  (67 MB in 0.160 s)
+ascii, no scrollback      508.0 MB/s  (67 MB in 0.132 s)
+sgr colours               346.9 MB/s  (67 MB in 0.193 s)
+unicode                   130.8 MB/s  (67 MB in 0.513 s)
+
+$ afterglow_vtbench --state   (run 2)
+one row of a full screen          19.65 us per frame       21 bytes per frame  (20000 frames, 0.393 s CPU)
+same rows scroll                  16.98 us per frame        5 bytes per frame  (20000 frames, 0.340 s CPU)
+new rows scroll                   25.34 us per frame     1970 bytes per frame  (5000 frames, 0.127 s CPU)
+ascii flood, 4 KiB reads          33.72 us per frame     4235 bytes per frame  (2000 frames, 0.067 s CPU)
+sgr flood, 4 KiB reads            31.90 us per frame     3968 bytes per frame  (2000 frames, 0.064 s CPU)
+unicode flood, 4 KiB reads        51.62 us per frame     7141 bytes per frame  (2000 frames, 0.103 s CPU)
+
+$ afterglow_vtbench   (run 3)
+ascii                     447.5 MB/s  (67 MB in 0.150 s)
+ascii, no scrollback      508.1 MB/s  (67 MB in 0.132 s)
+sgr colours               356.6 MB/s  (67 MB in 0.188 s)
+unicode                   133.5 MB/s  (67 MB in 0.503 s)
+
+$ afterglow_vtbench --state   (run 3)
+one row of a full screen          19.03 us per frame       21 bytes per frame  (20000 frames, 0.381 s CPU)
+same rows scroll                  15.90 us per frame        5 bytes per frame  (20000 frames, 0.318 s CPU)
+new rows scroll                   24.82 us per frame     1970 bytes per frame  (5000 frames, 0.124 s CPU)
+ascii flood, 4 KiB reads          33.55 us per frame     4235 bytes per frame  (2000 frames, 0.067 s CPU)
+sgr flood, 4 KiB reads            30.63 us per frame     3968 bytes per frame  (2000 frames, 0.061 s CPU)
+unicode flood, 4 KiB reads        51.63 us per frame     7141 bytes per frame  (2000 frames, 0.103 s CPU)
+
+$ afterglow_vtbench   (run 4)
+ascii                     443.5 MB/s  (67 MB in 0.151 s)
+ascii, no scrollback      532.4 MB/s  (67 MB in 0.126 s)
+sgr colours               357.1 MB/s  (67 MB in 0.188 s)
+unicode                   126.7 MB/s  (67 MB in 0.530 s)
+
+$ afterglow_vtbench --state   (run 4)
+one row of a full screen          19.87 us per frame       21 bytes per frame  (20000 frames, 0.397 s CPU)
+same rows scroll                  16.72 us per frame        5 bytes per frame  (20000 frames, 0.334 s CPU)
+new rows scroll                   25.66 us per frame     1970 bytes per frame  (5000 frames, 0.128 s CPU)
+ascii flood, 4 KiB reads          33.37 us per frame     4235 bytes per frame  (2000 frames, 0.067 s CPU)
+sgr flood, 4 KiB reads            31.70 us per frame     3968 bytes per frame  (2000 frames, 0.063 s CPU)
+unicode flood, 4 KiB reads        50.64 us per frame     7141 bytes per frame  (2000 frames, 0.101 s CPU)
+
+$ /usr/bin/time -f "peak_rss_kib %M" afterglow_vtbench --reflow 1 CASE
+long ascii 300-3000      history 100000 rows filled, 71120 after resizes, 19 MB input
+long ascii 300-3000      resize CPU median    24.21 ms  p95    32.41 ms  (medians of 1 runs, 24 resizes each)
+peak_rss_kib 55292
+long rich 300-3000       history 100000 rows filled, 71076 after resizes, 34 MB input
+long rich 300-3000       resize CPU median    91.84 ms  p95   100.73 ms  (medians of 1 runs, 24 resizes each)
+peak_rss_kib 288220
