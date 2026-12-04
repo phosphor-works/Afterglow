@@ -242,6 +242,7 @@ struct Builder
             return {};
         if (!permissions.isObject())
             return QStringLiteral("permissions must map each permission to the reason that the package needs it");
+        out.declaresPermissions = true;
         static const QStringList Known = packagePermissionNames();
         const QJsonObject declared = permissions.toObject();
         for (auto it = declared.begin(); it != declared.end(); ++it) {
@@ -293,8 +294,8 @@ struct Builder
         if (!expected.isEmpty() && release != expected)
             return refused(
                 QStringLiteral("version is %1, but the package that depends on it declares %2").arg(release, expected));
-        if (manifest.value(QStringLiteral("api_version")) != QJsonValue(1))
-            return refused(QStringLiteral("api_version must be 1"));
+        if (manifest.value(QStringLiteral("api_version")) != QJsonValue(ScriptApiVersion))
+            return refused(QStringLiteral("api_version must be %1").arg(ScriptApiVersion));
         if (!declared.isObject())
             return refused(QStringLiteral("modules must map module names to files"));
         if (!validName(entry))

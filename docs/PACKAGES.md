@@ -95,7 +95,33 @@ As a result, a syntax error names the module that contains it, as for a single-f
 
 A package declares the permissions that it uses, each with a reason.
 `afterglow pkg info` shows them, and `afterglow pkg enable` shows them and asks before it turns the package on.
-Afterglow does not yet limit a package to the permissions that it declares.
+
+Each script has a grant: the permissions that it has.
+
+| Script | Grant |
+| --- | --- |
+| A bundled or installed package | The permissions that its manifest declares. A manifest with no `permissions` field gets none. |
+| A package of a scripts directory, with a `permissions` field | The permissions that its manifest declares |
+| A package of a scripts directory, with no `permissions` field | Full trust: every permission |
+| A single-file script | Full trust: every permission |
+
+The dependencies of a package run in its sandbox, so they have its grant.
+`afterglow.host` gives a script its grant, and `afterglow ctl scripts` shows it in `full_trust` and `permissions`.
+Afterglow does not yet limit a script to its grant.
+
+```lua
+if not table.find(afterglow.host.permissions, "process") then
+    return afterglow.log("Git status needs the process permission")
+end
+```
+
+| Field of `afterglow.host` | Value |
+| --- | --- |
+| `api` | The version of the script API: `1`. A manifest declares the same number in `api_version`. |
+| `full_trust` | `true` when the script has every permission, also those that a later version adds |
+| `permissions` | The names of the permissions that the script has, in the order of the table below |
+
+`afterglow.host` and its `permissions` list are frozen: a script cannot change them.
 
 | Permission | What it lets the package do |
 | --- | --- |

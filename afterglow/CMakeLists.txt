@@ -224,6 +224,7 @@ qt_add_library(afterglow_scripting STATIC src/scripting/ScriptHost.cpp src/scrip
     src/scripting/ScriptTasks.cpp src/scripting/ScriptTasks.h
     src/scripting/ScriptPackage.cpp src/scripting/ScriptPackage.h
     src/scripting/PackageCatalog.cpp src/scripting/PackageCatalog.h
+    src/scripting/ScriptPermissions.cpp src/scripting/ScriptPermissions.h
     src/scripting/ScriptState.cpp src/scripting/ScriptState.h)
 target_include_directories(afterglow_scripting PUBLIC src)
 target_link_libraries(afterglow_scripting PUBLIC afterglow_paths afterglow_overlayspec PhosphorScripting::PhosphorScripting PhosphorFsLoader::PhosphorFsLoader

@@ -1489,7 +1489,8 @@ The [creation example](../examples/scripts/create-and-title.luau) uses launch op
 
 ## Diagnostics
 
-`afterglow ctl scripts` reports `id`, `name`, `path`, `version`, `status`, `error`, `disabled_reason`, `calls`, `handler_errors`, `effect_errors` and `last_error`.
+`afterglow ctl scripts` reports `id`, `name`, `path`, `version`, `full_trust`, `permissions`, `status`, `error`, `disabled_reason`, `calls`, `handler_errors`, `effect_errors` and `last_error`.
+`full_trust` and `permissions` are the grant of a loaded script, as `afterglow.host` gives it (see [permissions](PACKAGES.md#permissions)).
 `error` is the load error of a `failed` or `last-good` script, why a script is `superseded`, or why a script is `disabled`. Else it is empty.
 For a `disabled` script whose file changed and does not load, `error` is the load error. `disabled_reason` always tells why a script was disabled.
 `version` is the package version. A single-file script has none.
@@ -1576,6 +1577,7 @@ The [typed declarations](../afterglow/src/scripting/afterglow.d.luau) give the s
 
 | Helper | Signature |
 | --- | --- |
+| `afterglow.host` | `{ api: number, full_trust: boolean, permissions: { string } }`, a frozen table, not a function (see [permissions](PACKAGES.md#permissions)) |
 | `afterglow.panes` | `(state: State, scope: ("all" \| "pane" \| "tab" \| "window")?, anchor: PaneRef?) -> { Pane }` |
 | `afterglow.await` | `(effect: Effect) -> (any?, OperationError?, ResultEvent)` |
 | `afterglow.await_all` | `(effects: { Effect }) -> { ResultEvent }` |
