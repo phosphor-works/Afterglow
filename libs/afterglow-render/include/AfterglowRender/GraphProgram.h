@@ -24,8 +24,9 @@ namespace AfterglowRender {
 // A render graph: passes that a caller builds at run time, with targets of
 // their own that keep their contents from frame to frame. The fields mirror
 // the GraphSpec type of the script API. PostChain runs a graph as one step of
-// a pane's own chain (PostChain::setPaneChains), and keeps its targets and
-// storage buffers in a GraphState that outlives the program.
+// a chain: a pane's own chain (PostChain::setPaneChains), or a chain of the
+// window (PostChain::setChains). It keeps the targets and storage buffers in
+// a GraphState that outlives the program.
 
 /// The pixel format of a graph target.
 enum class GraphFormat : std::uint8_t {
@@ -46,6 +47,10 @@ struct GraphTarget
     /// Keeps the last frame, for inputs with previous. The target then has
     /// two textures.
     bool feedback = false;
+    /// The samples of each pixel while a mesh pass draws it: 1, 2, 4 or 8.
+    /// With more than 1, the pass draws into a multisampled texture, which
+    /// resolves into the target. Only a mesh pass writes such a target.
+    int samples = 1;
 };
 
 /// A storage buffer of a graph: bytes that its passes read as a std430 block,
@@ -101,13 +106,16 @@ struct GraphUniform
 };
 
 /// A pass of a graph. A fragment pass defines vec4 pTerminal(vec2 uv), as a
-/// pack does. A compute pass defines void pCompute(uvec3 id), which runs one
-/// time for each invocation.
+/// pack does. A mesh pass defines vec4 pMesh() in vertex, the clip position
+/// of each vertex, and pTerminal in code, as a mesh pass of a pack does. A
+/// compute pass defines void pCompute(uvec3 id), which runs one time for each
+/// invocation.
 struct GraphPass
 {
     enum class Kind : std::uint8_t {
         Fragment,
-        Compute
+        Compute,
+        Mesh
     };
     QString name; ///< 1 to 32 characters: a-z, 0-9 and _
     Kind kind = Kind::Fragment;
@@ -132,11 +140,31 @@ struct GraphPass
     std::array<std::uint32_t, 3> invocations{};
     /// Compute only: the invocations of one group (local_size_x, y and z).
     std::array<std::uint32_t, 3> localSize{64, 1, 1};
+    /// Mesh only: the vertex stage, which defines vec4 pMesh(). It reads the
+    /// buffers of reads, as the fragment stage does.
+    QByteArray vertex;
+    /// Mesh only: the vertices of one draw, a multiple of 3. With imported
+    /// vertices, 0 or their count.
+    int vertexCount = 0;
+    /// Mesh only: the draws of the mesh, as gl_InstanceIndex. 1 with objects.
+    int instances = 1;
+    /// Mesh only: imported vertices (ShaderProgram::loadObj()), which the
+    /// vertex stage reads as meshPosition, meshNormal and meshUV. Empty: the
+    /// stage makes its vertices from gl_VertexIndex.
+    std::vector<ShaderMeshVertex> vertices;
+    /// Mesh only: the objects of the mesh, each a range of the imported
+    /// vertices with a transform in the scene block (terminal_scene.glsl).
+    std::vector<ShaderSceneObject> objects;
 };
 
 struct GraphSpec
 {
     QString id; ///< for messages
+    /// In a background chain of the window: one graph for the whole window.
+    /// Its passes before the last run one time in each frame on the window
+    /// canvas, and its last pass draws each visible pane in window
+    /// coordinates, as a windowBackground pack does.
+    bool windowBackground = false;
     /// #include "name" resolves here, and nowhere else.
     std::map<QString, QByteArray> includes;
     /// #include <name> resolves here, after the terminal contract.
@@ -201,6 +229,11 @@ inline constexpr std::uint32_t LocalSize = 1024;
 inline constexpr std::uint32_t Groups = 65535;
 inline constexpr std::uint64_t PassInvocations = 16'777'216; ///< of one compute pass
 inline constexpr std::uint64_t GraphInvocations = 67'108'864; ///< of all compute passes of a graph
+/// The vertices of one draw of a mesh pass, the draws, and the vertices of
+/// all draws together: the limits of mesh passes in packs.
+inline constexpr int MeshVertices = MaxMeshVertices;
+inline constexpr int MeshInstances = MaxMeshInstances;
+inline constexpr qint64 MeshDrawnVertices = MaxMeshDrawnVertices;
 /// The copies that Qt keeps of a storage buffer for its writes, one for each
 /// frame in flight. Each copy is as large as the buffer, so the memory limit
 /// counts a buffer 1 + StagingCopies times.
@@ -353,8 +386,10 @@ public:
                });
     }
     /// The GPU memory that the graph holds on a canvas of @p canvas pixels,
-    /// for GraphMemory: each target (two textures with feedback), and each
-    /// storage buffer with its staging copies (GraphLimits::StagingCopies).
+    /// for GraphMemory: each target (two textures with feedback), each
+    /// storage buffer with its staging copies (GraphLimits::StagingCopies),
+    /// and for each mesh pass its depth buffer, its multisampled textures and
+    /// its imported vertices.
     std::uint64_t memory(QSize canvas) const;
 
 private:

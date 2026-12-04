@@ -574,11 +574,20 @@ private:
     std::map<BufferKey, std::array<std::unique_ptr<BufferState>, MaxShaderBuffers>> m_buffers;
     std::set<std::tuple<const ShaderProgram*, int, int>> m_bufferInstances;
     /// Runs the passes of graph @p program before its last one, over
-    /// @p region, one time in each frame (GraphState::stepped). Returns the
+    /// @p region, one time in each frame (GraphState::stepped). @p scope
+    /// keys its state: by pane, or one state for the window. Returns the
     /// inputs of the last pass, which the caller draws as the step's program,
     /// or nothing when the graph cannot run: the step then shows its input.
     std::optional<BufferInputs> runGraph(RenderFrame& frame, const ShaderProgram& program, int input,
-                                         const ShaderRegionState& region, const ShaderFrameTime& time, int& ubo);
+                                         const ShaderRegionState& region, const ShaderFrameTime& time, int& ubo,
+                                         GraphStateKey::Scope scope);
+    /// The inputs of one step of a configured chain over @p regions: the
+    /// buffers of a pack (runBuffers()), or the passes of a graph. Sets
+    /// @p drawn to the program that each region draws: the step's program, or
+    /// the passthrough where a graph cannot run.
+    std::vector<BufferInputs> runStep(RenderFrame& frame, const ShaderProgram& program, int scope, int step, int input,
+                                      const std::vector<ShaderRegionState>& regions, const ShaderFrameTime& time,
+                                      int& ubo, std::vector<const ShaderProgram*>& drawn);
     /// A storage buffer of 16 bytes for the layouts of pipelines that bind
     /// graph buffers. No pass reads it.
     QRhiBuffer* layoutStorage();
@@ -595,11 +604,13 @@ private:
     void clearGraphBuffer(RenderFrame& frame, QRhiBuffer* buffer, std::uint32_t bytes);
     QShader m_clearShader;
     std::unique_ptr<QRhiComputePipeline> m_clearPipeline;
-    /// The render-pass descriptor of a graph pass with these formats, shared
-    /// by every graph. Declared before m_graphs: their targets use them.
-    QRhiRenderPassDescriptor* graphPass(QRhiTextureRenderTarget* target, int color, int aux);
-    std::map<std::pair<int, int>, std::unique_ptr<QRhiRenderPassDescriptor>> m_graphPasses;
+    /// The render-pass descriptor of a graph pass with these formats, sample
+    /// count and depth buffer, shared by every graph. Declared before
+    /// m_graphs: their targets use them.
+    QRhiRenderPassDescriptor* graphPass(QRhiTextureRenderTarget* target, int color, int aux, int samples, bool depth);
+    std::map<std::tuple<int, int, int, bool>, std::unique_ptr<QRhiRenderPassDescriptor>> m_graphPasses;
     struct GraphTargetState;
+    struct GraphMeshState;
     struct GraphStorageState;
     struct GraphState;
     std::map<GraphStateKey, std::unique_ptr<GraphState>> m_graphs;

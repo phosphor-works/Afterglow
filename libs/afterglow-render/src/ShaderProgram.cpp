@@ -497,10 +497,10 @@ std::shared_ptr<ShaderProgram> ShaderProgram::compileStage(const ShaderProgramSo
     }
     const auto& geometry = source.geometry;
     if (!geometry.vertexCode.isEmpty()) {
-        if (!buffers.empty() || geometry.vertexCount < 3 || geometry.vertexCount > 3 * 1024 * 1024
+        if (!buffers.empty() || geometry.vertexCount < 3 || geometry.vertexCount > MaxMeshVertices
             || (geometry.samples != 1 && geometry.samples != 2 && geometry.samples != 4 && geometry.samples != 8)
-            || geometry.vertexCount % 3 || geometry.instances < 1 || geometry.instances > 4096
-            || qint64(geometry.vertexCount) * geometry.instances > 12 * 1024 * 1024
+            || geometry.vertexCount % 3 || geometry.instances < 1 || geometry.instances > MaxMeshInstances
+            || qint64(geometry.vertexCount) * geometry.instances > MaxMeshDrawnVertices
             || (!geometry.vertices.empty() && geometry.vertices.size() != std::size_t(geometry.vertexCount))) {
             if (error)
                 *error = QStringLiteral("Invalid mesh size, instance count or nested passes");
