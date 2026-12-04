@@ -633,6 +633,7 @@ The windows use scale 1.
 | `--sizes` | `1920x1080 3840x2160` | 720×480 to 7680×4320. Give each size only once. |
 | `--cases` | All workloads | See the [workloads](PERFORMANCE.md#workloads) |
 | `--pane-effects` | `phosphor-panes plain-panes off` | The variants of the `panes` case: the pack of `Shaders.paneEffects`, or no pack |
+| `--pane-counts` | `1 4 16 32 64` | The pane counts of the `panes` case. Each value is 1, 4, 16, 32 or 64 |
 | `--wheel-scroll` | `eased immediate` | The variants of the `wheel` case: `Animation.scroll` on (`eased`) and off (`immediate`) |
 | `--paths` | `local mux ssh detached` | The paths of a pane. See [paths](#benchmark-paths). |
 | `--window-history` | The default of `Mux.windowHistory` | 0 to 1,000,000 rows. The history rows that the window keeps of a session pane on the `mux` and `ssh` paths. |
