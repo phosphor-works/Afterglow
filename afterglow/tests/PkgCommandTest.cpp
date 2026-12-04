@@ -286,6 +286,29 @@ TEST_F(PkgCommandTest, ForkCopiesAPackageToChangeItAndUnforkGoesBack)
     EXPECT_TRUE(QFileInfo::exists(m_bundled + QStringLiteral("/fleet/package.json")));
 }
 
+// A bundled or installed package with no permissions field has no
+// permissions. Its copy in the scripts directory, where no field means full
+// trust, gets an empty field, so it keeps that grant. A field that the
+// package has is copied as it is.
+TEST_F(PkgCommandTest, ForkKeepsTheGrantOfThePackage)
+{
+    ASSERT_NO_FATAL_FAILURE(package(m_installed, QStringLiteral("tool")));
+    ASSERT_NO_FATAL_FAILURE(package(m_bundled, QStringLiteral("fleet"), QStringLiteral("1.0.0"), FleetFields));
+    ASSERT_EQ(pkg({QStringLiteral("fork"), QStringLiteral("tool")}).status, 0);
+    ASSERT_EQ(pkg({QStringLiteral("fork"), QStringLiteral("fleet")}).status, 0);
+    const auto manifestOf = [this](const QString& id) {
+        QFile file(m_scripts + QLatin1Char('/') + id + QStringLiteral("/package.json"));
+        EXPECT_TRUE(file.open(QIODevice::ReadOnly));
+        return QJsonDocument::fromJson(file.readAll()).object();
+    };
+    const QJsonObject tool = manifestOf(QStringLiteral("tool"));
+    ASSERT_TRUE(tool.contains(QLatin1String("permissions")));
+    EXPECT_EQ(tool.value(QLatin1String("permissions")).toObject(), QJsonObject());
+    EXPECT_EQ(tool.value(QLatin1String("id")).toString(), QStringLiteral("tool"));
+    EXPECT_EQ(manifestOf(QStringLiteral("fleet")).value(QLatin1String("permissions")),
+              FleetFields.value(QLatin1String("permissions")));
+}
+
 TEST_F(PkgCommandTest, RefusesWhatItDoesNotKnow)
 {
     for (const QStringList& args :

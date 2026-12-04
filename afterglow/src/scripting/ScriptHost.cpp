@@ -165,6 +165,17 @@ struct ScriptHost::Script
     /// Sleeps that have not ended, by timer, with their request IDs.
     QHash<QTimer*, QString> sleeps;
     int callTimeoutMs = CommandCallTimeoutMs; ///< of the running handler; its awaited results resume with it
+    /// Whether a call of @p handler reaches the script: it has the function,
+    /// and the permission that the handler needs (ScriptPermissions::ofHandler).
+    bool handles(const QString& handler) const
+    {
+        // A handler that the map does not name reaches full trust only: a new
+        // event that skips the map fails closed.
+        if (!ScriptPermissions::hasHandler(handler))
+            return grant.fullTrust && engine->hasFunction(module, handler);
+        const QString needed = ScriptPermissions::ofHandler(handler);
+        return (needed.isEmpty() || grant.allows(needed)) && engine->hasFunction(module, handler);
+    }
     /// The last flow ID that the await runtime gave.
     qint64 flowCount() const
     {
@@ -178,7 +189,13 @@ struct ScriptHost::Script
         if (before)
             *before = flowsBefore;
         const CallTimer elapsed;
-        auto outcome = engine->callModule(module, function, args, timeoutMs);
+        // Without terminal.read, the command lines in the events and the
+        // snapshots are blank, as Control.allowReadText blanks them for a client.
+        auto outcome = engine->callModule(module, function,
+                                          grant.allows(QStringLiteral("terminal.read"))
+                                              ? args
+                                              : ScriptPermissions::withoutCommandLines(function, args),
+                                          timeoutMs);
         ++calls;
         lastCallNs = elapsed.nsecsElapsed();
         maxCallNs = std::max(maxCallNs, lastCallNs);
@@ -473,6 +490,18 @@ std::optional<QStringList> command(const QVariant& v)
     return out;
 }
 
+/// Why @p commands do not suit @p grant, or empty: a command that a remote
+/// host can run needs the remote permission.
+QString remoteCommandsProblem(const QList<ScriptCommand>& commands, const PermissionGrant& grant)
+{
+    if (grant.allows(QStringLiteral("remote")))
+        return {};
+    for (const ScriptCommand& command : commands)
+        if (command.remote)
+            return QStringLiteral("Command %1 is remote, which needs the permission remote").arg(command.name);
+    return {};
+}
+
 /// Which fields each kind of effect carries. "pane" falls back to the event's pane.
 struct EffectKind
 {
@@ -560,6 +589,18 @@ const EffectKind Kinds[] = {
     // Its items and at are checked by checkMenu.
     {"menu", true, false, {}, false},
 };
+
+} // namespace
+
+QStringList ScriptHost::effectKinds()
+{
+    QStringList kinds;
+    for (const EffectKind& k : Kinds)
+        kinds << QLatin1String(k.kind);
+    return kinds;
+}
+
+namespace {
 
 constexpr int MaxMenuRows = 256; ///< the rows of a script menu, its submenus and separators included
 constexpr int MaxMenuDepth = 4; ///< the menu and three levels of submenus
@@ -932,12 +973,24 @@ QStringList ScriptHost::performScan(const QStringList& directories)
             seen.insert(key);
             dirs.prepend(*it);
         }
-        const auto inLibrary = [this](const QString& dir) {
-            const QString clean = QDir::cleanPath(QFileInfo(dir).absoluteFilePath());
-            return std::any_of(m_libraryPaths.cbegin(), m_libraryPaths.cend(), [&clean](const QString& library) {
-                return QDir::cleanPath(QFileInfo(library).absoluteFilePath()) == clean;
+        // By where each directory leads: a scripts directory that is a link
+        // to a library directory, or the same directory named twice, holds
+        // packages of the library, which never get full trust.
+        const auto where = [](const QString& dir) {
+            const QFileInfo info(dir);
+            return info.canonicalFilePath().isEmpty() ? QDir::cleanPath(info.absoluteFilePath())
+                                                      : info.canonicalFilePath();
+        };
+        const auto inLibrary = [this, where](const QString& dir) {
+            const QString place = where(dir);
+            return std::any_of(m_libraryPaths.cbegin(), m_libraryPaths.cend(), [&](const QString& library) {
+                return where(library) == place;
             });
         };
+        // Each manifest found in a directory of the library, by the path the
+        // scan gives it. A package folder there that is a link to somewhere
+        // else is still a package of the library: its grant is enforced.
+        QSet<QString> libraryManifests;
         for (const QString& dir : std::as_const(dirs)) {
             // The library holds packages only, which load when they are on.
             const bool library = inLibrary(dir);
@@ -979,6 +1032,8 @@ QStringList ScriptHost::performScan(const QStringList& directories)
                     m_turnedOff.insert(manifest, id);
                 else
                     candidates << manifest;
+                if (library)
+                    libraryManifests.insert(manifest);
             }
         }
         // Highest priority first, so a candidate whose id a winner already
@@ -993,9 +1048,12 @@ QStringList ScriptHost::performScan(const QStringList& directories)
             PermissionGrant grant = fullTrust();
             if (isPackage) {
                 failure = ScriptPackage::read(path, package);
-                // The folder of the manifest is in a directory of the library.
-                grant = packageGrant(package,
-                                     inLibrary(QFileInfo(path).absoluteDir().absolutePath() + QStringLiteral("/..")));
+                // The manifest was found in a directory of the library, or its
+                // folder leads into one (a scripts directory linked to it).
+                grant = packageGrant(
+                    package,
+                    libraryManifests.contains(path)
+                        || inLibrary(QFileInfo(path).absoluteDir().absolutePath() + QStringLiteral("/..")));
                 watched << package.watched;
                 if (failure.isEmpty() && package.id != QFileInfo(path).absoluteDir().dirName())
                     failure = QStringLiteral("Package id must match its directory name");
@@ -1257,7 +1315,7 @@ void ScriptHost::disable(const ScriptPtr& script, const QString& reason)
 void ScriptHost::updateMuxWatch()
 {
     const bool wanted = std::any_of(m_scripts.cbegin(), m_scripts.cend(), [](const ScriptPtr& s) {
-        return !s->disabled && !s->retiring && s->engine->hasFunction(s->module, QStringLiteral("on_mux_changed"));
+        return !s->disabled && !s->retiring && s->handles(QStringLiteral("on_mux_changed"));
     });
     if (wanted == m_muxWatched)
         return;
@@ -1364,6 +1422,8 @@ ScriptHost::ScriptPtr ScriptHost::load(const QString& path, const QByteArray& so
     if (error.isEmpty() && !script->commands.isEmpty()
         && !script->engine->hasFunction(script->module, QStringLiteral("run_command")))
         error = QStringLiteral("A script with commands needs a run_command function");
+    if (error.isEmpty())
+        error = remoteCommandsProblem(script->commands, grant);
     if (!error.isEmpty()) {
         m_loadErrors[path] = loggable(error, MaxLogCharacters);
         qCWarning(lcScripts).noquote() << path << m_loadErrors.value(path);
@@ -1621,7 +1681,10 @@ quint64 ScriptHost::startCommand(const CommandRequest& request, CommandSink sink
     // A remote host sees only the commands that declare remote: for it, the
     // others do not exist, and neither do the scripts that have none of them.
     const bool remote = request.source == QLatin1String("remote");
-    if (!script || (remote && (command == script->commands.cend() || !command->remote)))
+    if (!script
+        || (remote
+            && (command == script->commands.cend() || !command->remote
+                || !script->grant.allows(QStringLiteral("remote")))))
         return refuse(QStringLiteral("No command %1 in %2").arg(request.command, request.script), true);
     // Its commands are withdrawn, but it is there: the user can find out why.
     if (script->disabled)
@@ -1879,8 +1942,8 @@ void ScriptHost::dispatchTo(const QString& owner, const QString& handler, quint3
     for (const ScriptPtr& script : m_scripts) {
         if (script->owner == owner) {
             // Only a call that would run counts.
-            if (limited && !script->disabled && !script->retiring
-                && script->engine->hasFunction(script->module, handler) && !admitCallback(*script))
+            if (limited && !script->disabled && !script->retiring && script->handles(handler)
+                && !admitCallback(*script))
                 return;
             // A copy: a reload during the call must not free the script under it.
             const ScriptPtr target = script;
@@ -1902,7 +1965,7 @@ void ScriptHost::dispatch(const QString& handler, quint32 pane, QVariantMap even
     const bool waits = waitingEvent(handler);
     std::vector<ScriptPtr> targets;
     for (const ScriptPtr& s : m_scripts) {
-        if (!s->disabled && !s->retiring && s->engine->hasFunction(s->module, handler) && (waits || admitCallback(*s)))
+        if (!s->disabled && !s->retiring && s->handles(handler) && (waits || admitCallback(*s)))
             targets.push_back(s);
     }
     if (targets.empty()) {
@@ -2161,7 +2224,7 @@ void ScriptHost::emitOwned(const ScriptPtr& script, const QString& handler, QVar
     // timer is active until then. The tasks of a script that stopped are
     // gone already.
     if (script->disabled || script->retiring || std::find(m_scripts.begin(), m_scripts.end(), script) == m_scripts.end()
-        || !script->engine->hasFunction(script->module, handler)) {
+        || !script->handles(handler)) {
         if (taskKey)
             m_tasks->claim(taskKey);
         return;
@@ -2680,6 +2743,8 @@ void ScriptHost::applyEffect(const ScriptPtr& script, const QVariantMap& raw, qu
                 error = problem;
             else if (manifest.size() + runtime.size() > MaxScriptCommands)
                 error = QStringLiteral("A script has at most %1 commands").arg(MaxScriptCommands);
+            else
+                error = remoteCommandsProblem(runtime, script->grant);
             for (ScriptCommand& command : runtime) {
                 if (error.isEmpty() && std::any_of(manifest.cbegin(), manifest.cend(), [&](const ScriptCommand& c) {
                         return c.name == command.name;
@@ -2775,8 +2840,20 @@ void ScriptHost::applyEffect(const ScriptPtr& script, const QVariantMap& raw, qu
         const bool structural = (info->structural && !focusesOnly)
             || (kind == QLatin1String("action")
                 && (!m_callbacks.structuralAction || m_callbacks.structuralAction(str(effect, "name"))));
+        QStringList missing;
+        for (const QString& permission : ScriptPermissions::ofEffect(effect))
+            if (!script->grant.allows(permission))
+                missing << permission;
         if (!error.isEmpty()) {
             // A validation failure must never reach the host callbacks.
+        } else if (!missing.isEmpty()) {
+            // Before the budgets: a refused effect does not count.
+            result.code = QStringLiteral("permission_denied");
+            error = QStringLiteral("%1 needs the permission %2, which %3 does not have")
+                        .arg(kind == QLatin1String("action")
+                                 ? QStringLiteral("action %1").arg(loggable(str(effect, "name"), 64))
+                                 : kind,
+                             missing.join(QStringLiteral(" and ")), script->id);
         } else if (!badNumber.isEmpty()) {
             error = QStringLiteral("%1: %2 must be a number").arg(kind, badNumber);
         } else if (info->pane && effect.value(QStringLiteral("pane")).toUInt() == 0) {

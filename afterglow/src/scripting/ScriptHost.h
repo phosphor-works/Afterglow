@@ -219,6 +219,9 @@ public:
     /// The version of the terminal snapshot in ev.terminal, not of package state.
     static constexpr int SnapshotVersion = 1;
     static constexpr std::size_t MemoryCapBytes = 16u * 1024 * 1024;
+    /// The kinds of effects that the host knows. A test checks each against
+    /// the permission map (ScriptPermissions).
+    static QStringList effectKinds();
 
     explicit ScriptHost(Callbacks callbacks, QObject* parent = nullptr);
     ~ScriptHost() override;

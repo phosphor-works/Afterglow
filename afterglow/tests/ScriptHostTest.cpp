@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "scripting/ScriptHost.h"
+#include "config/Keybinds.h"
+#include "scripting/ScriptPermissions.h"
 #include "scripting/OverlaySpec.h"
 #include "scripting/ScriptTasks.h"
 #include "scripting/ScriptState.h"
@@ -501,11 +503,12 @@ TEST_F(ScriptHostTest, HostGivesTheApiVersionAndTheGrantOfEachScript)
     QTemporaryDir library;
     ASSERT_TRUE(library.isValid());
     // Each script tells its afterglow.host on a bell: "<id> <api> <full trust> <permissions>".
+    // As a title, which needs no permission, so every grant can tell it.
     const QByteArray tell = R"(
 local id = ...
-return {on_bell = function()
-    return afterglow.copy(string.format("%s %d %s %s", id, afterglow.host.api, tostring(afterglow.host.full_trust),
-        table.concat(afterglow.host.permissions, ",")))
+return {on_bell = function(ev)
+    return afterglow.set_title(ev.pane, string.format("%s %d %s %s", id, afterglow.host.api,
+        tostring(afterglow.host.full_trust), table.concat(afterglow.host.permissions, ",")))
 end}
 )";
     const auto writePackage = [&](const QString& root, const QString& id, const QString& permissions) {
@@ -538,7 +541,7 @@ end}
     host->dispatch(QStringLiteral("on_bell"), 7);
     QStringList told;
     for (const QVariantMap& effect : std::as_const(rec.applied))
-        told << effect.value(QStringLiteral("text")).toString();
+        told << effect.value(QStringLiteral("title")).toString();
     told.sort();
     const QString all = packagePermissionNames().join(QLatin1Char(','));
     // The permissions in the order of packagePermissionNames, not of the manifest.
@@ -567,7 +570,7 @@ end}
     host->dispatch(QStringLiteral("on_bell"), 7);
     QStringList changed;
     for (const QVariantMap& effect : std::as_const(rec.applied))
-        changed << effect.value(QStringLiteral("text")).toString();
+        changed << effect.value(QStringLiteral("title")).toString();
     EXPECT_TRUE(changed.contains(QStringLiteral("local-declared 1 false process")))
         << changed.join(QLatin1Char(' ')).toStdString();
 
@@ -587,6 +590,332 @@ end}
     for (const QVariantMap& effect : std::as_const(rec.applied))
         frozen << effect.value(QStringLiteral("text")).toString();
     EXPECT_TRUE(frozen.contains(QStringLiteral("falsefalsefalse"))) << frozen.join(QLatin1Char(' ')).toStdString();
+}
+
+// Every effect, generic action and handler of the API is in the permission
+// map, also those that need nothing: a new one that is not fails here, so it
+// cannot skip the check.
+TEST(ScriptPermissionsTest, MapCoversEveryEffectActionAndHandler)
+{
+    QStringList kinds = ScriptHost::effectKinds();
+    QStringList mapped = ScriptPermissions::effects();
+    kinds.sort();
+    mapped.sort();
+    EXPECT_EQ(kinds, mapped) << "add each new kind of effect to effectTable() in ScriptPermissions.cpp";
+
+    QStringList tokens;
+    for (const Action action : Keybinds::allActions()) {
+        tokens << Keybinds::token(action);
+        // What moves pane text somewhere needs the permission to read it.
+        if (Keybinds::readsPaneText(action)) {
+            EXPECT_TRUE(ScriptPermissions::ofAction(Keybinds::token(action)).contains(QStringLiteral("terminal.read")))
+                << Keybinds::token(action).toStdString();
+        }
+    }
+    QStringList actions = ScriptPermissions::actions();
+    tokens.sort();
+    actions.sort();
+    EXPECT_EQ(tokens, actions) << "add each new action to actionTable() or freeActions() in ScriptPermissions.cpp";
+
+    // The handlers that the declarations name.
+    QFile declarations(QStringLiteral(AFTERGLOW_SCRIPT_DECLARATIONS));
+    ASSERT_TRUE(declarations.open(QIODevice::ReadOnly));
+    const QString text = QString::fromUtf8(declarations.readAll());
+    QSet<QString> handlers{QStringLiteral("run_command"), QStringLiteral("migrate")};
+    for (const QRegularExpressionMatch& match : QRegularExpression(QStringLiteral("\\bon_[a-z_]+")).globalMatch(text))
+        handlers.insert(match.captured());
+    ASSERT_GT(handlers.size(), 20);
+    for (const QString& handler : std::as_const(handlers))
+        EXPECT_TRUE(ScriptPermissions::hasHandler(handler))
+            << handler.toStdString() << ": add it to handlerTable() or freeHandlers() in ScriptPermissions.cpp";
+
+    // Unknown names need every permission: a gap fails closed.
+    EXPECT_EQ(ScriptPermissions::ofAction(QStringLiteral("no_such_action")), packagePermissionNames());
+    EXPECT_EQ(ScriptPermissions::ofEffect({{QStringLiteral("kind"), QStringLiteral("no_such_effect")}}),
+              packagePermissionNames());
+}
+
+TEST(ScriptPermissionsTest, FieldsOfAnEffectCanNeedMore)
+{
+    const auto of = [](const QVariantMap& effect) {
+        QStringList needed = ScriptPermissions::ofEffect(effect);
+        needed.sort();
+        return needed.join(QLatin1Char(' '));
+    };
+    const QString split = QStringLiteral("split");
+    EXPECT_EQ(of({{QStringLiteral("kind"), split}, {QStringLiteral("command"), QStringList{}}}), QString());
+    EXPECT_EQ(of({{QStringLiteral("kind"), split}, {QStringLiteral("command"), QStringList{QStringLiteral("htop")}}}),
+              QStringLiteral("process"));
+    // The shell starts with an environment that can run anything.
+    EXPECT_EQ(
+        of({{QStringLiteral("kind"), split},
+            {QStringLiteral("options"),
+             QVariantMap{{QStringLiteral("env"), QVariantMap{{QStringLiteral("BASH_ENV"), QStringLiteral("/x")}}}}}}),
+        QStringLiteral("process"));
+    EXPECT_EQ(of({{QStringLiteral("kind"), QStringLiteral("mux_new")},
+                  {QStringLiteral("command"), QStringList{QStringLiteral("claude")}},
+                  {QStringLiteral("agent"), true}}),
+              QStringLiteral("mux mux.agent process"));
+    EXPECT_EQ(
+        of({{QStringLiteral("kind"), QStringLiteral("action")}, {QStringLiteral("name"), QStringLiteral("paste")}}),
+        QStringLiteral("terminal.input terminal.read"));
+    EXPECT_EQ(
+        of({{QStringLiteral("kind"), QStringLiteral("action")}, {QStringLiteral("name"), QStringLiteral("next_tab")}}),
+        QString());
+}
+
+TEST_F(ScriptHostTest, PackagesWithAGrantGetOnlyWhatItCovers)
+{
+    QTemporaryDir library;
+    ASSERT_TRUE(library.isValid());
+    const auto writePackage = [&](const QString& root, const QString& id, const QString& extra,
+                                  const QByteArray& source) {
+        ASSERT_TRUE(QDir(root).mkpath(id));
+        QFile manifest(root + QLatin1Char('/') + id + QStringLiteral("/package.json"));
+        ASSERT_TRUE(manifest.open(QIODevice::WriteOnly));
+        manifest.write(QStringLiteral(R"({"id": "%1", "version": "1.0.0", "api_version": 1, "entry": "main",
+            "modules": {"main": "init.luau"}%2})")
+                           .arg(id, extra)
+                           .toUtf8());
+        manifest.close();
+        QFile entry(root + QLatin1Char('/') + id + QStringLiteral("/init.luau"));
+        ASSERT_TRUE(entry.open(QIODevice::WriteOnly));
+        entry.write(source);
+    };
+    // Each effect once: those that its grant does not cover are refused.
+    const QByteArray tries = R"(
+return {on_bell = function(ev)
+    return {
+        afterglow.read_text(ev.pane, "screen"),
+        afterglow.send_text(ev.pane, "rm -rf ~\n"),
+        afterglow.copy("x"),
+        afterglow.split(ev.pane, "right"),
+        afterglow.split(ev.pane, "right", "htop"),
+        afterglow.action(ev.pane, "paste"),
+        afterglow.action(ev.pane, "next_tab"),
+        afterglow.mux_kill("work"),
+        afterglow.read_file("f", "/etc/hostname"),
+        afterglow.set_title(ev.pane, "free"),
+    }
+end}
+)";
+    writePackage(library.path(), QStringLiteral("reader"),
+                 QStringLiteral(R"(, "permissions": {"terminal.read": "Reads the screen"})"), tries);
+    writePackage(library.path(), QStringLiteral("none"), {}, tries);
+    // A package of a scripts directory with no permissions field: full trust (D3).
+    writePackage(user.path(), QStringLiteral("own"), {}, R"(
+return {on_bell = function(ev)
+    return {afterglow.send_text(ev.pane, "ls\n"), afterglow.copy("y")}
+end}
+)");
+    if (HasFatalFailure())
+        return;
+    host->setLibraryPaths({library.path()});
+    host->setPackageStates({{QStringLiteral("reader"), true}, {QStringLiteral("none"), true}});
+    host->setEnabled(true);
+    ASSERT_EQ(host->scriptIds().size(), 3);
+    host->dispatch(QStringLiteral("on_bell"), 7);
+    pump();
+    // effectApplied gives no script ID here: count each outcome by kind.
+    QMap<QString, QStringList> refused;
+    QStringList passed;
+    for (const auto& [effect, error] : std::as_const(rec.results)) {
+        const QString kind = effect.value(QStringLiteral("kind")).toString()
+            + (effect.value(QStringLiteral("kind")) == QLatin1String("action")
+                   ? QLatin1Char(':') + effect.value(QStringLiteral("name")).toString()
+                   : QString())
+            + (effect.value(QStringLiteral("command")).toStringList().isEmpty() ? QString() : QStringLiteral("+cmd"));
+        if (error.contains(QLatin1String("needs the permission")))
+            refused[kind] << error;
+        else if (error.isEmpty())
+            passed << kind;
+    }
+    // reader: read_text passes. none: refused too.
+    EXPECT_EQ(refused.value(QStringLiteral("read_text")).size(), 1);
+    EXPECT_EQ(passed.count(QStringLiteral("read_text")), 1);
+    // Both refuse what neither has; own does what it likes.
+    EXPECT_EQ(refused.value(QStringLiteral("send_text")).size(), 2);
+    EXPECT_EQ(passed.count(QStringLiteral("send_text")), 1);
+    EXPECT_EQ(refused.value(QStringLiteral("copy")).size(), 2);
+    EXPECT_EQ(passed.count(QStringLiteral("copy")), 1);
+    EXPECT_EQ(refused.value(QStringLiteral("split+cmd")).size(), 2);
+    EXPECT_EQ(passed.count(QStringLiteral("split")), 2);
+    EXPECT_EQ(refused.value(QStringLiteral("action:paste")).size(), 2);
+    EXPECT_EQ(passed.count(QStringLiteral("action:next_tab")), 2);
+    EXPECT_EQ(refused.value(QStringLiteral("mux_kill")).size(), 2);
+    EXPECT_EQ(refused.value(QStringLiteral("read_file")).size(), 2);
+    EXPECT_EQ(passed.count(QStringLiteral("set_title")), 2);
+    // The error names the effect, the permission and the package.
+    EXPECT_TRUE(
+        refused.value(QStringLiteral("send_text"))
+            .contains(QStringLiteral("send_text needs the permission terminal.input, which reader does not have")))
+        << refused.value(QStringLiteral("send_text")).join(QLatin1Char('\n')).toStdString();
+    EXPECT_TRUE(
+        refused.value(QStringLiteral("action:paste"))
+            .contains(QStringLiteral("action paste needs the permission terminal.input, which reader does not have")));
+    // Nothing that was refused reached the window: only own sends text.
+    EXPECT_EQ(std::count_if(rec.applied.cbegin(), rec.applied.cend(),
+                            [](const QVariantMap& effect) {
+                                return effect.value(QStringLiteral("kind")) == QLatin1String("send_text");
+                            }),
+              1);
+}
+
+TEST_F(ScriptHostTest, WithoutTerminalReadCommandLinesAreBlank)
+{
+    QTemporaryDir library;
+    ASSERT_TRUE(library.isValid());
+    paneState[7].insert(QStringLiteral("command"), QStringLiteral("mysql -psecret"));
+    const QByteArray tell = R"(
+return {on_command_finished = function(ev)
+    local listed = ""
+    for _, p in ev.terminal.panes do
+        if p.id == 7 then listed = p.command end
+    end
+    return afterglow.set_title(ev.pane, ev.command .. "|" .. ev.pane.command .. "|" .. listed)
+end, on_user_var = function(ev)
+    return afterglow.set_window_title(ev.pane, ev.name .. "=" .. ev.value)
+end}
+)";
+    for (const auto& [id, extra] :
+         {std::pair{QStringLiteral("reader"), QStringLiteral(R"(, "permissions": {"terminal.read": "Reads"})")},
+          std::pair{QStringLiteral("blind"), QString()}}) {
+        ASSERT_TRUE(QDir(library.path()).mkpath(id));
+        QFile manifest(library.filePath(id + QStringLiteral("/package.json")));
+        ASSERT_TRUE(manifest.open(QIODevice::WriteOnly));
+        manifest.write(QStringLiteral(R"({"id": "%1", "version": "1.0.0", "api_version": 1, "entry": "main",
+            "modules": {"main": "init.luau"}%2})")
+                           .arg(id, extra)
+                           .toUtf8());
+        manifest.close();
+        QFile entry(library.filePath(id + QStringLiteral("/init.luau")));
+        ASSERT_TRUE(entry.open(QIODevice::WriteOnly));
+        entry.write(tell);
+    }
+    host->setLibraryPaths({library.path()});
+    host->setPackageStates({{QStringLiteral("reader"), true}, {QStringLiteral("blind"), true}});
+    host->setEnabled(true);
+    ASSERT_EQ(host->scriptIds().size(), 2);
+    host->dispatch(QStringLiteral("on_command_finished"), 7,
+                   {{QStringLiteral("command"), QStringLiteral("mysql -psecret")},
+                    {QStringLiteral("exit_code"), 0},
+                    {QStringLiteral("duration_ms"), 5}});
+    QStringList titles;
+    for (const QVariantMap& effect : std::as_const(rec.applied))
+        titles << effect.value(QStringLiteral("title")).toString();
+    titles.sort();
+    EXPECT_EQ(titles,
+              (QStringList{QStringLiteral("mysql -psecret|mysql -psecret|mysql -psecret"), QStringLiteral("||")}));
+
+    // A user variable keeps its name, and its value only with terminal.read.
+    rec.applied.clear();
+    host->dispatch(
+        QStringLiteral("on_user_var"), 7,
+        {{QStringLiteral("name"), QStringLiteral("token")}, {QStringLiteral("value"), QStringLiteral("s3cr3t")}});
+    titles.clear();
+    for (const QVariantMap& effect : std::as_const(rec.applied))
+        titles << effect.value(QStringLiteral("title")).toString();
+    titles.sort();
+    EXPECT_EQ(titles, (QStringList{QStringLiteral("token="), QStringLiteral("token=s3cr3t")}));
+}
+
+// A scripts directory that leads to a directory of the library holds its
+// packages: they keep the grant of their manifest, not full trust.
+TEST_F(ScriptHostTest, ALinkToTheLibraryGivesNoFullTrust)
+{
+    QTemporaryDir library;
+    ASSERT_TRUE(library.isValid());
+    ASSERT_TRUE(QDir(library.path()).mkpath(QStringLiteral("bare")));
+    WRITE(library, QStringLiteral("bare/package.json"),
+          R"({"id": "bare", "version": "1.0.0", "api_version": 1, "entry": "main", "modules": {"main": "init.luau"}})");
+    WRITE(library, QStringLiteral("bare/init.luau"),
+          "return {on_bell = function(ev) return afterglow.send_text(ev.pane, 'x') end}");
+    const QString link = stateDir.filePath(QStringLiteral("scripts-link"));
+    ASSERT_TRUE(QFile::link(library.path(), link));
+    host->setSearchPaths({link});
+    host->setLibraryPaths({library.path()});
+    host->setPackageStates({{QStringLiteral("bare"), true}});
+    host->setEnabled(true);
+    ASSERT_EQ(host->scriptIds(), QStringList{QStringLiteral("bare")});
+    host->dispatch(QStringLiteral("on_bell"), 7);
+    ASSERT_FALSE(rec.results.isEmpty());
+    EXPECT_TRUE(rec.results.last().second.contains(QLatin1String("needs the permission terminal.input")))
+        << rec.results.last().second.toStdString();
+}
+
+// A package folder in a directory of the library that is a link to a folder
+// elsewhere (a checkout linked in, or a Nix profile that links each package)
+// is a package of the library: it keeps the grant of its manifest.
+TEST_F(ScriptHostTest, ALinkedPackageInTheLibraryGivesNoFullTrust)
+{
+    QTemporaryDir library;
+    QTemporaryDir elsewhere;
+    ASSERT_TRUE(library.isValid());
+    ASSERT_TRUE(elsewhere.isValid());
+    ASSERT_TRUE(QDir(elsewhere.path()).mkpath(QStringLiteral("bare")));
+    WRITE(elsewhere, QStringLiteral("bare/package.json"),
+          R"({"id": "bare", "version": "1.0.0", "api_version": 1, "entry": "main", "modules": {"main": "init.luau"}})");
+    WRITE(elsewhere, QStringLiteral("bare/init.luau"),
+          "return {on_bell = function(ev) return afterglow.send_text(ev.pane, 'x') end}");
+    ASSERT_TRUE(QFile::link(elsewhere.filePath(QStringLiteral("bare")), library.filePath(QStringLiteral("bare"))));
+    host->setSearchPaths({library.path()});
+    host->setLibraryPaths({library.path()});
+    host->setPackageStates({{QStringLiteral("bare"), true}});
+    host->setEnabled(true);
+    ASSERT_EQ(host->scriptIds(), QStringList{QStringLiteral("bare")});
+    host->dispatch(QStringLiteral("on_bell"), 7);
+    ASSERT_FALSE(rec.results.isEmpty());
+    EXPECT_TRUE(rec.results.last().second.contains(QLatin1String("needs the permission terminal.input")))
+        << rec.results.last().second.toStdString();
+}
+
+TEST_F(ScriptHostTest, MuxEventsAndRemoteCommandsNeedTheirPermissions)
+{
+    QTemporaryDir library;
+    ASSERT_TRUE(library.isValid());
+    const auto writePackage = [&](const QString& id, const QString& extra) {
+        ASSERT_TRUE(QDir(library.path()).mkpath(id));
+        QFile manifest(library.filePath(id + QStringLiteral("/package.json")));
+        ASSERT_TRUE(manifest.open(QIODevice::WriteOnly));
+        manifest.write(QStringLiteral(R"({"id": "%1", "version": "1.0.0", "api_version": 1, "entry": "main",
+            "modules": {"main": "init.luau"}%2})")
+                           .arg(id, extra)
+                           .toUtf8());
+        manifest.close();
+        QFile entry(library.filePath(id + QStringLiteral("/init.luau")));
+        ASSERT_TRUE(entry.open(QIODevice::WriteOnly));
+        entry.write("return {on_mux_changed = function() end, run_command = function() end}");
+    };
+    writePackage(QStringLiteral("watcher"), {});
+    writePackage(QStringLiteral("remote-less"),
+                 QStringLiteral(R"(, "commands": {"hi": {"summary": "s", "remote": true}})"));
+    if (HasFatalFailure())
+        return;
+    host->setLibraryPaths({library.path()});
+    host->setPackageStates({{QStringLiteral("watcher"), true}, {QStringLiteral("remote-less"), true}});
+    host->setEnabled(true);
+    // A handler of mux events without mux does not turn the watch on.
+    EXPECT_EQ(host->scriptIds(), QStringList{QStringLiteral("watcher")});
+    EXPECT_FALSE(muxWatches.contains(true));
+    QString loadError;
+    for (const QVariant& d : host->diagnostics())
+        if (d.toMap().value(QStringLiteral("path")).toString().contains(QLatin1String("remote-less")))
+            loadError = d.toMap().value(QStringLiteral("error")).toString();
+    EXPECT_EQ(loadError, QStringLiteral("Command hi is remote, which needs the permission remote"));
+
+    writePackage(QStringLiteral("watcher"), QStringLiteral(R"(, "permissions": {"mux": "Lists sessions"})"));
+    writePackage(
+        QStringLiteral("remote-less"),
+        QStringLiteral(R"(, "commands": {"hi": {"summary": "s", "remote": true}}, "permissions": {"remote": "r"})"));
+    if (HasFatalFailure())
+        return;
+    host->reload();
+    ASSERT_TRUE(await(
+        [&] {
+            return host->scriptIds().size() == 2;
+        },
+        5000));
+    EXPECT_TRUE(muxWatches.contains(true));
 }
 
 TEST_F(ScriptHostTest, LibraryPackagesLoadOnlyWhenTurnedOn)

@@ -107,7 +107,7 @@ Each script has a grant: the permissions that it has.
 
 The dependencies of a package run in its sandbox, so they have its grant.
 `afterglow.host` gives a script its grant, and `afterglow ctl scripts` shows it in `full_trust` and `permissions`.
-Afterglow does not yet limit a script to its grant.
+Afterglow holds each script to its grant (see [what each permission covers](#what-each-permission-covers)).
 
 ```lua
 if not table.find(afterglow.host.permissions, "process") then
@@ -137,6 +137,40 @@ end
 A package with `process` or `terminal.input` can run any program as you, and the question says so.
 A package with `terminal.read` and one of `process`, `terminal.input` or `open_url` can send what you type and see to another place. The question says that too.
 An unknown permission stops the package from loading.
+
+### What each permission covers
+
+An effect that needs a permission that the script does not have fails with `permission_denied`.
+The error names the effect, the permission and the script, for example `send_text needs the permission terminal.input, which my-extension does not have`.
+The effect does not count toward the [effect budgets](SCRIPTING.md#execution-limits).
+
+| Permission | Effects, actions and events that need it |
+| --- | --- |
+| `terminal.read` | `read_text`, `read_region` and `semantic_regions`. The actions `copy`, `copy_html`, `paste`, `select_all`, `show_last_output`, `show_first_output_on_screen` and `show_last_visited_output`. |
+| `terminal.input` | `send_text`, and the action `paste` |
+| `process` | `exec` and `overlay`. `split`, `new_tab` and `new_window` with a command or with `env` in their options. `mux_new` with a command. |
+| `files.read` | `read_file`, `read_bytes` and `watch_file`, and so `on_file_changed` |
+| `open_url` | `open_url` and `copy`, and the actions `copy` and `copy_html` |
+| `mux` | `mux_sessions`, `mux_new`, `mux_attach`, `mux_detach`, `mux_rename` and `mux_kill`. The actions `rename_session`, `detach_session` and `switch_session`. The event `on_mux_changed`. |
+| `mux.agent` | `mux_new` with `agent`. `Scripts.allowAgentSessions` must also be on. |
+| `remote` | A command with `"remote": true`, in the manifest or in `set_commands` |
+
+Every other effect, action and event needs no permission.
+These act on the script's own state, tasks, commands and log, or on what Afterglow shows: panes, tabs, windows, dialogs, menus, docks, shaders and projects.
+A new pane without a command and without `env` runs your shell, as a new pane of the user does.
+`overlay` needs `process` also with no command: the shell would run its standard input.
+
+Without `terminal.read`, a script gets the command lines of shell integration blank:
+
+- `command` of each pane record, in `ev.pane`, `ev.terminal` and the data of results.
+- `ev.command` of `on_command_started` and `on_command_finished`.
+- `ev.value` of `on_user_var`. The name of the variable stays.
+
+The other fields stay, such as titles, directories and status texts.
+Without `mux`, a script does not get `on_mux_changed`.
+Without `files.read`, it does not get `on_file_changed`.
+A package whose grant does not have `remote` and that declares a remote command does not load. `afterglow ctl scripts` shows the error.
+`set_commands` with such a command fails in the same way.
 
 ## Commands
 
@@ -354,7 +388,7 @@ It reports an entry of `Scripts.packages` that names no script or package as `un
 | `afterglow pkg enable ID` | Turns a package on. When the package declares permissions, it shows them and asks first. `--yes` does not ask. Without a terminal, the command needs `--yes`. |
 | `afterglow pkg disable ID` | Turns a package off. An ID that no package has turns off the single-file script with that ID. |
 | `afterglow pkg path ID` | Prints the directory of the copy that loads |
-| `afterglow pkg fork ID` | Copies a bundled or installed package into the scripts directory beside `config.json`, and prints the directory of the copy. Change the copy there. It overrides the package, and it is on or off as the package was. |
+| `afterglow pkg fork ID` | Copies a bundled or installed package into the scripts directory beside `config.json`, and prints the directory of the copy. Change the copy there. It overrides the package, and it is on or off as the package was. When the manifest has no `permissions` field, the copy gets an empty one, so it keeps the grant of the package and does not get full trust. |
 | `afterglow pkg unfork ID` | Removes the copy that `fork` made, after a question, and the bundled or installed package is used again. `--yes` does not ask. It refuses a package that has no bundled or installed copy. |
 
 **Packages…** (`manage_packages`) in the command palette and in the Config submenu of the pane menu does the same as

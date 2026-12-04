@@ -51,8 +51,10 @@ endif()
 set_tests_properties(afterglow_session_end PROPERTIES TIMEOUT 60)
 
 qt_add_executable(afterglow_scripting_tests ScriptHostTest.cpp ScriptPackageTest.cpp)
-target_link_libraries(afterglow_scripting_tests PRIVATE afterglow_scripting Afterglow::Proto GTest::gtest)
+# afterglow_config: the generic actions, which the permission map must cover.
+target_link_libraries(afterglow_scripting_tests PRIVATE afterglow_scripting afterglow_config Afterglow::Proto GTest::gtest)
 target_compile_definitions(afterglow_scripting_tests PRIVATE
+    AFTERGLOW_SCRIPT_DECLARATIONS="${PROJECT_SOURCE_DIR}/afterglow/src/scripting/afterglow.d.luau"
     AFTERGLOW_DATA_PACKAGES="${PROJECT_SOURCE_DIR}/data/packages"
     AFTERGLOW_EXAMPLE_PACKAGES="${PROJECT_SOURCE_DIR}/examples/packages"
     AFTERGLOW_EXAMPLE_SCRIPTS="${PROJECT_SOURCE_DIR}/examples/scripts"
