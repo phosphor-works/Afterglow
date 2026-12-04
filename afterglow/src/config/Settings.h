@@ -430,6 +430,8 @@ struct Settings
     /// Bytes of UTF-8 standard output and standard error of one command run (the setting is in KiB).
     qint64 scriptCommandOutputLimit = qint64(16384) << 10;
     int scriptCpuBudget = 250; ///< ms of handler CPU time of one script in each second
+    /// Loop iterations of one invocation of a script graph stage, all its loops together.
+    int scriptGraphLoopLimit = 4096;
     /// Scripts.config: an object of options for each script or package ID,
     /// each at most MaxScriptConfigBytes of JSON, with no null option.
     QVariantMap scriptConfigs;

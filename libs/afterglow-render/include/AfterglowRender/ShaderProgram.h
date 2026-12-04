@@ -222,6 +222,11 @@ struct ShaderProgramSource
     /// pCompute(uvec3 id), and the stage runs in groups of localSize.
     bool computeStage = false;
     std::array<std::uint32_t, 3> localSize{64, 1, 1};
+    /// Internal: a stage of a script graph. After the bake, the guard pass
+    /// gives each loop the invocation's counter (graphLoopLimit()) and
+    /// clamps each index into an array, so the stage cannot run without end
+    /// or reach past a buffer.
+    bool guarded = false;
     ShaderGeometry geometry; ///< internal compiled mesh pass
     bool highDynamicRange = false; ///< metadata `highDynamicRange`: keep values above 1 between passes
     float settleSeconds = 2.0f; ///< metadata `settleSeconds`: see ShaderProgram::settleSeconds()
@@ -315,6 +320,13 @@ public:
     static constexpr int MaxBakeCacheEntries = 256;
     /// The stages that were baked, not taken from the cache, in this process.
     static std::uint64_t bakeCount();
+    /// The loop iterations that one invocation of a script graph stage runs
+    /// in all its loops together (the setting Scripts.graphLoopLimit). Each
+    /// loop ends when the invocation reaches it. It applies to the stages
+    /// that bake after the call: a stage keeps the limit that it baked with.
+    static void setGraphLoopLimit(std::uint32_t limit);
+    static std::uint32_t graphLoopLimit();
+    static constexpr std::uint32_t DefaultGraphLoopLimit = 4096;
     /// Read triangulated OBJ faces (v/vt/vn, negative indices supported).
     static bool loadObj(const QByteArray& data, ShaderGeometry& geometry, QString* error);
     /// The world and normal matrices of @p objects at @p time seconds, with

@@ -7460,6 +7460,205 @@ TEST_F(Render, AGraphWithComputeDoesNotRunWhileComputeIsOffAndKeepsItsState)
 
 namespace {
 
+/// Compiles @p spec with the loop limit @p limit, then sets the default again.
+ShaderProgramPtr guardedGraph(const GraphSpec& spec, std::uint64_t id, std::uint32_t limit)
+{
+    ShaderProgram::setGraphLoopLimit(limit);
+    QString error;
+    auto program = ShaderProgram::compileGraph(spec, id, &error);
+    ShaderProgram::setGraphLoopLimit(ShaderProgram::DefaultGraphLoopLimit);
+    EXPECT_TRUE(program) << error.toStdString();
+    return program ? program->instance(QStringLiteral("graph-%1").arg(id)) : nullptr;
+}
+
+} // namespace
+
+// The guard pass gives each invocation one loop counter for all its loops:
+// a loop that never ends stops at the limit, a nested one when the two
+// together reach it, and the frame completes.
+TEST_F(Render, ALoopThatNeverEndsStopsAtTheLoopLimitAndItsFrameCompletes)
+{
+    render("\x1b[?25l");
+    const QSize size(Cols * cw, Rows * ch);
+    WindowRenderer::Pane pane{&snapshot, {}};
+    pane.params.id = 1;
+    pane.params.rect = QRect(QPoint(0, 0), size);
+    const auto spec = [](std::uint32_t invocations) {
+        GraphSpec spec;
+        spec.id = QStringLiteral("loops");
+        spec.buffers[QStringLiteral("counts")] =
+            graphBuffer(16, "uint single; uint nested; uint total; uint pad;", 16, true);
+        GraphPass single =
+            computePassOf("single", "void pCompute(uvec3 id){ uint n = 0u; while (true) n++; counts.single = n; }",
+                          {1, 1, 1}, {1, 1, 1});
+        single.writes = {QStringLiteral("counts")};
+        spec.passes.push_back(single);
+        // The breaks never come: the guard ends the loops, and the code
+        // after them runs.
+        GraphPass nested = computePassOf("nested",
+                                         "void pCompute(uvec3 id){ uint n = 0u;\n"
+                                         "    for (;;) { for (;;) { n++; if (n == 0u) break; } if (n == 0u) break; }\n"
+                                         "    counts.nested = n; }",
+                                         {1, 1, 1}, {1, 1, 1});
+        nested.writes = {QStringLiteral("counts")};
+        spec.passes.push_back(nested);
+        GraphPass many = computePassOf("many",
+                                       "void pCompute(uvec3 id){ uint n = 0u; do { n++; } while (n != 0u);"
+                                       " atomicAdd(counts.total, n); }",
+                                       {invocations, 1, 1});
+        // A loop with no exit at all: the code after it never runs, and
+        // the guard ends the invocation there. Its frame completes.
+        GraphPass endless = computePassOf(
+            "endless", "void pCompute(uvec3 id){ uint n = 0u; for (;;) { for (;;) { n++; } } counts.pad = n; }",
+            {64, 1, 1});
+        endless.writes = {QStringLiteral("counts")};
+        spec.passes.push_back(endless);
+        many.writes = {QStringLiteral("counts")};
+        spec.passes.push_back(many);
+        GraphPass show = graphPassOf("show", "out", "vec4 pTerminal(vec2 uv){return vec4(0,1,0,1);}");
+        spec.passes.push_back(show);
+        return spec;
+    };
+    const QPoint inside = cellCenter(2, 2);
+    for (const auto [limit, invocations] :
+         {std::pair<std::uint32_t, std::uint32_t>{1000, 70}, {ShaderProgram::DefaultGraphLoopLimit, 4096}}) {
+        PaneShaderChains chains;
+        chains.pane = {guardedGraph(spec(invocations), 30, limit)};
+        ASSERT_TRUE(chains.pane.front());
+        renderer->setPaneChains(1, chains);
+        for (int i = 0; i < 4; ++i)
+            EXPECT_PIXEL(renderer->renderToImage(size, {pane}, {}, 0xff000000u), inside, qRgb(0, 255, 0));
+        const std::vector<std::uint32_t> words = wordsOf(renderer->graphReadbacks(30).at(QStringLiteral("counts")));
+        ASSERT_EQ(words.size(), 4u);
+        EXPECT_EQ(words[0], limit);
+        // The outer header takes one count, and the inner loop the rest.
+        EXPECT_EQ(words[1], limit - 1);
+        EXPECT_EQ(words[2], limit * invocations);
+        EXPECT_EQ(words[3], 0u);
+        renderer->setPaneChains(1, {});
+        renderer->endGraph(30);
+    }
+}
+
+// The guard pass clamps each index into a buffer: a write past the end, or
+// at a negative index, changes only the last element, and a read past the
+// end reads it.
+TEST_F(Render, AnIndexPastTheEndOfABufferReachesOnlyItsLastElement)
+{
+    render("\x1b[?25l");
+    const QSize size(Cols * cw, Rows * ch);
+    WindowRenderer::Pane pane{&snapshot, {}};
+    pane.params.id = 1;
+    pane.params.rect = QRect(QPoint(0, 0), size);
+    GraphSpec spec;
+    spec.id = QStringLiteral("clamps");
+    spec.buffers[QStringLiteral("data")] = graphBuffer(32, "uint values[];", 32, true);
+    spec.buffers[QStringLiteral("slots")] = graphBuffer(16, "uint cells[4];", 16, true);
+    GraphPass write = computePassOf("write",
+                                    "void pCompute(uvec3 id){\n"
+                                    "    int below = int(id.x) - 1;\n"
+                                    "    data.values[id.x + 100u] = 7u;\n"
+                                    "    data.values[below] += 1u;\n"
+                                    "    slots.cells[id.x + 9u] = 9u;\n"
+                                    "}\n",
+                                    {1, 1, 1}, {1, 1, 1});
+    write.writes = {QStringLiteral("data"), QStringLiteral("slots")};
+    spec.passes.push_back(write);
+    GraphPass show = graphPassOf("show", "out",
+                                 "vec4 pTerminal(vec2 uv){ uint far = 1000u + uint(uv.x);\n"
+                                 "    return data.values[far] == 8u ? vec4(0,1,0,1) : vec4(1,0,0,1); }");
+    show.reads = {QStringLiteral("data")};
+    spec.passes.push_back(show);
+    QString error;
+    const ShaderProgramPtr graph = ShaderProgram::compileGraph(spec, 31, &error);
+    ASSERT_TRUE(graph) << error.toStdString();
+    PaneShaderChains chains;
+    chains.pane = {graph};
+    renderer->setPaneChains(1, chains);
+    const QPoint inside = cellCenter(2, 2);
+    for (int i = 0; i < 4; ++i)
+        EXPECT_PIXEL(renderer->renderToImage(size, {pane}, {}, 0xff000000u), inside, qRgb(0, 255, 0));
+    const std::map<QString, QByteArray> readbacks = renderer->graphReadbacks(31);
+    EXPECT_EQ(wordsOf(readbacks.at(QStringLiteral("data"))), (std::vector<std::uint32_t>{0, 0, 0, 0, 0, 0, 0, 8}));
+    EXPECT_EQ(wordsOf(readbacks.at(QStringLiteral("slots"))), (std::vector<std::uint32_t>{0, 0, 0, 9}));
+    renderer->setPaneChains(1, {});
+    renderer->endGraph(31);
+}
+
+// The worst case of the guards: the largest compute pass, each invocation
+// in nested loops until the limit. It climbs the limit by 4 times up to the
+// default while a frame takes less than 50 ms, and gives the time of the
+// default limit and of the invocations of one graph in a frame, in
+// proportion. That must stay far below the timeout of the driver (10 s on
+// amdgpu). On an RX 9070 XT the limit of 65,536 took 0.72 s for the pass
+// and 2.9 s in proportion for a graph: the default is 4096.
+TEST_F(Render, TheWorstCaseOfTheLoopGuardsIsMeasured)
+{
+    render("\x1b[?25l");
+    const QSize size(Cols * cw, Rows * ch);
+    WindowRenderer::Pane pane{&snapshot, {}};
+    pane.params.id = 1;
+    pane.params.rect = QRect(QPoint(0, 0), size);
+    constexpr std::uint32_t Groups = 65535, Local = 256;
+    const std::uint64_t invocations = std::uint64_t(Groups) * Local;
+    GraphSpec spec;
+    spec.id = QStringLiteral("worst");
+    spec.buffers[QStringLiteral("sink")] = graphBuffer(16, "uint hits; uint pad[3];", 16, true);
+    GraphPass spin = computePassOf("spin",
+                                   "void pCompute(uvec3 id){\n"
+                                   "    uint x = id.x;\n"
+                                   "    // The breaks never come: the guard ends the loops.\n"
+                                   "    for (;;) {\n"
+                                   "        for (;;) {\n"
+                                   "            for (;;) { x = x * 1664525u + 1013904223u; if (x == 0u) break; }\n"
+                                   "            if (x == 0u) break;\n"
+                                   "        }\n"
+                                   "        if (x == 0u) break;\n"
+                                   "    }\n"
+                                   "    atomicAdd(sink.hits, x & 1u);\n"
+                                   "}\n",
+                                   {Groups * Local, 1, 1}, {Local, 1, 1});
+    spin.writes = {QStringLiteral("sink")};
+    spec.passes.push_back(spin);
+    spec.passes.push_back(graphPassOf("show", "out", "vec4 pTerminal(vec2 uv){return vec4(0,1,0,1);}"));
+    double seconds = 0;
+    std::uint32_t limit = 64;
+    for (; limit <= ShaderProgram::DefaultGraphLoopLimit; limit *= 4) {
+        PaneShaderChains chains;
+        chains.pane = {guardedGraph(spec, 32, limit)};
+        ASSERT_TRUE(chains.pane.front());
+        renderer->setPaneChains(1, chains);
+        // The first frame makes the pipelines.
+        renderer->renderToImage(size, {pane}, {}, 0xff000000u);
+        double best = std::numeric_limits<double>::max();
+        for (int i = 0; i < 3; ++i) {
+            const auto start = std::chrono::steady_clock::now();
+            renderer->renderToImage(size, {pane}, {}, 0xff000000u);
+            best = std::min(best, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+        }
+        // About half of the invocations end with an odd value: the loops ran.
+        const std::vector<std::uint32_t> hits = wordsOf(renderer->graphReadbacks(32).at(QStringLiteral("sink")));
+        EXPECT_GT(hits.at(0), invocations / 4);
+        renderer->setPaneChains(1, {});
+        renderer->endGraph(32);
+        seconds = best;
+        std::printf("loop limit %u, %llu invocations: %.4f s for each frame\n", limit,
+                    static_cast<unsigned long long>(invocations), best);
+        // The next limit takes 4 times as long: the desktop shares the GPU.
+        if (best > 0.05)
+            break;
+    }
+    const std::uint32_t measured = limit > ShaderProgram::DefaultGraphLoopLimit ? limit / 4 : limit;
+    const double atDefault = seconds * double(ShaderProgram::DefaultGraphLoopLimit) / double(measured);
+    const double graphFrame = atDefault * double(GraphLimits::GraphInvocations) / double(invocations);
+    std::printf("the default limit %u: %.2f s for the largest pass, %.2f s for the invocations of one graph\n",
+                ShaderProgram::DefaultGraphLoopLimit, atDefault, graphFrame);
+    RecordProperty("largest_pass_seconds", std::to_string(atDefault));
+    RecordProperty("graph_frame_seconds", std::to_string(graphFrame));
+}
+
+namespace {
+
 /// A graph whose mesh pass "draw" takes the corners of its triangles from
 /// the buffer "points", with 4 samples, into "scene". Its fragment stage
 /// paints red, and the last pass shows the scene over the terminal.

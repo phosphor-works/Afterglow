@@ -804,6 +804,9 @@ std::shared_ptr<ShaderProgram> ShaderProgram::compileGraph(const GraphSpec& spec
             // The GraphPass block, and empty tab images: every stage of a
             // script graph, and a compute pass of a pack.
             source.graphStage = !spec.pack || pass.kind == GraphPass::Kind::Compute;
+            // The guard pass: loop counters and index clamps, in every stage
+            // of a script graph. Packs do not get it (open question 1).
+            source.guarded = !spec.pack;
             source.depthOutput = !pass.auxOutput.isEmpty();
             source.computeStage = pass.kind == GraphPass::Kind::Compute;
             source.localSize = pass.localSize;
@@ -831,6 +834,15 @@ std::shared_ptr<ShaderProgram> ShaderProgram::compileGraph(const GraphSpec& spec
                                         .arg(reads[index])
                                         .arg(block.knownSize)
                                         .arg(bytes);
+                        program.reset();
+                        break;
+                    }
+                    // The guard clamps an index to the last element of a
+                    // runtime array: there must be one.
+                    if (!spec.pack && block.runtimeArrayStride > 0
+                        && std::uint64_t(block.knownSize) + std::uint64_t(block.runtimeArrayStride) > bytes) {
+                        passError = QStringLiteral("buffer %1 has no room for one element of its runtime array")
+                                        .arg(reads[index]);
                         program.reset();
                         break;
                     }

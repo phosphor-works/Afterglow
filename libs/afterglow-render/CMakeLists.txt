@@ -22,6 +22,8 @@ qt_add_library(AfterglowRender SHARED
     src/PostChain.cpp
     src/ShaderBindings.h
     src/ShaderProgram.cpp
+    src/SpirvGuard.cpp
+    src/SpirvGuard.h
     src/Snapshot.cpp
     src/Bidi.cpp
     src/Sprites.cpp

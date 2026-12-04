@@ -8,13 +8,15 @@ find_package(GTest REQUIRED)
 # or without a Vulkan 1.2 device (a software driver such as lavapipe is
 # one). On a machine with Vulkan, a device that cannot be made fails them.
 # The Snapshot, SnapshotCursor, SnapshotImages, Bidi, Fonts, GlyphCache,
-# ShaderGeometry, Readback and the Graph tests of the spec, the GLSL and
-# the compile run everywhere.
-add_executable(afterglow_render_tests RenderTest.cpp BidiTest.cpp GraphTest.cpp GpuTestDevice.h)
-target_link_libraries(afterglow_render_tests PRIVATE Afterglow::Render Qt6::Gui GTest::gtest)
+# ShaderGeometry, Readback, the Graph tests of the spec, the GLSL and the
+# compile, and the guard pass tests run everywhere.
+add_executable(afterglow_render_tests RenderTest.cpp BidiTest.cpp GraphTest.cpp GuardTest.cpp GpuTestDevice.h)
+# The guard tests bake their corpus with QShaderBaker.
+target_link_libraries(afterglow_render_tests PRIVATE Afterglow::Render Qt6::Gui Qt6::ShaderToolsPrivate GTest::gtest)
 set_target_properties(afterglow_render_tests PROPERTIES AUTOMOC OFF)
 # The readback object of graphs is private: a test drops its owner inside a
-# frame, which a whole frame of the renderer never does.
+# frame, which a whole frame of the renderer never does. The guard pass is
+# private too: its tests run it on SPIR-V of their own.
 target_include_directories(afterglow_render_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
 # Strings as the renderer builds them: no QString from a bare const char*.
 # The overlay transition pack and a pane effects pack, as they ship.
