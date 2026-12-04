@@ -95,12 +95,27 @@ As a result, a syntax error names the module that contains it, as for a single-f
 
 A package declares the permissions that it uses, each with a reason.
 `afterglow pkg info` shows them, and `afterglow pkg enable` shows them and asks before it turns the package on.
+**Packages…** in the command palette asks the same question.
+The answer approves every permission that the package declares, and Afterglow writes them in `Scripts.packages.<id>.permissions` beside `enabled`.
+
+A bundled or installed package loads only when `permissions` lists every permission that it declares.
+An update of the package that declares a new permission does not load until you approve it:
+
+1. Run `afterglow pkg enable ID`, or choose the package in **Packages…**.
+2. Read the permissions. The question names those that are new since you approved the package.
+3. Approve them.
+
+Result: Afterglow writes the new list, and the package loads.
+
+Until you approve them, `afterglow pkg list` and `afterglow ctl scripts` show the package as `needs-approval`, and a notice at each start names it.
+To stop the notice without an approval, turn the package off.
+A package of a scripts directory is your own: it asks nothing, also with a `permissions` field.
 
 Each script has a grant: the permissions that it has.
 
 | Script | Grant |
 | --- | --- |
-| A bundled or installed package | The permissions that its manifest declares. A manifest with no `permissions` field gets none. |
+| A bundled or installed package | The permissions that its manifest declares, once you approve them. A manifest with no `permissions` field gets none. |
 | A package of a scripts directory, with a `permissions` field | The permissions that its manifest declares |
 | A package of a scripts directory, with no `permissions` field | Full trust: every permission |
 | A single-file script | Full trust: every permission |
@@ -357,12 +372,18 @@ A package of the library does not load until you turn it on in `Scripts.packages
 ```json
 {
   "Scripts": {
-    "packages": { "agent-fleet": { "enabled": true } }
+    "packages": {
+      "agent-fleet": {
+        "enabled": true,
+        "permissions": ["terminal.read", "terminal.input", "process", "mux", "mux.agent", "remote"]
+      }
+    }
   }
 }
 ```
 
 The entry names the package by its ID, not by a path, so an upgrade of Afterglow does not break it.
+`permissions` lists the permissions that you approved (see [permissions](#permissions)).
 A change applies at once: the package loads, or stops.
 
 | Directory | Holds |
@@ -374,7 +395,7 @@ A change applies at once: the package loads, or stops.
 `afterglow pkg enable agent-fleet` writes the same entry (see [turn packages on and off](#turn-packages-on-and-off)).
 
 A copy of a bundled package in a scripts directory overrides the bundled package.
-`afterglow ctl scripts` shows each package of the library that is off as `available`, a bundled package that a copy overrides as `overridden`, and a script that its entry turns off as `off`.
+`afterglow ctl scripts` shows each package of the library that is off as `available`, one that waits for the approval of a permission as `needs-approval`, a bundled package that a copy overrides as `overridden`, and a script that its entry turns off as `off`.
 It reports an entry of `Scripts.packages` that names no script or package as `unused-package`.
 
 ### Turn packages on and off
@@ -383,9 +404,9 @@ It reports an entry of `Scripts.packages` that names no script or package as `un
 
 | Command | What it does |
 | --- | --- |
-| `afterglow pkg list` | Lists the packages of the scripts directories and of the package library, with the state, the version and the origin of each: `bundled`, `installed` or `scripts`. It names the copies that a package overrides. |
+| `afterglow pkg list` | Lists the packages of the scripts directories and of the package library, with the state (`on`, `off`, `needs-approval` or `invalid`), the version and the origin of each: `bundled`, `installed` or `scripts`. It names the copies that a package overrides. |
 | `afterglow pkg info ID` | Shows the name, the description, the state, the directory, the permissions, the commands, the options and the shader packs of a package |
-| `afterglow pkg enable ID` | Turns a package on. When the package declares permissions, it shows them and asks first. `--yes` does not ask. Without a terminal, the command needs `--yes`. |
+| `afterglow pkg enable ID` | Turns a package on, or approves the new permissions of a package that is on and waits for them. When the package declares permissions, it shows them and asks first, and writes those that you approve. `--yes` approves them without a question. Without a terminal, the command needs `--yes`. |
 | `afterglow pkg disable ID` | Turns a package off. An ID that no package has turns off the single-file script with that ID. |
 | `afterglow pkg path ID` | Prints the directory of the copy that loads |
 | `afterglow pkg fork ID` | Copies a bundled or installed package into the scripts directory beside `config.json`, and prints the directory of the copy. Change the copy there. It overrides the package, and it is on or off as the package was. When the manifest has no `permissions` field, the copy gets an empty one, so it keeps the grant of the package and does not get full trust. |
@@ -399,7 +420,7 @@ Afterglow tells once about each bundled package that an install or an upgrade br
 The notice names the package and the Packages… command. `state/bundled-packages.json` beside `config.json` records the bundled
 packages that Afterglow told about.
 
-With Home Manager, `programs.afterglow.packages.<id>.enable` sets the same entries (see
+With Home Manager, `programs.afterglow.packages.<id>.enable` and `permissions` set the same entries (see
 [Home Manager](BUILD.md#home-manager)).
 
 Each command takes `--config FILE`, the config file to read and write. The scripts directory is beside that file.

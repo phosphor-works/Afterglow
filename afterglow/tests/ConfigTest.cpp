@@ -4527,6 +4527,30 @@ TEST_F(ConfigTest, ScriptsPackagesTurnPackagesOnAndOff)
     EXPECT_TRUE(mentions(store.problems(), QStringLiteral("Scripts.packages.bare must be an object")));
 }
 
+// Scripts.packages.<id>.permissions: the approved permissions, a list of
+// names. Another value approves nothing, with a problem.
+TEST_F(ConfigTest, ScriptsPackagesKeepTheApprovedPermissions)
+{
+    SettingsStore store(write(QStringLiteral("approved.json"), R"({"Scripts": {"packages": {
+        "agent-fleet": {"enabled": true, "permissions": ["terminal.read", "mux"]},
+        "text": {"enabled": true, "permissions": "process"},
+        "mixed": {"enabled": true, "permissions": ["mux", 1]}}}})"));
+    const QHash<QString, QStringList> expected{
+        {QStringLiteral("agent-fleet"), {QStringLiteral("terminal.read"), QStringLiteral("mux")}}};
+    EXPECT_EQ(store.settings().scriptPackagePermissions, expected);
+    EXPECT_TRUE(mentions(store.problems(), QStringLiteral("Scripts.packages.text.permissions must be a list")));
+    EXPECT_TRUE(mentions(store.problems(), QStringLiteral("Scripts.packages.mixed.permissions must be a list")));
+
+    // A Turn On writes them beside enabled, and keeps the other fields.
+    ASSERT_TRUE(store.setPackageEnabled(QStringLiteral("mixed"), false));
+    ASSERT_TRUE(store.setPackageEnabled(QStringLiteral("new"), true, QStringList{QStringLiteral("process")}));
+    EXPECT_FALSE(store.settings().scriptPackages.value(QStringLiteral("mixed"), true));
+    EXPECT_EQ(store.settings().scriptPackagePermissions.value(QStringLiteral("new")),
+              QStringList{QStringLiteral("process")});
+    EXPECT_EQ(store.settings().scriptPackagePermissions.value(QStringLiteral("agent-fleet")),
+              (QStringList{QStringLiteral("terminal.read"), QStringLiteral("mux")}));
+}
+
 TEST_F(ConfigTest, ScriptsConfigKeepsObjectEntriesAndIgnoresTheRestWithAProblem)
 {
     const QString big = QString(int(Settings::MaxScriptConfigBytes), QLatin1Char('x'));

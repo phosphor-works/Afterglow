@@ -54,7 +54,7 @@ inline void followScriptSettings(ScriptHost& scripts, SettingsStore& settings)
         scripts.setCommandLimits(commandLimits(s));
         scripts.setCpuBudget(s.scriptCpuBudget);
         scripts.setScriptConfigs(s.scriptConfigs);
-        scripts.setPackageStates(s.scriptPackages);
+        scripts.setPackageStates(s.scriptPackages, s.scriptPackagePermissions);
         scripts.setAllowAgentSessions(s.scriptsAllowAgentSessions);
         scripts.setKeybinds(keybindSnapshot(s));
         scripts.setEnabled(s.scripts);

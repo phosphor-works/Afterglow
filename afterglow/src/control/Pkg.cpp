@@ -120,7 +120,7 @@ public:
         QStringList scripts = ScriptHost::defaultSearchPaths();
         scripts.last() = m_scriptsDirectory;
         m_packages = scanPackages(scripts, ScriptHost::defaultLibraryPaths(), installedLibraryPath(),
-                                  m_store->settings().scriptPackages);
+                                  m_store->settings().scriptPackages, m_store->settings().scriptPackagePermissions);
     }
 
     const QList<PackageEntry>& all() const
@@ -147,10 +147,10 @@ public:
         return m_store->path();
     }
     /// Writes Scripts.packages.<id>.enabled, and keeps the other fields of
-    /// the entry.
-    bool setOn(const QString& id, bool on)
+    /// the entry. With @p approved, also the permissions that the user approved.
+    bool setOn(const QString& id, bool on, const std::optional<QStringList>& approved = {})
     {
-        return m_store->setPackageEnabled(id, on);
+        return m_store->setPackageEnabled(id, on, approved);
     }
 
 private:
@@ -192,9 +192,10 @@ int list(const Args&, Packages& packages)
         if (!entry.error.isEmpty())
             notes << entry.error;
         rows.append({entry.id,
-                     !entry.error.isEmpty() ? QStringLiteral("invalid")
-                         : entry.on         ? QStringLiteral("on")
-                                            : QStringLiteral("off"),
+                     !entry.error.isEmpty()            ? QStringLiteral("invalid")
+                         : entry.on                    ? QStringLiteral("on")
+                         : !entry.unapproved.isEmpty() ? QStringLiteral("needs-approval")
+                                                       : QStringLiteral("off"),
                      entry.error.isEmpty() ? entry.package.version : QStringLiteral("-"), originName(entry.origin),
                      notes.join(QStringLiteral("; "))});
     }
@@ -254,8 +255,11 @@ int info(const Args& args, Packages& packages)
     print(QStringLiteral("State: ")
           + (!entry->error.isEmpty() ? QStringLiteral("invalid: ") + entry->error
                  : entry->on         ? QStringLiteral("on")
-                 : fromLibrary       ? QStringLiteral("off (a package of the library loads only when it is on)")
-                                     : QStringLiteral("off (Scripts.packages turns it off)")));
+                 : !entry->unapproved.isEmpty()
+                 ? QStringLiteral("needs approval (it waits for the approval of %1: afterglow pkg enable asks for it)")
+                       .arg(entry->unapproved.join(QStringLiteral(", ")))
+                 : fromLibrary ? QStringLiteral("off (a package of the library loads only when it is on)")
+                               : QStringLiteral("off (Scripts.packages turns it off)")));
     print(QStringLiteral("Origin: ") + originName(entry->origin));
     print(QStringLiteral("Directory: ") + entry->directory);
     for (const PackageEntry& copy : entry->overrides)
@@ -293,9 +297,13 @@ int enable(const Args& args, Packages& packages)
         return 0;
     }
     // A bundled package is trusted as Afterglow is: one question, with
-    // what it declares (workspace#121, D4).
+    // what it declares (workspace#121, D4). An update that declares a new
+    // permission asks again (D13).
     if (!entry->package.permissions.isEmpty() && !args.yes) {
         printPermissions(entry->package, stderr);
+        if (!entry->unapproved.isEmpty() && entry->unapproved.size() < entry->package.permissions.size())
+            std::fprintf(stderr, "New since you approved it: %s\n",
+                         shown(entry->unapproved.join(QStringLiteral(", "))).constData());
         if (!::isatty(STDIN_FILENO))
             return fail(args.command,
                         QStringLiteral("%1 declares permissions: run the command in a terminal to "
@@ -304,7 +312,16 @@ int enable(const Args& args, Packages& packages)
         if (!ask(QStringLiteral("Turn on %1?").arg(args.id)))
             return 1;
     }
-    if (!packages.setOn(args.id, true))
+    // The permissions that the user approved, which a package of the
+    // library needs to load: all that it declares.
+    std::optional<QStringList> approved;
+    if (!entry->package.permissions.isEmpty()) {
+        approved.emplace();
+        for (const QString& name : packagePermissionNames())
+            if (entry->package.permissions.contains(name))
+                *approved << name;
+    }
+    if (!packages.setOn(args.id, true, approved))
         return fail(args.command, QStringLiteral("cannot write %1").arg(packages.configPath()));
     noteScriptsOff(packages);
     return 0;

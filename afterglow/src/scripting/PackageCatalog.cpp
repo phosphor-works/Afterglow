@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Phosphor Works Team
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "PackageCatalog.h"
+#include "ScriptPermissions.h"
 #include <PhosphorPaths/SuiteDirectories.h>
 
 #include <QDir>
@@ -37,7 +38,7 @@ QString originName(PackageEntry::Origin origin)
 }
 
 QList<PackageEntry> scanPackages(const QStringList& scripts, const QStringList& library, const QString& installed,
-                                 const QHash<QString, bool>& states)
+                                 const QHash<QString, bool>& states, const QHash<QString, QStringList>& approved)
 {
     const auto clean = [](const QString& dir) {
         return QDir::cleanPath(QFileInfo(dir).absoluteFilePath());
@@ -93,6 +94,12 @@ QList<PackageEntry> scanPackages(const QStringList& scripts, const QStringList& 
         winner.overrides = all;
         const bool fromLibrary = winner.origin != PackageEntry::Origin::Scripts;
         winner.on = winner.error.isEmpty() && states.value(winner.id, !fromLibrary);
+        // As ScriptHost: a package of the library waits for the approval of
+        // each permission that it declares.
+        if (winner.on && fromLibrary) {
+            winner.unapproved = unapprovedPermissions(winner.package, approved.value(winner.id));
+            winner.on = winner.unapproved.isEmpty();
+        }
         result.append(winner);
     }
     return result;

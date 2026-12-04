@@ -576,7 +576,7 @@ bool TerminalWindow::managePackages(Pane* pane)
 {
     const auto scan = [this] {
         return scanPackages(m_scripts.searchPaths(), m_scripts.libraryPaths(), installedLibraryPath(),
-                            m_settings.settings().scriptPackages);
+                            m_settings.settings().scriptPackages, m_settings.settings().scriptPackagePermissions);
     };
     const QList<PackageEntry> packages = scan();
     if (packages.isEmpty()) {
@@ -588,7 +588,10 @@ bool TerminalWindow::managePackages(Pane* pane)
     QVariantList items;
     for (const PackageEntry& entry : packages) {
         const QString name = entry.package.name.isEmpty() ? entry.id : entry.package.name;
-        const QString state = !entry.error.isEmpty() ? tr("does not load") : entry.on ? tr("on") : tr("off");
+        const QString state = !entry.error.isEmpty() ? tr("does not load")
+            : entry.on                               ? tr("on")
+            : !entry.unapproved.isEmpty()            ? tr("needs approval")
+                                                     : tr("off");
         QStringList detail;
         if (!entry.error.isEmpty()) {
             detail << entry.error;
@@ -630,11 +633,20 @@ bool TerminalWindow::managePackages(Pane* pane)
                 return notice(tr("The package %1 is gone.").arg(id));
             if (!found->error.isEmpty())
                 return notice(tr("%1 does not load: %2").arg(id, found->error));
-            const auto turn = [self, notice, id](bool on) {
-                if (self && !self->m_settings.setPackageEnabled(id, on))
+            const ScriptPackage& package = found->package;
+            // The permissions that the user approves with a Turn On: all that it
+            // declares, which a package of the library needs to load.
+            std::optional<QStringList> approved;
+            if (!package.permissions.isEmpty()) {
+                approved.emplace();
+                for (const QString& permission : packagePermissionNames())
+                    if (package.permissions.contains(permission))
+                        *approved << permission;
+            }
+            const auto turn = [self, notice, id, approved](bool on) {
+                if (self && !self->m_settings.setPackageEnabled(id, on, on ? approved : std::nullopt))
                     notice(tr("Scripts.packages could not be written to the config file."));
             };
-            const ScriptPackage& package = found->package;
             if (found->on || package.permissions.isEmpty())
                 return turn(!found->on);
             // A bundled package is trusted as Afterglow is: one question,
@@ -648,6 +660,9 @@ bool TerminalWindow::managePackages(Pane* pane)
                     lines << QStringLiteral("%1 (%2): %3")
                                  .arg(permissionSummary(permission), permission, package.permissions.value(permission));
             lines << permissionWarnings(package.permissions.keys());
+            // An update that declares a new permission asks again (D13).
+            if (!found->unapproved.isEmpty() && found->unapproved.size() < package.permissions.size())
+                lines << tr("New since you approved it: %1.").arg(found->unapproved.join(QStringLiteral(", ")));
             self->m_pendingConfirm = [turn] {
                 turn(true);
             };

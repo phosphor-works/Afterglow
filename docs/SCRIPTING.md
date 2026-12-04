@@ -1495,7 +1495,8 @@ The [creation example](../examples/scripts/create-and-title.luau) uses launch op
 `error` is the load error of a `failed` or `last-good` script, why a script is `superseded`, or why a script is `disabled`. Else it is empty.
 For a `disabled` script whose file changed and does not load, `error` is the load error. `disabled_reason` always tells why a script was disabled.
 `version` is the package version. A single-file script has none.
-`status` is `active`, `disabled`, `last-good`, `failed`, `superseded` or `unused-config`.
+`status` is `active`, `disabled`, `last-good`, `failed`, `superseded`, `available`, `needs-approval`, `overridden`, `off`, `unused-package` or `unused-config`.
+A `needs-approval` package is on, but you have not approved each permission that it declares (see [permissions](PACKAGES.md#permissions)).
 An `unused-config` entry names an ID of `Scripts.config` that no loaded script has, in `id`. Its options reach no script.
 An error in a package module names the module file and its line.
 Timing fields are `last_call_ms`, `max_call_ms` and `total_call_ms`: the last call, the longest call and all calls together.

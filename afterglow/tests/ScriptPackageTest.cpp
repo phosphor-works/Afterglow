@@ -234,7 +234,7 @@ TEST(PackageCatalog, FollowsThePrioritiesAndTheStatesOfTheScriptHost)
     // A directory with no manifest is no package.
     ASSERT_TRUE(QDir().mkpath(scripts + QStringLiteral("/empty")));
     const auto scan = [&](const QHash<QString, bool>& states) {
-        return scanPackages({systemScripts, scripts}, {bundled, installed}, installed, states);
+        return scanPackages({systemScripts, scripts}, {bundled, installed}, installed, states, {});
     };
     const auto find = [](const QList<PackageEntry>& all, const QString& id) -> const PackageEntry* {
         for (const PackageEntry& entry : all)
@@ -283,6 +283,45 @@ TEST(PackageCatalog, FollowsThePrioritiesAndTheStatesOfTheScriptHost)
     EXPECT_FALSE(find(all, QStringLiteral("mine"))->on);
 }
 
+TEST(PackageCatalog, ALibraryPackageWaitsForTheApprovalOfEachPermission)
+{
+    QTemporaryDir root;
+    ASSERT_TRUE(root.isValid());
+    const QString bundled = root.filePath(QStringLiteral("system/packages"));
+    const QString scripts = root.filePath(QStringLiteral("config/scripts"));
+    const QJsonObject declared{{QStringLiteral("terminal.read"), QStringLiteral("Reads")},
+                               {QStringLiteral("process"), QStringLiteral("Runs git")}};
+    for (const QString& dir : {bundled, scripts}) {
+        const QString id = dir == bundled ? QStringLiteral("fleet") : QStringLiteral("mine");
+        PUT(dir + QLatin1Char('/') + id + QStringLiteral("/init.luau"), "return {}");
+        PUT(dir + QLatin1Char('/') + id + QStringLiteral("/package.json"),
+            manifest({{QStringLiteral("id"), id}, {QStringLiteral("permissions"), declared}}));
+    }
+    const QHash<QString, bool> on{{QStringLiteral("fleet"), true}};
+    const auto entry = [&](const QHash<QString, QStringList>& approved, const QString& id) {
+        for (const PackageEntry& e : scanPackages({scripts}, {bundled}, QString(), on, approved))
+            if (e.id == id)
+                return e;
+        return PackageEntry{};
+    };
+    // On, with nothing approved: it waits, with what it needs, in the order of the names.
+    PackageEntry fleet = entry({}, QStringLiteral("fleet"));
+    EXPECT_FALSE(fleet.on);
+    EXPECT_EQ(fleet.unapproved, (QStringList{QStringLiteral("terminal.read"), QStringLiteral("process")}));
+    // An update that adds a permission asks again.
+    fleet = entry({{QStringLiteral("fleet"), {QStringLiteral("terminal.read")}}}, QStringLiteral("fleet"));
+    EXPECT_FALSE(fleet.on);
+    EXPECT_EQ(fleet.unapproved, QStringList{QStringLiteral("process")});
+    fleet = entry({{QStringLiteral("fleet"), {QStringLiteral("process"), QStringLiteral("terminal.read")}}},
+                  QStringLiteral("fleet"));
+    EXPECT_TRUE(fleet.on);
+    EXPECT_TRUE(fleet.unapproved.isEmpty());
+    // A package of a scripts directory is the user's own: it asks nothing (D3).
+    const PackageEntry mine = entry({}, QStringLiteral("mine"));
+    EXPECT_TRUE(mine.on);
+    EXPECT_TRUE(mine.unapproved.isEmpty());
+}
+
 TEST(PackageCatalog, TellsAboutEachNewBundledPackageOnce)
 {
     QTemporaryDir root;
@@ -295,7 +334,7 @@ TEST(PackageCatalog, TellsAboutEachNewBundledPackageOnce)
     const auto fresh = [&](const QHash<QString, bool>& states = {}) {
         QStringList ids;
         for (const PackageEntry& entry :
-             newBundledPackages(scanPackages({scripts}, {bundled}, QString(), states), state))
+             newBundledPackages(scanPackages({scripts}, {bundled}, QString(), states, {}), state))
             ids << entry.id;
         return ids;
     };
@@ -320,9 +359,9 @@ TEST(PackageCatalog, TellsAboutEachNewBundledPackageOnce)
     ASSERT_NO_FATAL_FAILURE(package(bundled, QStringLiteral("other")));
     const QString blocked = root.filePath(QStringLiteral("file"));
     PUT(blocked, "x");
-    EXPECT_TRUE(
-        newBundledPackages(scanPackages({scripts}, {bundled}, QString(), {}), blocked + QStringLiteral("/state.json"))
-            .isEmpty());
+    EXPECT_TRUE(newBundledPackages(scanPackages({scripts}, {bundled}, QString(), {}, {}),
+                                   blocked + QStringLiteral("/state.json"))
+                    .isEmpty());
 }
 
 TEST(ScriptFiles, Utf8PrefixKeepsACharacterThatEndsAtTheLimit)
