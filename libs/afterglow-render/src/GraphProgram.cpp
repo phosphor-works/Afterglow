@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <utility>
 
 namespace AfterglowRender {
 
@@ -268,6 +269,71 @@ QStringList storageOf(const GraphPass& pass)
     QStringList names = pass.reads + pass.writes;
     names.sort();
     return names;
+}
+
+/// The resource of a script graph stage, from the reflection of its bake,
+/// that Afterglow did not declare, as "<kind> <name> at binding <n>". Empty
+/// when each resource is one that the terminal contract or
+/// GraphProgram::stage() declares, at its own binding: the uniform blocks,
+/// the samplers, the pane cards, the storage blocks of @p storage, and the
+/// GraphPass block. A pass cannot then bind what PostChain does not give it,
+/// such as the wallpaper, or a buffer of another graph.
+QString undeclaredResource(const QShader& shader, const QStringList& storage)
+{
+    namespace Phosphor = PhosphorShaders::Bindings;
+    const QShaderDescription description = shader.description();
+    const auto where = [](const char* kind, const QByteArray& name, int binding, int set) {
+        return QStringLiteral("%1 %2 at binding %3%4")
+            .arg(QLatin1String(kind), QString::fromUtf8(name))
+            .arg(binding)
+            .arg(set > 0 ? QStringLiteral(" of set %1").arg(set) : QString());
+    };
+    static const std::map<int, QByteArray> blocks{{Phosphor::kUniformBlock, "TerminalUniforms"},
+                                                  {Bindings::Scene, "TerminalScene"},
+                                                  {Bindings::Panes, "TerminalPanes"},
+                                                  {Bindings::GraphPass, "GraphPass"}};
+    for (const QShaderDescription::UniformBlock& block : description.uniformBlocks()) {
+        const auto it = blocks.find(block.binding);
+        if (block.descriptorSet > 0 || it == blocks.end() || it->second != block.blockName)
+            return where("uniform block", block.blockName, block.binding, block.descriptorSet);
+    }
+    static const std::map<int, QByteArray> samplers = [] {
+        std::map<int, QByteArray> table{
+            {Phosphor::kConsumer, "uTerminal"}, {Phosphor::kAudioSpectrum, "uAudioSpectrum"},
+            {Phosphor::kDepth, "uDepthBuffer"}, {Bindings::PreviousText, "uPreviousText"},
+            {Bindings::TabImage, "uTabImage"},  {Bindings::TabAtlas, "uTabAtlas"}};
+        for (int i = 0; i < Phosphor::kChannelCount; ++i)
+            table.emplace(Phosphor::kChannelBase + i, "iChannel" + QByteArray::number(i));
+        for (int i = 0; i < Phosphor::kUserTextureCount; ++i)
+            table.emplace(Phosphor::kUserTextureBase + i, "uTexture" + QByteArray::number(i));
+        return table;
+    }();
+    for (const QShaderDescription::InOutVariable& sampler : description.combinedImageSamplers()) {
+        const auto it = samplers.find(sampler.binding);
+        if (sampler.descriptorSet > 0 || it == samplers.end() || it->second != sampler.name
+            || sampler.type != QShaderDescription::Sampler2D || !sampler.arrayDims.isEmpty())
+            return where("sampler", sampler.name, sampler.binding, sampler.descriptorSet);
+    }
+    for (const QShaderDescription::StorageBlock& block : description.storageBlocks()) {
+        const int index = block.binding - Bindings::GraphBuffers;
+        const bool declared = block.binding == Bindings::PaneCards
+            ? block.blockName == "TerminalPaneCards"
+            : index >= 0 && index < storage.size() && block.blockName == "GraphBuffer_" + storage[index].toUtf8();
+        if (block.descriptorSet > 0 || !declared)
+            return where("storage block", block.blockName, block.binding, block.descriptorSet);
+    }
+    // Afterglow declares none of these.
+    const auto constants = description.pushConstantBlocks();
+    if (!constants.isEmpty())
+        return QStringLiteral("push constant block %1").arg(QString::fromUtf8(constants.front().name));
+    const std::pair<const char*, QList<QShaderDescription::InOutVariable>> others[] = {
+        {"texture", description.separateImages()},
+        {"sampler", description.separateSamplers()},
+        {"image", description.storageImages()}};
+    for (const auto& [kind, list] : others)
+        if (!list.isEmpty())
+            return where(kind, list.front().name, list.front().binding, list.front().descriptorSet);
+    return {};
 }
 
 /// Checks the sizes of compute pass @p pass against the API and @p caps, and
@@ -818,6 +884,22 @@ std::shared_ptr<ShaderProgram> ShaderProgram::compileGraph(const GraphSpec& spec
             program = compileStage(source, &passError, !last);
         }
         const QStringList reads = storageOf(pass);
+        // The reflection check: a stage of a script graph has only the
+        // resources that Afterglow declared for it. A pack declares its own.
+        if (program && !spec.pack) {
+            for (const QShader* shader : {&program->shader(), &program->vertexShader(), &program->pointerShader(),
+                                          &program->overviewCardShader()}) {
+                if (!shader->isValid())
+                    continue;
+                const QString undeclared = undeclaredResource(*shader, reads);
+                if (!undeclared.isEmpty()) {
+                    passError =
+                        QStringLiteral("the pass declares the %1, which the graph does not give it").arg(undeclared);
+                    program.reset();
+                    break;
+                }
+            }
+        }
         if (program) {
             // A block with a fixed size larger than its buffer would read past
             // the end in every invocation.

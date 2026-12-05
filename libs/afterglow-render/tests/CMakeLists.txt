@@ -9,8 +9,10 @@ find_package(GTest REQUIRED)
 # one). On a machine with Vulkan, a device that cannot be made fails them.
 # The Snapshot, SnapshotCursor, SnapshotImages, Bidi, Fonts, GlyphCache,
 # ShaderGeometry, Readback, the Graph tests of the spec, the GLSL and the
-# compile, and the guard pass tests run everywhere.
-add_executable(afterglow_render_tests RenderTest.cpp BidiTest.cpp GraphTest.cpp GuardTest.cpp GpuTestDevice.h)
+# compile, the guard pass tests and the compile worker tests run
+# everywhere.
+add_executable(afterglow_render_tests RenderTest.cpp BidiTest.cpp GraphTest.cpp GuardTest.cpp CompileTest.cpp
+    GpuTestDevice.h)
 # The guard tests bake their corpus with QShaderBaker.
 target_link_libraries(afterglow_render_tests PRIVATE Afterglow::Render Qt6::Gui Qt6::ShaderToolsPrivate GTest::gtest)
 set_target_properties(afterglow_render_tests PROPERTIES AUTOMOC OFF)

@@ -308,7 +308,7 @@ public:
     /// Where `#include <terminal_*.glsl>` resolves: the contract built into
     /// this library, searched before any other include directory.
     static QString contractDirectory();
-    /// Keeps each stage that compile() bakes in @p directory, named by a hash
+    /// Keeps each pack stage that compile() bakes in @p directory, named by a hash
     /// of its expanded source and the Qt version, and takes a stage from there
     /// instead of baking it again. The baker (glslang) keeps about 20 MB of
     /// tables in the process after its first bake, so a window whose packs
@@ -318,6 +318,15 @@ public:
     static void setBakeCache(const QString& directory);
     static QString bakeCache();
     static constexpr int MaxBakeCacheEntries = 256;
+    /// Keeps the stages of script graphs (ShaderProgramSource::guarded) in
+    /// @p directory, apart from the stages of packs, and at most @p entries
+    /// of them (the setting Scripts.graphCacheEntries). A script that makes
+    /// many variants then does not push the stages of packs out of their
+    /// cache. Empty, or 0 entries: every script stage bakes. The cache of
+    /// packs never holds a script stage.
+    static void setScriptBakeCache(const QString& directory, int entries = DefaultScriptBakeCacheEntries);
+    static QString scriptBakeCache();
+    static constexpr int DefaultScriptBakeCacheEntries = 256;
     /// The stages that were baked, not taken from the cache, in this process.
     static std::uint64_t bakeCount();
     /// The loop iterations that one invocation of a script graph stage runs

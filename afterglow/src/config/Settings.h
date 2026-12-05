@@ -432,6 +432,8 @@ struct Settings
     int scriptCpuBudget = 250; ///< ms of handler CPU time of one script in each second
     /// Loop iterations of one invocation of a script graph stage, all its loops together.
     int scriptGraphLoopLimit = 4096;
+    /// Compiled stages of script graphs that the cache of script stages keeps.
+    int scriptGraphCacheEntries = 256;
     /// Scripts.config: an object of options for each script or package ID,
     /// each at most MaxScriptConfigBytes of JSON, with no null option.
     QVariantMap scriptConfigs;
