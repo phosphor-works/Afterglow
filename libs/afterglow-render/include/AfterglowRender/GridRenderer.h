@@ -429,7 +429,15 @@ public:
     std::vector<std::uint64_t> takeGraphResets();
     /// Queues @p writes for the storage buffers of script graph @p graph
     /// (PostChain::writeGraphBuffers()). Nothing when no graph runs here.
-    void writeGraphBuffers(std::uint64_t graph, std::vector<GraphBufferWrite> writes);
+    void writeGraphBuffers(std::uint64_t graph, std::vector<GraphBufferWrite> writes, std::uint64_t serial = 0);
+    /// The batches of writes that wait for script graph @p graph
+    /// (PostChain::graphWritesWaiting()).
+    std::vector<PostChain::GraphWriteBatch> graphWritesWaiting(std::uint64_t graph) const;
+    /// Drops a batch of writes that waits (PostChain::dropGraphWrites()).
+    bool dropGraphWrites(std::uint64_t graph, std::uint64_t serial);
+    /// What script graph @p graph did since the last call
+    /// (PostChain::takeGraphFrame()).
+    std::optional<PostChain::GraphFrame> takeGraphFrame(std::uint64_t graph);
     /// The newest readback of each buffer of script graph @p graph
     /// (PostChain::graphReadbacks()).
     std::map<QString, QByteArray> graphReadbacks(std::uint64_t graph);

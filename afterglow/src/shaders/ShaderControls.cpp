@@ -515,13 +515,46 @@ AfterglowRender::ShaderProgramPtr ShaderControls::graphProgram(const QString& ow
                                                                quint32* pane) const
 {
     const auto push = std::find_if(m_pushes.begin(), m_pushes.end(), [&](const Push& push) {
-        return push.owner == owner && graph != 0 && graphId(*push.program) == graph;
+        return (owner.isEmpty() || push.owner == owner) && graph != 0 && graphId(*push.program) == graph;
     });
     if (push == m_pushes.end())
         return nullptr;
     if (pane)
         *pane = push->pane;
     return push->program;
+}
+QString ShaderControls::setGraphValues(const QString& owner, std::uint64_t graph, const QVariantMap& values)
+{
+    const auto push = std::find_if(m_pushes.begin(), m_pushes.end(), [&](const Push& push) {
+        return push.owner == owner && graph != 0 && graphId(*push.program) == graph;
+    });
+    if (push == m_pushes.end())
+        return QStringLiteral("The graph has ended");
+    AfterglowRender::ShaderParameterValues packed;
+    if (const QString error = validateGraphValues(push->parameters, values, packed); !error.isEmpty())
+        return error;
+    const QString id = push->program->instanceId();
+    const quint32 pane = push->pane;
+    const auto mine = std::find_if(m_overrides.begin(), m_overrides.end(), [&](const Override& item) {
+        return item.owner == owner && item.instance == id && item.pane == pane;
+    });
+    if (mine == m_overrides.end() && m_overrides.size() >= 4096)
+        return QStringLiteral("Too many shader overrides");
+    // The visible values of a transition first, so that the others go on.
+    advance();
+    Override item = mine == m_overrides.end() ? Override{owner, pane, id, {}, {}} : *mine;
+    if (mine != m_overrides.end())
+        m_overrides.erase(mine);
+    item.packed.merge(packed);
+    // The new values hold at once, and the transition goes on for the others.
+    // update() gives each override a transition of its own.
+    if (item.transition) {
+        item.transition->from.merge(packed);
+        item.transition->target.merge(packed);
+    }
+    // Last: the newest write wins over the values of other owners.
+    m_overrides.append(std::move(item));
+    return {};
 }
 bool ShaderControls::updateGraph(const QString& owner, std::uint64_t graph,
                                  const AfterglowRender::ShaderProgramPtr& program, const QVariantList& parameters)

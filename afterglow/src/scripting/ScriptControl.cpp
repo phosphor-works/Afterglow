@@ -187,7 +187,7 @@ ScriptHost::Callbacks scriptCallbacks(Control& control)
             || kind == QLatin1String("shader_presets") || kind == QLatin1String("shader_preset")
             || kind == QLatin1String("save_shader_preset") || kind == QLatin1String("scene_state")
             || kind == QLatin1String("graph") || kind == QLatin1String("graph_release")
-            || kind == QLatin1String("graph_update")) {
+            || kind == QLatin1String("graph_update") || kind == QLatin1String("graph_frame")) {
             QVariantMap data;
             const auto error = control.scriptShader(owner, pane, e, data);
             return {error, data, code(error, QStringLiteral("operation_failed"))};
@@ -373,6 +373,18 @@ ScriptHost::Callbacks scriptCallbacks(Control& control)
     };
     c.muxSessions = [&control] {
         return control.muxSessions();
+    };
+    c.graphFrame = [&control](std::uint64_t graph) {
+        return control.scriptGraphFrame(graph);
+    };
+    c.graphWritesWaiting = [&control](std::uint64_t graph) {
+        std::vector<ScriptHost::GraphWriteBatch> batches;
+        for (const auto& [serial, bytes] : control.scriptGraphWritesWaiting(graph))
+            batches.push_back({serial, bytes});
+        return batches;
+    };
+    c.dropGraphWrites = [&control](std::uint64_t graph, std::uint64_t serial) {
+        control.dropScriptGraphWrites(graph, serial);
     };
     return c;
 }

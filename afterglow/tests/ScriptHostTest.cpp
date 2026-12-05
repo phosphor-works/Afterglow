@@ -151,6 +151,18 @@ protected:
             }
             return apply(effect);
         };
+        c.graphFrame = [this](std::uint64_t graph) {
+            return graphFrameHook ? graphFrameHook(graph) : QVariantMap{};
+        };
+        c.graphWritesWaiting = [this](std::uint64_t graph) {
+            return waitingWrites[graph];
+        };
+        c.dropGraphWrites = [this](std::uint64_t graph, std::uint64_t serial) {
+            droppedWrites.emplace_back(graph, serial);
+            std::erase_if(waitingWrites[graph], [serial](const ScriptHost::GraphWriteBatch& batch) {
+                return batch.serial == serial;
+            });
+        };
         callbacks = c;
         makeHost(c);
     }
@@ -354,6 +366,11 @@ protected:
     Recorder rec;
     QMap<quint32, QVariantMap> paneState;
     std::function<ScriptHost::EffectResult(const QVariantMap&)> applyHook;
+    /// What the window tells of a render graph for on_graph_frame.
+    std::function<QVariantMap(std::uint64_t)> graphFrameHook;
+    /// The graph_frame writes that wait in the window, and the ones that the host dropped.
+    std::map<std::uint64_t, std::vector<ScriptHost::GraphWriteBatch>> waitingWrites;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> droppedWrites;
     QStringList cleaned;
     QStringList failedOwners;
     std::function<void(ScriptHost::EffectResult)> pendingReply;
@@ -661,9 +678,9 @@ return {
     run_command = function(command, ev)
         local cases = {
             afterglow.graph(ev.pane, { passes = {} }),
-            afterglow.graph(ev.pane, spec(nil, { frame_rate = 30 })),
+            afterglow.graph(ev.pane, spec(nil, { frame_rate = 121 })),
             afterglow.graph(ev.pane, spec(nil, { window_background = true })),
-            afterglow.graph(ev.pane, spec(nil, { buffers = { data = { bytes = 64, layout = "uint v[];", readback = 16 } } })),
+            afterglow.graph(ev.pane, spec(nil, { buffers = { data = { bytes = 64, layout = "uint v[];", readback = 1.5 } } })),
             afterglow.graph(ev.pane, spec(nil, { uniforms = { glow = { type = "float", default = "a" } } })),
             afterglow.graph(ev.pane, spec(), { lifetime = "forever" }),
             afterglow.graph(ev.pane, { passes = {
@@ -706,9 +723,9 @@ return {
     ASSERT_EQ(lines.size(), 9) << client.out.toStdString();
     const QStringList expected{
         QStringLiteral("invalid_effect A graph needs passes"),
-        QStringLiteral("invalid_effect unknown graph field frame_rate"),
+        QStringLiteral("invalid_effect frame_rate is the on_graph_frame calls each second, 0 to 120"),
         QStringLiteral("invalid_effect window_background needs chain \"background\""),
-        QStringLiteral("invalid_effect buffers data: unknown buffer field readback"),
+        QStringLiteral("invalid_effect buffers data: readback is the bytes from offset 0"),
         QStringLiteral("invalid_effect uniforms glow: default is a number"),
         QStringLiteral("invalid_effect lifetime must be"),
         // Compute is off: the graph cannot run here, which is not a fault of its spec.
@@ -1220,6 +1237,336 @@ return {
     // An update of a graph that has ended fails.
     EXPECT_EQ(command(QStringLiteral("rewire"), QStringLiteral("update"), {id}),
               QStringLiteral("operation_failed The graph has ended"));
+}
+
+// The script of the graph_frame tests: a graph with a uniform, a storage
+// buffer with a readback and a frame rate, and commands that send data.
+#define GRAPH_FRAME_SCRIPT                                                                                             \
+    GRAPH_HELPERS R"(
+local g = nil
+local wait = false
+-- One MiB, which each "mib" frame sends again: the VM has 16 MiB.
+local mib = nil
+local function bytes(n, first)
+    local b = buffer.create(n)
+    if first then
+        for i = 0, n - 1 do buffer.writeu8(b, i, first + i) end
+    end
+    return b
+end
+local function frame(what)
+    if what == "plain" then
+        return afterglow.graph_frame(g, { uniforms = { glow = 0.25, tint = "#ff0000" },
+            writes = { { buffer = "raw", offset = 16, data = bytes(8, 7) }, { buffer = "raw", data = bytes(4, 1) } } })
+    elseif what == "empty" then
+        return afterglow.graph_frame(g, {})
+    elseif what == "mib" then
+        mib = mib or bytes(1024 * 1024)
+        return afterglow.graph_frame(g, { writes = { { buffer = "raw", data = mib } } })
+    elseif what == "toolarge" then
+        return afterglow.graph_frame(g, { writes = { { buffer = "raw", data = bytes(1024 * 1024 + 16) } } })
+    elseif what == "nobuffer" then
+        return afterglow.graph_frame(g, { writes = { { buffer = "cooked", data = bytes(4) } } })
+    elseif what == "pastend" then
+        return afterglow.graph_frame(g, { writes = { { buffer = "raw", offset = 2 * 1024 * 1024 - 4, data = bytes(8) } } })
+    elseif what == "unaligned" then
+        return afterglow.graph_frame(g, { writes = { { buffer = "raw", offset = 2, data = bytes(4) } } })
+    elseif what == "string" then
+        return afterglow.graph_frame(g, { writes = { { buffer = "raw", data = "abcd" } } })
+    elseif what == "uniforms" then
+        local u = {}
+        for i = 1, 49 do u["u" .. i] = 1 end
+        return afterglow.graph_frame(g, { uniforms = u })
+    elseif what == "range" then
+        return afterglow.graph_frame(g, { uniforms = { glow = 2 } })
+    end
+    error("no frame " .. what)
+end
+return {
+    metadata = { commands = {
+        make = { summary = "Make a graph", remote = true },
+        bad = { summary = "Graphs that are not valid" },
+        frames = { summary = "Send graph_frame effects" },
+        await = { summary = "Await a graph_frame" },
+        wait = { summary = "The next on_graph_frame waits" },
+    } },
+    run_command = function(command, ev)
+        if command == "make" then
+            local data, err = afterglow.await(afterglow.graph(ev.pane, spec(nil, {
+                frame_rate = tonumber(ev.args[1] or "0"),
+                buffers = { raw = { bytes = 2 * 1024 * 1024, layout = "uint v[];", readback = 16 } },
+            }), { lifetime = "script" }))
+            if data then g = data.graph end
+            return afterglow.output(ev, show(data, err))
+        elseif command == "bad" then
+            local extra = if ev.args[1] == "rate" then { frame_rate = 121 }
+                else { buffers = { raw = { bytes = 64, layout = "uint v[];", readback = 272 } } }
+            local _, err = afterglow.await(afterglow.graph(ev.pane, spec(nil, extra)))
+            return afterglow.output(ev, err.code .. " " .. err.message .. "\n")
+        elseif command == "await" then
+            local _, err = afterglow.await(afterglow.graph_frame(g, {}))
+            return afterglow.output(ev, err.code .. "\n")
+        elseif command == "wait" then
+            wait = true
+            return nil
+        end
+        local out = {}
+        for _ = 1, tonumber(ev.args[2] or "1") do
+            table.insert(out, frame(ev.args[1]))
+        end
+        return out
+    end,
+    on_graph_frame = function(ev)
+        if wait then
+            wait = false
+            afterglow.await(afterglow.sleep(60000))
+        end
+        local raw = ev.readback.raw
+        return afterglow.set_title(7, `{ev.graph}:{ev.ran}:{ev.frame}:{ev.time}:{ev.canvas.width}x{ev.canvas.height}:`
+            .. `{if raw then buffer.len(raw) else -1}:{if raw then buffer.readu8(raw, 1) else -1}:{ev.delta}`)
+    end,
+}
+)"
+
+TEST_F(ScriptHostTest, GraphFrameChecksItsDataAndItsLimitsAndGivesNoResult)
+{
+    WRITE(user, QStringLiteral("data.luau"), GRAPH_FRAME_SCRIPT);
+    WRITE(user, QStringLiteral("other.luau"), R"(
+return {
+    metadata = { commands = { frame = { summary = "Send data to another script's graph" } } },
+    run_command = function(command, ev) return afterglow.graph_frame(tonumber(ev.args[1]), {}) end,
+}
+)");
+    applyHook = [this](const QVariantMap& e) {
+        // The window keeps the writes until the graph runs.
+        if (e.value(QStringLiteral("kind")) == QLatin1String("graph_frame")) {
+            std::uint64_t bytes = 0;
+            for (const QVariant& write : e.value(QStringLiteral("writes")).toList())
+                bytes += std::uint64_t(write.toMap().value(QStringLiteral("data")).toByteArray().size());
+            if (bytes)
+                waitingWrites[e.value(QStringLiteral("graph")).toULongLong()].push_back(
+                    {e.value(QStringLiteral("serial")).toULongLong(), bytes});
+        }
+        return ScriptHost::EffectResult{};
+    };
+    host->setEnabled(true);
+    // The limits each second count on a clock that only the test moves.
+    host->advanceClockForTest(0);
+    const auto command = [this](const QString& script, const QString& name, const QStringList& args = {}) {
+        Client& client = newClient();
+        start(script, name, client, args);
+        EXPECT_TRUE(await(
+            [&] {
+                return client.status.has_value();
+            },
+            20000));
+        return client.out.trimmed();
+    };
+    const auto errorOf = [this, &command](const QString& what) {
+        rec.results.clear();
+        command(QStringLiteral("data"), QStringLiteral("frames"), {what});
+        for (const auto& [effect, error] : rec.results)
+            if (effect.value(QStringLiteral("kind")) == QLatin1String("graph_frame"))
+                return error;
+        return QStringLiteral("no graph_frame");
+    };
+    const auto frames = [this] {
+        return appliedOf(QStringLiteral("graph_frame"));
+    };
+
+    // The spec takes a frame rate and readbacks within their limits.
+    const QString rate = command(QStringLiteral("data"), QStringLiteral("bad"), {QStringLiteral("rate")});
+    EXPECT_TRUE(rate.startsWith(QStringLiteral("invalid_effect ")) && rate.contains(QStringLiteral("frame_rate")))
+        << rate.toStdString();
+    const QString readback = command(QStringLiteral("data"), QStringLiteral("bad"), {QStringLiteral("readback")});
+    EXPECT_TRUE(readback.startsWith(QStringLiteral("invalid_effect ")) && readback.contains(QStringLiteral("readback")))
+        << readback.toStdString();
+    const QString made = command(QStringLiteral("data"), QStringLiteral("make"));
+    const std::uint64_t graph = graphOf(made);
+    ASSERT_NE(graph, 0u) << made.toStdString();
+
+    // The values and the bytes of a Luau buffer go to the window that holds the graph, in order.
+    EXPECT_EQ(errorOf(QStringLiteral("plain")), QString());
+    ASSERT_EQ(frames().size(), 1);
+    const QVariantMap sent = frames()[0];
+    EXPECT_EQ(sent.value(QStringLiteral("graph")).toULongLong(), graph);
+    EXPECT_EQ(sent.value(QStringLiteral("pane")).toUInt(), 7u);
+    EXPECT_DOUBLE_EQ(sent.value(QStringLiteral("uniforms")).toMap().value(QStringLiteral("glow")).toDouble(), 0.25);
+    EXPECT_EQ(sent.value(QStringLiteral("uniforms")).toMap().value(QStringLiteral("tint")), QStringLiteral("#ff0000"));
+    const QVariantList writes = sent.value(QStringLiteral("writes")).toList();
+    ASSERT_EQ(writes.size(), 2);
+    EXPECT_EQ(writes[0].toMap().value(QStringLiteral("buffer")), QStringLiteral("raw"));
+    EXPECT_EQ(writes[0].toMap().value(QStringLiteral("offset")).toUInt(), 16u);
+    EXPECT_EQ(writes[0].toMap().value(QStringLiteral("data")).toByteArray(),
+              QByteArray("\x07\x08\x09\x0a\x0b\x0c\x0d\x0e"));
+    EXPECT_EQ(writes[1].toMap().value(QStringLiteral("offset")).toUInt(), 0u);
+    EXPECT_EQ(writes[1].toMap().value(QStringLiteral("data")).toByteArray(), QByteArray("\x01\x02\x03\x04"));
+    EXPECT_GT(sent.value(QStringLiteral("serial")).toULongLong(), 0u);
+
+    // A write that the spec has no place for, data that is not a buffer, and
+    // too many bytes or values fail the whole effect: nothing reaches the window.
+    EXPECT_TRUE(errorOf(QStringLiteral("nobuffer")).contains(QStringLiteral("cooked")));
+    EXPECT_FALSE(errorOf(QStringLiteral("pastend")).isEmpty());
+    EXPECT_FALSE(errorOf(QStringLiteral("unaligned")).isEmpty());
+    EXPECT_TRUE(errorOf(QStringLiteral("string")).contains(QStringLiteral("Luau buffer")));
+    EXPECT_TRUE(errorOf(QStringLiteral("toolarge")).contains(QStringLiteral("at most 1048576 bytes")));
+    EXPECT_TRUE(errorOf(QStringLiteral("uniforms")).contains(QStringLiteral("at most 48 uniform values")));
+    EXPECT_EQ(frames().size(), 1);
+    // A value that the window refuses (outside the range of the uniform) fails it there.
+    applyHook = [this, previous = applyHook](const QVariantMap& e) {
+        if (e.value(QStringLiteral("kind")) == QLatin1String("graph_frame")
+            && e.value(QStringLiteral("uniforms")).toMap().value(QStringLiteral("glow")).toDouble() > 1)
+            return ScriptHost::EffectResult{QStringLiteral("Shader parameter outside its declared range"), {}, {}};
+        return previous(e);
+    };
+    EXPECT_TRUE(errorOf(QStringLiteral("range")).contains(QStringLiteral("range")));
+
+    // It gives no result: an await fails at once.
+    EXPECT_EQ(command(QStringLiteral("data"), QStringLiteral("await")), QStringLiteral("invalid_effect"));
+    // The graph of another script is as one that does not exist.
+    rec.results.clear();
+    command(QStringLiteral("other"), QStringLiteral("frame"), {QString::number(graph)});
+    ASSERT_FALSE(rec.results.isEmpty());
+    EXPECT_TRUE(rec.results.last().second.contains(QStringLiteral("a graph of this script")));
+
+    // 120 graph_frame effects each second for each script. They do not use
+    // the budget of the other effects.
+    rec.applied.clear();
+    command(QStringLiteral("data"), QStringLiteral("frames"), {QStringLiteral("empty"), QStringLiteral("64")});
+    command(QStringLiteral("data"), QStringLiteral("frames"), {QStringLiteral("empty"), QStringLiteral("64")});
+    // One from before in this second: plain. The effects that a check or the window refused do not count.
+    EXPECT_EQ(frames().size() + 1, ScriptHost::MaxGraphFramesPerSecond);
+    QVariantMap limits = firstDiagnostic().value(QStringLiteral("graph_frames")).toMap();
+    EXPECT_EQ(limits.value(QStringLiteral("rate_limited")).toULongLong(), 128u + 1u - 120u);
+    EXPECT_EQ(firstDiagnostic().value(QStringLiteral("dropped_effects")).toULongLong(), 0u);
+
+    // 8 MiB each second: the ninth MiB in one second does nothing.
+    host->advanceClockForTest(1000);
+    rec.applied.clear();
+    waitingWrites.clear();
+    command(QStringLiteral("data"), QStringLiteral("frames"), {QStringLiteral("mib"), QStringLiteral("9")});
+    EXPECT_EQ(frames().size(), 8);
+    limits = firstDiagnostic().value(QStringLiteral("graph_frames")).toMap();
+    EXPECT_EQ(limits.value(QStringLiteral("bytes_limited")).toULongLong(), 1u);
+    // The 8 MiB wait for the graph to run: in the next second, a new MiB
+    // takes the place of the oldest whole graph_frame.
+    ASSERT_EQ(waitingWrites[graph].size(), 8u);
+    const std::uint64_t oldest = waitingWrites[graph].front().serial;
+    host->advanceClockForTest(1000);
+    command(QStringLiteral("data"), QStringLiteral("frames"), {QStringLiteral("mib")});
+    EXPECT_EQ(frames().size(), 9);
+    ASSERT_EQ(droppedWrites.size(), 1u);
+    EXPECT_EQ(droppedWrites[0], std::make_pair(graph, oldest));
+    EXPECT_EQ(
+        firstDiagnostic().value(QStringLiteral("graph_frames")).toMap().value(QStringLiteral("dropped")).toULongLong(),
+        1u);
+
+    // A graph that has ended takes no data.
+    host->graphChanged(graph, QStringLiteral("ended"), QStringLiteral("released"));
+    EXPECT_TRUE(errorOf(QStringLiteral("empty")).contains(QStringLiteral("ended")));
+}
+
+TEST_F(ScriptHostTest, OnGraphFrameComesAtItsRateAlsoWhenTheGraphDoesNotRun)
+{
+    WRITE(user, QStringLiteral("data.luau"), GRAPH_FRAME_SCRIPT);
+    host->setEnabled(true);
+    const auto command = [this](const QString& name, const QStringList& args = {}, bool remote = false) {
+        Client& client = newClient();
+        startRequest({QStringLiteral("data"), name, args, QStringLiteral("/work"), 7, std::nullopt,
+                      remote ? QStringLiteral("remote") : QStringLiteral("shell"),
+                      remote ? QStringLiteral("box") : QString()},
+                     client);
+        EXPECT_TRUE(await(
+            [&] {
+                return client.status.has_value();
+            },
+            20000));
+        return client.out.trimmed();
+    };
+    const auto titles = [this] {
+        QStringList out;
+        for (const QVariantMap& e : appliedOf(QStringLiteral("set_title")))
+            out << e.value(QStringLiteral("title")).toString();
+        return out;
+    };
+    QByteArray bytes(16, '\0');
+    bytes[1] = 42;
+    bool ran = true;
+    graphFrameHook = [&](std::uint64_t) {
+        return QVariantMap{
+            {QStringLiteral("ran"), std::exchange(ran, false)},
+            {QStringLiteral("frame"), 3},
+            {QStringLiteral("time"), 1.5},
+            {QStringLiteral("canvas"), QVariantMap{{QStringLiteral("width"), 640}, {QStringLiteral("height"), 480}}},
+            {QStringLiteral("readback"), QVariantMap{{QStringLiteral("raw"), bytes}}}};
+    };
+    const std::uint64_t graph = graphOf(command(QStringLiteral("make")));
+    ASSERT_NE(graph, 0u);
+    const QString id = QString::number(graph);
+    host->advanceClockForTest(0);
+
+    // With no frame rate, only the test calls it. The readback is a Luau buffer.
+    pump();
+    EXPECT_TRUE(titles().isEmpty());
+    host->graphFrameTick(graph);
+    ASSERT_EQ(titles().size(), 1);
+    EXPECT_EQ(titles().last(), id + QStringLiteral(":true:3:1.5:640x480:16:42:0"));
+    // While the pane does not show, it comes with ran = false, and delta counts the seconds between calls.
+    host->advanceClockForTest(500);
+    host->graphFrameTick(graph);
+    EXPECT_EQ(titles().last(), id + QStringLiteral(":false:3:1.5:640x480:16:42:0.5"));
+    // With no window that holds the graph, the call still comes.
+    graphFrameHook = {};
+    host->graphFrameTick(graph);
+    EXPECT_EQ(titles().last(), id + QStringLiteral(":false:0:0:0x0:-1:-1:0"));
+    EXPECT_EQ(titles().size(), 3);
+
+    // A call is dropped, not delayed, while the handler of the last one waits.
+    command(QStringLiteral("wait"));
+    host->graphFrameTick(graph);
+    const quint64 droppedBefore = firstDiagnostic().value(QStringLiteral("dropped_callbacks")).toULongLong();
+    host->graphFrameTick(graph);
+    host->graphFrameTick(graph);
+    EXPECT_EQ(firstDiagnostic().value(QStringLiteral("dropped_callbacks")).toULongLong(), droppedBefore + 2);
+    EXPECT_EQ(titles().size(), 3);
+    host->graphChanged(graph, QStringLiteral("ended"), QStringLiteral("released"));
+    // An ended graph has no calls.
+    host->graphFrameTick(graph);
+    EXPECT_EQ(titles().size(), 3);
+
+    // A graph that the handler of a remote run made gets no readback without
+    // Control.allowRemoteReadText.
+    graphFrameHook = [&](std::uint64_t) {
+        return QVariantMap{{QStringLiteral("readback"), QVariantMap{{QStringLiteral("raw"), bytes}}}};
+    };
+    const std::uint64_t remote = graphOf(command(QStringLiteral("make"), {}, true));
+    ASSERT_NE(remote, 0u);
+    host->graphFrameTick(remote);
+    EXPECT_TRUE(titles().last().endsWith(QStringLiteral(":-1:-1:0"))) << titles().last().toStdString();
+    ScriptHost::CommandLimits limits;
+    limits.remoteReadText = true;
+    host->setCommandLimits(limits);
+    host->graphFrameTick(remote);
+    EXPECT_TRUE(titles().last().contains(QStringLiteral(":16:42:"))) << titles().last().toStdString();
+    host->graphChanged(remote, QStringLiteral("ended"), QStringLiteral("released"));
+
+    // frame_rate: a timer calls it while the graph lives.
+    host->setCommandLimits({});
+    const qsizetype before = titles().size();
+    const std::uint64_t timed = graphOf(command(QStringLiteral("make"), {QStringLiteral("50")}));
+    ASSERT_NE(timed, 0u);
+    EXPECT_TRUE(await(
+        [&] {
+            return titles().size() >= before + 5;
+        },
+        5000));
+    host->graphChanged(timed, QStringLiteral("ended"), QStringLiteral("released"));
+    const qsizetype ended = titles().size();
+    EXPECT_FALSE(await(
+        [&] {
+            return titles().size() > ended;
+        },
+        200));
 }
 
 TEST(GraphStrikes, AFileThatIsNotValidHoldsNoStrikes)

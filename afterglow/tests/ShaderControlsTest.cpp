@@ -720,6 +720,76 @@ TEST_F(ShaderControlsTest, AGraphUpdateKeepsTheInstanceAndTheValuesOfUniformsWit
     EXPECT_EQ(controls.takeEndedGraphs(), std::vector<std::uint64_t>{61});
     EXPECT_FALSE(controls.updateGraph(QStringLiteral("one"), 61, second, after));
 }
+TEST_F(ShaderControlsTest, GraphFrameValuesMergeAndTheNewestWriteWins)
+{
+    using namespace AfterglowRender;
+    GraphSpec spec;
+    spec.id = QStringLiteral("graph:61");
+    GraphUniform glow;
+    glow.min = 0.0f;
+    glow.max = 1.0f;
+    GraphUniform level = glow;
+    level.type = GraphUniform::Type::Int;
+    level.max = 10.0f;
+    spec.uniforms[QStringLiteral("glow")] = glow;
+    spec.uniforms[QStringLiteral("level")] = level;
+    GraphPass pass;
+    pass.name = QStringLiteral("show");
+    pass.output = QStringLiteral("out");
+    pass.inputs[QStringLiteral("text")] = GraphInput{};
+    pass.code = "vec4 pTerminal(vec2 uv){ return texture(in_text, uv); }";
+    spec.passes.push_back(pass);
+    QString error;
+    const ShaderProgramPtr program = ShaderProgram::compileGraph(spec, 61, &error);
+    ASSERT_TRUE(program) << error.toStdString();
+    const auto parameter = [](const char* id, const char* type, int slot, double max) {
+        return QVariantMap{{QStringLiteral("id"), QString::fromLatin1(id)},
+                           {QStringLiteral("name"), QString::fromLatin1(id)},
+                           {QStringLiteral("type"), QString::fromLatin1(type)},
+                           {QStringLiteral("default"), 0.0},
+                           {QStringLiteral("slot"), slot},
+                           {QStringLiteral("supported"), true},
+                           {QStringLiteral("unit"), QString()},
+                           {QStringLiteral("min"), 0.0},
+                           {QStringLiteral("max"), max}};
+    };
+    const QVariantList parameters{parameter("glow", "float", 0, 1.0), parameter("level", "int", 1, 10.0)};
+    QString instance;
+    ASSERT_TRUE(
+        controls.push(QStringLiteral("one"), 0, 7, QStringLiteral("text"), program, instance, parameters).isEmpty());
+    const auto value = [this, &instance](int slot) {
+        const ShaderParameterValues packed = controls.values(7).value(instance);
+        return (packed.paramMask & (1u << slot)) ? double(packed.params[std::size_t(slot)]) : -1.0;
+    };
+    // The user sets glow with shader_parameters. The script sets level, and glow stays.
+    ASSERT_TRUE(
+        controls.update(QStringLiteral("user"), {7}, instance, QStringLiteral("pane"), {{QStringLiteral("glow"), 0.75}})
+            .isEmpty());
+    ASSERT_TRUE(controls.setGraphValues(QStringLiteral("one"), 61, {{QStringLiteral("level"), 3}}).isEmpty());
+    EXPECT_NEAR(value(0), 0.75, 0.001);
+    EXPECT_NEAR(value(1), 3.0, 0.001);
+    // A later graph_frame wins over the older value of the user, and keeps its own level.
+    ASSERT_TRUE(controls.setGraphValues(QStringLiteral("one"), 61, {{QStringLiteral("glow"), 0.25}}).isEmpty());
+    EXPECT_NEAR(value(0), 0.25, 0.001);
+    EXPECT_NEAR(value(1), 3.0, 0.001);
+    // A newer write of the user wins again.
+    ASSERT_TRUE(
+        controls.update(QStringLiteral("user"), {7}, instance, QStringLiteral("pane"), {{QStringLiteral("glow"), 0.5}})
+            .isEmpty());
+    EXPECT_NEAR(value(0), 0.5, 0.001);
+    // A value that the spec refuses changes nothing, also of the values beside it.
+    EXPECT_FALSE(
+        controls
+            .setGraphValues(QStringLiteral("one"), 61, {{QStringLiteral("level"), 4}, {QStringLiteral("glow"), 2.0}})
+            .isEmpty());
+    EXPECT_FALSE(controls.setGraphValues(QStringLiteral("one"), 61, {{QStringLiteral("nope"), 1}}).isEmpty());
+    EXPECT_NEAR(value(0), 0.5, 0.001);
+    EXPECT_NEAR(value(1), 3.0, 0.001);
+    // Only the owner of the graph sets its values this way.
+    EXPECT_EQ(controls.setGraphValues(QStringLiteral("two"), 61, {{QStringLiteral("level"), 1}}),
+              QStringLiteral("The graph has ended"));
+    EXPECT_NEAR(value(1), 3.0, 0.001);
+}
 TEST_F(ShaderControlsTest, AWindowGraphBelongsToTheWindowAndNotToItsPane)
 {
     using namespace AfterglowRender;

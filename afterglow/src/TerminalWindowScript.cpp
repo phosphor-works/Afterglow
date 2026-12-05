@@ -204,6 +204,43 @@ QSize TerminalWindow::scriptGraphCanvas(Pane* pane, bool window) const
             canvas = (area.size().toSizeF() * devicePixelRatio()).toSize();
     return canvas;
 }
+QVariantMap TerminalWindow::scriptGraphFrame(std::uint64_t graph)
+{
+    QVariantMap info;
+    quint32 paneId = 0;
+    if (!m_shaderControls.graphProgram({}, graph, &paneId))
+        return info;
+    Pane* pane = nullptr;
+    for (Pane* p : panes())
+        if (p->id() == paneId)
+            pane = p;
+    const QSize canvas = scriptGraphCanvas(pane, paneId == 0);
+    info.insert(QStringLiteral("canvas"),
+                QVariantMap{{QStringLiteral("width"), canvas.width()}, {QStringLiteral("height"), canvas.height()}});
+    if (!m_renderer)
+        return info;
+    if (const auto frame = m_renderer->takeGraphFrame(graph)) {
+        info.insert(QStringLiteral("ran"), frame->ran);
+        info.insert(QStringLiteral("frame"), frame->frame);
+        info.insert(QStringLiteral("time"), frame->time);
+    }
+    QVariantMap readback;
+    for (auto& [name, data] : m_renderer->graphReadbacks(graph))
+        readback.insert(name, std::move(data));
+    info.insert(QStringLiteral("readback"), readback);
+    return info;
+}
+std::vector<AfterglowRender::PostChain::GraphWriteBatch>
+TerminalWindow::scriptGraphWritesWaiting(std::uint64_t graph) const
+{
+    return m_renderer ? m_renderer->graphWritesWaiting(graph)
+                      : std::vector<AfterglowRender::PostChain::GraphWriteBatch>{};
+}
+void TerminalWindow::dropScriptGraphWrites(std::uint64_t graph, std::uint64_t serial)
+{
+    if (m_renderer)
+        m_renderer->dropGraphWrites(graph, serial);
+}
 QString TerminalWindow::graphMemoryProblem(const AfterglowRender::GraphProgram& graph,
                                            const AfterglowRender::GraphProgram* before, QSize canvas) const
 {
@@ -305,6 +342,31 @@ QString TerminalWindow::scriptShader(const QString& owner, Pane* pane, const QVa
         result.insert(QStringLiteral("reset"),
                       QVariantMap{{QStringLiteral("targets"), names(reset.targets)},
                                   {QStringLiteral("buffers"), names(reset.buffers)}});
+        return {};
+    }
+    if (kind == QLatin1String("graph_frame")) {
+        // ScriptHost checked the writes against the newest spec that this
+        // window took, and the limits of the script. The uniforms go first:
+        // a value that the spec refuses fails the whole effect.
+        const std::uint64_t graph = effect.value(QStringLiteral("graph")).toULongLong();
+        if (!m_shaderControls.holdsGraph(graph))
+            return QStringLiteral("The graph has ended");
+        if (const QVariantMap values = effect.value(QStringLiteral("uniforms")).toMap(); !values.isEmpty())
+            if (const QString error = m_shaderControls.setGraphValues(owner, graph, values); !error.isEmpty())
+                return error;
+        std::vector<AfterglowRender::GraphBufferWrite> writes;
+        for (const QVariant& entry : effect.value(QStringLiteral("writes")).toList()) {
+            const QVariantMap write = entry.toMap();
+            writes.push_back({write.value(QStringLiteral("buffer")).toString(),
+                              write.value(QStringLiteral("offset")).toUInt(),
+                              write.value(QStringLiteral("data")).toByteArray()});
+        }
+        // They wait in the renderer for the next step of the graph, also
+        // while its pane does not show.
+        if (!writes.empty() && m_renderer)
+            m_renderer->writeGraphBuffers(graph, std::move(writes),
+                                          effect.value(QStringLiteral("serial")).toULongLong());
+        scheduleRender();
         return {};
     }
     if (kind == QLatin1String("release_shader") || kind == QLatin1String("graph_release")) {

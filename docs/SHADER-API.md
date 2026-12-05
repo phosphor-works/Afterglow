@@ -243,8 +243,11 @@ Its spec has the fields of a pack graph, in snake_case, with these differences:
 | `uniforms` | By name. Each has `type` (`float`, `int`, `bool` or `color`), `default`, and for numbers `min` and `max`. `label` is the name in the shader controls. A stage reads a uniform as `u_<name>`. Numbers take the 32 parameter lanes and colors the 16 color slots, each in the order of their names. |
 | `targets`, `buffers` | As in a pack. A buffer has `bytes`, `layout` (the members of a std430 block) and `clear` (`never` or `frame`). |
 | `passes` | As in a pack, with the code in strings: `code` defines `pTerminal` (fragment and mesh) or `pCompute` (compute), `vertex` defines `pMesh`, and `quad_vertex` defines `pVertex`. `vertex_count`, `instances`, `invocations` and `local_size` are the pack's fields in snake_case. |
+| `frame_rate` | How many times each second the script gets `on_graph_frame`, 0 to 120. Default: 0, no calls. |
 
-`frame_rate` and buffer `readback` are not available yet, and reject the spec.
+A buffer of a graph can have `readback`: a count of bytes, at most 256 and at most `bytes`.
+The script gets the first `readback` bytes of the buffer in `on_graph_frame`
+(see [SCRIPTING.md](SCRIPTING.md#data-each-frame)).
 
 A window graph belongs to the window of the pane that made it, not to the pane.
 The window graphs run in the order of their creation, after the configured window chain or after the configured and pushed background packs of each pane.

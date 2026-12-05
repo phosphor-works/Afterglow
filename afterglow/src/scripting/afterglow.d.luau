@@ -343,6 +343,7 @@ export type Effects = Effect | { Effect }
 --   on_file_changed(ev: HostEvent & { name: string, path: string, exists: boolean })
 --   on_result(ev: ResultEvent) -- for effects with a request_id: afterglow.request, exec, read_file and read_bytes
 --   on_graph_state(ev: GraphStateEvent) -- a render graph of this script stopped, started again, reset or ended
+--   on_graph_frame(ev: GraphFrameEvent) -- frame_rate times each second while a render graph of this script lives
 
 -- Render graphs (docs/SCRIPTING.md, "Render graphs"). The code of each stage is GLSL in a string.
 export type GraphUniform = {
@@ -366,6 +367,8 @@ export type GraphBuffer = {
     layout: string,
     -- "frame" zeroes the buffer before each frame: it needs compute.
     clear: ("never" | "frame")?,
+    -- The bytes from offset 0 that on_graph_frame gets in ev.readback, 0 to 256. Default 0.
+    readback: number?,
 }
 export type GraphInput = { kind: "terminal" } | { kind: "target", name: string, previous: boolean? }
 export type GraphPass = {
@@ -393,6 +396,33 @@ export type GraphSpec = {
     targets: {[string]: GraphTarget}?,
     buffers: {[string]: GraphBuffer}?,
     passes: { GraphPass },
+    -- on_graph_frame calls each second, 0 to 120. Default 0: none.
+    frame_rate: number?,
+}
+-- afterglow.graph_frame: values for the uniforms, and bytes for the storage buffers, of the next frame.
+export type GraphWrite = {
+    buffer: string,
+    -- Bytes from the start of the buffer, a multiple of 4. Default 0.
+    offset: number?,
+    -- The whole buffer is written.
+    data: buffer,
+}
+export type GraphFrame = {
+    uniforms: {[string]: number | boolean | string}?,
+    writes: { GraphWrite }?,
+}
+export type GraphFrameEvent = {
+    graph: number,
+    -- The graph ran since the last call. False while its pane or window does not show, or it is suspended.
+    ran: boolean,
+    -- The frames that the graph ran, and the shader time of its newest frame in seconds.
+    frame: number, time: number,
+    -- Seconds since the last call, 0 at the first.
+    delta: number,
+    canvas: { width: number, height: number },
+    -- The newest bytes of each buffer with readback, by name. They arrive 1 to 3 frames after the GPU
+    -- wrote them. Empty for a graph of a remote run without Control.allowRemoteReadText.
+    readback: {[string]: buffer},
 }
 export type GraphStateEvent = {
     graph: number,
@@ -537,6 +567,9 @@ declare afterglow: {
     graph_update: (graph: number, spec: GraphSpec) -> Effect,
     -- Ends a render graph of this script. One that has ended is no error (data.released is false).
     graph_release: (graph: number) -> Effect,
+    -- Sets uniforms and writes buffer bytes for the next frame that the graph runs. Writes wait while it
+    -- does not run. It gives no result: do not await it.
+    graph_frame: (graph: number, frame: GraphFrame) -> Effect,
     -- What render graphs can have on this device: compute, storage buffers, limits and free memory.
     graph_caps: (pane: PaneRef) -> Effect,
     graph_input: {

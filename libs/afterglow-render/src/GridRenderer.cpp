@@ -1289,10 +1289,25 @@ std::vector<std::uint64_t> WindowRenderer::takeGraphResets()
     return m_post ? m_post->takeGraphResets() : std::vector<std::uint64_t>{};
 }
 
-void WindowRenderer::writeGraphBuffers(std::uint64_t graph, std::vector<GraphBufferWrite> writes)
+void WindowRenderer::writeGraphBuffers(std::uint64_t graph, std::vector<GraphBufferWrite> writes, std::uint64_t serial)
 {
     if (m_post)
-        m_post->writeGraphBuffers(graph, std::move(writes));
+        m_post->writeGraphBuffers(graph, std::move(writes), serial);
+}
+
+std::vector<PostChain::GraphWriteBatch> WindowRenderer::graphWritesWaiting(std::uint64_t graph) const
+{
+    return m_post ? m_post->graphWritesWaiting(graph) : std::vector<PostChain::GraphWriteBatch>{};
+}
+
+bool WindowRenderer::dropGraphWrites(std::uint64_t graph, std::uint64_t serial)
+{
+    return m_post && m_post->dropGraphWrites(graph, serial);
+}
+
+std::optional<PostChain::GraphFrame> WindowRenderer::takeGraphFrame(std::uint64_t graph)
+{
+    return m_post ? m_post->takeGraphFrame(graph) : std::nullopt;
 }
 
 std::map<QString, QByteArray> WindowRenderer::graphReadbacks(std::uint64_t graph)

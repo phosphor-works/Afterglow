@@ -140,6 +140,11 @@ struct ScriptHost::Script
     int failures = 0;
     quint64 calls = 0, handlerErrors = 0, effectErrors = 0;
     quint64 droppedCallbacks = 0, droppedEffects = 0, droppedResults = 0, delayedCallbacks = 0;
+    /// graph_frame: when each effect of the last second came (ms on the
+    /// clock), and its bytes. The effects that its limits refused, and the
+    /// whole graph_frame effects whose waiting writes went for newer ones.
+    std::deque<std::pair<qint64, qint64>> graphFrames;
+    quint64 graphFramesLimited = 0, graphFrameBytesLimited = 0, graphFramesDropped = 0;
     /// CPU time of the calls (CallTimer), for the diagnostics.
     qint64 lastCallNs = 0, maxCallNs = 0, totalCallNs = 0;
     /// The host, whose clock (clockMs) the CPU window reads.
@@ -608,6 +613,7 @@ const EffectKind Kinds[] = {
     {"graph", true, false, {}, false},
     {"graph_update", false, false, {}, false},
     {"graph_release", false, false, {}, false},
+    {"graph_frame", false, false, {}, false},
     {"graph_caps", true, false, {}, false},
     // Their name, cwd, agent and detach are checked by hand: a value of
     // another type is refused, not turned into a string.
@@ -791,11 +797,13 @@ QString checkMux(const QString& kind, const QVariantMap& raw, QVariantMap& effec
 /// command's output and status stay with its own client, which
 /// Scripts.commandOutputLimit bounds: a command that prints a line for each
 /// item must not run into the budget of the effects that act on the terminal.
+/// graph_frame has limits of its own (ScriptHost::MaxGraphFramesPerSecond).
 bool budgetFree(const QString& kind)
 {
     return kind == QLatin1String("sleep") || kind == QLatin1String("end_key_mode") || kind == QLatin1String("cancel")
         || kind == QLatin1String("undock") || kind == QLatin1String("output") || kind == QLatin1String("output_error")
-        || kind == QLatin1String("exit") || kind == QLatin1String("release_shader");
+        || kind == QLatin1String("exit") || kind == QLatin1String("release_shader")
+        || kind == QLatin1String("graph_frame");
 }
 
 /// The flow ID of a request ID that the await runtime gave, else -1.
@@ -983,13 +991,56 @@ void ScriptHost::graphChanged(std::uint64_t graph, const QString& state, const Q
         Qt::QueuedConnection);
 }
 
+namespace {
+/// What graph_frame and on_graph_frame need of a spec: its buffers and its
+/// frame rate, not its code.
+ScriptGraphSpec acceptedPart(const ScriptGraphSpec& spec)
+{
+    ScriptGraphSpec part;
+    part.spec.buffers = spec.spec.buffers;
+    part.frameRate = spec.frameRate;
+    return part;
+}
+} // namespace
+
+void ScriptHost::acceptGraphSpec(std::uint64_t id, const ScriptGraphSpec& spec)
+{
+    const auto graph = m_graphs.find(id);
+    if (graph == m_graphs.end())
+        return;
+    graph->second.accepted.buffers = spec.spec.buffers;
+    if (spec.frameRate <= 0) {
+        graph->second.timer.reset();
+        return;
+    }
+    const auto interval = std::chrono::nanoseconds(std::llround(1e9 / spec.frameRate));
+    if (!graph->second.timer) {
+        graph->second.timer = std::make_unique<QChronoTimer>();
+        graph->second.timer->setTimerType(Qt::PreciseTimer);
+        connect(graph->second.timer.get(), &QChronoTimer::timeout, this, [this, id] {
+            graphFrameTick(id);
+        });
+    }
+    if (graph->second.timer->interval() != interval || !graph->second.timer->isActive()) {
+        graph->second.timer->setInterval(interval);
+        graph->second.timer->start();
+    }
+}
+
 ScriptHost::EffectResult ScriptHost::startGraph(const ScriptPtr& script, ScriptGraphSpec spec, quint32 pane,
-                                                quint64 run, const QString& request, quint32 eventPane)
+                                                quint64 run, bool remote, const QString& request, quint32 eventPane)
 {
     const std::uint64_t id = (script->number << 32) | ++script->graphsMade;
     // The name of the graph's program: the instance lists it as its shader.
     spec.spec.id = QStringLiteral("graph:%1").arg(id);
-    m_graphs[id] = {script->owner, pane, run, false, spec.chain, spec.spec.windowBackground};
+    Graph& made = m_graphs[id];
+    made.owner = script->owner;
+    made.pane = pane;
+    made.run = run;
+    made.chain = spec.chain;
+    made.windowBackground = spec.spec.windowBackground;
+    made.remote = remote;
+    ScriptGraphSpec accepted = acceptedPart(spec);
     QVariantMap push{{QStringLiteral("kind"), QStringLiteral("graph")},
                      {QStringLiteral("pane"), pane},
                      {QStringLiteral("chain"), spec.chain},
@@ -1000,7 +1051,7 @@ ScriptHost::EffectResult ScriptHost::startGraph(const ScriptPtr& script, ScriptG
     auto done = completion(script, request, QStringLiteral("graph"), eventPane, true);
     graphCompiler().submit(
         script->owner, id, std::move(spec.spec),
-        [this, weak = std::weak_ptr<Script>(script), id, push = std::move(push),
+        [this, weak = std::weak_ptr<Script>(script), id, push = std::move(push), accepted = std::move(accepted),
          done = std::move(done)](AfterglowRender::GraphCompileResult compiled) mutable {
             using Status = AfterglowRender::GraphCompileResult::Status;
             const ScriptPtr script = weak.lock();
@@ -1048,6 +1099,7 @@ ScriptHost::EffectResult ScriptHost::startGraph(const ScriptPtr& script, ScriptG
                 return done(applied);
             }
             m_graphs[id].live = true;
+            acceptGraphSpec(id, accepted);
             // A lost device while it runs gives its script a strike.
             setGraphOwner(id, script->id);
             applied.data.insert(QStringLiteral("graph"), qulonglong(id));
@@ -1062,12 +1114,13 @@ ScriptHost::EffectResult ScriptHost::updateGraph(const ScriptPtr& script, std::u
     spec.spec.id = QStringLiteral("graph:%1").arg(id);
     auto done = completion(script, request, QStringLiteral("graph_update"), eventPane, true);
     QVariantList parameters = graphParameters(spec.spec);
+    ScriptGraphSpec accepted = acceptedPart(spec);
     // The old program runs until the new one has compiled. A newer
     // graph_update of the graph takes the place of this one while it waits.
     graphCompiler().submit(
         script->owner, id, std::move(spec.spec),
         [this, weak = std::weak_ptr<Script>(script), id, parameters = std::move(parameters),
-         done = std::move(done)](AfterglowRender::GraphCompileResult compiled) mutable {
+         accepted = std::move(accepted), done = std::move(done)](AfterglowRender::GraphCompileResult compiled) mutable {
             using Status = AfterglowRender::GraphCompileResult::Status;
             const ScriptPtr script = weak.lock();
             if (!script || script->retiring || script->disabled)
@@ -1105,9 +1158,131 @@ ScriptHost::EffectResult ScriptHost::updateGraph(const ScriptPtr& script, std::u
                 : EffectResult{QStringLiteral("no effect handler is available"), {}, QStringLiteral("unavailable")};
             if (!applied.error.isEmpty() && applied.code.isEmpty())
                 applied.code = QStringLiteral("operation_failed");
+            // The window runs the new program from its next frame: graph_frame
+            // checks against its spec from now on.
+            if (applied.error.isEmpty())
+                acceptGraphSpec(id, accepted);
             done(applied);
         });
     return {{}, {}, {}, true};
+}
+
+ScriptHost::EffectResult ScriptHost::applyGraphFrame(const ScriptPtr& script, std::uint64_t id,
+                                                     const QVariantMap& uniforms, const QVariantList& writes,
+                                                     qint64 bytes)
+{
+    const qint64 now = clockMs();
+    std::deque<std::pair<qint64, qint64>>& recent = script->graphFrames;
+    while (!recent.empty() && now - recent.front().first >= 1000)
+        recent.pop_front();
+    if (int(recent.size()) >= MaxGraphFramesPerSecond) {
+        ++script->graphFramesLimited;
+        return {QStringLiteral("Too many graph_frame effects: at most %1 each second").arg(MaxGraphFramesPerSecond),
+                {},
+                QStringLiteral("rate_limited")};
+    }
+    qint64 written = bytes;
+    for (const auto& [time, size] : recent)
+        written += size;
+    if (written > MaxGraphBytesPerSecond) {
+        ++script->graphFrameBytesLimited;
+        return {QStringLiteral("graph_frame writes at most %1 bytes each second").arg(MaxGraphBytesPerSecond),
+                {},
+                QStringLiteral("rate_limited")};
+    }
+    // The writes that wait for the graphs of the script to run (a hidden
+    // pane) have one limit: the oldest whole graph_frame goes first.
+    if (bytes > 0 && m_callbacks.graphWritesWaiting && m_callbacks.dropGraphWrites) {
+        std::vector<std::pair<std::uint64_t, GraphWriteBatch>> waiting;
+        qint64 held = 0;
+        for (const auto& [graph, info] : m_graphs) {
+            if (info.owner != script->owner || !info.live)
+                continue;
+            for (const GraphWriteBatch& batch : m_callbacks.graphWritesWaiting(graph)) {
+                waiting.emplace_back(graph, batch);
+                held += qint64(batch.bytes);
+            }
+        }
+        std::sort(waiting.begin(), waiting.end(), [](const auto& a, const auto& b) {
+            return a.second.serial < b.second.serial;
+        });
+        for (auto oldest = waiting.begin(); oldest != waiting.end() && held + bytes > MaxGraphWaitingBytes; ++oldest) {
+            m_callbacks.dropGraphWrites(oldest->first, oldest->second.serial);
+            held -= qint64(oldest->second.bytes);
+            ++script->graphFramesDropped;
+        }
+    }
+    const auto graph = m_graphs.find(id);
+    const QVariantMap effect{{QStringLiteral("kind"), QStringLiteral("graph_frame")},
+                             {QStringLiteral("pane"), graph->second.pane},
+                             {QStringLiteral("graph"), qulonglong(id)},
+                             {QStringLiteral("uniforms"), uniforms},
+                             {QStringLiteral("writes"), writes},
+                             {QStringLiteral("serial"), qulonglong(++m_graphWriteSerial)}};
+    EffectResult applied = m_callbacks.applyOwned ? m_callbacks.applyOwned(script->owner, effect, {})
+        : m_callbacks.apply
+        ? m_callbacks.apply(effect)
+        : EffectResult{QStringLiteral("no effect handler is available"), {}, QStringLiteral("unavailable")};
+    if (!applied.error.isEmpty()) {
+        if (applied.code.isEmpty())
+            applied.code = QStringLiteral("operation_failed");
+        return applied;
+    }
+    recent.emplace_back(now, bytes);
+    return {};
+}
+
+void ScriptHost::graphFrameTick(std::uint64_t id)
+{
+    const auto graph = m_graphs.find(id);
+    if (graph == m_graphs.end() || !graph->second.live)
+        return;
+    const auto found = std::find_if(m_scripts.begin(), m_scripts.end(), [&](const ScriptPtr& script) {
+        return script->owner == graph->second.owner;
+    });
+    if (found == m_scripts.end())
+        return;
+    // A copy: a reload during the call must not free the script under it.
+    const ScriptPtr script = *found;
+    const QString handler = QStringLiteral("on_graph_frame");
+    if (script->disabled || script->retiring || !script->handles(handler))
+        return;
+    // Dropped, not delayed: the next call has the newest data. A call
+    // waits while the handler of the last one waits (afterglow.await).
+    Graph& g = graph->second;
+    const bool waits = g.flowsUpto > g.flowsSince
+        && script->engine
+               ->callModule(script->module, QStringLiteral("__flow_waits"), {g.flowsSince, g.flowsUpto}, EventTimeoutMs)
+               .result.toBool();
+    if (waits || !cpuRoom(*script)) {
+        ++script->droppedCallbacks;
+        return;
+    }
+    const QVariantMap info = m_callbacks.graphFrame ? m_callbacks.graphFrame(id) : QVariantMap{};
+    const qint64 now = clockMs();
+    const double delta = g.lastFrameMs < 0 ? 0.0 : double(now - g.lastFrameMs) / 1000.0;
+    g.lastFrameMs = now;
+    // Pane content that the graph read can reach a remote host through its
+    // readbacks, as through read_text.
+    const bool readable = !g.remote || m_limits.remoteReadText;
+    QVariantMap event{{QStringLiteral("graph"), qulonglong(id)},
+                      {QStringLiteral("ran"), info.value(QStringLiteral("ran")).toBool()},
+                      {QStringLiteral("frame"), info.value(QStringLiteral("frame"), 0)},
+                      {QStringLiteral("time"), info.value(QStringLiteral("time"), 0.0)},
+                      {QStringLiteral("delta"), delta},
+                      {QStringLiteral("canvas"),
+                       info.value(QStringLiteral("canvas"),
+                                  QVariantMap{{QStringLiteral("width"), 0}, {QStringLiteral("height"), 0}})},
+                      {QStringLiteral("readback"),
+                       readable ? info.value(QStringLiteral("readback"), QVariantMap{}) : QVariant(QVariantMap{})}};
+    const quint32 pane = g.pane;
+    const qint64 before = script->flowCount();
+    call(script, handler, {event}, EventTimeoutMs, pane);
+    // The call can end the graph, or disable the script.
+    if (const auto again = m_graphs.find(id); again != m_graphs.end() && !script->disabled) {
+        again->second.flowsSince = before;
+        again->second.flowsUpto = script->flowCount();
+    }
 }
 
 void ScriptHost::strikeGraphs(const std::vector<std::uint64_t>& graphs)
@@ -1890,6 +2065,10 @@ QVariantList ScriptHost::diagnostics() const
                               {QStringLiteral("delayed_callbacks"), script->delayedCallbacks},
                               {QStringLiteral("dropped_effects"), script->droppedEffects},
                               {QStringLiteral("dropped_results"), script->droppedResults},
+                              {QStringLiteral("graph_frames"),
+                               QVariantMap{{QStringLiteral("rate_limited"), script->graphFramesLimited},
+                                           {QStringLiteral("bytes_limited"), script->graphFrameBytesLimited},
+                                           {QStringLiteral("dropped"), script->graphFramesDropped}}},
                               {QStringLiteral("waiting"),
                                script->engine->moduleField(script->module, QStringLiteral("__waiting")).toInt()}};
     }
@@ -3011,6 +3190,13 @@ void ScriptHost::applyEffect(const ScriptPtr& script, const QVariantMap& raw, qu
         // need a compile. The compile checks the GLSL on the worker.
         std::optional<ScriptGraphSpec> graphSpec;
         quint64 graphRun = 0;
+        // The handler of a remote run makes or updates the graph: its
+        // readbacks are pane content that can go to the remote host.
+        const bool remoteCall = own && m_call.run && !m_call.ended && [&] {
+            const auto run = script->runs.find(m_call.run);
+            return run != script->runs.end() && run->second->remote;
+        }();
+        bool graphRemote = false;
         // graph_update: the graph that the new spec replaces. It must be a
         // live graph of this script, and the spec keeps its chain.
         std::uint64_t updated = 0;
@@ -3045,6 +3231,7 @@ void ScriptHost::applyEffect(const ScriptPtr& script, const QVariantMap& raw, qu
                 if (m_graphIncludeDirs)
                     read.spec.includeDirs = m_graphIncludeDirs();
                 updated = id;
+                graphRemote = remoteCall;
                 graphSpec = std::move(read);
             } else {
                 error = problem;
@@ -3092,6 +3279,7 @@ void ScriptHost::applyEffect(const ScriptPtr& script, const QVariantMap& raw, qu
             }
             if (problem.isEmpty()) {
                 graphRun = lifetime == QLatin1String("run") ? m_call.run : 0;
+                graphRemote = remoteCall;
                 if (m_graphIncludeDirs)
                     read.spec.includeDirs = m_graphIncludeDirs();
                 effect.insert(QStringLiteral("chain"), read.chain);
@@ -3108,6 +3296,70 @@ void ScriptHost::applyEffect(const ScriptPtr& script, const QVariantMap& raw, qu
             const quint64 id = integer(graph, 1, 9007199254740992.0) ? quint64(graph.toDouble()) : 0;
             if (id >> 32 != script->number || (id & 0xffffffffu) == 0 || (id & 0xffffffffu) > script->graphsMade)
                 error = QStringLiteral("graph_release needs the ID of a graph of this script");
+            effect.insert(QStringLiteral("graph"), qulonglong(id));
+        }
+        // graph_frame: uniform values and writes for the next frame of a live
+        // graph of this script, checked against the newest spec that the
+        // window took. It gives no result.
+        QVariantMap frameUniforms;
+        QVariantList frameWrites;
+        qint64 frameBytes = 0;
+        if (kind == QLatin1String("graph_frame") && error.isEmpty()) {
+            const QVariant graph = raw.value(QStringLiteral("graph"));
+            const quint64 id = integer(graph, 1, 9007199254740992.0) ? quint64(graph.toDouble()) : 0;
+            const auto found = m_graphs.find(id);
+            const QVariant uniforms = raw.value(QStringLiteral("uniforms"));
+            const QVariant writes = raw.value(QStringLiteral("writes"));
+            // An empty Luau table comes as an empty map.
+            const auto empty = [](const QVariant& v) {
+                return !v.isValid() || (v.typeId() == QMetaType::QVariantMap && v.toMap().isEmpty())
+                    || (v.typeId() == QMetaType::QVariantList && v.toList().isEmpty());
+            };
+            if (requestValue.isValid()) {
+                error = QStringLiteral("graph_frame gives no result: do not await it or give it a request_id");
+            } else if (id >> 32 != script->number || (id & 0xffffffffu) == 0
+                       || (id & 0xffffffffu) > script->graphsMade) {
+                error = QStringLiteral("graph_frame needs the ID of a graph of this script");
+            } else if (found == m_graphs.end() || found->second.owner != script->owner || !found->second.live) {
+                result.code = QStringLiteral("operation_failed");
+                error = QStringLiteral("The graph has ended");
+            } else if (!empty(uniforms) && uniforms.typeId() != QMetaType::QVariantMap) {
+                error = QStringLiteral("graph_frame uniforms must be a table of names to values");
+            } else if (uniforms.toMap().size() > MaxGraphFrameUniforms) {
+                error = QStringLiteral("A graph_frame sets at most %1 uniform values, not %2")
+                            .arg(MaxGraphFrameUniforms)
+                            .arg(uniforms.toMap().size());
+            } else if (!empty(writes) && writes.typeId() != QMetaType::QVariantList) {
+                error = QStringLiteral("graph_frame writes must be a list of {buffer, offset, data}");
+            } else {
+                frameUniforms = uniforms.toMap();
+                for (const QVariant& entry : writes.toList()) {
+                    const QVariantMap write = entry.toMap();
+                    const QVariant data = write.value(QStringLiteral("data"));
+                    const QVariant offset = write.value(QStringLiteral("offset"), 0);
+                    if (entry.typeId() != QMetaType::QVariantMap
+                        || write.value(QStringLiteral("buffer")).typeId() != QMetaType::QString
+                        || data.typeId() != QMetaType::QByteArray
+                        || !integer(offset, 0, std::numeric_limits<std::uint32_t>::max())) {
+                        error = QStringLiteral(
+                            "A graph_frame write is {buffer = name, offset = bytes, data = a Luau buffer}");
+                        break;
+                    }
+                    const AfterglowRender::GraphBufferWrite checked{write.value(QStringLiteral("buffer")).toString(),
+                                                                    std::uint32_t(offset.toDouble()),
+                                                                    data.toByteArray()};
+                    if (!AfterglowRender::GraphProgram::validateWrite(found->second.accepted, checked, &error))
+                        break;
+                    frameBytes += checked.data.size();
+                    frameWrites.append(QVariantMap{{QStringLiteral("buffer"), checked.buffer},
+                                                   {QStringLiteral("offset"), checked.offset},
+                                                   {QStringLiteral("data"), checked.data}});
+                }
+                if (error.isEmpty() && frameBytes > MaxGraphFrameBytes)
+                    error = QStringLiteral("A graph_frame writes at most %1 bytes, not %2")
+                                .arg(MaxGraphFrameBytes)
+                                .arg(frameBytes);
+            }
             effect.insert(QStringLiteral("graph"), qulonglong(id));
         }
         if (kind == QLatin1String("state_write")) {
@@ -3474,9 +3726,14 @@ void ScriptHost::applyEffect(const ScriptPtr& script, const QVariantMap& raw, qu
             }
         } else if (kind == QLatin1String("graph")) {
             result = startGraph(script, std::move(*graphSpec), effect.value(QStringLiteral("pane")).toUInt(), graphRun,
-                                request, eventPane);
+                                graphRemote, request, eventPane);
         } else if (kind == QLatin1String("graph_update")) {
+            if (graphRemote)
+                m_graphs[updated].remote = true;
             result = updateGraph(script, updated, std::move(*graphSpec), request, eventPane);
+        } else if (kind == QLatin1String("graph_frame")) {
+            result = applyGraphFrame(script, effect.value(QStringLiteral("graph")).toULongLong(), frameUniforms,
+                                     frameWrites, frameBytes);
         } else if (kind == QLatin1String("graph_release")) {
             const std::uint64_t id = effect.value(QStringLiteral("graph")).toULongLong();
             const auto graph = m_graphs.find(id);
