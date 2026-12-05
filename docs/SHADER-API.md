@@ -237,13 +237,21 @@ Its spec has the fields of a pack graph, in snake_case, with these differences:
 
 | Field | Value |
 | --- | --- |
-| `chain` | The chain of the pane that the graph joins: `background`, `text` (the default), `cursor` or `pane`. |
+| `chain` | The chain of the pane that the graph joins: `background`, `text` (the default), `cursor` or `pane`. `window` makes a window graph: it runs after the configured window chain, over the whole window. |
+| `window_background` | With `chain = "background"`: a window graph that runs as a `windowBackground` pack does, one state for the window, under each visible pane. Default: false. |
 | `includes` | GLSL by name. `#include "name"` in a stage resolves here. `#include <name>` resolves in the terminal contract, then in the `shared/` folders of the pack locations. |
 | `uniforms` | By name. Each has `type` (`float`, `int`, `bool` or `color`), `default`, and for numbers `min` and `max`. `label` is the name in the shader controls. A stage reads a uniform as `u_<name>`. Numbers take the 32 parameter lanes and colors the 16 color slots, each in the order of their names. |
 | `targets`, `buffers` | As in a pack. A buffer has `bytes`, `layout` (the members of a std430 block) and `clear` (`never` or `frame`). |
 | `passes` | As in a pack, with the code in strings: `code` defines `pTerminal` (fragment and mesh) or `pCompute` (compute), `vertex` defines `pMesh`, and `quad_vertex` defines `pVertex`. `vertex_count`, `instances`, `invocations` and `local_size` are the pack's fields in snake_case. |
 
-`windowBackground`, the `window` chain, `frame_rate` and buffer `readback` are not available yet, and reject the spec.
+`frame_rate` and buffer `readback` are not available yet, and reject the spec.
+
+A window graph belongs to the window of the pane that made it, not to the pane.
+The window graphs run in the order of their creation, after the configured window chain or after the configured and pushed background packs of each pane.
+The overview, a tab switch and pane effects receive the window with the window graphs. The images of other tabs do not include them.
+A window background with no visible pane runs its passes before the last one time in each frame, so its state goes on.
+Its `terminal` input is then the window with no pane.
+The focused pane gives the signals, the palette, the cursor and the colors of a window graph, as for the window chain.
 A pass of a script graph has no `depth`, `mesh` or `objects`.
 Each pass, also the last, writes its `output`: the last pass writes `out`.
 A script graph has its own [GPU memory limit](#memory-limits) and its own loop limit (`Scripts.graphLoopLimit`).

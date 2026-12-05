@@ -217,6 +217,30 @@ struct PaneShaderChains
     }
 };
 
+/// The render graphs of scripts that belong to a window, not to a pane
+/// (afterglow.graph with chain = "window" or window_background). Each list
+/// runs in the order of the graphs' creation.
+struct WindowGraphs
+{
+    /// After the configured window chain, before the event chains: over the
+    /// whole window (GraphStateKey::Scope::Window).
+    std::vector<ShaderProgramPtr> window;
+    /// In the background layer chain of each visible pane, after the
+    /// configured background packs and the packs that the pane adds: one
+    /// state for the window (GraphStateKey::Scope::WindowBackground).
+    std::vector<ShaderProgramPtr> background;
+
+    template<typename Test>
+    bool any(Test test) const
+    {
+        return ShaderChains::anyIn(window, test) || ShaderChains::anyIn(background, test);
+    }
+    bool empty() const noexcept
+    {
+        return window.empty() && background.empty();
+    }
+};
+
 /// Post-processing for one window: the grid renders into an offscreen
 /// texture, pane shaders run over each pane's region, window shaders over the
 /// whole window, and the last pass writes to the swapchain. All on the shared
@@ -255,6 +279,14 @@ public:
     bool hasPaneChains() const noexcept
     {
         return !m_paneChains.empty();
+    }
+    /// The render graphs of scripts that the window runs, in place of the
+    /// ones it ran. Only the GPU state of the programs that leave goes: a
+    /// script graph keeps its state until endGraph(). setChains() keeps them.
+    void setWindowGraphs(WindowGraphs graphs);
+    bool hasWindowGraphs() const noexcept
+    {
+        return !m_windowGraphs.empty();
     }
     /// Ends script graph @p graph (GraphProgram::id()): the targets that it
     /// keeps on each pane go. A graph keeps them until it ends, also while
@@ -317,7 +349,7 @@ public:
     }
     bool active() const noexcept
     {
-        return !m_chains.alwaysOnEmpty() || !m_paneChains.empty() || eventChain() != nullptr
+        return !m_chains.alwaysOnEmpty() || !m_paneChains.empty() || !m_windowGraphs.empty() || eventChain() != nullptr
             || overlayTransitionShowing();
     }
     /// An overlay fades in or out this frame, and the overlay transition chain
@@ -486,13 +518,14 @@ private:
                 return true;
         return overlayTransitionShowing() && ShaderChains::anyIn(m_chains.overlayTransition, test);
     }
-    /// Some program that a pane adds (setPaneChains) matches @p test.
+    /// Some program that a pane adds (setPaneChains), or a render graph of
+    /// the window (setWindowGraphs), matches @p test.
     template<typename Test>
     bool anyPaneChain(Test test) const
     {
-        return std::any_of(m_paneChains.begin(), m_paneChains.end(), [&](const auto& item) {
-            return item.second.any(test);
-        });
+        return m_windowGraphs.any(test) || std::any_of(m_paneChains.begin(), m_paneChains.end(), [&](const auto& item) {
+                   return item.second.any(test);
+               });
     }
     using PaneChain = std::vector<ShaderProgramPtr> PaneShaderChains::*;
     /// The program that @p region adds at @p step of its own part of @p chain
@@ -653,6 +686,7 @@ private:
     GpuDevice& m_device;
     ShaderChains m_chains;
     std::map<std::uint32_t, PaneShaderChains> m_paneChains;
+    WindowGraphs m_windowGraphs;
     bool m_overviewShowing = false;
     bool m_transitionShowing = false;
     bool m_paneEffectsShowing = false;

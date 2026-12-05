@@ -318,8 +318,14 @@ public:
     void closeRunWaits(const QString& owner, const QString& prefix);
     QString scriptShader(const QString& owner, Pane*, const QVariantMap&, QVariantMap&);
     /// Gives the renderer what @p panes run after the configured chains, as
-    /// m_shaderControls holds it, and updates what those packs read.
+    /// m_shaderControls holds it, and updates what those packs read. Pane 0
+    /// gives it the window graphs of scripts.
     void applyPaneShaders(const QList<quint32>& panes);
+    /// A script render graph of this window: on a pane or of the window.
+    bool holdsScriptGraph(std::uint64_t graph) const
+    {
+        return m_shaderControls.holdsGraph(graph);
+    }
     /// Ends the script render graphs whose pushes went from m_shaderControls
     /// (ShaderControls::takeEndedGraphs()): their state goes from the
     /// renderer, and the script host hears that they ended for @p reason.

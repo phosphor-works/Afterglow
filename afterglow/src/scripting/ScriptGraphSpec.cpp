@@ -390,16 +390,26 @@ QString readScriptGraph(const QVariant& value, ScriptGraphSpec& out)
     const auto spec = table(value);
     if (!spec)
         return QStringLiteral("A graph spec must be a table");
-    if (auto error = unknownKey(*spec, {"chain", "includes", "uniforms", "targets", "buffers", "passes"},
-                                QStringLiteral("graph"));
+    if (auto error =
+            unknownKey(*spec, {"chain", "window_background", "includes", "uniforms", "targets", "buffers", "passes"},
+                       QStringLiteral("graph"));
         !error.isEmpty())
         return error;
     const QVariant chain = spec->value(QStringLiteral("chain"), QStringLiteral("text"));
     if (chain != QStringLiteral("background") && chain != QStringLiteral("text") && chain != QStringLiteral("cursor")
-        && chain != QStringLiteral("pane"))
-        return QStringLiteral("A pane graph goes in the background, text, cursor or pane chain");
+        && chain != QStringLiteral("pane") && chain != QStringLiteral("window"))
+        return QStringLiteral("A graph goes in the background, text, cursor, pane or window chain");
     out.chain = chain.toString();
     AfterglowRender::GraphSpec& graph = out.spec;
+    // One graph for the whole window, in the background chain of each pane.
+    if (const QVariant windowBackground = spec->value(QStringLiteral("window_background"));
+        windowBackground.isValid()) {
+        if (windowBackground.typeId() != QMetaType::Bool)
+            return QStringLiteral("window_background is a boolean");
+        if (windowBackground.toBool() && out.chain != QLatin1String("background"))
+            return QStringLiteral("window_background needs chain \"background\"");
+        graph.windowBackground = windowBackground.toBool();
+    }
     if (QString error = readNamed(*spec, "includes", graph.includes,
                                   [](const QVariant& code, QByteArray& to) {
                                       return readCode(code, to) ? QString()

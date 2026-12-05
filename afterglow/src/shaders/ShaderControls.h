@@ -40,23 +40,34 @@ public:
     static constexpr int MaxPushesPerPane = 8;
     /// Script render graphs on one pane at most. Each counts as a push too.
     static constexpr int MaxGraphsPerPane = 4;
+    /// Script render graphs of the window at most, on the window chain and
+    /// as window backgrounds together. They are not pushes of a pane.
+    static constexpr int MaxWindowGraphs = 4;
     /// Adds @p program after the configured @p chain of @p pane alone, as a
     /// new instance. @p run: the command run whose end releases it, 0 for
     /// none. A script render graph (graphId()) gives its uniforms as
     /// @p parameters (graphParameters()), in the form of
-    /// ShaderLibrary::parameters(): a pack has its own. Returns an error, or
-    /// empty with the instance ID in @p instance.
+    /// ShaderLibrary::parameters(): a pack has its own. A script render
+    /// graph on the "window" chain, or one with windowBackground() on the
+    /// "background" chain, belongs to the window, not to @p pane: it has
+    /// pane 0, every pane lists it, and windowGraphs() gives it. Returns an
+    /// error, or empty with the instance ID in @p instance.
     QString push(const QString& owner, quint64 run, quint32 pane, const QString& chain,
                  const AfterglowRender::ShaderProgramPtr& program, QString& instance,
                  const std::optional<QVariantList>& parameters = std::nullopt);
-    /// Releases the owner's push @p instance. Returns its pane, or 0 when the
-    /// owner has no such push (released already, or never made).
-    quint32 release(const QString& owner, const QString& instance);
-    /// Releases the pushes that run @p run of @p owner made. Returns their panes.
+    /// Releases the owner's push @p instance. Returns its pane (0 for a
+    /// window graph: windowGraphs() changed), or none when the owner has no
+    /// such push (released already, or never made).
+    std::optional<quint32> release(const QString& owner, const QString& instance);
+    /// Releases the pushes that run @p run of @p owner made. Returns their
+    /// panes, with 0 when a window graph went.
     QList<quint32> releaseRun(const QString& owner, quint64 run);
     /// Releases the push of script render graph @p graph, of @p owner, or of
-    /// any owner when @p owner is empty. Returns its pane, or 0.
-    quint32 releaseGraph(const QString& owner, std::uint64_t graph);
+    /// any owner when @p owner is empty. Returns its pane (0 for a window
+    /// graph), or none.
+    std::optional<quint32> releaseGraph(const QString& owner, std::uint64_t graph);
+    /// A push holds script render graph @p graph.
+    bool holdsGraph(std::uint64_t graph) const;
     /// The ID of the script render graph that @p program ends, or 0 for a pack.
     static std::uint64_t graphId(const AfterglowRender::ShaderProgram& program);
     /// The script render graphs that @p pane runs.
@@ -72,6 +83,8 @@ public:
     }
     /// What @p pane runs after the configured chains.
     AfterglowRender::PaneShaderChains paneChains(quint32 pane) const;
+    /// The script render graphs of the window, in the order they came.
+    AfterglowRender::WindowGraphs windowGraphs() const;
     /// Some pushed program matches @p test.
     template<typename Test>
     bool anyPushed(Test test) const
@@ -87,14 +100,15 @@ private:
         AfterglowRender::ShaderProgramPtr program;
         QString layer;
         QVariantList parameters;
-        quint32 pane = 0; ///< a push's pane: only it lists and runs the instance. 0 for every pane
+        quint32 pane =
+            0; ///< a push's pane: only it lists and runs the instance. 0 for every pane, and for a window graph
         std::uint64_t graph = 0; ///< a script render graph: its ID. Its parameters are its uniforms
     };
     struct Push
     {
         QString owner;
         quint64 run = 0;
-        quint32 pane = 0;
+        quint32 pane = 0; ///< 0 for a window graph
         QString chain;
         AfterglowRender::ShaderProgramPtr program;
         QVariantList parameters; ///< a script render graph: its uniforms (graphParameters())
