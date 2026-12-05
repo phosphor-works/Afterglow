@@ -8377,6 +8377,172 @@ TEST_F(Render, AWindowBackgroundGraphStepsOneTimeInAFrameDuringAnOverlayFade)
     renderer->endGraph(25);
 }
 
+namespace {
+/// A pass that paints @p seed (a GLSL expression in [0, 1)) in three channels
+/// of growing precision: two different seeds give the same pixel with a chance
+/// of about 2^-24, and one seed always gives the same pixel.
+ShaderProgramPtr seedShader(const char* id, const char* seed)
+{
+    const QByteArray body =
+        QByteArray("float s = ") + seed + ";\n    fragColor = vec4(s, fract(s * 255.0), fract(s * 65025.0), 1.0);";
+    return layerShader(id, body.constData());
+}
+} // namespace
+
+TEST_F(Render, EachCursorMoveHasANewSeedThatHoldsUntilTheNextMove)
+{
+    const ShaderProgramPtr program = seedShader("cursor-seed", "cursorSeed()");
+    ASSERT_TRUE(compiledShader(program));
+    // cursorSeed() alone is not an age: it asks for no frames after an event.
+    EXPECT_EQ(program->eventAges(), 0u);
+    ShaderChains chains;
+    chains.pane = {program};
+    renderer->setShaderChains(chains);
+    const QPoint at = cellCenter(10, 2);
+    const QRgb never = render("\x1b[?25l").pixel(at);
+    EXPECT_EQ(never, qRgb(0, 0, 0)); // a pane seen for the first time: no move yet
+    const QRgb first = render("\x1b[3;5H").pixel(at);
+    EXPECT_NE(first, never);
+    // Frames of one move keep its seed, also frames with other output.
+    EXPECT_EQ(draw().pixel(at), first);
+    EXPECT_EQ(render("\x1b[?25h\x1b[?25l").pixel(at), first);
+    // Each move is a new event: a new seed, also back to an earlier cell.
+    const QRgb second = render("\x1b[1;1H").pixel(at);
+    EXPECT_NE(second, first);
+    EXPECT_NE(render("\x1b[3;5H").pixel(at), second);
+}
+
+TEST_F(Render, OneFocusChangeHasOneSeedInBothPanesAndEveryPass)
+{
+    // Two panes side by side. The focus moves between them: the pane that
+    // takes it and the pane that gives it up see one change, one seed.
+    OverlayTerminal right(Cols, Rows, cw, ch, "\x1b[?25l");
+    render("\x1b[?25l");
+    const QSize size(Cols * cw * 2, Rows * ch);
+    WindowRenderer::Pane a{&snapshot, {}};
+    a.params.rect = QRect(0, 0, Cols * cw, Rows * ch);
+    WindowRenderer::Pane b{&right.snapshot, {}};
+    b.params.rect = QRect(Cols * cw, 0, Cols * cw, Rows * ch);
+    const QPoint inA(Cols * cw / 2, Rows * ch / 2), inB(Cols * cw * 3 / 2, Rows * ch / 2);
+    const ShaderProgramPtr program = seedShader("focus-seed", "focusSeed()");
+    ASSERT_TRUE(compiledShader(program));
+    auto frame = [&](bool focusA, bool window = false) {
+        ShaderChains chains;
+        (window ? chains.window : chains.pane) = {program};
+        renderer->setShaderChains(chains);
+        a.params.focused = focusA;
+        b.params.focused = !focusA;
+        return renderer->renderToImage(size, {a, b}, {}, 0xff000000u);
+    };
+    QImage image = frame(true);
+    EXPECT_EQ(image.pixel(inA), qRgb(0, 0, 0));
+    EXPECT_EQ(image.pixel(inB), qRgb(0, 0, 0));
+    image = frame(false);
+    const QRgb moved = image.pixel(inA);
+    EXPECT_NE(moved, qRgb(0, 0, 0));
+    EXPECT_EQ(image.pixel(inB), moved);
+    // The window pass takes the focused pane's inputs: the same seed.
+    image = frame(false, true);
+    EXPECT_EQ(image.pixel(inA), moved);
+    EXPECT_EQ(image.pixel(inB), moved);
+    // The next change is a new event.
+    image = frame(true);
+    EXPECT_NE(image.pixel(inA), moved);
+    EXPECT_EQ(image.pixel(inB), image.pixel(inA));
+}
+
+TEST_F(Render, SignalSeedsReachTheirChannels)
+{
+    // The seed comes with the set (Pane::setSignals); the renderer passes it
+    // on to its channel, and a channel never set reads 0.
+    const ShaderProgramPtr program =
+        layerShader("signal-seed", "fragColor = vec4(signalSeed(3), signalSeed(5), signalSeed(0), 1.0);");
+    ASSERT_TRUE(compiledShader(program));
+    ShaderChains chains;
+    chains.pane = {program};
+    renderer->setShaderChains(chains);
+    render("\x1b[?25l");
+    const QSize size(Cols * cw, Rows * ch);
+    WindowRenderer::Pane pane{&snapshot, {}};
+    pane.params.rect = QRect(QPoint(), size);
+    pane.params.signals[3] = {1.0f, std::chrono::steady_clock::now(), 0.25f};
+    pane.params.signals[5] = {2.0f, std::chrono::steady_clock::now(), 0.75f};
+    pane.params.signals[0].seed = 0.5f; // no set: no seed
+    const QImage image = renderer->renderToImage(size, {pane}, {}, 0xff000000u);
+    EXPECT_PIXEL(image, cellCenter(10, 2), qRgb(64, 191, 0));
+}
+
+TEST_F(Render, PaneEffectSeedsReachTheCardsAndThePaneBlock)
+{
+    // Distinct values in each slot pin the offsets of the C++ mirrors against
+    // terminal_panes.glsl: a slot that moved reads another slot's value.
+    const ShaderProgramPtr program = panesShader("pane-seeds", R"(
+    if (uv.x < 1.0 / 3.0) return vec4(paneOpenSeed(0), paneContextSeed(0), panePulseSeed(0), 1.0);
+    if (uv.x < 2.0 / 3.0) return vec4(closingPaneSeed(), overviewSeed(), highlightSeed(), 1.0);
+    return vec4(tabTransitionSeed(), 0.0, 0.0, 1.0);)");
+    ASSERT_TRUE(compiledShader(program));
+    ShaderChains chains;
+    chains.paneEffects = {program};
+    renderer->setShaderChains(chains);
+    render("\x1b[?25l");
+    const QSize size(Cols * cw * 3, Rows * ch);
+    WindowRenderer::Pane pane{&snapshot, {}};
+    pane.params.rect = QRect(QPoint(), size);
+    pane.params.openProgress = 0.5f;
+    pane.params.openSeed = 0.25f;
+    pane.params.contextSeed = 0.5f;
+    pane.params.pulseSeed = 0.75f;
+    WindowRenderer::Pane ghost = pane;
+    ghost.params.rect = QRect(0, 0, cw, ch);
+    WindowRenderer::PaneEffects effects;
+    effects.active = effects.moving = true;
+    effects.closing = ghost;
+    effects.closingProgress = 0.5f;
+    effects.closingSeed = 0.75f;
+    renderer->setPaneEffects(effects);
+    // A closed overview still gives the seeds of its last open and move.
+    WindowRenderer::Overview overview = overviewAt(false, 0.0f, 0.0f, Clock::now(), Clock::now());
+    overview.changeSeed = 0.25f;
+    overview.moveSeed = 0.5f;
+    renderer->setOverview(overview);
+    ASSERT_FALSE(renderer->overviewShowing());
+    const QPoint first(size.width() / 6, size.height() / 2), second(size.width() / 2, size.height() / 2),
+        third(size.width() * 5 / 6, size.height() / 2);
+    QImage image = renderer->renderToImage(size, {pane}, {}, 0xff000000u);
+    EXPECT_PIXEL(image, first, qRgb(64, 128, 191));
+    EXPECT_PIXEL(image, second, qRgb(191, 64, 128));
+    EXPECT_PIXEL(image, third, qRgb(0, 0, 0)); // no switch
+    // The pane effects run under a tab switch, which gives its seed.
+    WindowRenderer::TabTransition transition = switchFrom(0.5f, 1.0f, tabOf(1, {pane}));
+    transition.seed = 0.5f;
+    renderer->setTabTransition(transition);
+    image = renderer->renderToImage(size, {pane}, {}, 0xff000000u);
+    EXPECT_PIXEL(image, third, qRgb(128, 0, 0));
+    renderer->setTabTransition({});
+    renderer->setPaneEffects({});
+    renderer->setOverview({});
+}
+
+TEST_F(Render, AnOverlayTransitionReadsTheSeedOfItsFade)
+{
+    render("\x1b[?25l");
+    OverlayTerminal overlay(Cols, Rows, cw, ch, "\x1b[?25l");
+    const ShaderProgramPtr program =
+        panesShader("overlay-seed", "return vec4(overlayTransitionSeed(), overlayTransitionProgress(), 0.0, 1.0);");
+    ASSERT_TRUE(compiledShader(program));
+    ShaderChains chains;
+    chains.overlayTransition = {program};
+    renderer->setShaderChains(chains);
+    const QSize size(Cols * cw, Rows * ch);
+    WindowRenderer::Pane pane{&snapshot, {}};
+    pane.params.rect = QRect(QPoint(), size);
+    pane.params.focused = true;
+    pane.overlay = overlayOf(&overlay.snapshot, 0.5f);
+    pane.overlay->seed = 0.75f;
+    const QImage image = renderer->renderToImage(size, {pane}, {}, 0xff000000u);
+    EXPECT_PIXEL(image, cellCenter(10, 2), qRgb(191, 128, 0));
+}
+
 int main(int argc, char** argv)
 {
     ::testing::InitGoogleTest(&argc, argv);

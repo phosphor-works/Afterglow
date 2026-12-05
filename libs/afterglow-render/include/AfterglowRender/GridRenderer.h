@@ -116,10 +116,13 @@ public:
         int hoverColStart = 0;
         int hoverColEnd = -1; ///< inclusive
         /// Script signals for shaders (uSignal); unset when @c at is empty.
+        /// @c seed is the seed in [0, 1) of the set that gave the value: the
+        /// same in every pane that one set reached.
         struct Signal
         {
             float value = 0;
             std::optional<std::chrono::steady_clock::time_point> at;
+            float seed = 0;
         };
         std::array<Signal, 8> signals{};
         ShaderParameterMap shaderParameters;
@@ -135,17 +138,20 @@ public:
         /// opened from: 0 none, 1 left, 2 top, 3 right, 4 bottom.
         float openProgress = 1.0f;
         int openEdge = 0;
+        float openSeed = 0; ///< the seed in [0, 1) of the split that opened it
         /// Where its shell runs: 0 here, 1 remote, 2 elevated, 3 a container;
         /// where it ran before the last change, so a pack can blend from it;
         /// and how far the last change has run (1 when settled).
         int context = 0;
         int previousContext = 0;
         float contextProgress = 1.0f;
+        float contextSeed = 0; ///< the seed in [0, 1) of the last change
         /// A script's pulse (afterglow.pulse): how far it has run (1 when
         /// done), which effect, and its palette colour.
         float pulseProgress = 1.0f;
         int pulseEffect = 0;
         int pulseColor = 0;
+        float pulseSeed = 0; ///< the seed in [0, 1) of the pulse
     };
 
     /// Where each layer's instances start, relative to the pane's first:
@@ -318,6 +324,7 @@ public:
         {
             const PaneSnapshot* snapshot = nullptr;
             float progress = 1;
+            float seed = 0; ///< the seed in [0, 1) of the fade (uOverlayTransition.y)
             /// It runs and has the pane's keyboard. One that ended fades out
             /// on its last frame, and the pane has its keyboard again.
             bool running = true;
@@ -496,6 +503,8 @@ public:
         /// tab bar, the docks that stay over the overview and the strip of
         /// the bottom badges (overviewArea()). Empty for the whole window.
         QRect cardArea;
+        float changeSeed = 0; ///< the seed in [0, 1) of the open or close
+        float moveSeed = 0; ///< the seed in [0, 1) of the highlight's move
     };
     void setOverview(Overview overview);
     /// Areas that scripts dock at the window's edges, drawn like panes in
@@ -521,6 +530,7 @@ public:
         float direction = 1; ///< 1 toward a tab on the right, -1 toward one on the left
         std::optional<std::chrono::steady_clock::time_point> startedAt;
         OverviewTab from;
+        float seed = 0; ///< the seed in [0, 1) of the switch
     };
     void setTabTransition(TabTransition transition);
     bool transitionShowing() const
@@ -535,6 +545,7 @@ public:
         bool moving = false; ///< something animates; a static mark needs no new frames
         std::optional<Pane> closing;
         float closingProgress = 1; ///< 0 just closed, 1 gone
+        float closingSeed = 0; ///< the seed in [0, 1) of the close
     };
     void setPaneEffects(PaneEffects effects);
     bool paneEffectsShowing() const
@@ -588,6 +599,14 @@ public:
     void setDateOverride(std::optional<std::array<float, 4>> date)
     {
         m_dateOverride = date;
+    }
+    /// The seed of each event that the renderer itself sees (a cursor move,
+    /// a focus change) instead of a random value, for reproducible renders;
+    /// unset returns to random seeds. The host gives the seeds of the other
+    /// events.
+    void setSeedOverride(std::optional<float> seed)
+    {
+        m_seedOverride = seed;
     }
     /// Where the content shown at @p windowPixel (device pixels) comes from,
     /// through the pointer maps (pPointerMap) of the window chain, last pack
@@ -844,6 +863,9 @@ private:
     std::uint64_t m_dockFadeGeneration = 0; ///< a new one for each texture: its image binding
     qreal m_devicePixelRatio = 1.0;
     std::optional<double> m_clockOverride;
+    std::optional<float> m_seedOverride; ///< setSeedOverride()
+    /// A new event seed: PhosphorShaders::drawLegSeed(), or the override.
+    float drawEventSeed() const;
     std::optional<std::array<float, 4>> m_dateOverride;
     std::optional<std::uint64_t> m_scrollbackLinesOverride;
     double m_easedScrollbackLines = 0;
@@ -875,8 +897,10 @@ private:
         int style = 0;
         int previousStyle = 0;
         double changeTime = -1e6;
+        float changeSeed = 0; ///< the seed of the last move
         bool focused = false;
         double focusTime = -1e6;
+        float focusSeed = 0; ///< the seed of the last focus change
         std::uint64_t seenFrame = 0;
     };
     std::unordered_map<std::uint64_t, CursorTrack> m_cursorTracks; ///< by PaneSnapshot::identity

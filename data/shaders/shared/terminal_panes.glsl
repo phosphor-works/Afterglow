@@ -45,6 +45,11 @@
 // Animation.contextDuration; the shader also runs on frames drawn while any
 // pane is away from here, so it can mark those panes. Scripts play effects
 // over a pane with afterglow.pulse(), read through panePulse().
+//
+// Each of these events has a seed beside its progress or age, a random value
+// in [0, 1): overviewSeed(), highlightSeed(), tabTransitionSeed(),
+// overlayTransitionSeed(), paneOpenSeed(), paneContextSeed(), panePulseSeed()
+// and closingPaneSeed(). See SEEDS in terminal_uniforms.glsl.
 
 #ifndef AFTERGLOW_TERMINAL_PANES_GLSL
 #define AFTERGLOW_TERMINAL_PANES_GLSL
@@ -71,7 +76,10 @@ layout(std140, binding = 19) uniform TerminalPanes {
     vec4 uOverviewArea;    // offset 112   where the overview can draw its cards, in window px: the window
                            //              less the tab bar, the docks that stay over the overview and the
                            //              strip of the bottom badges
-};                         // total 128 bytes
+    vec4 uPaneSeeds;       // offset 128   seeds in [0, 1) of: .x the overview's open or close (with
+                           //              uOverview.z), .y the highlight's move (with uOverview.w), .z the
+                           //              tab switch, .w the closing pane; 0 when none
+};                         // total 144 bytes
 
 // One card. The cards are a storage buffer, so a window can have any number
 // of them. Read them through the functions below, not the buffer.
@@ -89,7 +97,9 @@ struct TerminalPaneCard {
                            //              started, 1 done, .y the effect: 0 none, 1 portal, 2 flash,
                            //              3 shake, 4-255 for packs to define, .z a palette index;
                            //              .w the pane's context before its last change (as life.w)
-};                         // total 80 bytes
+    vec4 seeds;            // offset 80    seeds in [0, 1) of: .x its opening, .y its last context change,
+                           //              .z its pulse; 0 when none; .w 0
+};                         // total 96 bytes
 
 // At least one card long, and at least paneCount() cards long.
 layout(std430, binding = 22) restrict readonly buffer TerminalPaneCards {
@@ -202,6 +212,24 @@ float tabTransitionDirection() {
     return uTabTransition.y;
 }
 
+// The seed of the tab switch, in [0, 1). Each switch draws a new one.
+float tabTransitionSeed() {
+    return uPaneSeeds.z;
+}
+
+// The seed of the overview's open or close, in [0, 1). A close that starts
+// while the overview still opens, or an open while it still closes, goes on
+// from where the overview is and keeps the seed.
+float overviewSeed() {
+    return uPaneSeeds.x;
+}
+
+// The seed of the highlight's move, in [0, 1). A move while the highlight
+// still moves keeps the seed.
+float highlightSeed() {
+    return uPaneSeeds.y;
+}
+
 // The tab being left, at a window uv.
 vec4 previousTabTexel(vec2 uv) {
     return texture(uTabImage, uv);
@@ -220,6 +248,12 @@ bool overlayTransitionActive() {
 // 0 the pane under the overlay, 1 the overlay.
 float overlayTransitionProgress() {
     return uOverlayTransition.x;
+}
+
+// The seed of the fade, in [0, 1). A fade out that starts while the fade in
+// still runs goes on from where it is and keeps the seed.
+float overlayTransitionSeed() {
+    return uOverlayTransition.y;
 }
 
 // The pane under the overlay, at this pass's canvas uv.
@@ -272,12 +306,31 @@ vec3 panePulseColor(int pane) {
     return uPalette[clamp(int(uPaneCards[paneSlot(pane)].pulse.z + 0.5), 0, 255)].rgb;
 }
 
+// The seeds of the card's opening, its last context change and its pulse, in
+// [0, 1). Each split, change and pulse draws a new one; 0 when none.
+float paneOpenSeed(int pane) {
+    return uPaneCards[paneSlot(pane)].seeds.x;
+}
+
+float paneContextSeed(int pane) {
+    return uPaneCards[paneSlot(pane)].seeds.y;
+}
+
+float panePulseSeed(int pane) {
+    return uPaneCards[paneSlot(pane)].seeds.z;
+}
+
 bool closingPaneActive() {
     return uClosed.y != 0.0;
 }
 
 float closingPaneProgress() {
     return uClosed.x;
+}
+
+// The seed of the close, in [0, 1).
+float closingPaneSeed() {
+    return uPaneSeeds.w;
 }
 
 vec4 closingPaneRect() {

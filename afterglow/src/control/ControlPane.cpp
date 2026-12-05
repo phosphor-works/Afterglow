@@ -21,6 +21,7 @@
 #include <QUrl>
 
 #include <AfterglowPty/Pty.h>
+#include <PhosphorShaders/BaseUniforms.h>
 
 #include <cerrno>
 #include <chrono>
@@ -252,10 +253,12 @@ QString Control::signalsBatch(quint32 id, const QString& scope, const QVariantLi
         return QStringLiteral("a signal batch supports at most %1 panes").arg(MaxSignalPanes);
     }
     // No event-loop turn between validation and application: paint sees the
-    // whole batch. All channels and panes share the same animation epoch.
+    // whole batch. All channels and panes share the same animation epoch and
+    // the same seed: the batch is one event.
     const auto now = std::chrono::steady_clock::now();
+    const float seed = PhosphorShaders::drawLegSeed();
     for (Pane* p : targets) {
-        p->setSignals(channels, now);
+        p->setSignals(channels, now, seed);
         updated.append(p->id());
     }
     return {};

@@ -12,6 +12,7 @@
 #include <QKeyEvent>
 #include <QPointer>
 #include <QKeySequence>
+#include <PhosphorShaders/BaseUniforms.h>
 #include <algorithm>
 #include <cmath>
 
@@ -890,7 +891,9 @@ QString TerminalWindow::pulsePane(Pane* pane, int effect, int durationMs, int co
         return QStringLiteral("Pane closed");
     if (!m_paneEffectsAvailable)
         return QStringLiteral("Shaders.paneEffects is off");
-    m_panePulse.insert(pane, {std::chrono::steady_clock::now(), durationMs, effect, color});
+    // A pulse that replaces one that runs starts again from 0: a new seed.
+    m_panePulse.insert(pane,
+                       {std::chrono::steady_clock::now(), durationMs, effect, color, PhosphorShaders::drawLegSeed()});
     scheduleRender();
     return {};
 }

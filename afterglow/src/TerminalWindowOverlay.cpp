@@ -167,6 +167,8 @@ void TerminalWindow::startOverlayFade(Pane* host, qreal target)
     fade.lastPopup.reset();
     fade.lastTitle.clear();
     const qreal from = fade.progress.isAnimating() ? std::clamp(fade.progress.value(), 0.0, 1.0) : 1.0 - target;
+    // A fade that turns one that still runs goes on from where it is.
+    keepOrDrawSeed(fade.seed, fade.progress.isAnimating());
     fade.progress.start(from, target,
                         motionSpec(anim.overlayCurve, anim.overlayDuration, m_overlayCurve, "Animation.overlayCurve",
                                    AnimationSettings{}.overlayCurve));
@@ -317,6 +319,8 @@ void TerminalWindow::prepareOverlay(Pane* pane, const QRect& layoutRect, Aftergl
     }
     AfterglowRender::WindowRenderer::Pane::Overlay shown;
     shown.progress = progress;
+    if (fade != m_overlayFades.end())
+        shown.seed = fade->second.seed;
     // A popup's grid is its own part of the host's, wherever the host is drawn.
     if (overlay && overlay->popup())
         preparePopup(overlay->placement(), overlay->borderTitle(), wp.params.contentOrigin, shown);

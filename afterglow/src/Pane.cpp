@@ -27,6 +27,7 @@
 #include "config/Theme.h"
 
 #include <AfterglowVt/Unicode.h>
+#include <PhosphorShaders/BaseUniforms.h>
 
 #include <QByteArray>
 #include <QCoreApplication>
@@ -1307,15 +1308,15 @@ void Pane::setSignal(int channel, float value)
     if (channel < 0 || channel >= SignalCount) {
         return;
     }
-    setSignals({{channel, value}}, std::chrono::steady_clock::now());
+    setSignals({{channel, value}}, std::chrono::steady_clock::now(), PhosphorShaders::drawLegSeed());
 }
 
-void Pane::setSignals(const QList<QPair<int, float>>& values, std::chrono::steady_clock::time_point time)
+void Pane::setSignals(const QList<QPair<int, float>>& values, std::chrono::steady_clock::time_point time, float seed)
 {
     bool changed = false;
     for (const auto& [channel, value] : values) {
         if (channel >= 0 && channel < SignalCount) {
-            m_signals[std::size_t(channel)] = {value, time};
+            m_signals[std::size_t(channel)] = {value, time, seed};
             changed = true;
         }
     }

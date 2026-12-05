@@ -240,8 +240,9 @@ Use `afterglow.await` when you need a result.
 
 ### Signals
 
-`uSignal[0..7]` holds a value for each pane and channel, and the seconds since it was set.
-Read them with `signalValue(channel)` and `signalAge(channel)`.
+`uSignal[0..7]` holds a value for each pane and channel, the seconds since it was set, and the seed of that set.
+Read them with `signalValue(channel)`, `signalAge(channel)` and `signalSeed(channel)`.
+The seed is a random value from 0 up to 1, new for each set. See [event seeds](SHADER-API.md#event-seeds).
 A channel that was never set has an age of 1,000,000 seconds.
 The packs and scripts of a pane share its eight channels: give each script its own channels.
 The Glasshouse and Phosphor examples use channels 0 to 4, and [Agent Fleet](AGENT-FLEET.md#signals) uses channel 6.
@@ -261,7 +262,7 @@ return afterglow.signals(ev.pane, {
 ```
 
 The host validates all values and targets before any change.
-Up to 128 panes receive the batch in one GUI-thread turn, with one timestamp.
+Up to 128 panes receive the batch in one GUI-thread turn, with one timestamp and one seed.
 A scope with more than 128 panes rejects the complete batch with an error.
 Rendering sees the complete update. The batch uses one effect from the rate budget.
 A requested result lists the changed pane IDs in `data.panes`.

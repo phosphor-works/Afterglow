@@ -10,6 +10,7 @@
 // chains --background-shader, --text-shader and --cursor-shader, repeatable;
 // --param REF:ID=VALUE overrides a pack parameter. --time sets iTime, and
 // --signal CH=VALUE@AGE sets uSignal[CH] as if set AGE seconds earlier.
+// --seed S is the seed of every event, 0 by default, so renders repeat.
 // --wake-from COL,ROW renders a frame with the cursor there --wake-age
 // seconds earlier, so cursor effects show a jump. --dock EDGE:CELLS:TEXT adds
 // a script dock at a window edge, drawn after every chain as in the window;
@@ -28,6 +29,7 @@
 #include <AfterglowRender/GpuDevice.h>
 #include <AfterglowRender/GridRenderer.h>
 #include <AfterglowRender/Snapshot.h>
+#include <PhosphorShaders/BaseUniforms.h>
 #include <AfterglowVt/Search.h>
 #include <AfterglowVt/Selection.h>
 #include <AfterglowVt/Terminal.h>
@@ -354,6 +356,11 @@ int run(QGuiApplication& app)
                       QStringLiteral("How far its context change has run, 0 to 1 (default 1)."), QStringLiteral("f")});
     parser.addOption({QStringLiteral("previous-context"),
                       QStringLiteral("Its context before that change, 0 to 3 (default 0)."), QStringLiteral("n")});
+    parser.addOption({QStringLiteral("seed"),
+                      QStringLiteral("The seed of every event, from 0 to below 1 (default 0): the cursor move of "
+                                     "--wake-from, focus, signals, the opening, the context change, the pulse, the "
+                                     "close, the tab switch, the overview, the highlight and the overlay fade."),
+                      QStringLiteral("f"), QStringLiteral("0")});
     parser.addOption({QStringLiteral("pulse"),
                       QStringLiteral("A pulse on the last pane: EFFECT:PROGRESS[:COLOR], effect 1 portal, 2 flash, 3 "
                                      "shake, or 4 to 255 for a package's pulse."),
@@ -546,6 +553,7 @@ int run(QGuiApplication& app)
                           {"size", AfterglowRender::FontSpec::MinPoints, AfterglowRender::FontSpec::MaxPoints, false},
                           {"time", 0, 10000000, false},
                           {"wake-age", 0, 10000000, false},
+                          {"seed", 0, 1, false},
                           {"opacity", 0, 1, false},
                           {"weight", 100, 900, true},
                           {"bold-weight", 100, 900, true},
@@ -1042,6 +1050,8 @@ int run(QGuiApplication& app)
     }
     const std::uint32_t clear = (snapshot.defaultBg & 0x00FFFFFFu) | (std::uint32_t(alpha) << 24);
     const double time = parser.value(QStringLiteral("time")).toDouble();
+    const float seed = PhosphorShaders::clampLegSeed(parser.value(QStringLiteral("seed")).toDouble());
+    renderer.setSeedOverride(seed);
     // iDate: the date given, moved by the same seconds as iTime from --time.
     const QDateTime date = QDateTime::fromString(parser.value(QStringLiteral("date")), Qt::ISODate);
     if (!date.isValid()) {
@@ -1553,7 +1563,11 @@ int run(QGuiApplication& app)
             for (std::size_t ch = 0; ch < signalAges.size(); ++ch) {
                 if (signalAges[ch])
                     region.params.signals[ch].at = wall - seconds(*signalAges[ch] + elapsed);
+                region.params.signals[ch].seed = seed;
             }
+            region.params.openSeed = region.params.contextSeed = region.params.pulseSeed = seed;
+            if (region.overlay)
+                region.overlay->seed = seed;
         };
         for (auto& region : panes)
             stampSignals(region);
@@ -1561,6 +1575,7 @@ int run(QGuiApplication& app)
             // Unset ages start at frame 0, as when the overview opens.
             overview->changedAt = wall - seconds(overviewAge.value_or(0) + elapsed);
             overview->movedAt = wall - seconds(highlightAge.value_or(0) + elapsed);
+            overview->changeSeed = overview->moveSeed = seed;
             for (auto& tab : overview->otherTabs)
                 for (auto& region : tab.panes)
                     stampSignals(region);
@@ -1568,13 +1583,19 @@ int run(QGuiApplication& app)
         }
         if (transition) {
             transition->startedAt = wall - seconds(transitionAge.value_or(0) + elapsed);
+            transition->seed = seed;
             for (auto& region : transition->from.panes)
                 stampSignals(region);
             renderer.setTabTransition(*transition);
         }
         if (ghost) {
             stampSignals(*ghost);
-            renderer.setPaneEffects({true, true, ghost, closeProgress});
+            AfterglowRender::WindowRenderer::PaneEffects effects;
+            effects.active = effects.moving = true;
+            effects.closing = ghost;
+            effects.closingProgress = closeProgress;
+            effects.closingSeed = seed;
+            renderer.setPaneEffects(effects);
         }
         // The renderer takes docks for one frame, as the window sets them before each.
         renderer.setDocks(docks);

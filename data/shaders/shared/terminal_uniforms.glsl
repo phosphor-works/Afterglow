@@ -26,6 +26,19 @@
 // timeAngle(), timeCycle() and timeSeconds(), which stay continuous. Events
 // are given as ages in seconds rather than as timestamps, so they need no
 // clock arithmetic.
+//
+// SEEDS. Each event also has a seed beside its age: a random value in [0, 1)
+// that Afterglow draws once when the event happens. A pack that offsets its
+// hash input by the seed gets a new pattern for each event and the same
+// pattern for the whole life of one event. One event has one seed in every
+// pane and every pass that sees it. An animation that a new event continues
+// from where it is, such as the overview closing while it still opens, keeps
+// the seed of the event that started it. A seed is 0 when its event has not
+// happened. Scale the seed before you add it, as in
+// `hash12(cell + cursorSeed() * 1000.0)`, and use a hash without sin: sin
+// loses precision at a large argument on some GPUs. These are the rules of
+// iLegSeed in Phosphor's animation family. Afterglow has no legs, so iLegSeed
+// itself is always 0: read the seed of the event.
 
 #ifndef AFTERGLOW_TERMINAL_UNIFORMS_GLSL
 #define AFTERGLOW_TERMINAL_UNIFORMS_GLSL
@@ -51,6 +64,7 @@ layout(std140, binding = 0) uniform TerminalUniforms {
     vec4 iTextureResolution[4];  // offset 592  sizes (.xy) of the image parameters uTexture0..3
     float iTimeHi;               // offset 656  whole wraps of iTime, in seconds
     int iIsReversed;             // offset 660  always 0
+    float iLegSeed;              // offset 664  always 0: read the seed of the event (SEEDS above)
     // ── terminal tail (AfterglowRender::TerminalUniformsTail) ────────────────
     vec4 uCanvas;                // offset 672  the canvas in its render target, px (x, y, w, h)
     vec2 uTargetSize;            // offset 688  the render target, px
@@ -70,7 +84,9 @@ layout(std140, binding = 0) uniform TerminalUniforms {
     vec4 uEventAges;             // offset 816  seconds since: .x the cursor moved, .y focus changed;
                                  //             1e6 means never: a pane seen for the first time, and every
                                  //             pane on the first frame after frames without shaders.
-                                 //             Only a move of the cursor rectangle sets .x
+                                 //             Only a move of the cursor rectangle sets .x.
+                                 //             The seeds of those events: .z the move, .w the change
+                                 //             (0 when never); read cursorSeed() and focusSeed()
     vec4 uBackgroundColor;       // offset 832  theme background; .a is the window's background opacity
     vec4 uForegroundColor;       // offset 848  theme foreground
     vec4 uThemeCursorColor;      // offset 864  theme cursor colour
@@ -80,12 +96,15 @@ layout(std140, binding = 0) uniform TerminalUniforms {
     vec4 uAudioLevels;           // offset 928  bass, mids, treble, overall, 0..1; see terminal_audio.glsl
     vec4 uScrollback;            // offset 944  history rows: .x pane, .y tab, .z tab eased, .w 0
     vec4 uSignal[8];             // offset 960  script signals: .x value, .y seconds since set
-                                 //             (1e6 when never set)
+                                 //             (1e6 when never set), .z the seed of that set (0 when
+                                 //             never set; one set of several panes or channels gives
+                                 //             all of them one seed), .w 0
     vec4 uPalette[256];          // offset 1088 the 256-colour palette
     vec4 uOverlayTransition;     // offset 5184 in every pass of the overlay transition pack
                                  //             (Shaders.overlayTransition), its buffer passes too:
                                  //             .x progress: 0 the pane under the overlay, 1 the overlay
-                                 //             (clamped, never past either end), .w 1; 0 in every other pass
+                                 //             (clamped, never past either end), .y the seed of the fade,
+                                 //             .w 1; 0 in every other pass
     vec4 uGridRect;              // offset 5200 the pane's grid, without the docks of the pane, in window
                                  //             px (x, y, w, h), as uTerminalRect; uTerminalRect where
                                  //             the pass shades no pane; not scaled in buffer passes

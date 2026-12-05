@@ -43,7 +43,7 @@ struct alignas(16) TerminalUniformsTail
     float uCursorColor[4];
     float uPreviousCursorColor[4];
     std::int32_t uCursorState[4];
-    float uEventAges[4];
+    float uEventAges[4]; ///< ages of the cursor move and the focus change, then the seed of each
     float uBackgroundColor[4];
     float uForegroundColor[4];
     float uThemeCursorColor[4];
@@ -52,9 +52,9 @@ struct alignas(16) TerminalUniformsTail
     float uSelectionForegroundColor[4];
     float uAudioLevels[4];
     float uScrollback[4];
-    float uSignal[8][4];
+    float uSignal[8][4]; ///< value, age, seed, 0
     float uPalette[256][4];
-    float uOverlayTransition[4]; ///< progress, unused, unused, 1 in every pass of the overlay transition pack, its
+    float uOverlayTransition[4]; ///< progress, seed, unused, 1 in every pass of the overlay transition pack, its
                                  ///< buffer passes too
     float uGridRect[4]; ///< the pane's grid without its docks, window px; uTerminalRect outside a pane
 };
@@ -161,8 +161,11 @@ struct alignas(16) TerminalPaneUniforms
     float uClosed[4]{1.0f, 0.0f, 0.0f, 0.0f}; ///< closing progress, showing
     float uPaneArea[4]{}; ///< where each tab lays out its panes, window px
     float uOverviewArea[4]{}; ///< where the overview can draw its cards, window px
+    /// Seeds in [0, 1) of the overview's open or close, the highlight's move,
+    /// the tab switch and the closing pane (see eventSeed() in the app).
+    float uPaneSeeds[4]{};
 };
-static_assert(sizeof(TerminalPaneUniforms) == 128);
+static_assert(sizeof(TerminalPaneUniforms) == 144);
 // The std140 offsets of terminal_panes.glsl: a reorder that keeps the size fails here.
 static_assert(offsetof(TerminalPaneUniforms, uOverview) == 16);
 static_assert(offsetof(TerminalPaneUniforms, uTabState) == 32);
@@ -171,6 +174,7 @@ static_assert(offsetof(TerminalPaneUniforms, uClosedRect) == 64);
 static_assert(offsetof(TerminalPaneUniforms, uClosed) == 80);
 static_assert(offsetof(TerminalPaneUniforms, uPaneArea) == 96);
 static_assert(offsetof(TerminalPaneUniforms, uOverviewArea) == 112);
+static_assert(offsetof(TerminalPaneUniforms, uPaneSeeds) == 128);
 /// One card of the pane cards buffer (std430, binding 22): mirrors
 /// TerminalPaneCard in terminal_panes.glsl. The buffer has any number of them.
 struct alignas(16) TerminalPaneCard
@@ -180,12 +184,14 @@ struct alignas(16) TerminalPaneCard
     std::int32_t tab[4]{}; ///< tab, source (0 input, 1 tab, 2 atlas), index in tab
     float life[4]{}; ///< opening progress, the edge it opened from, context progress, context
     float pulse[4]{}; ///< pulse progress, effect, palette colour; the context before the last change
+    float seeds[4]{}; ///< seeds in [0, 1) of its opening, its last context change and its pulse; 0
 };
-static_assert(sizeof(TerminalPaneCard) == 80);
+static_assert(sizeof(TerminalPaneCard) == 96);
 static_assert(offsetof(TerminalPaneCard, source) == 16);
 static_assert(offsetof(TerminalPaneCard, tab) == 32);
 static_assert(offsetof(TerminalPaneCard, life) == 48);
 static_assert(offsetof(TerminalPaneCard, pulse) == 64);
+static_assert(offsetof(TerminalPaneCard, seeds) == 80);
 struct ShaderGeometry
 {
     QByteArray vertexCode; ///< defines `vec4 pMesh()`, the Vulkan clip position, or its own main()

@@ -1762,6 +1762,11 @@ private:
         qreal positionTarget = 0; ///< where it heads: equals the highlighted index modulo the cards
         std::optional<std::chrono::steady_clock::time_point> changedAt;
         std::optional<std::chrono::steady_clock::time_point> movedAt;
+        /// The seeds of the open or close and of the highlight's move: new
+        /// for a motion that starts at rest, kept by one that goes on from a
+        /// motion that still runs (uPaneSeeds.xy).
+        float changeSeed = 0;
+        float moveSeed = 0;
         bool wasShowing = false; ///< showing at the last frame
     } m_overview;
     /// A curve resolved from its setting once per spec.
@@ -1792,6 +1797,7 @@ private:
         float direction = 1;
         PhosphorAnimation::AnimatedValue<qreal> progress;
         std::optional<std::chrono::steady_clock::time_point> startedAt;
+        float seed = 0; ///< new for each switch: each one starts from the tab being left
     } m_tabTransition;
     CurveCache m_tabCurve;
     bool m_tabTransitionAvailable = false; ///< Shaders.tabTransition compiled
@@ -1801,11 +1807,16 @@ private:
     /// from where a fade under way is; none without the transition.
     void startOverlayFade(Pane* host, qreal target);
     void startTabTransition(int from, int to);
+    /// The seed of an event that starts a motion (iLegSeed's rule): a motion
+    /// that @p continues one that still runs keeps that one's @p seed, and any
+    /// other draws a new one.
+    static void keepOrDrawSeed(float& seed, bool continues);
     // Panes opening and closing (Shaders.paneEffects).
     struct PaneOpening
     {
         std::chrono::steady_clock::time_point at;
         int edge = 0; ///< 1 left, 2 top, 3 right, 4 bottom
+        float seed = 0;
     };
     QHash<const Pane*, PaneOpening> m_paneOpening;
     struct ClosingPane
@@ -1818,6 +1829,7 @@ private:
         std::chrono::steady_clock::time_point at;
         quint32 tab = 0; ///< the tab it closed in, by id
         std::uint8_t backgroundAlpha = 255; ///< with the pane's script override
+        float seed = 0;
     };
     std::optional<ClosingPane> m_closingPane;
     struct PaneContext
@@ -1825,6 +1837,7 @@ private:
         int kind = 0; ///< 0 here, 1 remote, 2 elevated, 3 a container
         std::chrono::steady_clock::time_point at; ///< when it last changed
         int previous = 0; ///< the kind before that change
+        float seed = 0; ///< the seed of that change; 0 before the first
     };
     QHash<const Pane*, PaneContext> m_paneContext;
     QHash<const Pane*, PaneOrigin> m_paneOrigin;
@@ -1834,6 +1847,7 @@ private:
         int durationMs = 0;
         int effect = 0;
         int color = 0;
+        float seed = 0;
     };
     QHash<const Pane*, PanePulse> m_panePulse;
     struct ScriptKeyMode
@@ -1870,6 +1884,9 @@ private:
     struct OverlayFade
     {
         PhosphorAnimation::AnimatedValue<qreal> progress;
+        /// New for a fade that starts at rest, kept by one that turns a fade
+        /// that still runs (uOverlayTransition.y).
+        float seed = 0;
         /// The last frame of an overlay that ended, while it fades out, and
         /// where it was when it was a popup.
         std::shared_ptr<AfterglowRender::PaneSnapshot> last;

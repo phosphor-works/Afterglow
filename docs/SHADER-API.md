@@ -72,15 +72,16 @@ The uniform block starts with Phosphor's `BaseUniforms` and continues with the t
 | `uCursorRect`, `uPreviousCursorRect` | The cursor and its previous position, in canvas pixels. |
 | `uCursorColor`, `uPreviousCursorColor` | The cursor colors as drawn. |
 | `uCursorState` | Shape, previous shape, visibility and pane focus. Shapes are the `kCursor` constants. An unfocused pane always reports `kCursorBlockHollow`. |
-| `uEventAges` | Seconds since the cursor moved and since focus changed. 1e6 means never: a pane seen for the first time reads 1e6 for both. So does every pane on the first frame after frames without shaders. Only a move of the cursor rectangle sets the cursor age. A change of shape or color does not. |
+| `uEventAges` | `.x` and `.y`: seconds since the cursor moved and since focus changed. 1e6 means never: a pane seen for the first time reads 1e6 for both. So does every pane on the first frame after frames without shaders. Only a move of the cursor rectangle sets the cursor age. A change of shape or color does not. `.z` and `.w`: the [seeds](#event-seeds) of that move and that change. |
 | `uBackgroundColor`, `uForegroundColor` | Theme colors. `uBackgroundColor.a` is the window background opacity. |
 | `uThemeCursorColor`, `uThemeCursorTextColor` | Theme cursor colors. |
 | `uSelectionBackgroundColor`, `uSelectionForegroundColor` | Theme selection colors. |
 | `uPalette` | The 256-color palette. |
 | `uSignal`, `uScrollback`, `uAudioLevels` | Script signals, history counts and audio levels. See [Shaders](SHADERS.md). |
-| `uOverlayTransition` | In every pass of the [overlay transition](#overlay-transitions) pack, its earlier graph passes too: `.x` the progress, `.w` 1. All zeros in other passes. |
+| `uOverlayTransition` | In every pass of the [overlay transition](#overlay-transitions) pack, its earlier graph passes too: `.x` the progress, `.y` the [seed](#event-seeds) of the fade, `.w` 1. All zeros in other passes. |
+| `iLegSeed` | Always 0. Afterglow has no animation legs. Read the [seed](#event-seeds) of the event instead. |
 
-Helpers in `terminal_lib.glsl` include `cursorVisible()`, `paneFocused()`, `cursorCenter()`, `cursorAge()`, `focusAge()`, `signalValue()`, `signalAge()` and `paletteColor()`.
+Helpers in `terminal_lib.glsl` include `cursorVisible()`, `paneFocused()`, `cursorCenter()`, `cursorAge()`, `focusAge()`, `cursorSeed()`, `focusSeed()`, `signalValue()`, `signalAge()`, `signalSeed()` and `paletteColor()`.
 
 `sin(iTime * rate)` and `fract(iTime / period)` jump each time `iTime` wraps, unless 1,024 seconds holds a whole number of turns or periods.
 Use the time helpers instead. They read the full shader time and do not jump.
@@ -118,6 +119,40 @@ If the value is too short, the effect stops before its end. At the next redraw, 
 
 `signalValue()` alone does not animate the shader. The window redraws when a signal changes.
 A shader that reads `iMouse` or `uWindowMouse`, and nothing in the lists above, redraws when the pointer moves.
+
+### Event seeds
+
+Each event also has a seed: a random value from 0 up to, but not including, 1.
+Afterglow draws the seed one time, when the event occurs.
+A pack that adds the seed to the input of its hash gets a new pattern for each event.
+The pattern stays the same for the whole life of the event.
+For example, two cursor trails can scatter differently, and two pulses can break up in different places.
+
+| Seed | Event | Age or progress beside it |
+| --- | --- | --- |
+| `cursorSeed()` | The cursor moved. | `cursorAge()` |
+| `focusSeed()` | The pane focus changed. | `focusAge()` |
+| `signalSeed(channel)` | A set of the channel. | `signalAge(channel)` |
+| `paneOpenSeed(i)` | The split that opened the card. | `paneOpening(i)` |
+| `paneContextSeed(i)` | The last context change of the card. | `paneContextChange(i)` |
+| `panePulseSeed(i)` | The pulse of the card. | `panePulse(i)` |
+| `closingPaneSeed()` | The close of the closing pane. | `closingPaneProgress()` |
+| `tabTransitionSeed()` | The tab switch. | `tabTransitionProgress()` |
+| `overviewSeed()` | The open or close of the overview. | `overviewAmount()`, `uOverview.z` |
+| `highlightSeed()` | The move of the overview's highlight. | `highlightPosition()`, `uOverview.w` |
+| `overlayTransitionSeed()` | The fade of an overlay. | `overlayTransitionProgress()` |
+
+The `paneOpenSeed()` row and the rows below it are in `terminal_panes.glsl`.
+
+- One event has one seed in every pane and every pass that sees it. A focus change gives the pane that takes the focus and the pane that gives it up the same seed. A signal batch gives every channel and every pane that it sets the same seed.
+- A motion that continues one that still runs keeps its seed. This applies to the overview, the highlight and an overlay fade. For example, a close of the overview that starts while it still opens keeps the seed of the open.
+- Any other event draws a new seed. This applies to each cursor move, focus change, signal set, split, context change, pulse, close and tab switch.
+- A seed is 0 before its event occurs. It is also 0 where its age reads 1e6.
+- Reading a seed does not make the window render. Only the age or progress of the event does.
+- Multiply the seed before you add it, for example `hash12(cell + cursorSeed() * 1000.0)`. Use a hash that does not call `sin()`. On some GPUs, `sin()` loses precision at large arguments.
+
+The seeds follow the rule of `iLegSeed` in Phosphor's animation packs.
+Afterglow has no legs, so `iLegSeed` (offset 664) is always 0.
 
 ## Metadata
 
@@ -578,6 +613,7 @@ Read them through the functions below.
 | `paneContext(i)`, `paneContextChange(i)` | Where the pane's shell runs, and how far its last change has run. |
 | `panePreviousContext(i)` | Where the pane's shell ran before its last change. |
 | `panePulse(i)`, `panePulseEffect(i)`, `panePulseColor(i)` | A script's pulse: how far it has run, its effect and its palette color. |
+| `paneOpenSeed(i)`, `paneContextSeed(i)`, `panePulseSeed(i)`, `closingPaneSeed()`, `tabTransitionSeed()`, `overviewSeed()`, `highlightSeed()`, `overlayTransitionSeed()` | The [seed](#event-seeds) of each event. |
 | `closingPaneActive()`, `closingPaneProgress()`, `closingPaneRect()`, `closingPaneTexel(uv)` | A closed pane, while it closes. |
 
 `paneTexel()` reads the current tab's panes from the pass input.

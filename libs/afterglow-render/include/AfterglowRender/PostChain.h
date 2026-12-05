@@ -55,23 +55,29 @@ struct ShaderRegionState
     int previousCursorStyle = 0;
     bool cursorVisible = false;
     double cursorChangeTime = -1e6; ///< shader time of the last cursor move; -1e6 never
+    float cursorChangeSeed = 0; ///< the seed of that move, in [0, 1); 0 never
     bool focused = false;
     double focusChangeTime = -1e6; ///< shader time of the last focus change; -1e6 never
+    float focusChangeSeed = 0; ///< the seed of that change, in [0, 1); 0 never
     QSizeF cellSize;
     QPointF mouse;
     float backgroundOpacity = 1.0f;
     std::array<float, 3> scrollback{}; ///< pane rows, current-tab rows, eased current-tab rows
-    /// Script signals: value, and the shader time when set (-1e6 never).
+    /// Script signals: value, the shader time when set (-1e6 never), and the
+    /// seed of that set, in [0, 1) (0 never).
     struct Signal
     {
         float value = 0;
         double at = -1e6;
+        float seed = 0;
     };
     std::array<Signal, 8> signals{};
     ShaderParameterMap shaderParameters;
     /// In an overlay transition pass, how far the overlay has faded in: 0 the
     /// pane under it, 1 the overlay (uOverlayTransition). Negative elsewhere.
     float overlayTransition = -1.0f;
+    /// The seed of that fade, in [0, 1) (uOverlayTransition.y).
+    float overlayTransitionSeed = 0;
     /// The pane under a fading overlay (captureOverlayHosts): it draws before
     /// the frame's own panes, with a text history of its own. It reads the
     /// window's shared background buffers as the last frame left them,
