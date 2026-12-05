@@ -150,9 +150,9 @@ The Phosphor schema keeps these keys, because other apps of the suite read them.
 ## Render graphs
 
 The `graph` key gives the passes of a pack, in the order they run, and the textures and buffers that they keep from frame to frame.
-A script graph (`afterglow.graph`) has the same fields, with these differences:
+A script graph (`afterglow.graph`) has the same fields. In a pack, these differ:
 the keys are camelCase, each stage is a file of the pack, the pack's `parameters` are its uniforms,
-and the configuration or `push_shader` names its chain.
+and the configuration or `push_shader` names its chain. [Script graphs](#script-graphs) gives the fields of a script.
 
 ```json
 {
@@ -241,7 +241,7 @@ Its spec has the fields of a pack graph, in snake_case, with these differences:
 | `window_background` | With `chain = "background"`: a window graph that runs as a `windowBackground` pack does, one state for the window, under each visible pane. Default: false. |
 | `includes` | GLSL by name. `#include "name"` in a stage resolves here. `#include <name>` resolves in the terminal contract, then in the `shared/` folders of the pack locations. |
 | `uniforms` | By name. Each has `type` (`float`, `int`, `bool` or `color`), `default`, and for numbers `min` and `max`. `label` is the name in the shader controls. A stage reads a uniform as `u_<name>`. Numbers take the 32 parameter lanes and colors the 16 color slots, each in the order of their names. |
-| `targets`, `buffers` | As in a pack. A buffer has `bytes`, `layout` (the members of a std430 block) and `clear` (`never` or `frame`). |
+| `targets`, `buffers` | As in a pack, but at most 8 targets. A buffer has `bytes`, `layout` (the members of a std430 block) and `clear` (`never` or `frame`). |
 | `passes` | As in a pack, with the code in strings: `code` defines `pTerminal` (fragment and mesh) or `pCompute` (compute), `vertex` defines `pMesh`, and `quad_vertex` defines `pVertex`. `vertex_count`, `instances`, `invocations` and `local_size` are the pack's fields in snake_case. |
 | `frame_rate` | How many times each second the script gets `on_graph_frame`, 0 to 120. Default: 0, no calls. |
 
@@ -517,7 +517,16 @@ It has no `output`. The last pass is a fragment pass.
 
 Afterglow writes `main()`, which returns for an invocation past `invocations`.
 A compute stage cannot define `main()`.
-The `GraphPass` block gives `uInvocations` and `uGraphFrame` (`.x` the steps of the graph, `.y` the index of the pass).
+The `GraphPass` block (binding 27) gives each pass its own values.
+Every stage of a script graph has it. In a pack, only compute passes have it.
+
+| Member | Value |
+| --- | --- |
+| `uInvocations` | `uvec4`. In a compute pass, `.xyz` is its `invocations`. In a fragment or mesh pass, `.xy` is the size in pixels of the target that it writes, or of the canvas for `out`, and `.z` is 1. `.w` is 0. |
+| `uGraphFrame` | `uvec4`. `.x` is the count of steps of the graph before this one: 0 at the first step, and again after a [reset](#ownership-and-reset). It is `iFrame` of the passes before the last. `.y` is the index of the pass in `passes`, from 0. `.zw` is 0. |
+| `uGraphTime` | `vec4`, in seconds. `.x` is the full shader time (`timeSeconds()`) at the first step of the graph on its canvas. `.y` is the seconds since then, at this step. `.zw` is 0. |
+
+`uGraphTime` does not wrap, as `iTime` does. Its precision falls as its values grow, as for `timeSeconds()`: about 0.5 ms after two hours.
 A compute pass reads its inputs, the parameters, the signals, the time inputs and `uAudioSpectrum` as a fragment pass does.
 
 A storage buffer:
@@ -532,7 +541,7 @@ A pass that names a buffer in `reads` or `writes` sees it as a block with the bu
 For example, `hits.count[0]` reads the member `count` of the buffer `hits`.
 Fragment and mesh passes read buffers. Only compute passes write them.
 A pass reads and writes at most 4 buffers, fewer on a device with fewer storage buffers for each stage.
-A buffer starts as zeros. Only the passes of its pack write it.
+A buffer starts as zeros. In a pack, only the passes of the pack write it. A script also writes the buffers of its graph with `graph_frame` ([SCRIPTING.md](SCRIPTING.md#data-each-frame)).
 Atomics are the core atomics on `int` and `uint`.
 `Shaders.compute` turns compute passes off. A pack with a compute pass, or with a buffer that clears each frame, then shows its input.
 `readback` is for script graphs. A pack has no script to read it.
@@ -795,8 +804,10 @@ This happens, for example, when the last overview, tab transition or pane effect
 | Region input copies and uploaded images | A separate 256 MiB GPU cache. Excess inputs become transparent and log a warning. |
 | Decoded live images | 256 MiB per window, including transition endpoints. Excess updates are rejected atomically. Shared images count once. |
 
-Script graphs have one limit for the process instead: `Shaders.graphMemory`, 256 MiB by default, counted in the
-same way. A script graph that does not fit is not made. After a resize, a script graph that no longer fits does not
+Script graphs have one limit for the process instead: `Shaders.graphMemory`, 256 MiB by default.
+It counts what a script graph holds: one texture for each target, two for a target with `feedback`, and each storage
+buffer 3 times. An auxiliary output is a target of its own. A mesh pass adds 8 bytes of depth for each sample, its
+multisampled textures and its vertices. A script graph that does not fit is not made. After a resize, a script graph that no longer fits does not
 render smaller: it is suspended, and runs again when it fits.
 
 A blocked target recovers when a size of at least 16 pixels on a side fits the limit.
@@ -824,3 +835,5 @@ The [example packs](../examples/shaders/README.md) are in the source repository.
 - [Depth Trails](../examples/shaders/depth-trails/README.md): two passes, auxiliary depth outputs, a quad vertex stage and an image parameter.
 - [Orrery](../examples/shaders/orrery/metadata.json) and [Mesh Reactor](../examples/shaders/mesh-reactor/README.md): mesh passes.
 - [The Phosphor scene](../examples/phosphor/README.md): a complete reactive scene.
+- [Load glow](../examples/scripts/load-glow.luau): a script graph with a compute pass, a storage buffer that the script writes each second, and a target with feedback.
+- [Window drift](../examples/scripts/window-drift.luau): a window graph, as a window background or on the window chain, with particles in a storage buffer and atomics in a grid that clears each frame.

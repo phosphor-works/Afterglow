@@ -1588,15 +1588,18 @@ Before the watch has the first list of the daemon, that list is empty. A daemon 
 A graph has 1 to 16 passes (fragment, mesh or compute), its own targets and storage buffers, and uniforms.
 The code of each stage is GLSL in a string of the spec.
 [SHADER-API.md](SHADER-API.md#script-graphs) gives the fields of the spec and the contract of the stages.
+Two examples use most of the API: [load-glow](../examples/scripts/load-glow.luau) draws the system load behind the
+text of a pane, and [window-drift](../examples/scripts/window-drift.luau) is a window graph.
 
 ```luau
+local script = {}
 local GLOW = [[
 vec4 pTerminal(vec2 uv) {
     return texture(in_text, uv) * (1.0 + u_glow);
 }
 ]]
 
-run_command = function(command, ev)
+function script.run_command(command, ev)
     local data, err = afterglow.await(afterglow.graph(ev.pane, {
         uniforms = { glow = { type = "float", default = 0.3, min = 0, max = 1 } },
         passes = { { name = "glow", kind = "fragment", code = GLOW, output = "out",
@@ -1607,6 +1610,8 @@ run_command = function(command, ev)
     end
     return afterglow.output(ev, `graph {data.graph}\n`)
 end
+
+return script
 ```
 
 The graph compiles on a thread of its own, off the GUI thread. Then it joins the pane's chain (`spec.chain`, default
@@ -1668,14 +1673,14 @@ return afterglow.graph_frame(graph, {
 spec of the graph that Afterglow accepted. A write that the spec has no place for fails the whole effect, and nothing
 of it applies. The uniforms of `graph_frame` and of `shader_parameters` are the same values: the newest write wins.
 
-A graph spec with `frame_rate` (1 to 120) calls `on_graph_frame(ev)` of the script that many times each second, while
-the graph lives. The call also comes while the graph does not run. `ev` has:
+A graph spec with `frame_rate` (0 to 120, default 0) calls `on_graph_frame(ev)` of the script that many times each
+second, while the graph lives. With 0, it has no calls. The call also comes while the graph does not run. `ev` has:
 
 | Field | Value |
 | --- | --- |
 | `graph` | The ID of the graph |
 | `ran` | True when the graph ran a step since the last call |
-| `frame` | The count of steps of the graph, as `frame` in the stages |
+| `frame` | The count of steps of the graph: `uGraphFrame.x` of its next step (see [SHADER-API.md](SHADER-API.md#compute-passes-and-storage-buffers)) |
 | `time` | The shader time of the newest step, in seconds |
 | `delta` | The seconds since the last call, 0 at the first |
 | `canvas` | `{ width, height }` of the canvas in pixels |
