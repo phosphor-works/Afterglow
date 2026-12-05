@@ -165,6 +165,10 @@ struct BakeCache
 {
     QMutex mutex;
     QString directory;
+    /// The stages of script graphs: a cache of their own, so that the
+    /// variants of a script do not push the stages of packs out.
+    QString scriptDirectory;
+    int scriptEntries = ShaderProgram::DefaultScriptBakeCacheEntries;
     std::atomic<std::uint64_t> bakes = 0;
     std::atomic<std::uint32_t> loopLimit = ShaderProgram::DefaultGraphLoopLimit;
 };
@@ -197,11 +201,11 @@ QString bakeCacheFile(const QString& directory, const QByteArray& source, QShade
 }
 
 /// Removes the stages of @p directory that were used longest ago, past
-/// ShaderProgram::MaxBakeCacheEntries.
-void pruneBakeCache(const QString& directory)
+/// @p keep.
+void pruneBakeCache(const QString& directory, int keep)
 {
     const QFileInfoList entries = QDir(directory).entryInfoList({QStringLiteral("*.qsb")}, QDir::Files, QDir::Time);
-    for (qsizetype i = ShaderProgram::MaxBakeCacheEntries; i < entries.size(); ++i)
+    for (qsizetype i = keep; i < entries.size(); ++i)
         QFile::remove(entries.at(i).filePath());
 }
 
@@ -222,15 +226,23 @@ QShader guarded(QShader shader, std::uint32_t loopLimit, QString* error)
 }
 
 /// @p source baked for the stage, from the cache when it has it. With a
-/// @p loopLimit, the guard pass runs on the baked stage before it goes into
-/// the cache; 0 is no guard.
+/// @p loopLimit, the stage is a stage of a script graph: the guard pass runs
+/// on it before it goes into the cache of script stages. 0 is a pack stage,
+/// with no guard, in the cache of packs.
 QShader bakeOrLoad(const QByteArray& source, QShader::Stage stage, const QString& name, std::uint32_t loopLimit,
                    QString* error)
 {
     QString directory;
+    int keep = ShaderProgram::MaxBakeCacheEntries;
     {
         QMutexLocker lock(&bakeState().mutex);
-        directory = bakeState().directory;
+        if (loopLimit) {
+            keep = bakeState().scriptEntries;
+            if (keep > 0)
+                directory = bakeState().scriptDirectory;
+        } else {
+            directory = bakeState().directory;
+        }
     }
     const QString path = directory.isEmpty() ? QString() : bakeCacheFile(directory, source, stage, loopLimit);
     if (!path.isEmpty()) {
@@ -266,7 +278,7 @@ QShader bakeOrLoad(const QByteArray& source, QShader::Stage stage, const QString
         QSaveFile file(path);
         const QByteArray bytes = shader.serialized();
         if (file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.commit())
-            pruneBakeCache(directory);
+            pruneBakeCache(directory, keep);
     }
     return shader;
 }
@@ -347,6 +359,19 @@ QString ShaderProgram::bakeCache()
 {
     QMutexLocker lock(&bakeState().mutex);
     return bakeState().directory;
+}
+
+void ShaderProgram::setScriptBakeCache(const QString& directory, int entries)
+{
+    QMutexLocker lock(&bakeState().mutex);
+    bakeState().scriptDirectory = directory;
+    bakeState().scriptEntries = std::max(entries, 0);
+}
+
+QString ShaderProgram::scriptBakeCache()
+{
+    QMutexLocker lock(&bakeState().mutex);
+    return bakeState().scriptDirectory;
 }
 
 std::uint64_t ShaderProgram::bakeCount()

@@ -15,6 +15,7 @@ qt_add_library(AfterglowRender SHARED
     src/GlyphCache.cpp
     src/GpuDevice.cpp
     src/GraphReadback.h
+    src/GraphCompiler.cpp
     src/GraphProgram.cpp
     src/GridRenderer.cpp
     src/PointerMap.cpp
@@ -30,6 +31,7 @@ qt_add_library(AfterglowRender SHARED
     src/Sprites.h
     include/AfterglowRender/RenderFrame.h
     include/AfterglowRender/GpuDevice.h
+    include/AfterglowRender/GraphCompiler.h
     include/AfterglowRender/GraphMemory.h
     include/AfterglowRender/GraphProgram.h
 )

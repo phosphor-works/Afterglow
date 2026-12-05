@@ -185,6 +185,9 @@ Application::Application(InstanceSocket& socket, const QString& configPath, cons
     // A pack compiles once for each version of its source, not at each
     // start: the baker keeps its tables in the process after it ran.
     AfterglowRender::ShaderProgram::setBakeCache(PhosphorPaths::appCacheDir() + QStringLiteral("/shaders"));
+    // The stages of script graphs have a cache of their own.
+    AfterglowRender::ShaderProgram::setScriptBakeCache(PhosphorPaths::appCacheDir() + QStringLiteral("/script-shaders"),
+                                                       m_settings.settings().scriptGraphCacheEntries);
     m_device.setGraphCompute(m_settings.settings().shaderCompute);
     AfterglowRender::ShaderProgram::setGraphLoopLimit(std::uint32_t(m_settings.settings().scriptGraphLoopLimit));
     // Panes that leave a session's window go to a new session, in a window
@@ -312,6 +315,8 @@ Application::Application(InstanceSocket& socket, const QString& configPath, cons
         }
         m_device.setGraphCompute(m_settings.settings().shaderCompute);
         AfterglowRender::ShaderProgram::setGraphLoopLimit(std::uint32_t(m_settings.settings().scriptGraphLoopLimit));
+        AfterglowRender::ShaderProgram::setScriptBakeCache(AfterglowRender::ShaderProgram::scriptBakeCache(),
+                                                           m_settings.settings().scriptGraphCacheEntries);
         if (m_settings.settings().quickTerminal.shortcut != previous.quickTerminal.shortcut) {
             bindShortcuts();
         }

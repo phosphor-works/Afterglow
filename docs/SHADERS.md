@@ -72,6 +72,7 @@ Afterglow keeps each compiled stage in `~/.cache/phosphor-works/afterglow/shader
 At the next start, a pack whose source did not change loads from there and does not compile.
 The compiler keeps about 20 MB of tables in the process after it ran, so a start that compiles no pack uses less memory.
 The folder keeps the 256 stages that were used last. You can remove it at any time.
+The render graphs of scripts keep their stages in `~/.cache/phosphor-works/afterglow/script-shaders`, with the number of stages that `Scripts.graphCacheEntries` sets, so that they do not push the stages of packs out.
 The change rebuilds the chains, so it resets buffer history and expires instance IDs.
 
 The pane overview (`pane_overview`, Ctrl+Shift+D) shows the panes of every tab.

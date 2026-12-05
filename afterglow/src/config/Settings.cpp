@@ -1190,6 +1190,12 @@ PhosphorConfig::Schema buildSchema()
                    "Loop iterations that one invocation of a shader of a script render graph can run, in all its "
                    "loops together. At the limit, each loop of the invocation ends, so a loop that never ends "
                    "cannot stop the GPU. A change applies to the graphs that compile after it.")),
+        intKey(QStringLiteral("graphCacheEntries"), d.scriptGraphCacheEntries, 0, 4096,
+               QStringLiteral(
+                   "Compiled shader stages of script render graphs that Afterglow keeps in "
+                   "~/.cache/phosphor-works/afterglow/script-shaders. It keeps the stages that were used last. The "
+                   "folder is apart from the folder of shader packs, so the graphs of a script do not push the "
+                   "stages of packs out. With 0, Afterglow keeps none, and each graph compiles each time.")),
         {QStringLiteral("config"), QVariantMap{}, QMetaType::QVariantMap,
          QStringLiteral(
              "Options for scripts and packages. Each key is a script or package ID, and its value is an object of "
@@ -2675,6 +2681,7 @@ Settings SettingsStore::read()
     s.scriptCommandOutputLimit = qint64(st.read<int>(ScriptsGroup, QStringLiteral("commandOutputLimit"))) << 10;
     s.scriptCpuBudget = st.read<int>(ScriptsGroup, QStringLiteral("cpuBudget"));
     s.scriptGraphLoopLimit = st.read<int>(ScriptsGroup, QStringLiteral("graphLoopLimit"));
+    s.scriptGraphCacheEntries = st.read<int>(ScriptsGroup, QStringLiteral("graphCacheEntries"));
     s.scriptsAllowAgentSessions = st.read<bool>(ScriptsGroup, QStringLiteral("allowAgentSessions"));
     s.scriptConfigs = objectEntries(ScriptsGroup, QStringLiteral("config"), QStringLiteral("option values"));
     s.scriptPackages.clear();

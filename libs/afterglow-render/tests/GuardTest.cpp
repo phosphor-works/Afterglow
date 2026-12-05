@@ -484,8 +484,7 @@ TEST(GraphGuard, TheCacheKeepsAGuardedStageForEachLoopLimit)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
-    const QString previous = ShaderProgram::bakeCache();
-    ShaderProgram::setBakeCache(dir.path());
+    ShaderProgram::setScriptBakeCache(dir.path());
     ShaderProgram::setGraphLoopLimit(1000);
     QString error;
     ASSERT_TRUE(ShaderProgram::compileGraph(loopingSpec(), 1, &error)) << error.toStdString();
@@ -506,7 +505,7 @@ TEST(GraphGuard, TheCacheKeepsAGuardedStageForEachLoopLimit)
     EXPECT_TRUE(shape.constants.contains(2000u));
     EXPECT_FALSE(shape.constants.contains(1000u));
     ShaderProgram::setGraphLoopLimit(ShaderProgram::DefaultGraphLoopLimit);
-    ShaderProgram::setBakeCache(previous);
+    ShaderProgram::setScriptBakeCache({});
 }
 
 TEST(GraphGuard, ARuntimeArrayNeedsRoomForOneElement)

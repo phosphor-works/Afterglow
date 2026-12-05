@@ -2222,6 +2222,18 @@ TEST_F(ConfigTest, TheLoopLimitOfScriptGraphsHasADefaultAndARange)
     EXPECT_EQ(huge.settings().scriptGraphLoopLimit, 65536);
 }
 
+TEST_F(ConfigTest, TheCacheOfScriptGraphStagesHasADefaultAndARange)
+{
+    SettingsStore defaults(write(QStringLiteral("default.json"), "{}"));
+    EXPECT_EQ(defaults.settings().scriptGraphCacheEntries, 256);
+    SettingsStore none(write(QStringLiteral("none.json"), R"({"Scripts": {"graphCacheEntries": 0}})"));
+    EXPECT_EQ(none.settings().scriptGraphCacheEntries, 0);
+    SettingsStore negative(write(QStringLiteral("negative.json"), R"({"Scripts": {"graphCacheEntries": -5}})"));
+    EXPECT_EQ(negative.settings().scriptGraphCacheEntries, 0);
+    SettingsStore huge(write(QStringLiteral("huge.json"), R"({"Scripts": {"graphCacheEntries": 100000}})"));
+    EXPECT_EQ(huge.settings().scriptGraphCacheEntries, 4096);
+}
+
 TEST_F(ConfigTest, OverlayTransitionAndFadeDefaultsOverridesAndClamps)
 {
     SettingsStore defaults(write(QStringLiteral("default.json"), "{}"));
