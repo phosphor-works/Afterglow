@@ -63,11 +63,11 @@ let
   # the Phosphor libraries below, and the test of aglow and aglow-mux alone
   # builds phosphor-channel from it.
   phosphorLibsArchive = {
-    name = "phosphor-libs-48f6c719f7808c3842d9606893ed9feabd9d3fee.tar.gz";
+    name = "phosphor-libs-1bed0dbec3f7db2987c30bd3c8cdb27fb37c376b.tar.gz";
     path = fetchurl {
-      url = "https://github.com/phosphor-works/phosphor-libs/archive/48f6c719f7808c3842d9606893ed9feabd9d3fee.tar.gz";
-      # sha256 d3ad53594681a8faa0b38e52d99505ecac46121d5b408a46856da4bef06c6192
-      hash = "sha256-061TWUaBqPqgs45S2ZUF7KxGEh1bQIpGhW2kvvBsYZI=";
+      url = "https://github.com/phosphor-works/phosphor-libs/archive/1bed0dbec3f7db2987c30bd3c8cdb27fb37c376b.tar.gz";
+      # sha256 236b26cdef5c013d7fd5029d769e3b9581abbfac191b726fce24aa8029a19545
+      hash = "sha256-I2smze9cAT1/1QKddp47lYGrv6wZG3JvziSqgCmhlUU=";
     };
   };
   depsArchives = linkFarm "afterglow-deps-archives" [
