@@ -550,7 +550,7 @@ Run the CTest suite after the change.
 
 ## Shader scenes
 
-Run the native parameter, pushed pack, pane graph, window graph, graph update, graph data and scene tests:
+Run the native parameter, pushed pack, pane graph, window graph, graph update, graph data, graph example and scene tests:
 
 ```sh
 python3 afterglow/tests/shader_parameters_smoke.py build/afterglow/afterglow
@@ -559,6 +559,7 @@ python3 afterglow/tests/graph_pane_smoke.py build/afterglow/afterglow
 python3 afterglow/tests/graph_window_smoke.py build/afterglow/afterglow
 python3 afterglow/tests/graph_update_smoke.py build/afterglow/afterglow
 python3 afterglow/tests/graph_frame_smoke.py build/afterglow/afterglow
+python3 afterglow/tests/graph_examples_smoke.py build/afterglow/afterglow
 python3 afterglow/tests/scene_acceptance.py build/afterglow/afterglow
 ```
 
@@ -568,7 +569,7 @@ Without it, they stop with an error.
 The combined scene test also requires CAVA, PipeWire, pipewire-pulse, WirePlumber, pactl and paplay.
 It starts an audio server of its own, with no devices, and plays its tone into a silent sink of that server.
 No sound and no module reaches your own audio server.
-Each test runs again on a private session bus. It copies the bundled shader packs, and the example packs that it uses, into its temporary configuration.
+Each test runs again on a private session bus. It copies the bundled shader packs, and the example packs and scripts that it uses, into its temporary configuration.
 It prints the directory for its log, screenshots and results.
 
 | Option | Default | Function |

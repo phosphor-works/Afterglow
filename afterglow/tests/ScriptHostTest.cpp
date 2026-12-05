@@ -1569,6 +1569,62 @@ TEST_F(ScriptHostTest, OnGraphFrameComesAtItsRateAlsoWhenTheGraphDoesNotRun)
         200));
 }
 
+TEST_F(ScriptHostTest, TheGraphExamplesCompileAndSendTheirData)
+{
+    for (const QString& name : {QStringLiteral("load-glow.luau"), QStringLiteral("window-drift.luau")})
+        ASSERT_TRUE(
+            QFile::copy(QStringLiteral(AFTERGLOW_EXAMPLE_SCRIPTS) + QStringLiteral("/") + name, user.filePath(name)));
+    host->setEnabled(true);
+    const auto command = [this](const QString& script, const QStringList& args = {}) {
+        Client& client = newClient();
+        start(script, script, client, args);
+        EXPECT_TRUE(await(
+            [&] {
+                return client.status.has_value();
+            },
+            30000));
+        EXPECT_EQ(client.status.value_or(-1), 0) << client.err.toStdString();
+    };
+    // Each graph compiles its GLSL on the worker: the effect has the program.
+    const auto made = [this](qsizetype index) {
+        const QList<QVariantMap> graphs = appliedOf(QStringLiteral("graph"));
+        if (graphs.size() <= index)
+            return QVariantMap{};
+        const QVariantMap& effect = graphs[index];
+        const auto program = effect.value(QStringLiteral("program")).value<AfterglowRender::ShaderProgramPtr>();
+        EXPECT_TRUE(program && program->graph()) << effect.value(QStringLiteral("chain")).toString().toStdString();
+        return effect;
+    };
+
+    command(QStringLiteral("load-glow"));
+    const QVariantMap glow = made(0);
+    EXPECT_EQ(glow.value(QStringLiteral("chain")), QStringLiteral("background"));
+    const std::uint64_t graph = glow.value(QStringLiteral("graph")).toULongLong();
+    ASSERT_NE(graph, 0u);
+    // Each second, a sample of /proc/loadavg goes into the buffer, with the peak.
+    host->graphFrameTick(graph);
+    ASSERT_TRUE(await([&] {
+        return !appliedOf(QStringLiteral("graph_frame")).isEmpty();
+    }));
+    const QVariantMap frame = appliedOf(QStringLiteral("graph_frame")).first();
+    EXPECT_EQ(frame.value(QStringLiteral("graph")).toULongLong(), graph);
+    EXPECT_GE(frame.value(QStringLiteral("uniforms")).toMap().value(QStringLiteral("peak")).toDouble(), 1.0);
+    const QVariantList writes = frame.value(QStringLiteral("writes")).toList();
+    ASSERT_EQ(writes.size(), 1);
+    EXPECT_EQ(writes[0].toMap().value(QStringLiteral("buffer")), QStringLiteral("raw"));
+    EXPECT_EQ(writes[0].toMap().value(QStringLiteral("data")).toByteArray().size(), 128 * 4);
+
+    // The window example: a window background, then a graph on the window chain in its place.
+    command(QStringLiteral("window-drift"));
+    EXPECT_EQ(made(1).value(QStringLiteral("chain")), QStringLiteral("background"));
+    command(QStringLiteral("window-drift"), {QStringLiteral("over")});
+    EXPECT_EQ(appliedOf(QStringLiteral("graph_release")).size(), 1);
+    EXPECT_EQ(made(2).value(QStringLiteral("chain")), QStringLiteral("window"));
+    for (const auto& entry : host->diagnostics())
+        EXPECT_EQ(entry.toMap().value(QStringLiteral("handler_errors")).toULongLong(), 0u)
+            << entry.toMap().value(QStringLiteral("last_error")).toString().toStdString();
+}
+
 TEST(GraphStrikes, AFileThatIsNotValidHoldsNoStrikes)
 {
     QTemporaryDir dir;
