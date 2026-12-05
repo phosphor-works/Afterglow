@@ -308,6 +308,15 @@ struct GraphStage
     QByteArray preamble; ///< the #define lines of the inputs and uniforms
 };
 
+/// What a new program of a graph does not keep (GraphProgram::reset()): the
+/// targets and the storage buffers that start as zeros, by name.
+struct GraphReset
+{
+    std::vector<QString> targets;
+    std::vector<QString> buffers;
+    bool operator==(const GraphReset&) const = default;
+};
+
 /// The compiled passes of a graph. ShaderProgram::compileGraph() makes one:
 /// the program that it returns is the pass that writes "out", and holds
 /// this object (ShaderProgram::graph()). A new spec for the same graph makes
@@ -426,6 +435,15 @@ public:
     /// and for each mesh pass its depth buffer, its multisampled textures and
     /// its imported vertices.
     std::uint64_t memory(QSize canvas) const;
+    /// The targets and storage buffers of this program that start as zeros
+    /// when a graph that ran @p before takes it on a canvas of @p canvas
+    /// pixels: the shape rule of PostChain. A target keeps its contents when
+    /// @p before has a target with its name, format and pixel size. Its
+    /// filter, wrap, feedback and samples do not count. A buffer keeps its
+    /// contents when @p before has a buffer with its name, byte count and
+    /// layout. Its readback and clear do not count. The others are new or
+    /// start again. Each list is in the order of the names.
+    GraphReset reset(const GraphProgram& before, QSize canvas) const;
 
 private:
     friend class ShaderProgram;

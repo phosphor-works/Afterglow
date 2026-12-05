@@ -7327,6 +7327,91 @@ TEST_F(Render, AComputePassWritesABufferThatTheLaterPassesOfItsStepRead)
     renderer->endGraph(20);
 }
 
+// graph_update: a new program with other passes in another order runs in
+// place of the old one. The targets and buffers with the same shape keep
+// their contents, and the others start as zeros, as GraphProgram::reset()
+// tells the script.
+TEST_F(Render, AGraphUpdateRewiresItsPassesAndKeepsTheStateOfTheSameShape)
+{
+    render("\x1b[?25l");
+    const QSize size(Cols * cw, Rows * ch);
+    WindowRenderer::Pane pane{&snapshot, {}};
+    pane.params.id = 1;
+    pane.params.rect = QRect(QPoint(0, 0), size);
+    GraphTarget mark;
+    mark.size = QSize(16, 16);
+    mark.format = GraphFormat::Rgba8;
+    mark.feedback = true;
+    const auto compile = [](GraphSpec& spec) {
+        QString error;
+        auto program = ShaderProgram::compileGraph(spec, 40, &error);
+        EXPECT_TRUE(program) << error.toStdString();
+        return program ? program->instance(QStringLiteral("graph-40")) : nullptr;
+    };
+    // Before: a compute pass counts the steps and writes 5 into "gone", a
+    // pass paints "mark" green, and the last pass shows it.
+    GraphSpec before;
+    before.id = QStringLiteral("before");
+    before.buffers[QStringLiteral("count")] = graphBuffer(16, "uint steps; uint unused[3];", 16);
+    before.buffers[QStringLiteral("gone")] = graphBuffer(16, "uint x[4];", 16);
+    before.targets[QStringLiteral("mark")] = mark;
+    GraphPass tick = computePassOf("tick", "void pCompute(uvec3 id){ count.steps += 1u; gone.x[0] = 5u; }", {1, 1, 1});
+    tick.writes = {QStringLiteral("count"), QStringLiteral("gone")};
+    before.passes = {tick, graphPassOf("paint", "mark", "vec4 pTerminal(vec2 uv){ return vec4(0.0, 1.0, 0.0, 1.0); }"),
+                     graphPassOf("show", "out", "vec4 pTerminal(vec2 uv){ return texture(in_mark, uv); }",
+                                 {{QStringLiteral("mark"), graphTarget("mark")}})};
+    // After: the passes have other names and another order. "mark" keeps
+    // its last frame, which only the old program painted. "gone" has
+    // another layout, so it starts as zeros. The last pass shows the green
+    // of "mark" and, in red, whether "gone" is zeros.
+    GraphSpec after;
+    after.id = QStringLiteral("after");
+    after.buffers[QStringLiteral("gone")] = graphBuffer(16, "uint y[4];", 16);
+    after.buffers[QStringLiteral("count")] = graphBuffer(16, "uint steps; uint unused[3];", 16);
+    after.targets[QStringLiteral("mark")] = mark;
+    GraphPass keep = graphPassOf("keep", "mark", "vec4 pTerminal(vec2 uv){ return texture(in_last, uv); }",
+                                 {{QStringLiteral("last"), graphTarget("mark", true)}});
+    GraphPass count = computePassOf("counter", "void pCompute(uvec3 id){ count.steps += 1u; }", {1, 1, 1});
+    count.writes = {QStringLiteral("count")};
+    GraphPass show = graphPassOf(
+        "look", "out",
+        "vec4 pTerminal(vec2 uv){ return vec4(gone.y[0] == 0u ? 1.0 : 0.0, texture(in_mark, uv).g, 0.0, 1.0); }",
+        {{QStringLiteral("mark"), graphTarget("mark")}});
+    show.reads = {QStringLiteral("gone")};
+    after.passes = {keep, count, show};
+    const ShaderProgramPtr first = compile(before);
+    const ShaderProgramPtr second = compile(after);
+    ASSERT_TRUE(first && second);
+    const GraphReset reset = second->graph()->reset(*first->graph(), size);
+    EXPECT_EQ(reset, (GraphReset{{}, {QStringLiteral("gone")}}));
+
+    PaneShaderChains chains;
+    chains.pane = {first};
+    renderer->setPaneChains(1, chains);
+    const QPoint inside = cellCenter(2, 2);
+    constexpr int Frames = 6;
+    for (int i = 0; i < Frames; ++i)
+        EXPECT_PIXEL(renderer->renderToImage(size, {pane}, {}, 0xff000000u), inside, qRgb(0, 255, 0));
+    const std::uint32_t stepsBefore = wordsOf(renderer->graphReadbacks(40).at(QStringLiteral("count")))[0];
+    EXPECT_GE(stepsBefore, std::uint32_t(Frames - 3));
+    EXPECT_EQ(wordsOf(renderer->graphReadbacks(40).at(QStringLiteral("gone")))[0], 5u);
+
+    // The switch: the first frame of the new program shows the green that
+    // the old one painted, and zeros in "gone".
+    chains.pane = {second};
+    renderer->setPaneChains(1, chains);
+    for (int i = 0; i < Frames; ++i)
+        EXPECT_PIXEL(renderer->renderToImage(size, {pane}, {}, 0xff000000u), inside, qRgb(255, 255, 0));
+    // The count goes on from where the old program left it.
+    const std::uint32_t stepsAfter = wordsOf(renderer->graphReadbacks(40).at(QStringLiteral("count")))[0];
+    EXPECT_GT(stepsAfter, stepsBefore);
+    EXPECT_GE(stepsAfter, std::uint32_t(2 * Frames - 3));
+    EXPECT_LE(stepsAfter, std::uint32_t(2 * Frames));
+    EXPECT_EQ(wordsOf(renderer->graphReadbacks(40).at(QStringLiteral("gone")))[0], 0u);
+    renderer->setPaneChains(1, {});
+    renderer->endGraph(40);
+}
+
 // A pack graph can have compute passes and storage buffers. Its storage
 // buffers count in the buffer budget of the window, each 3 times: a pack
 // whose buffers do not fit shows its input, as a pack that cannot run does.

@@ -68,6 +68,19 @@ public:
     std::optional<quint32> releaseGraph(const QString& owner, std::uint64_t graph);
     /// A push holds script render graph @p graph.
     bool holdsGraph(std::uint64_t graph) const;
+    /// The program that the push of script render graph @p graph of
+    /// @p owner holds, or null. @p pane gets its pane (0 for a window graph).
+    AfterglowRender::ShaderProgramPtr graphProgram(const QString& owner, std::uint64_t graph,
+                                                   quint32* pane = nullptr) const;
+    /// Gives the push of script render graph @p graph of @p owner the new
+    /// @p program (graph_update), with the same instance, chain and run.
+    /// @p parameters are its uniforms (graphParameters()). An override keeps
+    /// the value of each uniform that @p parameters has with the same name
+    /// and type, clamped into its new range: the values of the others go.
+    /// False when no push of @p owner holds the graph, or when @p program
+    /// would move it between a pane and the window.
+    bool updateGraph(const QString& owner, std::uint64_t graph, const AfterglowRender::ShaderProgramPtr& program,
+                     const QVariantList& parameters);
     /// The ID of the script render graph that @p program ends, or 0 for a pack.
     static std::uint64_t graphId(const AfterglowRender::ShaderProgram& program);
     /// The script render graphs that @p pane runs.

@@ -78,6 +78,57 @@ QString validateGraphValues(const QVariantList& parameters, const QVariantMap& v
     packed = candidate;
     return {};
 }
+/// The values of @p values for the uniforms @p before, moved to the slots
+/// of the uniforms @p after with the same name and type (graph_update). A
+/// number is clamped into its new range. @p discrete: the bits of the
+/// number slots that jump in a transition, moved with them.
+AfterglowRender::ShaderParameterValues moveGraphValues(const AfterglowRender::ShaderParameterValues& values,
+                                                       const QVariantList& before, const QVariantList& after,
+                                                       std::uint32_t* discrete = nullptr)
+{
+    AfterglowRender::ShaderParameterValues moved;
+    std::uint32_t jumps = 0;
+    for (const QVariant& item : before) {
+        const QVariantMap from = item.toMap();
+        const QString type = from.value(QStringLiteral("type")).toString();
+        const int slot = from.value(QStringLiteral("slot")).toInt();
+        const bool color = type == QLatin1String("color");
+        if (slot < 0
+            || (color ? slot >= 16 || !(values.colorMask & (1u << slot))
+                      : slot >= 32 || !(values.paramMask & (std::uint32_t(1) << slot))))
+            continue;
+        const auto found = std::find_if(after.begin(), after.end(), [&](const QVariant& p) {
+            const QVariantMap to = p.toMap();
+            return to.value(QStringLiteral("id")) == from.value(QStringLiteral("id"))
+                && to.value(QStringLiteral("type")) == type;
+        });
+        if (found == after.end())
+            continue;
+        const QVariantMap to = found->toMap();
+        const int target = to.value(QStringLiteral("slot")).toInt();
+        if (color) {
+            if (target < 0 || target >= 16)
+                continue;
+            std::copy_n(values.colors.begin() + slot * 4, 4, moved.colors.begin() + target * 4);
+            moved.colorMask |= std::uint16_t(1u << target);
+            continue;
+        }
+        if (target < 0 || target >= 32)
+            continue;
+        double value = values.params[std::size_t(slot)];
+        if (to.contains(QStringLiteral("min")))
+            value = std::max(value, to.value(QStringLiteral("min")).toDouble());
+        if (to.contains(QStringLiteral("max")))
+            value = std::min(value, to.value(QStringLiteral("max")).toDouble());
+        moved.params[std::size_t(target)] = float(value);
+        moved.paramMask |= std::uint32_t(1) << target;
+        if (discrete && (*discrete & (std::uint32_t(1) << slot)))
+            jumps |= std::uint32_t(1) << target;
+    }
+    if (discrete)
+        *discrete = jumps;
+    return moved;
+}
 } // namespace
 
 bool ShaderControls::advance()
@@ -459,6 +510,55 @@ bool ShaderControls::holdsGraph(std::uint64_t graph) const
     return graph != 0 && std::any_of(m_pushes.begin(), m_pushes.end(), [graph](const Push& push) {
                return graphId(*push.program) == graph;
            });
+}
+AfterglowRender::ShaderProgramPtr ShaderControls::graphProgram(const QString& owner, std::uint64_t graph,
+                                                               quint32* pane) const
+{
+    const auto push = std::find_if(m_pushes.begin(), m_pushes.end(), [&](const Push& push) {
+        return push.owner == owner && graph != 0 && graphId(*push.program) == graph;
+    });
+    if (push == m_pushes.end())
+        return nullptr;
+    if (pane)
+        *pane = push->pane;
+    return push->program;
+}
+bool ShaderControls::updateGraph(const QString& owner, std::uint64_t graph,
+                                 const AfterglowRender::ShaderProgramPtr& program, const QVariantList& parameters)
+{
+    const auto push = std::find_if(m_pushes.begin(), m_pushes.end(), [&](const Push& push) {
+        return push.owner == owner && graph != 0 && graphId(*push.program) == graph;
+    });
+    if (push == m_pushes.end() || !program || graphId(*program) != graph
+        || program->windowBackground() != push->program->windowBackground())
+        return false;
+    const QString id = push->program->instanceId();
+    // The values that scripts and the user set keep their uniforms, in
+    // the slots of the new spec.
+    for (Override& item : m_overrides) {
+        if (item.instance != id)
+            continue;
+        item.packed = moveGraphValues(item.packed, push->parameters, parameters);
+        if (item.transition) {
+            Transition& t = *item.transition;
+            std::uint32_t discrete = t.discrete;
+            t.from = moveGraphValues(t.from, push->parameters, parameters);
+            t.target = moveGraphValues(t.target, push->parameters, parameters, &discrete);
+            t.discrete = discrete;
+        }
+    }
+    m_overrides.removeIf([&](const Override& item) {
+        return item.instance == id && item.packed.paramMask == 0 && item.packed.colorMask == 0
+            && (!item.transition || (item.transition->target.paramMask == 0 && item.transition->target.colorMask == 0));
+    });
+    push->program = program->instance(id);
+    push->parameters = parameters;
+    for (Instance& instance : m_instances)
+        if (instance.program->instanceId() == id) {
+            instance.program = push->program;
+            instance.parameters = parameters;
+        }
+    return true;
 }
 std::uint64_t ShaderControls::graphId(const AfterglowRender::ShaderProgram& program)
 {

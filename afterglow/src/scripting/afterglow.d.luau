@@ -278,8 +278,10 @@ export type OperationData = {
     -- push_shader and graph: the instance ID of the pushed pack or graph. release_shader and
     -- graph_release: whether it was still there.
     instance: string?, released: boolean?,
-    -- graph: the ID of the render graph, for graph_release and on_graph_state.
+    -- graph: the ID of the render graph, for graph_update, graph_release and on_graph_state.
     graph: number?,
+    -- graph_update: the targets and storage buffers of the new spec that start as zeros, by name.
+    reset: { targets: { string }, buffers: { string } }?,
     -- graph_caps: what render graphs can have on this device.
     backend: string?, compute: boolean?, storage_per_pass: number?, max_local_size: { number }?,
     max_group_invocations: number?, max_groups: number?, storage_budget: number?, storage_free: number?,
@@ -528,6 +530,11 @@ declare afterglow: {
     -- for the window of the pane instead. Await it for data.graph and data.instance. lifetime "run"
     -- ends it with the command run of the handler (the default there), "script" with the script.
     graph: (pane: PaneRef, spec: GraphSpec, options: { lifetime: ("run" | "script")? }?) -> Effect,
+    -- Gives a live render graph of this script a new spec, with the same chain. The old spec runs until
+    -- the new one has compiled. Then the new one takes its place in one frame. Targets and buffers with
+    -- the same shape keep their contents: data.reset names the others. Uniforms with the same name and
+    -- type keep their values. It starts a graph that was suspended for GPU time again.
+    graph_update: (graph: number, spec: GraphSpec) -> Effect,
     -- Ends a render graph of this script. One that has ended is no error (data.released is false).
     graph_release: (graph: number) -> Effect,
     -- What render graphs can have on this device: compute, storage buffers, limits and free memory.

@@ -196,6 +196,27 @@ QVariantMap TerminalWindow::scriptOverrides(Pane* pane) const
     }
     return values;
 }
+QSize TerminalWindow::scriptGraphCanvas(Pane* pane, bool window) const
+{
+    QSize canvas = m_renderer ? m_renderer->pixelSize() : QSize();
+    if (const int index = tabOf(pane); index >= 0 && !window)
+        if (const QRect area = m_tabs[std::size_t(index)]->splits->rectOf(pane); !area.isEmpty())
+            canvas = (area.size().toSizeF() * devicePixelRatio()).toSize();
+    return canvas;
+}
+QString TerminalWindow::graphMemoryProblem(const AfterglowRender::GraphProgram& graph,
+                                           const AfterglowRender::GraphProgram* before, QSize canvas) const
+{
+    const std::uint64_t bytes = graph.memory(canvas);
+    const std::uint64_t held = before ? before->memory(canvas) : 0;
+    if (bytes <= held || m_device.graphMemory().fits(bytes - held))
+        return {};
+    const std::uint64_t limit = m_device.graphMemory().limit();
+    const std::uint64_t used = std::min(m_device.graphMemory().used(), limit);
+    return QStringLiteral("The graph needs %1 MiB of GPU memory, and %2 MiB of Shaders.graphMemory are free")
+        .arg(double(bytes) / (1024.0 * 1024.0), 0, 'f', 1)
+        .arg(double(limit - used + std::min(held, used)) / (1024.0 * 1024.0), 0, 'f', 1);
+}
 QString TerminalWindow::scriptShader(const QString& owner, Pane* pane, const QVariantMap& effect, QVariantMap& result)
 {
     if (!pane || tabOf(pane) < 0)
@@ -230,21 +251,11 @@ QString TerminalWindow::scriptShader(const QString& owner, Pane* pane, const QVa
             return QStringLiteral("The graph has no program");
         const QString chain = effect.value(QStringLiteral("chain")).toString();
         const bool window = chain == QLatin1String("window") || program->windowBackground();
-        // The memory that the graph takes on its canvas now: the pane, or
-        // the whole window. The renderer stops it when a later resize takes
-        // it past the limit.
-        QSize canvas = m_renderer ? m_renderer->pixelSize() : QSize();
-        if (const int index = tabOf(pane); index >= 0 && !window)
-            if (const QRect area = m_tabs[std::size_t(index)]->splits->rectOf(pane); !area.isEmpty())
-                canvas = (area.size().toSizeF() * devicePixelRatio()).toSize();
-        const std::uint64_t bytes = program->graph()->memory(canvas);
-        if (!m_device.graphMemory().fits(bytes))
-            return QStringLiteral("The graph needs %1 MiB of GPU memory, and %2 MiB of Shaders.graphMemory are free")
-                .arg(double(bytes) / (1024.0 * 1024.0), 0, 'f', 1)
-                .arg(double(m_device.graphMemory().limit()
-                            - std::min(m_device.graphMemory().used(), m_device.graphMemory().limit()))
-                         / (1024.0 * 1024.0),
-                     0, 'f', 1);
+        // The memory that the graph takes on its canvas now. The renderer
+        // stops it when a later resize takes it past the limit.
+        if (const QString error = graphMemoryProblem(*program->graph(), nullptr, scriptGraphCanvas(pane, window));
+            !error.isEmpty())
+            return error;
         QString instance;
         const QString error =
             m_shaderControls.push(owner, effect.value(QStringLiteral("command_run")).toULongLong(), pane->id(), chain,
@@ -253,6 +264,47 @@ QString TerminalWindow::scriptShader(const QString& owner, Pane* pane, const QVa
             return error;
         applyPaneShaders({window ? 0 : pane->id()});
         result.insert(QStringLiteral("instance"), instance);
+        return {};
+    }
+    if (kind == QLatin1String("graph_update")) {
+        // ScriptHost compiled the new spec of a graph of this window: it
+        // takes the place of the program that runs, in one frame.
+        const auto program = effect.value(QStringLiteral("program")).value<AfterglowRender::ShaderProgramPtr>();
+        const std::uint64_t graph = effect.value(QStringLiteral("graph")).toULongLong();
+        if (!program || !program->graph() || ShaderControls::graphId(*program) != graph)
+            return QStringLiteral("The graph has no program");
+        // The changes of the last frame first: a suspension that it made
+        // reaches the script before the update starts the graph again, and
+        // a graph that it ended is no longer here.
+        reportScriptGraphs();
+        quint32 graphPane = 0;
+        const AfterglowRender::ShaderProgramPtr before = m_shaderControls.graphProgram(owner, graph, &graphPane);
+        if (!before || !before->graph())
+            return QStringLiteral("The graph has ended");
+        const bool window = graphPane == 0;
+        const QSize canvas = scriptGraphCanvas(pane, window);
+        // The new shape must fit with what the old one holds counted as free.
+        if (const QString error = graphMemoryProblem(*program->graph(), before->graph(), canvas); !error.isEmpty())
+            return error;
+        const AfterglowRender::GraphReset reset = program->graph()->reset(*before->graph(), canvas);
+        if (!m_shaderControls.updateGraph(owner, graph, program, effect.value(QStringLiteral("parameters")).toList()))
+            return QStringLiteral("A graph_update cannot move a graph between its pane and its window");
+        applyPaneShaders({graphPane});
+        // An update starts a graph that was suspended for GPU time again,
+        // and the budget counts from zero.
+        if (m_renderer && m_renderer->graphStopped(graph)) {
+            m_renderer->resumeGraph(graph);
+            m_scripts.graphChanged(graph, QStringLiteral("running"), QStringLiteral("updated"));
+        }
+        const auto names = [](const std::vector<QString>& list) {
+            QVariantList out;
+            for (const QString& name : list)
+                out.append(name);
+            return out;
+        };
+        result.insert(QStringLiteral("reset"),
+                      QVariantMap{{QStringLiteral("targets"), names(reset.targets)},
+                                  {QStringLiteral("buffers"), names(reset.buffers)}});
         return {};
     }
     if (kind == QLatin1String("release_shader") || kind == QLatin1String("graph_release")) {

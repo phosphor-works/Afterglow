@@ -603,6 +603,123 @@ TEST_F(ShaderControlsTest, AScriptGraphIsAPushWithItsOwnUniformsAndTellsWhenItGo
     EXPECT_EQ(controls.takeEndedGraphs(), std::vector<std::uint64_t>{44});
     EXPECT_TRUE(controls.graphs().empty());
 }
+TEST_F(ShaderControlsTest, AGraphUpdateKeepsTheInstanceAndTheValuesOfUniformsWithTheSameNameAndType)
+{
+    using namespace AfterglowRender;
+    struct Uniform
+    {
+        const char* name;
+        GraphUniform::Type type;
+        float max;
+    };
+    // A graph as ScriptHost gives it, with its uniforms as parameters in
+    // the slots of compileGraph(): numbers and colors each in the order of
+    // their names.
+    const auto graph = [](const std::vector<Uniform>& uniforms, QVariantList& parameters) {
+        GraphSpec spec;
+        spec.id = QStringLiteral("graph:61");
+        int numbers = 0, colors = 0;
+        parameters.clear();
+        for (const Uniform& u : uniforms) {
+            GraphUniform uniform;
+            uniform.type = u.type;
+            const bool color = u.type == GraphUniform::Type::Color;
+            if (!color) {
+                uniform.min = 0.0f;
+                uniform.max = u.max;
+            }
+            spec.uniforms[QString::fromLatin1(u.name)] = uniform;
+            const QString type = color              ? QStringLiteral("color")
+                : u.type == GraphUniform::Type::Int ? QStringLiteral("int")
+                                                    : QStringLiteral("float");
+            QVariantMap p{{QStringLiteral("id"), QString::fromLatin1(u.name)},
+                          {QStringLiteral("name"), QString::fromLatin1(u.name)},
+                          {QStringLiteral("type"), type},
+                          {QStringLiteral("default"), color ? QVariant(QStringLiteral("#00000000")) : QVariant(0.0)},
+                          {QStringLiteral("slot"), color ? colors++ : numbers++},
+                          {QStringLiteral("supported"), true},
+                          {QStringLiteral("unit"), QString()}};
+            if (!color) {
+                p.insert(QStringLiteral("min"), 0.0);
+                p.insert(QStringLiteral("max"), double(u.max));
+            }
+            parameters.append(p);
+        }
+        GraphPass pass;
+        pass.name = QStringLiteral("show");
+        pass.output = QStringLiteral("out");
+        pass.inputs[QStringLiteral("text")] = GraphInput{};
+        pass.code = "vec4 pTerminal(vec2 uv){ return texture(in_text, uv); }";
+        spec.passes.push_back(pass);
+        QString error;
+        const ShaderProgramPtr program = ShaderProgram::compileGraph(spec, 61, &error);
+        EXPECT_TRUE(program) << error.toStdString();
+        return program;
+    };
+    const auto value = [this](const char* name) {
+        return controls.describe(7)
+            .last()
+            .toMap()
+            .value(QStringLiteral("values"))
+            .toMap()
+            .value(QString::fromLatin1(name));
+    };
+    QVariantList before;
+    const ShaderProgramPtr first = graph({{"glow", GraphUniform::Type::Float, 1.0f},
+                                          {"level", GraphUniform::Type::Int, 10.0f},
+                                          {"tint", GraphUniform::Type::Color, 0.0f}},
+                                         before);
+    ASSERT_TRUE(first);
+    QString instance;
+    ASSERT_TRUE(controls.push(QStringLiteral("one"), 0, 7, QStringLiteral("text"), first, instance, before).isEmpty());
+    ASSERT_TRUE(controls
+                    .update(QStringLiteral("one"), {7}, instance, QStringLiteral("pane"),
+                            {{QStringLiteral("glow"), 0.75},
+                             {QStringLiteral("level"), 7},
+                             {QStringLiteral("tint"), QStringLiteral("#ff0000")}})
+                    .isEmpty());
+    quint32 pane = 99;
+    const ShaderProgramPtr held = controls.graphProgram(QStringLiteral("one"), 61, &pane);
+    ASSERT_TRUE(held);
+    EXPECT_EQ(held->graph(), first->graph());
+    EXPECT_EQ(held->instanceId(), instance);
+    EXPECT_EQ(pane, 7u);
+    EXPECT_FALSE(controls.graphProgram(QStringLiteral("two"), 61));
+
+    // The new spec has a uniform before glow, so glow moves to slot 1 with a
+    // smaller range. level is a float now: its value goes. tint stays.
+    QVariantList after;
+    const ShaderProgramPtr second = graph({{"aaa", GraphUniform::Type::Float, 1.0f},
+                                           {"glow", GraphUniform::Type::Float, 0.5f},
+                                           {"level", GraphUniform::Type::Float, 10.0f},
+                                           {"tint", GraphUniform::Type::Color, 0.0f}},
+                                          after);
+    ASSERT_TRUE(second);
+    // Only the owner updates its graph.
+    EXPECT_FALSE(controls.updateGraph(QStringLiteral("two"), 61, second, after));
+    EXPECT_FALSE(controls.updateGraph(QStringLiteral("one"), 62, second, after));
+    ASSERT_TRUE(controls.updateGraph(QStringLiteral("one"), 61, second, after));
+    const QVariantMap listed = controls.describe(7).last().toMap();
+    EXPECT_EQ(listed.value(QStringLiteral("instance")), instance);
+    EXPECT_EQ(listed.value(QStringLiteral("parameters")).toList(), after);
+    EXPECT_EQ(controls.graphProgram(QStringLiteral("one"), 61)->graph(), second->graph());
+    EXPECT_NEAR(value("aaa").toDouble(), 0.0, 0.001);
+    EXPECT_NEAR(value("glow").toDouble(), 0.5, 0.001);
+    EXPECT_NEAR(value("level").toDouble(), 0.0, 0.001);
+    EXPECT_EQ(value("tint").toString().toLower(), QStringLiteral("#ffff0000"));
+    // The values that the renderer gets are in the new slots.
+    const ShaderParameterValues packed = controls.values(7).value(instance);
+    EXPECT_EQ(packed.paramMask, 1u << 1);
+    EXPECT_NEAR(packed.params[1], 0.5f, 0.001f);
+    EXPECT_EQ(packed.colorMask, 1u);
+    // The push keeps its place: a release by the owner still finds it, and
+    // a rebuild keeps the new parameters.
+    controls.rebuild(chains);
+    EXPECT_EQ(controls.describe(7).last().toMap().value(QStringLiteral("parameters")).toList(), after);
+    EXPECT_EQ(controls.releaseGraph(QStringLiteral("one"), 61), 7u);
+    EXPECT_EQ(controls.takeEndedGraphs(), std::vector<std::uint64_t>{61});
+    EXPECT_FALSE(controls.updateGraph(QStringLiteral("one"), 61, second, after));
+}
 TEST_F(ShaderControlsTest, AWindowGraphBelongsToTheWindowAndNotToItsPane)
 {
     using namespace AfterglowRender;

@@ -326,6 +326,14 @@ public:
     {
         return m_shaderControls.holdsGraph(graph);
     }
+    /// The canvas of a script render graph of @p pane now, in pixels: the
+    /// pane, or the whole window for a window graph.
+    QSize scriptGraphCanvas(Pane* pane, bool window) const;
+    /// Why @p graph does not fit Shaders.graphMemory on @p canvas, with the
+    /// memory of @p before (the program that it replaces) counted as free,
+    /// or empty.
+    QString graphMemoryProblem(const AfterglowRender::GraphProgram& graph, const AfterglowRender::GraphProgram* before,
+                               QSize canvas) const;
     /// Ends the script render graphs whose pushes went from m_shaderControls
     /// (ShaderControls::takeEndedGraphs()): their state goes from the
     /// renderer, and the script host hears that they ended for @p reason.
