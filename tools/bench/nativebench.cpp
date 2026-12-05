@@ -246,6 +246,9 @@ int main(int argc, char** argv)
     const QCommandLineOption accountingOption(QStringLiteral("accounting"),
                                               QStringLiteral("Wait for the runner's samples at each phase"));
     parser.addOption(accountingOption);
+    // The shader case: "<script>.<command>", which makes a script graph.
+    parser.addOption(
+        QCommandLineOption(QStringLiteral("graph-command"), QStringLiteral("graph-command"), QStringLiteral("value")));
     // The panes case: each pane's program says first that its shell is on
     // another host, so that Shaders.paneEffects marks every pane in each frame.
     const QCommandLineOption paneAwayOption(QStringLiteral("pane-away"),
@@ -338,6 +341,11 @@ int main(int argc, char** argv)
                 noEventShaders.insert(it.key(), it.value());
             }
         }
+        // The shader case can measure a script graph: "<script>.<command>",
+        // a command of a script in the scripts folder beside the config file.
+        const QString graphCommand = str("graph-command");
+        if (!graphCommand.isEmpty() && (mode != QLatin1String("shader") || !graphCommand.contains(QLatin1Char('.'))))
+            throw std::runtime_error("--graph-command needs the shader case and <script>.<command>");
         QJsonArray features{QStringLiteral("calt"), QStringLiteral("liga")};
         for (int i = 1; i <= 10; ++i)
             features.append(QStringLiteral("ss%1").arg(i, 2, 10, QLatin1Char('0')));
@@ -363,7 +371,14 @@ int main(int argc, char** argv)
                          {QStringLiteral("scroll"), scrollAnimation},
                          {QStringLiteral("splits"), true}}},
             {QStringLiteral("Audio"), QJsonObject{{QStringLiteral("enabled"), false}}},
-            {QStringLiteral("Scripts"), QJsonObject{{QStringLiteral("enabled"), false}}}};
+            {QStringLiteral("Scripts"), QJsonObject{{QStringLiteral("enabled"), !graphCommand.isEmpty()}}}};
+        // A script graph of the shader case: a key runs the command of the
+        // script beside the config file, which makes the graph on the pane.
+        if (!graphCommand.isEmpty())
+            settings.insert(
+                QStringLiteral("Keybinds"),
+                QJsonObject{{QStringLiteral("bindings"),
+                             QJsonObject{{QStringLiteral("script:") + graphCommand, QStringLiteral("F12")}}}});
         // The history rows that the window keeps of a session pane:
         // Mux.windowHistory, its default unless the runner gives one.
         MuxSettings mux;
@@ -377,7 +392,9 @@ int main(int argc, char** argv)
         MuxClient::FrameStats muxStats;
         std::map<QString, MuxClient::FrameStats> muxAt;
         InstanceSocket socket;
-        Application app(socket, str("config"), settings);
+        // Only the scripts beside the config file: no script of the system
+        // takes part in a case.
+        Application app(socket, str("config"), settings, Application::ScriptDirectories::ConfigOnly);
         struct ResetObserver
         {
             BenchApplication& qt;
@@ -598,6 +615,16 @@ int main(int argc, char** argv)
         }
         result.insert(QStringLiteral("cols"), pane->cols());
         result.insert(QStringLiteral("rows"), pane->rows());
+        if (!graphCommand.isEmpty()) {
+            // F12, the key of the binding, runs the command. The graph compiles on
+            // the worker and joins its chain before the measurement.
+            QKeyEvent press(QEvent::KeyPress, Qt::Key_F12, Qt::NoModifier);
+            QCoreApplication::sendEvent(window, &press);
+            QKeyEvent release(QEvent::KeyRelease, Qt::Key_F12, Qt::NoModifier);
+            QCoreApplication::sendEvent(window, &release);
+            waitMs(5000);
+            result.insert(QStringLiteral("graph_command"), graphCommand);
+        }
         if (mode.startsWith(QLatin1String("idle"))) {
             result.insert(QStringLiteral("fill"), fill(pane, out, 0));
             window->requestUpdate();

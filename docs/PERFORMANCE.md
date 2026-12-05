@@ -30,7 +30,7 @@ Afterglow renders with Vulkan, and it runs on Linux only.
 
 ## Data
 
-All the Afterglow results on this page come from one build, except the shader packs table.
+All the Afterglow results on this page come from one build, except the shader packs table and the render graphs table.
 The field `commit` of the native benchmark's environment record names it, and so does the field `afterglow_rows` of the two comparison records.
 The shader packs table comes from a later run of the shader case, with its own environment record.
 The other terminals in the comparison keep their earlier runs, on the same machine and in the same conditions.
@@ -286,6 +286,31 @@ The 1-minute load average of each variant was between 1.1 and 6.5.
 | Phosphor scene | 7.670 / 7.787 | 13.230 / 13.539 | 2.56 | 86.2 | 28.3 |
 
 The window start includes the compile of the packs. The runner keeps one shader cache for the cases of a size, so a pack compiles once.
+
+## Render graphs of scripts
+
+The shader case also measures the render graph of an example script, with no packs (`--shaders load-glow window-drift`).
+A key binding runs the command of the script before the measurement, so the graph compiles before it.
+[load-glow](../examples/scripts/load-glow.luau) is a pane graph on the background chain: a compute pass of 128 invocations, a fragment pass into a half-size target with feedback, and the pass that writes `out`.
+It reads its samples from a storage buffer that the script writes one time each second.
+[window-drift](../examples/scripts/window-drift.luau) is a window background: a compute pass of 2,048 invocations with atomics into a grid that clears each frame, a fragment pass into a half-size target with feedback on the window canvas, and the pass that writes `out`.
+Both graphs have a target with feedback, so the window draws in each frame.
+`feedback-glow`, a pack with the same kind of target, and the case with no packs are in the same run.
+
+These runs differ from the [test conditions](#test-conditions): a `Debug` build, and a 1-minute load average from 13 to 25, because other builds ran on the machine.
+The GPU times come from the GPU's own timestamps, so the build type does not change them. The CPU column is not comparable with the other tables.
+Three repeats of each variant at each size, with 15-second cases.
+
+| Variant | 1080p GPU p50 / p95 (ms) | 4K GPU p50 / p95 (ms) | 1080p CPU (%) | 4K CPU (%) |
+| --- | ---: | ---: | ---: | ---: |
+| No packs | 0.051 / 0.065 | 0.174 / 0.175 | 4.04 | 5.69 |
+| `feedback-glow` | 0.143 / 0.145 | 0.500 / 0.503 | 4.96 | 7.24 |
+| `load-glow` | 0.195 / 0.201 | 0.668 / 0.672 | 5.14 | 7.62 |
+| `window-drift` | 0.200 / 0.254 | 0.677 / 0.681 | 4.85 | 7.60 |
+
+`load-glow` has one pass more than `feedback-glow`, a compute pass. It costs 0.05 ms more at 1080p and 0.17 ms more at 4K.
+These runs do not time each pass, so the table does not tell how the cost divides between the passes.
+The p50 of each variant changed by at most 0.002 ms between the three repeats.
 
 ## Pane effects and the overview
 
@@ -553,7 +578,7 @@ These are the workloads of the native benchmark.
 | Input with output | `input-load` | Repeat the input case while the child targets 4 MiB/s of colored output |
 | Input with a flood | `input-flood` | Repeat the input case while the child writes full screens of fire below the first row, as fast as the terminal reads them. Each cell has a 256-color background, as in doomfire |
 | Scripts | `scripts` | Run the Phosphor scene's command-finished callback 60 times a second for the duration of the case, with 1, 8 or 32 pane snapshots |
-| Shader | `shader` | The scroll case over 1,000 history rows, with the packs of one variant (`--shaders`): none, `bloom`, `cursor-trail`, `phosphor-depths`, the example packs `crt-curve`, `feedback-glow`, `depth-trails`, `orrery` and `mesh-reactor`, or the scene of the Phosphor example. Local path only |
+| Shader | `shader` | The scroll case over 1,000 history rows, with the packs of one variant (`--shaders`): none, `bloom`, `cursor-trail`, `phosphor-depths`, the example packs `crt-curve`, `feedback-glow`, `depth-trails`, `orrery` and `mesh-reactor`, the scene of the Phosphor example, or the render graph of an example script (`load-glow`, `window-drift`), which a key binding makes before the measurement. Local path only |
 | Panes | `panes` | 1, 4, 16, 32 or 64 panes in one tab, in a grid (`--pane-counts`). Each pane program reports a shell on another host, then writes 60 rows a second, in 60 parts. One pack of `Shaders.paneEffects` (`--pane-effects`): `phosphor-panes`, `plain-panes`, or none (`off`). Local path only |
 | Overview | `overview` | 4 or 16 panes of the panes case in 4 tabs. Every 200 ms in turn: the overview opens, the highlight moves to the next card 6 times, and the overview closes. One overview pack (`--overview-packs`): `phosphor-overview`, `plain-overview` or the example `pane-deck`. Local path only |
 | Image | `image` | The pane program sends a 1920×1080 PNG of 4.3 MB (noise over a gradient) with the Kitty graphics protocol, again and again as one image, each time when the answer to the last one came |
