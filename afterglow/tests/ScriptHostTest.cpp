@@ -1413,7 +1413,7 @@ return {
     EXPECT_TRUE(errorOf(QStringLiteral("uniforms")).contains(QStringLiteral("at most 48 uniform values")));
     EXPECT_EQ(frames().size(), 1);
     // A value that the window refuses (outside the range of the uniform) fails it there.
-    applyHook = [this, previous = applyHook](const QVariantMap& e) {
+    applyHook = [previous = applyHook](const QVariantMap& e) {
         if (e.value(QStringLiteral("kind")) == QLatin1String("graph_frame")
             && e.value(QStringLiteral("uniforms")).toMap().value(QStringLiteral("glow")).toDouble() > 1)
             return ScriptHost::EffectResult{QStringLiteral("Shader parameter outside its declared range"), {}, {}};
