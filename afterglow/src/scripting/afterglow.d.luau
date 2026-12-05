@@ -381,7 +381,7 @@ export type GraphPass = {
     -- compute only: the invocations, and the size of a work group.
     invocations: { number }?, local_size: { number }?,
     inputs: {[string]: GraphInput}?,
-    -- fragment and mesh: a target name. Without it, the pass draws the step's output.
+    -- fragment and mesh: the target that the pass writes, or "out" in the last pass, which must write it.
     output: string?, aux_output: string?, quad_vertex: string?,
     -- Storage buffers that the pass reads, and that a compute pass writes.
     reads: { string }?, writes: { string }?,
@@ -428,7 +428,7 @@ export type GraphStateEvent = {
     graph: number,
     state: "running" | "suspended" | "reset" | "ended",
     -- released, run_ended, pane_closed, pane_moved, window_closed and gpu_time end a graph.
-    -- memory and gpu_time suspend one; memory starts it again; released_gpu resets it.
+    -- memory and gpu_time suspend one. memory, or updated after gpu_time, starts it again. released_gpu resets it.
     reason: string,
     pane: Pane?,
     terminal: State,
