@@ -1051,6 +1051,14 @@ QStringList ShaderLibrary::includeDirs(const QString& packDir) const
     return dirs;
 }
 
+QStringList ShaderLibrary::sharedIncludeDirs() const
+{
+    QStringList dirs;
+    for (auto it = m_baseDirectories.crbegin(); it != m_baseDirectories.crend(); ++it)
+        dirs << *it + QStringLiteral("/shared");
+    return dirs;
+}
+
 QStringList ShaderLibrary::packIds() const
 {
     QStringList ids;

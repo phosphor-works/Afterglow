@@ -1202,6 +1202,11 @@ PhosphorConfig::Schema buildSchema()
                    "Milliseconds of GPU time that one frame of a window can take while script render graphs run "
                    "in it. A slower frame suspends every graph of the window at once. All windows share the GPU, so "
                    "a slow frame delays each of them.")),
+        intKey(QStringLiteral("graphCompileTime"), d.scriptGraphCompileTime, 1, 60,
+               QStringLiteral(
+                   "Seconds that the shaders of one script render graph can take to compile. Script graphs compile "
+                   "on a thread of their own, one graph of each script at a time. Past the limit the graph fails, "
+                   "and the thread stays busy until the compiler returns.")),
         intKey(QStringLiteral("graphCacheEntries"), d.scriptGraphCacheEntries, 0, 4096,
                QStringLiteral(
                    "Compiled shader stages of script render graphs that Afterglow keeps in "
@@ -1394,6 +1399,12 @@ PhosphorConfig::Schema buildSchema()
         {QStringLiteral("params"), QVariantMap{}, QMetaType::QVariantMap,
          QStringLiteral("Parameter values for each shader reference, such as { \"bloom\": { \"strength\": 0.5 } }. The "
                         "value of each reference must be an object.")},
+        intKey(QStringLiteral("graphMemory"), d.shaderGraphMemory, 16, 4096,
+               QStringLiteral(
+                   "MiB of GPU memory that the render graphs of scripts can take together, in all windows: their "
+                   "targets, and each storage buffer 3 times, for the buffer and the 2 copies that Qt keeps for its "
+                   "writes. A graph that does not fit is not made. A graph that no longer fits after a resize "
+                   "stops, and starts again when it fits.")),
         {QStringLiteral("compute"), d.shaderCompute, QMetaType::Bool,
          QStringLiteral("Lets render graphs use compute: compute passes, and buffers that clear each frame. Turn it "
                         "off for a GPU or a driver whose compute is slow or has bugs. Then a graph that uses compute "
@@ -2694,6 +2705,7 @@ Settings SettingsStore::read()
     s.scriptCpuBudget = st.read<int>(ScriptsGroup, QStringLiteral("cpuBudget"));
     s.scriptGraphLoopLimit = st.read<int>(ScriptsGroup, QStringLiteral("graphLoopLimit"));
     s.scriptGraphCacheEntries = st.read<int>(ScriptsGroup, QStringLiteral("graphCacheEntries"));
+    s.scriptGraphCompileTime = st.read<int>(ScriptsGroup, QStringLiteral("graphCompileTime"));
     s.scriptGraphGpuBudget = st.read<int>(ScriptsGroup, QStringLiteral("graphGpuBudget"));
     s.scriptGraphGpuFrameLimit = st.read<int>(ScriptsGroup, QStringLiteral("graphGpuFrameLimit"));
     s.scriptsAllowAgentSessions = st.read<bool>(ScriptsGroup, QStringLiteral("allowAgentSessions"));
@@ -2802,6 +2814,7 @@ Settings SettingsStore::read()
                  .overlayTransition = shaderRef("overlayTransition")};
     s.shaderParams = objectEntries(Shaders, QStringLiteral("params"), QStringLiteral("parameter values"));
     s.shaderCompute = st.read<bool>(Shaders, QStringLiteral("compute"));
+    s.shaderGraphMemory = st.read<int>(Shaders, QStringLiteral("graphMemory"));
 
     // Hints: checked once here, not on every show_hints, which uses only the
     // entries that pass.

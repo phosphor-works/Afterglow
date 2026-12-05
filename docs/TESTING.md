@@ -550,11 +550,12 @@ Run the CTest suite after the change.
 
 ## Shader scenes
 
-Run the native parameter, pushed pack and scene tests:
+Run the native parameter, pushed pack, pane graph and scene tests:
 
 ```sh
 python3 afterglow/tests/shader_parameters_smoke.py build/afterglow/afterglow
 python3 afterglow/tests/push_shader_smoke.py build/afterglow/afterglow
+python3 afterglow/tests/graph_pane_smoke.py build/afterglow/afterglow
 python3 afterglow/tests/scene_acceptance.py build/afterglow/afterglow
 ```
 

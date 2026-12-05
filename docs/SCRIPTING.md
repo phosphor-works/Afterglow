@@ -940,6 +940,7 @@ end
 - A failure counts as a handler failure (see [execution limits](#execution-limits)).
 - A run can end inside a returned list, at its output limit or when its client left. The effects after that point do not apply. `dropped_effects` in the diagnostics counts them.
 - When the run ends for any reason, Afterglow releases the shader packs that it pushed with [`push_shader`](SHADERS.md#pushed-packs).
+  It also ends the [render graphs](#render-graphs) that the run made with `lifetime = "run"`, also those that still compile.
 
 A run with no client (from the palette, a key, the menu or `afterglow ctl action`) drops its stdout.
 When it writes to stderr or ends with a status other than 0, a notification shows on its pane.
@@ -1574,6 +1575,79 @@ When a daemon starts again, `on_mux_changed` runs with its list.
 After `on_load`, `on_mux_changed` runs once with the list as Afterglow has it. A reload is the same.
 Before the watch has the first list of the daemon, that list is empty. A daemon list that is not empty then comes in a second call.
 
+## Render graphs
+
+`afterglow.graph(pane, spec, options)` runs a render graph of the script on one pane.
+A graph has 1 to 16 passes (fragment, mesh or compute), its own targets and storage buffers, and uniforms.
+The code of each stage is GLSL in a string of the spec.
+[SHADER-API.md](SHADER-API.md#script-graphs) gives the fields of the spec and the contract of the stages.
+
+```luau
+local GLOW = [[
+vec4 pTerminal(vec2 uv) {
+    return texture(in_text, uv) * (1.0 + u_glow);
+}
+]]
+
+run_command = function(command, ev)
+    local data, err = afterglow.await(afterglow.graph(ev.pane, {
+        uniforms = { glow = { type = "float", default = 0.3, min = 0, max = 1 } },
+        passes = { { name = "glow", kind = "fragment", code = GLOW, output = "out",
+                     inputs = { text = afterglow.graph_input.terminal() } } },
+    }, { lifetime = "script" }))
+    if err then
+        return afterglow.output_error(ev, err.message .. "\n")
+    end
+    return afterglow.output(ev, `graph {data.graph}\n`)
+end
+```
+
+The graph compiles on a thread of its own, off the GUI thread. Then it joins the pane's chain (`spec.chain`, default
+`"text"`), after the configured packs, as a [pushed pack](SHADERS.md#pushed-packs) does.
+The result comes after the compile: `data.graph` is the ID of the graph, and `data.instance` is its instance in
+`afterglow.shaders`. There, its `kind` is `"graph"`. `afterglow.shader_parameters` sets its uniforms, with the
+ranges of the spec. A graph has no presets.
+
+`options.lifetime` tells what ends the graph:
+
+| Lifetime | The graph ends |
+| --- | --- |
+| `"run"` | When the command run of the handler ends, for any reason. The default in `run_command`. Another handler cannot use it |
+| `"script"` | When the script unloads, reloads with a new VM or is disabled. The default in all other handlers |
+
+A graph also ends at `afterglow.graph_release(graph)`, when its pane closes or moves to another window, when the
+window closes, and after 3 suspensions for GPU time in 60 seconds.
+`graph_release` of a graph that has ended is no error: `data.released` is false.
+The ID of a graph of another script fails with `invalid_effect`, as an ID that never existed.
+
+A script that defines `on_graph_state(ev)` gets the changes of its graphs: `ev.graph`, `ev.state` and `ev.reason`.
+
+| State | Reasons |
+| --- | --- |
+| `ended` | `released`, `run_ended`, `pane_closed`, `pane_moved`, `window_closed`, `gpu_time` |
+| `suspended` | `gpu_time` (the graph took too much GPU time), `memory` (after a resize, its targets do not fit `Shaders.graphMemory`) |
+| `running` | `memory`: the targets fit again |
+| `reset` | `released_gpu`: the window freed its GPU resources, and the targets and buffers start as zeros |
+
+A script that unloads gets no event: its VM has gone.
+A lost GPU device gives the scripts of the graphs that ran a strike (see [diagnostics](#diagnostics)). A script with a
+strike cannot make a graph until its source changes or `afterglow ctl scripts --clear-strikes`.
+
+`afterglow.graph_caps(pane)` tells what the device can run: `backend`, `compute`, `storage_per_pass`,
+`max_local_size` (`{x, y, z}`), `max_group_invocations`, `max_groups`, `storage_budget` and `storage_free` (bytes
+of `Shaders.graphMemory`).
+
+| Limit | At the limit |
+| --- | --- |
+| A spec that is not valid: an unknown field, a wrong type, a limit of [SHADER-API.md](SHADER-API.md#script-graphs) | `invalid_effect`, before the compile |
+| GLSL that does not compile | `invalid_effect`, with the error of the compiler |
+| A compute pass, or a buffer with `clear = "frame"`, when the device has no compute or `Shaders.compute` is off | `unavailable` |
+| 16 graphs for each script, compiling or running | `operation_failed` |
+| 4 graphs for each pane. A graph counts as one of the 8 pushed packs of the pane | `operation_failed` |
+| `Shaders.graphMemory` (default 256 MiB) for the graphs of all windows | `operation_failed` |
+| `Scripts.graphCompileTime` (default 10 s) for one compile | `operation_failed` |
+| One compile of each script runs, and one more waits. A newer graph takes the place of the one that waits | The replaced graph fails with `cancelled`. Await each graph to make several |
+
 ## Helpers
 
 The [typed declarations](../afterglow/src/scripting/afterglow.d.luau) give the same signatures with comments.
@@ -1642,6 +1716,10 @@ The [typed declarations](../afterglow/src/scripting/afterglow.d.luau) give the s
 | `afterglow.shader_parameters` | `(pane: PaneRef, instance: string, values: {[string]: number \| boolean \| string}, scope: ("pane" \| "tab" \| "window")?, transition: ShaderTransition?) -> Effect` |
 | `afterglow.push_shader` | `(pane: PaneRef, pack: string, values: {[string]: number \| boolean \| string}?, chain: ("background" \| "text" \| "cursor" \| "pane")?) -> Effect` |
 | `afterglow.release_shader` | `(pane: PaneRef, instance: string) -> Effect` |
+| `afterglow.graph` | `(pane: PaneRef, spec: GraphSpec, options: { lifetime: ("run" \| "script")? }?) -> Effect` |
+| `afterglow.graph_release` | `(graph: number) -> Effect` |
+| `afterglow.graph_caps` | `(pane: PaneRef) -> Effect` |
+| `afterglow.graph_input` | `{ terminal: () -> GraphInput, target: (name: string) -> GraphInput, previous: (name: string) -> GraphInput }`, a frozen table of functions that are not effects |
 | `afterglow.signal` | `(pane: PaneRef, channel: number, value: number?) -> Effect` |
 | `afterglow.signals` | `(pane: PaneRef, values: { SignalValue }, scope: ("pane" \| "tab" \| "window")?) -> Effect` |
 | `afterglow.log` | `(message: string) -> Effect` |

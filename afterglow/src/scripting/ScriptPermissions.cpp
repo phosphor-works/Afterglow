@@ -101,6 +101,10 @@ const QHash<QString, QString>& effectTable()
         {QStringLiteral("shader_parameters"), {}},
         {QStringLiteral("push_shader"), {}},
         {QStringLiteral("release_shader"), {}},
+        // A graph reads its own pane, as a pushed pack does.
+        {QStringLiteral("graph"), {}},
+        {QStringLiteral("graph_release"), {}},
+        {QStringLiteral("graph_caps"), {}},
         {QStringLiteral("read_text"), TerminalRead},
         {QStringLiteral("read_region"), TerminalRead},
         {QStringLiteral("semantic_regions"), TerminalRead},
@@ -269,6 +273,8 @@ const QSet<QString>& freeHandlers()
         QStringLiteral("on_config_changed"),
         QStringLiteral("on_overview_changed"),
         QStringLiteral("on_key_mode_ended"),
+        // Only the script's own graphs, which needed no permission, call it.
+        QStringLiteral("on_graph_state"),
         QStringLiteral("on_timer"),
         QStringLiteral("on_pane_created"),
         QStringLiteral("on_pane_closed"),

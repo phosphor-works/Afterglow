@@ -434,6 +434,8 @@ struct Settings
     int scriptGraphLoopLimit = 4096;
     /// Compiled stages of script graphs that the cache of script stages keeps.
     int scriptGraphCacheEntries = 256;
+    /// Seconds that one script graph may take to compile on the worker (GraphCompiler).
+    int scriptGraphCompileTime = 10;
     /// Milliseconds of mean GPU time over one second of a window with script graphs (GraphTimeLimits).
     int scriptGraphGpuBudget = 8;
     /// Milliseconds of GPU time of one frame of a window while script graphs run in it.
@@ -583,6 +585,8 @@ struct Settings
     QVariantMap shaderParams;
     /// Shaders.compute: render graphs may have compute passes.
     bool shaderCompute = true;
+    /// Shaders.graphMemory: MiB of GPU memory of the script graphs of the process (GraphMemory).
+    int shaderGraphMemory = 256;
     bool operator==(const Settings&) const = default;
 };
 

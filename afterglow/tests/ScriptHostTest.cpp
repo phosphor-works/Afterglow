@@ -8,6 +8,8 @@
 #include "scripting/ScriptTasks.h"
 #include "scripting/ScriptState.h"
 #include <AfterglowProto/Zlib.h>
+#include <AfterglowRender/GraphCompiler.h>
+#include <AfterglowRender/ShaderProgram.h>
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QProcess>
@@ -26,6 +28,8 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <deque>
 #include <optional>
 #include <ostream>
@@ -483,6 +487,417 @@ TEST_F(ScriptHostTest, TheStrikeOfAScriptThatDoesNotLoadStays)
     WRITE(user, QStringLiteral("glow.luau"), "return { metadata = { id = \"glow\" } }\n");
     host->reload();
     EXPECT_FALSE(host->graphStrike(QStringLiteral("glow")).isEmpty());
+}
+
+// The helpers of the script graph tests, in Luau: a fragment graph with two
+// uniforms, and a line for the result of an awaited graph effect.
+#define GRAPH_HELPERS                                                                                                  \
+    R"(
+local function spec(code, extra)
+    local s = {
+        uniforms = {
+            glow = { type = "float", default = 0.5, min = 0, max = 1, label = "Glow" },
+            tint = { type = "color", default = "#22d3ee" },
+        },
+        passes = { {
+            name = "show", kind = "fragment", output = "out",
+            inputs = { text = afterglow.graph_input.terminal() },
+            code = code or "vec4 pTerminal(vec2 uv){ return texture(in_text, uv); }",
+        } },
+    }
+    for k, v in extra or {} do s[k] = v end
+    return s
+end
+local function show(data, err)
+    if err then return err.code .. " " .. err.message .. "\n" end
+    return "ok " .. tostring(data.graph) .. " " .. tostring(data.instance) .. "\n"
+end
+)"
+
+namespace {
+
+/// Holds the compiles of script graphs on the worker until open() is called.
+struct GraphGate
+{
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool closed = false;
+    std::vector<std::uint64_t> started;
+
+    AfterglowRender::GraphCompiler::Compile compile()
+    {
+        return [this](const AfterglowRender::GraphSpec& spec, std::uint64_t graph, QString* error) {
+            {
+                std::unique_lock lock(mutex);
+                started.push_back(graph);
+                changed.wait(lock, [this] {
+                    return !closed;
+                });
+            }
+            return AfterglowRender::ShaderProgram::compileGraph(spec, graph, error);
+        };
+    }
+    void close()
+    {
+        std::lock_guard lock(mutex);
+        closed = true;
+    }
+    void open()
+    {
+        {
+            std::lock_guard lock(mutex);
+            closed = false;
+        }
+        changed.notify_all();
+    }
+    std::size_t count()
+    {
+        std::lock_guard lock(mutex);
+        return started.size();
+    }
+    std::uint64_t last()
+    {
+        std::lock_guard lock(mutex);
+        return started.empty() ? 0 : started.back();
+    }
+};
+
+/// The graph ID in the "ok <graph> <instance>" line of GRAPH_HELPERS' show.
+std::uint64_t graphOf(const QString& line)
+{
+    const QStringList words = line.trimmed().split(QLatin1Char(' '));
+    return words.size() == 3 && words[0] == QLatin1String("ok") ? words[1].toULongLong() : 0;
+}
+
+} // namespace
+
+TEST_F(ScriptHostTest, AScriptGraphCompilesOnTheWorkerThenJoinsItsPane)
+{
+    WRITE(user, QStringLiteral("glow.luau"), GRAPH_HELPERS R"(
+return {
+    metadata = { commands = { make = { summary = "Make a graph" }, broken = { summary = "Make a broken graph" } } },
+    run_command = function(command, ev)
+        local code = if command == "broken" then "vec4 pTerminal(vec2 uv){ return nothing; }" else nil
+        local data, err = afterglow.await(afterglow.graph(ev.pane, spec(code)))
+        return afterglow.output(ev, show(data, err))
+    end,
+}
+)");
+    applyHook = [](const QVariantMap& e) {
+        if (e.value(QStringLiteral("kind")) == QLatin1String("graph"))
+            return ScriptHost::EffectResult{{}, {{QStringLiteral("instance"), QStringLiteral("push:g")}}, {}};
+        return ScriptHost::EffectResult{};
+    };
+    host->setEnabled(true);
+    const auto make = [this](const QString& command, quint64* run = nullptr) {
+        Client& client = newClient();
+        const quint64 handle = start(QStringLiteral("glow"), command, client);
+        if (run)
+            *run = handle;
+        EXPECT_TRUE(await(
+            [&] {
+                return client.status.has_value();
+            },
+            20000));
+        return client.out;
+    };
+
+    // The compile refuses GLSL that is not valid: the script hears why.
+    const QString broken = make(QStringLiteral("broken"));
+    EXPECT_TRUE(broken.startsWith(QStringLiteral("invalid_effect "))) << broken.toStdString();
+    EXPECT_TRUE(broken.contains(QStringLiteral("nothing"))) << broken.toStdString();
+    EXPECT_TRUE(appliedOf(QStringLiteral("graph")).isEmpty());
+
+    quint64 run = 0;
+    const QString made = make(QStringLiteral("make"), &run);
+    const std::uint64_t graph = graphOf(made);
+    ASSERT_NE(graph, 0u) << made.toStdString();
+    EXPECT_TRUE(made.endsWith(QStringLiteral(" push:g\n"))) << made.toStdString();
+    const QList<QVariantMap> applied = appliedOf(QStringLiteral("graph"));
+    ASSERT_EQ(applied.size(), 1);
+    const QVariantMap& effect = applied[0];
+    EXPECT_EQ(effect.value(QStringLiteral("pane")).toUInt(), 7u);
+    EXPECT_EQ(effect.value(QStringLiteral("chain")), QStringLiteral("text"));
+    EXPECT_EQ(effect.value(QStringLiteral("graph")).toULongLong(), graph);
+    // In a command run, the graph ends with the run unless it asks for more.
+    EXPECT_EQ(effect.value(QStringLiteral("command_run")).toULongLong(), run);
+    const auto program = effect.value(QStringLiteral("program")).value<AfterglowRender::ShaderProgramPtr>();
+    ASSERT_TRUE(program && program->graph());
+    EXPECT_EQ(program->graph()->id(), graph);
+    // The uniforms, as the parameters of a pack: numbers and colors each have their own slots.
+    const QVariantList parameters = effect.value(QStringLiteral("parameters")).toList();
+    ASSERT_EQ(parameters.size(), 2);
+    const QVariantMap glow = parameters[0].toMap();
+    EXPECT_EQ(glow.value(QStringLiteral("id")), QStringLiteral("glow"));
+    EXPECT_EQ(glow.value(QStringLiteral("name")), QStringLiteral("Glow"));
+    EXPECT_EQ(glow.value(QStringLiteral("type")), QStringLiteral("float"));
+    EXPECT_EQ(glow.value(QStringLiteral("slot")).toInt(), 0);
+    EXPECT_DOUBLE_EQ(glow.value(QStringLiteral("max")).toDouble(), 1.0);
+    const QVariantMap tint = parameters[1].toMap();
+    EXPECT_EQ(tint.value(QStringLiteral("type")), QStringLiteral("color"));
+    EXPECT_EQ(tint.value(QStringLiteral("slot")).toInt(), 0);
+    EXPECT_EQ(tint.value(QStringLiteral("default")).toString().toLower(), QStringLiteral("#ff22d3ee"));
+
+    // The host knows the owner of the graph: a lost device strikes its script.
+    EXPECT_EQ(host->graphScript(graph), QStringLiteral("glow"));
+    host->strikeGraphs({graph});
+    EXPECT_FALSE(host->graphStrike(QStringLiteral("glow")).isEmpty());
+    // The window ends the graph with its run, and tells.
+    host->graphChanged(graph, QStringLiteral("ended"), QStringLiteral("run_ended"));
+    EXPECT_TRUE(host->graphScript(graph).isEmpty());
+    // A script with a strike makes no graph until the strike goes.
+    const QString struck = make(QStringLiteral("make"));
+    EXPECT_TRUE(struck.startsWith(QStringLiteral("operation_failed "))) << struck.toStdString();
+    EXPECT_TRUE(struck.contains(QStringLiteral("--clear-strikes"))) << struck.toStdString();
+    EXPECT_EQ(appliedOf(QStringLiteral("graph")).size(), 1);
+}
+
+TEST_F(ScriptHostTest, AScriptGraphIsCheckedBeforeItCompiles)
+{
+    WRITE(user, QStringLiteral("bad.luau"), GRAPH_HELPERS R"(
+return {
+    metadata = { commands = { bad = { summary = "Graphs that are not valid" } } },
+    run_command = function(command, ev)
+        local cases = {
+            afterglow.graph(ev.pane, { passes = {} }),
+            afterglow.graph(ev.pane, spec(nil, { frame_rate = 30 })),
+            afterglow.graph(ev.pane, spec(nil, { chain = "window" })),
+            afterglow.graph(ev.pane, spec(nil, { buffers = { data = { bytes = 64, layout = "uint v[];", readback = 16 } } })),
+            afterglow.graph(ev.pane, spec(nil, { uniforms = { glow = { type = "float", default = "a" } } })),
+            afterglow.graph(ev.pane, spec(), { lifetime = "forever" }),
+            afterglow.graph(ev.pane, { passes = {
+                { name = "sim", kind = "compute", invocations = { 64 }, code = "void pCompute(uvec3 id){}" },
+                { name = "show", kind = "fragment", output = "out", code = "vec4 pTerminal(vec2 uv){ return vec4(1.0); }" },
+            } }),
+            afterglow.graph_release(12345),
+        }
+        local out = ""
+        for _, effect in cases do
+            local data, err = afterglow.await(effect)
+            out ..= show(data, err)
+        end
+        local caps = afterglow.await(afterglow.graph_caps(ev.pane))
+        out ..= `caps {caps.backend} {caps.compute} {caps.storage_per_pass} {caps.storage_budget} {caps.storage_free}\n`
+        return afterglow.output(ev, out)
+    end,
+    on_bell = function(ev)
+        return afterglow.graph(ev.pane, spec(), { lifetime = "run" })
+    end,
+}
+)");
+    host->setGraphDevice([] {
+        AfterglowRender::GraphCaps caps;
+        caps.compute = false;
+        return ScriptHost::GraphDevice{.caps = caps,
+                                       .backend = QStringLiteral("Vulkan"),
+                                       .memoryLimit = 256u << 20,
+                                       .memoryFree = 100u << 20};
+    });
+    host->setEnabled(true);
+    Client& client = newClient();
+    start(QStringLiteral("bad"), QStringLiteral("bad"), client);
+    ASSERT_TRUE(await(
+        [&] {
+            return client.status.has_value();
+        },
+        5000));
+    const QStringList lines = client.out.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    ASSERT_EQ(lines.size(), 9) << client.out.toStdString();
+    const QStringList expected{
+        QStringLiteral("invalid_effect A graph needs passes"),
+        QStringLiteral("invalid_effect unknown graph field frame_rate"),
+        QStringLiteral("invalid_effect A pane graph goes in"),
+        QStringLiteral("invalid_effect buffers data: unknown buffer field readback"),
+        QStringLiteral("invalid_effect uniforms glow: default is a number"),
+        QStringLiteral("invalid_effect lifetime must be"),
+        // Compute is off: the graph cannot run here, which is not a fault of its spec.
+        QStringLiteral("unavailable "),
+        // The ID of no graph of this script, as the ID of another script's graph.
+        QStringLiteral("invalid_effect graph_release needs the ID of a graph of this script"),
+        QStringLiteral("caps Vulkan false 4 268435456 104857600"),
+    };
+    for (qsizetype i = 0; i < expected.size(); ++i)
+        EXPECT_TRUE(lines[i].startsWith(expected[i])) << i << ": " << lines[i].toStdString();
+    // An event handler has no run that could end the graph.
+    host->dispatch(QStringLiteral("on_bell"), 7);
+    ASSERT_FALSE(rec.results.isEmpty());
+    EXPECT_TRUE(rec.results.last().second.contains(QStringLiteral("command run")))
+        << rec.results.last().second.toStdString();
+    EXPECT_TRUE(appliedOf(QStringLiteral("graph")).isEmpty());
+}
+
+TEST_F(ScriptHostTest, AGraphThatCompilesEndsWithItsRunOrItsScript)
+{
+    WRITE(user, QStringLiteral("life.luau"), GRAPH_HELPERS R"(
+return {
+    metadata = { commands = { hold = { summary = "Make a graph and wait for it" } } },
+    run_command = function(command, ev)
+        local data, err = afterglow.await(afterglow.graph(ev.pane, spec()))
+        return afterglow.output(ev, show(data, err))
+    end,
+    on_bell = function(ev)
+        return afterglow.graph(ev.pane, spec())
+    end,
+}
+)");
+    GraphGate gate;
+    gate.close();
+    // The compile that waits must end before the host does.
+    const auto opened = qScopeGuard([&] {
+        gate.open();
+    });
+    host->setGraphCompileForTest(gate.compile());
+    host->setEnabled(true);
+
+    // A run that the user cancels while its graph compiles: the graph goes with it.
+    Client& client = newClient();
+    const quint64 run = start(QStringLiteral("life"), QStringLiteral("hold"), client);
+    ASSERT_TRUE(await(
+        [&] {
+            return gate.count() == 1;
+        },
+        3000));
+    const std::uint64_t first = gate.last();
+    EXPECT_EQ(host->graphScript(first), QStringLiteral("life"));
+    host->cancelCommand(run, 130);
+    EXPECT_EQ(client.status, 130);
+    gate.open();
+    ASSERT_TRUE(await(
+        [&] {
+            return host->graphScript(first).isEmpty();
+        },
+        20000));
+
+    // A script that unloads while its graph compiles: the same, and the window gets nothing.
+    gate.close();
+    host->dispatch(QStringLiteral("on_bell"), 7);
+    ASSERT_TRUE(await(
+        [&] {
+            return gate.count() == 2;
+        },
+        3000));
+    const std::uint64_t second = gate.last();
+    EXPECT_NE(second, first);
+    EXPECT_EQ(host->graphScript(second), QStringLiteral("life"));
+    ASSERT_TRUE(QFile::remove(user.filePath(QStringLiteral("life.luau"))));
+    host->reload();
+    EXPECT_TRUE(host->graphScript(second).isEmpty());
+    gate.open();
+    pump(20);
+    EXPECT_TRUE(appliedOf(QStringLiteral("graph")).isEmpty());
+}
+
+TEST_F(ScriptHostTest, AGraphBelongsToItsScriptAndTellsItsChanges)
+{
+    WRITE(user, QStringLiteral("own.luau"), GRAPH_HELPERS R"(
+return {
+    metadata = { commands = { make = { summary = "Make a graph" }, release = { summary = "Release a graph" } } },
+    run_command = function(command, ev)
+        if command == "make" then
+            local data, err = afterglow.await(afterglow.graph(ev.pane, spec(), { lifetime = "script" }))
+            return afterglow.output(ev, show(data, err))
+        end
+        local data, err = afterglow.await(afterglow.graph_release(tonumber(ev.args[1])))
+        return afterglow.output(ev, if err then err.code .. "\n" else tostring(data.released) .. "\n")
+    end,
+    on_graph_state = function(ev)
+        return afterglow.set_title(ev.pane, `{ev.graph}:{ev.state}:{ev.reason}`)
+    end,
+}
+)");
+    WRITE(user, QStringLiteral("other.luau"), R"(
+return {
+    metadata = { commands = { release = { summary = "Release a graph" } } },
+    run_command = function(command, ev)
+        local data, err = afterglow.await(afterglow.graph_release(tonumber(ev.args[1])))
+        return afterglow.output(ev, if err then err.code .. "\n" else tostring(data.released) .. "\n")
+    end,
+}
+)");
+    applyHook = [](const QVariantMap& e) {
+        if (e.value(QStringLiteral("kind")) == QLatin1String("graph_release"))
+            return ScriptHost::EffectResult{{}, {{QStringLiteral("released"), true}}, {}};
+        return ScriptHost::EffectResult{};
+    };
+    host->setEnabled(true);
+    const auto command = [this](const QString& script, const QString& name, const QStringList& args = {}) {
+        Client& client = newClient();
+        start(script, name, client, args);
+        EXPECT_TRUE(await(
+            [&] {
+                return client.status.has_value();
+            },
+            20000));
+        return client.out.trimmed();
+    };
+    const QString made = command(QStringLiteral("own"), QStringLiteral("make"));
+    const std::uint64_t graph = graphOf(made);
+    ASSERT_NE(graph, 0u) << made.toStdString();
+    const QString id = QString::number(graph);
+    // lifetime "script": the end of the run does not end it.
+    ASSERT_EQ(appliedOf(QStringLiteral("graph")).size(), 1);
+    EXPECT_FALSE(appliedOf(QStringLiteral("graph"))[0].contains(QStringLiteral("command_run")));
+
+    // Another script cannot see the graph.
+    EXPECT_EQ(command(QStringLiteral("other"), QStringLiteral("release"), {id}), QStringLiteral("invalid_effect"));
+    EXPECT_TRUE(appliedOf(QStringLiteral("graph_release")).isEmpty());
+
+    // A change that the window reports reaches the owner from the event loop.
+    host->graphChanged(graph, QStringLiteral("suspended"), QStringLiteral("gpu_time"));
+    EXPECT_TRUE(appliedOf(QStringLiteral("set_title")).isEmpty());
+    ASSERT_TRUE(await([&] {
+        return !appliedOf(QStringLiteral("set_title")).isEmpty();
+    }));
+    EXPECT_EQ(appliedOf(QStringLiteral("set_title")).last().value(QStringLiteral("title")),
+              id + QStringLiteral(":suspended:gpu_time"));
+    EXPECT_EQ(appliedOf(QStringLiteral("set_title")).last().value(QStringLiteral("pane")).toUInt(), 7u);
+    EXPECT_EQ(host->graphScript(graph), QStringLiteral("own"));
+
+    // The owner releases it: the window gets the pane of the graph.
+    EXPECT_EQ(command(QStringLiteral("own"), QStringLiteral("release"), {id}), QStringLiteral("true"));
+    ASSERT_EQ(appliedOf(QStringLiteral("graph_release")).size(), 1);
+    EXPECT_EQ(appliedOf(QStringLiteral("graph_release"))[0].value(QStringLiteral("graph")).toULongLong(), graph);
+    EXPECT_EQ(appliedOf(QStringLiteral("graph_release"))[0].value(QStringLiteral("pane")).toUInt(), 7u);
+    host->graphChanged(graph, QStringLiteral("ended"), QStringLiteral("released"));
+    EXPECT_TRUE(host->graphScript(graph).isEmpty());
+    ASSERT_TRUE(await([&] {
+        return appliedOf(QStringLiteral("set_title")).last().value(QStringLiteral("title"))
+            == id + QStringLiteral(":ended:released");
+    }));
+    // A graph that has ended is no error.
+    EXPECT_EQ(command(QStringLiteral("own"), QStringLiteral("release"), {id}), QStringLiteral("false"));
+    EXPECT_EQ(appliedOf(QStringLiteral("graph_release")).size(), 1);
+}
+
+TEST_F(ScriptHostTest, AScriptHoldsSixteenGraphsAtMost)
+{
+    WRITE(user, QStringLiteral("many.luau"), GRAPH_HELPERS R"(
+return {
+    metadata = { commands = { many = { summary = "Make 17 graphs" } } },
+    run_command = function(command, ev)
+        local out = ""
+        for i = 1, 17 do
+            local data, err = afterglow.await(afterglow.graph(ev.pane, spec()))
+            out ..= show(data, err)
+        end
+        return afterglow.output(ev, out)
+    end,
+}
+)");
+    host->setEnabled(true);
+    Client& client = newClient();
+    start(QStringLiteral("many"), QStringLiteral("many"), client);
+    ASSERT_TRUE(await(
+        [&] {
+            return client.status.has_value();
+        },
+        30000));
+    const QStringList lines = client.out.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    ASSERT_EQ(lines.size(), 17) << client.out.toStdString();
+    for (qsizetype i = 0; i < 16; ++i)
+        EXPECT_NE(graphOf(lines[i]), 0u) << lines[i].toStdString();
+    EXPECT_TRUE(lines[16].startsWith(QStringLiteral("operation_failed A script holds at most 16")))
+        << lines[16].toStdString();
 }
 
 TEST(GraphStrikes, AFileThatIsNotValidHoldsNoStrikes)

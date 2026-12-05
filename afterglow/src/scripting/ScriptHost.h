@@ -7,6 +7,9 @@
 #include "ScriptPackage.h"
 #include "ScriptPermissions.h"
 
+#include <AfterglowRender/GraphCompiler.h>
+#include <AfterglowRender/GraphProgram.h>
+
 #include <PhosphorFsLoader/IScanStrategy.h>
 
 #include <QElapsedTimer>
@@ -16,8 +19,10 @@
 #include <QStringList>
 #include <QVariantMap>
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -34,6 +39,7 @@ class WatchedDirectorySet;
 namespace Afterglow {
 
 class ScriptTasks;
+struct ScriptGraphSpec;
 
 /// Luau scripts that react to terminal events and add commands. Each script
 /// runs in its own sandboxed engine with a heap cap and a time limit per
@@ -287,6 +293,48 @@ public:
     /// gets the IDs that had one. Returns the error of the file.
     QString clearGraphStrikes(QStringList* cleared = nullptr);
 
+    /// Render graphs that one script holds at most, compiling or running.
+    static constexpr int MaxGraphsPerScript = 16;
+    /// What the GPU device gives to the render graphs of scripts: graph_caps
+    /// reports it, and the graph effect checks specs against its limits.
+    struct GraphDevice
+    {
+        AfterglowRender::GraphCaps caps;
+        QString backend; ///< the QRhi backend, such as "Vulkan"
+        std::uint64_t memoryLimit = 0; ///< Shaders.graphMemory, in bytes
+        std::uint64_t memoryFree = 0; ///< what the graphs of every window leave of it
+    };
+    /// Where the graph effect reads the device. Without it, the limits of
+    /// the API (GraphCaps{}) apply and graph_caps reports no backend.
+    void setGraphDevice(std::function<GraphDevice()> device)
+    {
+        m_graphDevice = std::move(device);
+    }
+    /// The directories where #include <name> of a script graph resolves
+    /// after the terminal contract: the shared/ folders of the pack locations.
+    void setGraphIncludeDirs(std::function<QStringList()> dirs)
+    {
+        m_graphIncludeDirs = std::move(dirs);
+    }
+    /// The time that one script graph may take to compile on the worker
+    /// (Scripts.graphCompileTime).
+    void setGraphCompileTimeLimit(std::chrono::milliseconds limit);
+    /// For tests: the compile of each script graph, on the worker
+    /// (GraphCompiler::Compile). Set it before the first graph.
+    void setGraphCompileForTest(AfterglowRender::GraphCompiler::Compile compile)
+    {
+        m_graphCompile = std::move(compile);
+        m_graphCompiler.reset();
+    }
+    /// Render graph @p graph changed @p state (running, suspended, reset or
+    /// ended) for @p reason: the window tells. The graph's script gets
+    /// on_graph_state from a later pass of the event loop. An ended graph
+    /// has no owner from now on.
+    void graphChanged(std::uint64_t graph, const QString& state, const QString& reason);
+    /// The ID of the script that holds render graph @p graph, compiling or
+    /// running. Empty for none. A test hook.
+    QString graphScript(std::uint64_t graph) const;
+
     /// The loaded scripts' ids. A test hook; users see diagnostics().
     QStringList scriptIds() const;
     QVariantList diagnostics() const;
@@ -406,6 +454,12 @@ private:
               quint32 eventPane, quint64 run = 0);
     void applyResult(const ScriptPtr& script, const QVariant& result, quint32 eventPane);
     void applyEffect(const ScriptPtr& script, const QVariantMap& effect, quint32 eventPane);
+    /// The graph effect after its checks: compiles @p spec on the worker,
+    /// then gives the program to the window. The result comes then.
+    EffectResult startGraph(const ScriptPtr& script, ScriptGraphSpec spec, quint32 pane, quint64 run,
+                            const QString& request, quint32 eventPane);
+    GraphDevice graphDevice() const;
+    AfterglowRender::GraphCompiler& graphCompiler();
     QVariantMap state() const;
     QVariantMap effectiveConfig(const Script& script) const;
     /// ev.keybinds of script @p scriptId: the leader, and its commands' chords by command name.
@@ -501,6 +555,22 @@ private:
     GraphStrikes m_graphStrikes;
     bool m_graphStrikesLoaded = false;
     QHash<std::uint64_t, QString> m_graphOwners;
+    /// The render graphs of the scripts that run, by ID: compiling, or in a
+    /// pane once the window took them (live).
+    struct Graph
+    {
+        QString owner; ///< the script instance (Script::owner)
+        quint32 pane = 0;
+        quint64 run = 0; ///< the command run whose end ends it, 0 for none
+        bool live = false;
+    };
+    std::map<std::uint64_t, Graph> m_graphs;
+    std::function<GraphDevice()> m_graphDevice;
+    std::function<QStringList()> m_graphIncludeDirs;
+    std::chrono::milliseconds m_graphCompileLimit = AfterglowRender::GraphCompiler::DefaultTimeLimit;
+    AfterglowRender::GraphCompiler::Compile m_graphCompile;
+    /// Made at the first graph. Its results come through this object's event loop.
+    std::unique_ptr<AfterglowRender::GraphCompiler> m_graphCompiler;
     /// Reads the strike file at the first scan, and drops the strikes of
     /// loaded scripts whose source changed.
     void pruneGraphStrikes();

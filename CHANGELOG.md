@@ -167,6 +167,7 @@ Native desktop tests use KDE Plasma and KWin. Other compositors and screen reade
 - `uGridRect` and `insideGrid(uv)` in the shader contract, so that a pack can read the text of a pane's grid without the text of its pane areas.
 - `panePreviousContext()` in the shader contract, so that a pack can blend from where a pane's shell ran before.
 - Render graphs in pack metadata (the `graph` key): up to 16 fragment, mesh and compute passes, with targets that keep their last frame and storage buffers.
+- Render graphs of scripts on a pane (`afterglow.graph`, `graph_release`, `graph_caps` and `on_graph_state`), with the GLSL in the script. They compile off the GUI thread, end with their command run or their script, and share one GPU memory limit (`Shaders.graphMemory`).
 - Four image parameters, auxiliary depth outputs, quad vertex stages and instanced OBJ or generated meshes.
 - Object hierarchies for mesh passes, with transforms that follow parameters, scripts and transitions.
 - System audio input through CAVA, with its framerate, smoothing and frequency range in `Audio` settings.

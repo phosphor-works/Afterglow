@@ -538,6 +538,26 @@ afterglow = {
     release_shader = function(pane, instance)
         return { kind = "release_shader", pane = paneId(pane), instance = instance }
     end,
+    -- A render graph of the script on one pane. The spec is checked by the
+    -- host, so a wrong field gives an invalid_effect result, not an error here.
+    graph = function(pane, spec, options)
+        if options ~= nil and type(options) ~= "table" then
+            error("afterglow.graph expects a table of options", 2)
+        end
+        return { kind = "graph", pane = paneId(pane), spec = spec, lifetime = options and options.lifetime }
+    end,
+    graph_release = function(graph)
+        return { kind = "graph_release", graph = graph }
+    end,
+    graph_caps = function(pane)
+        return { kind = "graph_caps", pane = paneId(pane) }
+    end,
+    -- The inputs of a graph pass, for its inputs table.
+    graph_input = table.freeze({
+        terminal = function() return table.freeze({ kind = "terminal" }) end,
+        target = function(name) return table.freeze({ kind = "target", name = name }) end,
+        previous = function(name) return table.freeze({ kind = "target", name = name, previous = true }) end,
+    }),
     signal = function(pane, channel, value)
         return { kind = "signal", pane = paneId(pane), channel = channel, value = value or 1 }
     end,

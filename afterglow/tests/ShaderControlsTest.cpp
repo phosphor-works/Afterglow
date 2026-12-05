@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "shaders/ShaderControls.h"
 #include <AfterglowRender/GraphProgram.h>
+#include <AfterglowRender/ShaderProgram.h>
 #include <QCoreApplication>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -510,6 +511,97 @@ TEST_F(ShaderControlsTest, APushIsRefusedPastItsLimitsAndForAPackThatDoesNotLoad
     EXPECT_FALSE(controls.push(QStringLiteral("one"), 0, 7, QStringLiteral("text"), program, instance).isEmpty());
     EXPECT_TRUE(controls.push(QStringLiteral("one"), 0, 8, QStringLiteral("text"), program, instance).isEmpty());
     EXPECT_EQ(controls.paneChains(7).text.size(), std::size_t(ShaderControls::MaxPushesPerPane));
+}
+TEST_F(ShaderControlsTest, AScriptGraphIsAPushWithItsOwnUniformsAndTellsWhenItGoes)
+{
+    using namespace AfterglowRender;
+    // A graph as ScriptHost gives it: compiled, with its uniforms as parameters (graphParameters()).
+    const auto graph = [](std::uint64_t id) {
+        GraphSpec spec;
+        spec.id = QStringLiteral("graph:%1").arg(id);
+        GraphUniform glow;
+        glow.type = GraphUniform::Type::Float;
+        glow.value[0] = 0.5f;
+        glow.min = 0.0f;
+        glow.max = 1.0f;
+        spec.uniforms[QStringLiteral("glow")] = glow;
+        GraphPass pass;
+        pass.name = QStringLiteral("show");
+        pass.output = QStringLiteral("out");
+        pass.inputs[QStringLiteral("text")] = GraphInput{};
+        pass.code = "vec4 pTerminal(vec2 uv){ return texture(in_text, uv); }";
+        spec.passes.push_back(pass);
+        QString error;
+        const ShaderProgramPtr program = ShaderProgram::compileGraph(spec, id, &error);
+        EXPECT_TRUE(program) << error.toStdString();
+        return program;
+    };
+    const QVariantList parameters{QVariantMap{{QStringLiteral("id"), QStringLiteral("glow")},
+                                              {QStringLiteral("name"), QStringLiteral("glow")},
+                                              {QStringLiteral("type"), QStringLiteral("float")},
+                                              {QStringLiteral("default"), 0.5},
+                                              {QStringLiteral("slot"), 0},
+                                              {QStringLiteral("supported"), true},
+                                              {QStringLiteral("unit"), QString()},
+                                              {QStringLiteral("min"), 0.0},
+                                              {QStringLiteral("max"), 1.0}}};
+    const ShaderProgramPtr first = graph(41);
+    ASSERT_TRUE(first);
+    EXPECT_EQ(ShaderControls::graphId(*first), 41u);
+    QString instance;
+    ASSERT_TRUE(
+        controls.push(QStringLiteral("one"), 5, 7, QStringLiteral("text"), first, instance, parameters).isEmpty());
+    const auto listed = controls.describe(7).last().toMap();
+    EXPECT_EQ(listed.value(QStringLiteral("kind")), QStringLiteral("graph"));
+    EXPECT_EQ(listed.value(QStringLiteral("graph")).toULongLong(), 41u);
+    EXPECT_EQ(listed.value(QStringLiteral("parameters")).toList(), parameters);
+    EXPECT_NEAR(listed.value(QStringLiteral("values")).toMap().value(QStringLiteral("glow")).toDouble(), 0.5, 0.001);
+    EXPECT_EQ(controls.describe(7).first().toMap().value(QStringLiteral("kind")), QStringLiteral("pack"));
+    // shader_parameters checks the graph's own uniforms: the library has no pack of that name.
+    EXPECT_TRUE(
+        controls.update(QStringLiteral("one"), {7}, instance, QStringLiteral("pane"), {{QStringLiteral("glow"), 0.75}})
+            .isEmpty());
+    EXPECT_NEAR(controls.describe(7)
+                    .last()
+                    .toMap()
+                    .value(QStringLiteral("values"))
+                    .toMap()
+                    .value(QStringLiteral("glow"))
+                    .toDouble(),
+                0.75, 0.001);
+    EXPECT_FALSE(
+        controls.update(QStringLiteral("one"), {7}, instance, QStringLiteral("pane"), {{QStringLiteral("glow"), 2.0}})
+            .isEmpty());
+    EXPECT_FALSE(
+        controls.update(QStringLiteral("one"), {7}, instance, QStringLiteral("pane"), {{QStringLiteral("typo"), 0.1}})
+            .isEmpty());
+    // A rebuild keeps the graph and its uniforms.
+    controls.rebuild(chains);
+    EXPECT_EQ(controls.describe(7).last().toMap().value(QStringLiteral("parameters")).toList(), parameters);
+    EXPECT_TRUE(controls.takeEndedGraphs().empty());
+
+    // Each way that a push goes tells which graphs went.
+    for (std::uint64_t id = 42; id < 42 + ShaderControls::MaxGraphsPerPane - 1; ++id)
+        ASSERT_TRUE(controls.push(QStringLiteral("two"), 0, 7, QStringLiteral("pane"), graph(id), instance, parameters)
+                        .isEmpty());
+    EXPECT_EQ(controls.graphsOn(7), ShaderControls::MaxGraphsPerPane);
+    EXPECT_FALSE(
+        controls.push(QStringLiteral("two"), 0, 7, QStringLiteral("pane"), graph(50), instance, parameters).isEmpty());
+    EXPECT_TRUE(
+        controls.push(QStringLiteral("two"), 0, 8, QStringLiteral("pane"), graph(51), instance, parameters).isEmpty());
+    EXPECT_EQ(controls.graphs(), (std::vector<std::uint64_t>{41, 42, 43, 44, 51}));
+    // Only the owner releases its graph, or the window (no owner).
+    EXPECT_EQ(controls.releaseGraph(QStringLiteral("one"), 42), 0u);
+    EXPECT_EQ(controls.releaseGraph(QStringLiteral("two"), 42), 7u);
+    EXPECT_EQ(controls.releaseGraph({}, 43), 7u);
+    EXPECT_EQ(controls.takeEndedGraphs(), (std::vector<std::uint64_t>{42, 43}));
+    EXPECT_EQ(controls.releaseRun(QStringLiteral("one"), 5), QList<quint32>{7});
+    EXPECT_EQ(controls.takeEndedGraphs(), std::vector<std::uint64_t>{41});
+    EXPECT_TRUE(controls.removePane(8));
+    EXPECT_EQ(controls.takeEndedGraphs(), std::vector<std::uint64_t>{51});
+    EXPECT_EQ(controls.clearOwner(QStringLiteral("two")), QList<quint32>{7});
+    EXPECT_EQ(controls.takeEndedGraphs(), std::vector<std::uint64_t>{44});
+    EXPECT_TRUE(controls.graphs().empty());
 }
 int main(int argc, char** argv)
 {

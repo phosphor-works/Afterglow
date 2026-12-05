@@ -107,6 +107,11 @@ public:
         return m_files.paths();
     }
 
+    /// The shared/ directories where #include <name> of a script render
+    /// graph resolves: those of the pack locations, the user's first. A
+    /// script graph has no package folder of its own.
+    QStringList sharedIncludeDirs() const;
+
 Q_SIGNALS:
     /// A configured pack or one of its files changed on disk, or script
     /// packages loaded or unloaded: chains should be rebuilt. Rebuilding

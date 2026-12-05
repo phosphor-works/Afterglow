@@ -3,6 +3,7 @@
 
 #include "ScriptHost.h"
 #include "OverlaySpec.h"
+#include "ScriptGraphSpec.h"
 #include "ScriptTasks.h"
 #include "ScriptFiles.h"
 #include "ScriptPackage.h"
@@ -83,6 +84,11 @@ struct ScriptHost::Script
 {
     QString id;
     QString owner;
+    /// The number in owner: the high bits of the IDs of the render graphs
+    /// that it makes, so that a graph ID names its script.
+    quint64 number = 0;
+    /// The render graphs that it made: the low bits of the next graph ID.
+    quint32 graphsMade = 0;
     bool retiring = false;
     bool unloading = false; ///< its on_unload runs: only state writes and logs apply
     std::deque<qint64> callbacks, taskCallbacks;
@@ -578,6 +584,10 @@ const EffectKind Kinds[] = {
     {"shader_parameters", true, false, {"instance", "scope"}, false},
     {"push_shader", true, false, {"pack", "chain"}, false},
     {"release_shader", true, false, {"instance"}, false},
+    // The spec and the lifetime are checked by hand (readScriptGraph).
+    {"graph", true, false, {}, false},
+    {"graph_release", false, false, {}, false},
+    {"graph_caps", true, false, {}, false},
     // Their name, cwd, agent and detach are checked by hand: a value of
     // another type is refused, not turned into a string.
     {"mux_sessions", false, false, {}, false},
@@ -889,6 +899,134 @@ void ScriptHost::setGraphOwner(std::uint64_t graph, const QString& script)
 void ScriptHost::forgetGraphOwner(std::uint64_t graph)
 {
     m_graphOwners.remove(graph);
+}
+
+void ScriptHost::setGraphCompileTimeLimit(std::chrono::milliseconds limit)
+{
+    m_graphCompileLimit = limit;
+    if (m_graphCompiler)
+        m_graphCompiler->setTimeLimit(limit);
+}
+
+AfterglowRender::GraphCompiler& ScriptHost::graphCompiler()
+{
+    if (!m_graphCompiler) {
+        m_graphCompiler = std::make_unique<AfterglowRender::GraphCompiler>(this, m_graphCompile);
+        m_graphCompiler->setTimeLimit(m_graphCompileLimit);
+    }
+    return *m_graphCompiler;
+}
+
+ScriptHost::GraphDevice ScriptHost::graphDevice() const
+{
+    return m_graphDevice ? m_graphDevice() : GraphDevice{};
+}
+
+QString ScriptHost::graphScript(std::uint64_t graph) const
+{
+    const auto found = m_graphs.find(graph);
+    if (found == m_graphs.end())
+        return {};
+    for (const ScriptPtr& script : m_scripts)
+        if (script->owner == found->second.owner)
+            return script->id;
+    return {};
+}
+
+void ScriptHost::graphChanged(std::uint64_t graph, const QString& state, const QString& reason)
+{
+    const auto found = m_graphs.find(graph);
+    if (found == m_graphs.end())
+        return;
+    const QString owner = found->second.owner;
+    const quint32 pane = found->second.pane;
+    if (state == QLatin1String("ended")) {
+        m_graphs.erase(found);
+        forgetGraphOwner(graph);
+    }
+    // Not now: the window tells from inside a pane's close, a frame or an
+    // effect, and a handler must not run inside them. A script that
+    // unloads hears nothing: its VM has gone.
+    QMetaObject::invokeMethod(
+        this,
+        [this, owner, pane, graph, state, reason] {
+            dispatchTo(owner, QStringLiteral("on_graph_state"), pane,
+                       {{QStringLiteral("graph"), qulonglong(graph)},
+                        {QStringLiteral("state"), state},
+                        {QStringLiteral("reason"), reason}});
+        },
+        Qt::QueuedConnection);
+}
+
+ScriptHost::EffectResult ScriptHost::startGraph(const ScriptPtr& script, ScriptGraphSpec spec, quint32 pane,
+                                                quint64 run, const QString& request, quint32 eventPane)
+{
+    const std::uint64_t id = (script->number << 32) | ++script->graphsMade;
+    // The name of the graph's program: the instance lists it as its shader.
+    spec.spec.id = QStringLiteral("graph:%1").arg(id);
+    m_graphs[id] = {script->owner, pane, run, false};
+    QVariantMap push{{QStringLiteral("kind"), QStringLiteral("graph")},
+                     {QStringLiteral("pane"), pane},
+                     {QStringLiteral("chain"), spec.chain},
+                     {QStringLiteral("graph"), qulonglong(id)},
+                     {QStringLiteral("parameters"), graphParameters(spec.spec)}};
+    if (run)
+        push.insert(QStringLiteral("command_run"), qulonglong(run));
+    auto done = completion(script, request, QStringLiteral("graph"), eventPane, true);
+    graphCompiler().submit(
+        script->owner, id, std::move(spec.spec),
+        [this, weak = std::weak_ptr<Script>(script), id, push = std::move(push),
+         done = std::move(done)](AfterglowRender::GraphCompileResult compiled) mutable {
+            using Status = AfterglowRender::GraphCompileResult::Status;
+            const ScriptPtr script = weak.lock();
+            const auto graph = m_graphs.find(id);
+            // The script went: its results go with it.
+            if (!script || script->retiring || script->disabled) {
+                if (graph != m_graphs.end() && !graph->second.live)
+                    m_graphs.erase(graph);
+                return;
+            }
+            if (graph == m_graphs.end())
+                return done({QStringLiteral("The graph ended while it compiled"), {}, QStringLiteral("cancelled")});
+            const quint64 run = graph->second.run;
+            if (compiled.status != Status::Compiled || (run && !script->runs.contains(run))) {
+                m_graphs.erase(graph);
+                switch (compiled.status) {
+                case Status::Compiled:
+                case Status::Cancelled:
+                    return done({run && !script->runs.contains(run)
+                                     ? QStringLiteral("The run of the graph ended while it compiled")
+                                     : QStringLiteral("The compile of the graph was cancelled"),
+                                 {},
+                                 QStringLiteral("cancelled")});
+                case Status::TimedOut:
+                    return done({QStringLiteral("The graph took more than %1 ms to compile")
+                                     .arg(graphCompiler().timeLimit().count()),
+                                 {},
+                                 QStringLiteral("operation_failed")});
+                case Status::Failed:
+                    return done({compiled.error, {}, QStringLiteral("invalid_effect")});
+                }
+            }
+            push.insert(QStringLiteral("program"), QVariant::fromValue(compiled.program));
+            EffectResult applied = m_callbacks.applyOwned ? m_callbacks.applyOwned(script->owner, push, {})
+                : m_callbacks.apply
+                ? m_callbacks.apply(push)
+                : EffectResult{QStringLiteral("no effect handler is available"), {}, QStringLiteral("unavailable")};
+            // The window refused it, or the pane went while it compiled.
+            if (!applied.error.isEmpty()) {
+                m_graphs.erase(id);
+                if (applied.code.isEmpty())
+                    applied.code = QStringLiteral("operation_failed");
+                return done(applied);
+            }
+            m_graphs[id].live = true;
+            // A lost device while it runs gives its script a strike.
+            setGraphOwner(id, script->id);
+            applied.data.insert(QStringLiteral("graph"), qulonglong(id));
+            done(applied);
+        });
+    return {{}, {}, {}, true};
 }
 
 void ScriptHost::strikeGraphs(const std::vector<std::uint64_t>& graphs)
@@ -1513,7 +1651,8 @@ ScriptHost::ScriptPtr ScriptHost::load(const QString& path, const QByteArray& so
         return nullptr;
     }
     static quint64 nextOwner = 0;
-    script->owner = script->id + QLatin1Char('@') + QString::number(++nextOwner);
+    script->number = ++nextOwner;
+    script->owner = script->id + QLatin1Char('@') + QString::number(script->number);
     script->name = str(meta, "name");
     if (script->name.isEmpty()) {
         script->name = script->id;
@@ -1905,9 +2044,13 @@ void ScriptHost::finishRun(const ScriptPtr& script, quint64 handle, int status, 
     const std::shared_ptr<Script::Run> run = it->second;
     script->runs.erase(it);
     m_runScripts.remove(handle);
-    // What the run held until its end goes, however it ended.
+    // What the run held until its end goes, however it ended. A graph of
+    // the run that still compiles ends as cancelled: the window takes it no more.
     if (m_callbacks.runEnded)
         m_callbacks.runEnded(script->owner, handle);
+    for (const auto& [id, graph] : m_graphs)
+        if (graph.owner == script->owner && graph.run == handle && !graph.live && m_graphCompiler)
+            m_graphCompiler->cancel(script->owner, id);
     // The time limit can end the run from the timer's own timeout.
     if (run->timer) {
         run->timer->stop();
@@ -2135,7 +2278,7 @@ void ScriptHost::dispatch(const QString& handler, quint32 pane, QVariantMap even
 bool ScriptHost::waitingEvent(const QString& handler)
 {
     return handler == QLatin1String("on_config_changed") || handler == QLatin1String("on_mux_changed")
-        || handler == QLatin1String("on_overview_changed");
+        || handler == QLatin1String("on_overview_changed") || handler == QLatin1String("on_graph_state");
 }
 
 QVariantMap ScriptHost::eventPane(quint32 pane) const
@@ -2336,6 +2479,13 @@ void ScriptHost::retire(const ScriptPtr& script)
     stopSleeps(*script, {});
     script->delayed.clear();
     script->waitingTasks.clear();
+    // Its graphs that compile end with it. The window ends those that run
+    // (cleanup), and tells graphChanged().
+    if (m_graphCompiler)
+        m_graphCompiler->cancel(script->owner);
+    std::erase_if(m_graphs, [&](const auto& graph) {
+        return graph.second.owner == script->owner && !graph.second.live;
+    });
     if (m_callbacks.cleanup)
         m_callbacks.cleanup(script->owner);
 }
@@ -2776,6 +2926,77 @@ void ScriptHost::applyEffect(const ScriptPtr& script, const QVariantMap& raw, qu
             if (instance.isEmpty() || instance.size() > 128)
                 error = QStringLiteral("Invalid shader instance ID");
         }
+        // A render graph: its spec, its lifetime and the limits that do not
+        // need a compile. The compile checks the GLSL on the worker.
+        std::optional<ScriptGraphSpec> graphSpec;
+        quint64 graphRun = 0;
+        if (kind == QLatin1String("graph") && error.isEmpty()) {
+            ScriptGraphSpec read;
+            QString problem = readScriptGraph(raw.value(QStringLiteral("spec")), read);
+            const QVariant lifetimeValue = raw.value(QStringLiteral("lifetime"));
+            // The default: the run of a command's handler, else the script.
+            const bool inRun = own && m_call.run && !m_call.ended;
+            const QString lifetime = !lifetimeValue.isValid()
+                ? (own && m_call.run ? QStringLiteral("run") : QStringLiteral("script"))
+                : lifetimeValue.toString();
+            const GraphDevice device = graphDevice();
+            const bool compute = std::any_of(read.spec.passes.begin(), read.spec.passes.end(),
+                                             [](const AfterglowRender::GraphPass& pass) {
+                                                 return pass.kind == AfterglowRender::GraphPass::Kind::Compute;
+                                             })
+                || std::any_of(read.spec.buffers.begin(), read.spec.buffers.end(), [](const auto& buffer) {
+                                     return buffer.second.clearEachFrame;
+                                 });
+            if (!problem.isEmpty()) {
+            } else if (lifetimeValue.isValid()
+                       && (lifetimeValue.typeId() != QMetaType::QString
+                           || (lifetime != QLatin1String("run") && lifetime != QLatin1String("script")))) {
+                problem = QStringLiteral("lifetime must be \"run\" or \"script\"");
+            } else if (lifetime == QLatin1String("run") && !inRun) {
+                // A run that ended before the call would end the graph at once.
+                problem = own && m_call.run ? QStringLiteral("The run has ended: its graphs would end at once")
+                                            : QStringLiteral("lifetime \"run\" needs the handler of a command run");
+            } else if (compute && !device.caps.compute) {
+                result.code = QStringLiteral("unavailable");
+                problem = QStringLiteral(
+                    "The graph has a compute pass or a buffer that clears each frame, and "
+                    "compute is off: the device has no compute, or Shaders.compute is false");
+            } else if (!AfterglowRender::GraphProgram::validate(read.spec, &problem, device.caps)) {
+            } else if (const QString strike = graphStrike(script->id); !strike.isEmpty()) {
+                result.code = QStringLiteral("operation_failed");
+                problem = strike;
+            } else if (std::count_if(m_graphs.begin(), m_graphs.end(),
+                                     [&](const auto& graph) {
+                                         return graph.second.owner == script->owner;
+                                     })
+                       >= MaxGraphsPerScript) {
+                result.code = QStringLiteral("operation_failed");
+                problem = QStringLiteral("A script holds at most %1 render graphs").arg(MaxGraphsPerScript);
+            } else if (script->number >= (quint64(1) << 21)) {
+                // A graph ID is a whole number of at most 2^53, which Luau holds exactly.
+                result.code = QStringLiteral("operation_failed");
+                problem = QStringLiteral("Afterglow ran out of render graph IDs for scripts: restart it");
+            }
+            if (problem.isEmpty()) {
+                graphRun = lifetime == QLatin1String("run") ? m_call.run : 0;
+                if (m_graphIncludeDirs)
+                    read.spec.includeDirs = m_graphIncludeDirs();
+                effect.insert(QStringLiteral("chain"), read.chain);
+                graphSpec = std::move(read);
+            } else {
+                error = problem;
+            }
+            effect.insert(QStringLiteral("lifetime"), lifetime);
+        }
+        // A graph ID of this script: one that it made, live or ended. The ID
+        // of another script's graph is refused as one that never existed.
+        if (kind == QLatin1String("graph_release") && error.isEmpty()) {
+            const QVariant graph = raw.value(QStringLiteral("graph"));
+            const quint64 id = integer(graph, 1, 9007199254740992.0) ? quint64(graph.toDouble()) : 0;
+            if (id >> 32 != script->number || (id & 0xffffffffu) == 0 || (id & 0xffffffffu) > script->graphsMade)
+                error = QStringLiteral("graph_release needs the ID of a graph of this script");
+            effect.insert(QStringLiteral("graph"), qulonglong(id));
+        }
         if (kind == QLatin1String("state_write")) {
             const auto value = raw.value(QStringLiteral("value"));
             const auto revision = effect.value(QStringLiteral("revision"), -1).toDouble();
@@ -3138,6 +3359,49 @@ void ScriptHost::applyEffect(const ScriptPtr& script, const QVariantMap& raw, qu
                                                   eventPane, timeout, counted || !delivered);
                                   });
             }
+        } else if (kind == QLatin1String("graph")) {
+            result = startGraph(script, std::move(*graphSpec), effect.value(QStringLiteral("pane")).toUInt(), graphRun,
+                                request, eventPane);
+        } else if (kind == QLatin1String("graph_release")) {
+            const std::uint64_t id = effect.value(QStringLiteral("graph")).toULongLong();
+            const auto graph = m_graphs.find(id);
+            result = {};
+            // A graph that has ended is no error. One that still compiles
+            // ends here: its result says that it was cancelled.
+            if (graph == m_graphs.end() || graph->second.owner != script->owner) {
+                result.data.insert(QStringLiteral("released"), false);
+            } else if (!graph->second.live) {
+                m_graphs.erase(graph);
+                if (m_graphCompiler)
+                    m_graphCompiler->cancel(script->owner, id);
+                result.data.insert(QStringLiteral("released"), true);
+            } else if (m_callbacks.applyOwned) {
+                result = m_callbacks.applyOwned(script->owner,
+                                                {{QStringLiteral("kind"), kind},
+                                                 {QStringLiteral("pane"), graph->second.pane},
+                                                 {QStringLiteral("graph"), qulonglong(id)}},
+                                                {});
+                if (!result.error.isEmpty() && result.code.isEmpty())
+                    result.code = QStringLiteral("operation_failed");
+            } else {
+                result.code = QStringLiteral("unavailable");
+                error = QStringLiteral("no effect handler is available");
+            }
+        } else if (kind == QLatin1String("graph_caps")) {
+            const GraphDevice device = graphDevice();
+            const AfterglowRender::GraphCaps& caps = device.caps;
+            result = {};
+            result.data = {
+                {QStringLiteral("backend"), device.backend},
+                {QStringLiteral("compute"), caps.compute},
+                {QStringLiteral("storage_per_pass"), caps.storagePerPass},
+                {QStringLiteral("max_local_size"),
+                 QVariantList{caps.localSizeAxes[0], caps.localSizeAxes[1], caps.localSizeAxes[2]}},
+                {QStringLiteral("max_group_invocations"), caps.localSize},
+                {QStringLiteral("max_groups"), caps.groups},
+                {QStringLiteral("storage_budget"), qulonglong(device.memoryLimit)},
+                {QStringLiteral("storage_free"), qulonglong(device.memoryFree)},
+            };
         } else if (kind == QLatin1String("timer") || kind == QLatin1String("cancel") || kind == QLatin1String("exec")
                    || kind == QLatin1String("read_file") || kind == QLatin1String("read_bytes")
                    || kind == QLatin1String("watch_file")) {

@@ -700,6 +700,9 @@ TerminalWindow::~TerminalWindow()
                                 {QStringLiteral("cards"), QVariantList()}});
     if (m_scriptKeyMode)
         Q_EMIT scriptKeyModeEnded(m_scriptKeyMode->owner, id(), QStringLiteral("window_closed"));
+    // The script render graphs of its panes end with it. Their state goes with the renderer below.
+    for (const std::uint64_t graph : m_shaderControls.graphs())
+        m_scripts.graphChanged(graph, QStringLiteral("ended"), QStringLiteral("window_closed"));
     s_windows.removeAll(this);
     publishLauncherStatus();
     // The panes' docks too, while this window's object is still there to be
@@ -1948,6 +1951,7 @@ void TerminalWindow::closePane(Pane* pane)
     applyScriptOverrides(pane, last, std::uint8_t(std::lround(backgroundOpacity() * 255)));
     if (m_shaderControls.removePane(pane->id()))
         applyPaneShaders({pane->id()});
+    endScriptGraphs(QStringLiteral("pane_closed"));
     std::erase_if(m_scriptAppearance, [pane](const auto& item) {
         return item.pane == pane;
     });
@@ -2689,6 +2693,7 @@ void TerminalWindow::closeTab(int index)
         if (tabOf(p) == index && m_shaderControls.removePane(p->id()))
             pushed.append(p->id());
     applyPaneShaders(pushed);
+    endScriptGraphs(QStringLiteral("pane_closed"));
     std::erase_if(m_scriptAppearance, [this, index](const auto& item) {
         return tabOf(item.pane) == index;
     });
@@ -3553,6 +3558,7 @@ void TerminalWindow::renderNow()
         if (const std::vector<std::uint64_t> lost = m_renderer->takeDeviceLostGraphs(); !lost.empty())
             m_scripts.strikeGraphs(lost);
     }
+    reportScriptGraphs();
     // Pointer maps arrive frames after their pack, size or values change:
     // what is under a pointer that stays still moves then.
     if (const std::uint64_t serial = m_renderer->pointerMapSerial(); serial != m_pointerMapSerial) {

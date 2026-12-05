@@ -230,6 +230,24 @@ A target has one writer.
 
 The parameters of the pack are the uniforms of its passes. `u_<id>` is an alias of `p_<id>`.
 
+### Script graphs
+
+A script makes a graph with `afterglow.graph(pane, spec)` ([SCRIPTING.md](SCRIPTING.md#render-graphs)).
+Its spec has the fields of a pack graph, in snake_case, with these differences:
+
+| Field | Value |
+| --- | --- |
+| `chain` | The chain of the pane that the graph joins: `background`, `text` (the default), `cursor` or `pane`. |
+| `includes` | GLSL by name. `#include "name"` in a stage resolves here. `#include <name>` resolves in the terminal contract, then in the `shared/` folders of the pack locations. |
+| `uniforms` | By name. Each has `type` (`float`, `int`, `bool` or `color`), `default`, and for numbers `min` and `max`. `label` is the name in the shader controls. A stage reads a uniform as `u_<name>`. Numbers take the 32 parameter lanes and colors the 16 color slots, each in the order of their names. |
+| `targets`, `buffers` | As in a pack. A buffer has `bytes`, `layout` (the members of a std430 block) and `clear` (`never` or `frame`). |
+| `passes` | As in a pack, with the code in strings: `code` defines `pTerminal` (fragment and mesh) or `pCompute` (compute), `vertex` defines `pMesh`, and `quad_vertex` defines `pVertex`. `vertex_count`, `instances`, `invocations` and `local_size` are the pack's fields in snake_case. |
+
+`windowBackground`, the `window` chain, `frame_rate` and buffer `readback` are not available yet, and reject the spec.
+A pass of a script graph has no `depth`, `mesh` or `objects`.
+Each pass, also the last, writes its `output`: the last pass writes `out`.
+A script graph has its own [GPU memory limit](#memory-limits) and its own loop limit (`Scripts.graphLoopLimit`).
+
 ## Pass order and coordinates
 
 `uTerminal` contains the current terminal or layer input in every pass.
@@ -764,6 +782,10 @@ This happens, for example, when the last overview, tab transition or pane effect
 | Graph targets and storage buffers | 256 MiB per window and 32 effect occurrences. A target that does not fit renders smaller and logs a warning. A target that would shrink below 16 pixels on a side, or past the 32nd occurrence, is transparent. Storage buffers cannot be smaller: a pack whose storage buffers do not fit shows its input and logs a warning. |
 | Region input copies and uploaded images | A separate 256 MiB GPU cache. Excess inputs become transparent and log a warning. |
 | Decoded live images | 256 MiB per window, including transition endpoints. Excess updates are rejected atomically. Shared images count once. |
+
+Script graphs have one limit for the process instead: `Shaders.graphMemory`, 256 MiB by default, counted in the
+same way. A script graph that does not fit is not made. After a resize, a script graph that no longer fits does not
+render smaller: it is suspended, and runs again when it fits.
 
 A blocked target recovers when a size of at least 16 pixels on a side fits the limit.
 A smaller target grows when its full size fits, or when a size at least one eighth larger on each side fits.
