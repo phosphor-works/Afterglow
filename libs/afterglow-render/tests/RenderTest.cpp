@@ -8072,6 +8072,116 @@ TEST_F(Render, AWindowBackgroundGraphStepsOneTimeInAFrameOverTwoPanesAndKeepsIts
     renderer->endGraph(24);
 }
 
+namespace {
+
+/// A script graph whose pass "step" adds 0.05 to the red of a 16x16
+/// feedback target in each step. Its last pass shows @p show, which reads
+/// the count as in_count and the chain input as in_text.
+ShaderProgramPtr countingGraph(std::uint64_t id, bool windowBackground, const char* show)
+{
+    GraphSpec spec;
+    spec.id = QStringLiteral("count-%1").arg(id);
+    spec.windowBackground = windowBackground;
+    GraphTarget count;
+    count.feedback = true;
+    count.nearest = true;
+    count.size = QSize(16, 16);
+    spec.targets[QStringLiteral("count")] = count;
+    spec.passes.push_back(graphPassOf("step", "count",
+                                      "vec4 pTerminal(vec2 uv){return vec4(texture(in_last,uv).r+0.05,0,0,1);}",
+                                      {{QStringLiteral("last"), graphTarget("count", true)}}));
+    spec.passes.push_back(
+        graphPassOf("show", "out", show,
+                    {{QStringLiteral("count"), graphTarget("count")}, {QStringLiteral("text"), GraphInput{}}}));
+    QString error;
+    const auto compiled = ShaderProgram::compileGraph(spec, id, &error);
+    EXPECT_TRUE(compiled) << error.toStdString();
+    return compiled ? compiled->instance(QStringLiteral("graph-%1").arg(id)) : nullptr;
+}
+
+} // namespace
+
+TEST_F(Render, AScriptWindowGraphRunsAfterTheWindowChainAndKeepsItsStateThroughAConfigurationRebuild)
+{
+    terminal->feed("\x1b[?25l");
+    snapshot.capture(*terminal);
+    const QSize size(320, 240);
+    WindowRenderer::Pane pane{&snapshot, {}};
+    pane.params.id = 1;
+    pane.params.rect = QRect(QPoint(), size);
+    pane.params.focused = true;
+    auto draw = [&](int frame) {
+        renderer->setClockOverride(float(frame + 1));
+        return renderer->renderToImage(size, {pane}, {}, 0xff000000u);
+    };
+    const auto shown = [](int steps) {
+        return qRgb(qRound(steps * 0.05 * 255), 0, 255);
+    };
+    // What the window shows with no chain and no graph.
+    const QImage plain = draw(0);
+    // The configured window chain paints the window blue. The window graph of
+    // a script comes after it: it keeps the blue of its input and adds its count.
+    ShaderChains chains;
+    chains.window = {countingGraph(30, false, "vec4 pTerminal(vec2 uv){return vec4(0,0,1,1);}")};
+    renderer->setShaderChains(chains);
+    WindowGraphs graphs;
+    graphs.window = {countingGraph(
+        31, false, "vec4 pTerminal(vec2 uv){return vec4(texture(in_count,uv).r,0,texture(in_text,uv).b,1);}")};
+    ASSERT_TRUE(graphs.window.front());
+    renderer->setWindowGraphs(graphs);
+    for (int frame = 0; frame < 3; ++frame) {
+        SCOPED_TRACE(testing::Message() << "frame " << frame);
+        EXPECT_PIXEL_NEAR(draw(frame), QPoint(100, 100), shown(frame + 1), 3);
+    }
+    // A configuration rebuild gives the window new chains: the window graph
+    // stays, with its state.
+    renderer->setShaderChains(chains);
+    EXPECT_PIXEL_NEAR(draw(3), QPoint(100, 100), shown(4), 3);
+    // With no configured window chain, it runs alone over the window.
+    renderer->setShaderChains({});
+    EXPECT_NEAR(qRed(draw(4).pixel(QPoint(100, 100))), qRound(5 * 0.05 * 255), 3);
+    // Gone from the list, it draws nothing. Its state stays until it ends.
+    renderer->setWindowGraphs({});
+    EXPECT_PIXEL(draw(5), QPoint(100, 100), plain.pixel(QPoint(100, 100)));
+    EXPECT_TRUE(renderer->takeGraphResets().empty());
+    renderer->endGraph(30);
+    renderer->endGraph(31);
+}
+
+TEST_F(Render, AScriptWindowBackgroundStepsWithNoVisiblePaneAndKeepsItsHistory)
+{
+    terminal->feed("\x1b[?25l");
+    snapshot.capture(*terminal);
+    WindowGraphs graphs;
+    graphs.background = {
+        countingGraph(32, true, "vec4 pTerminal(vec2 uv){return vec4(texture(in_count,uv).r,0,0,1);}")};
+    ASSERT_TRUE(graphs.background.front());
+    ASSERT_TRUE(graphs.background.front()->windowBackground());
+    renderer->setWindowGraphs(graphs);
+    const QSize size(320, 240);
+    WindowRenderer::Pane pane{&snapshot, {}};
+    pane.params.id = 1;
+    pane.params.rect = QRect(QPoint(), size);
+    pane.params.focused = true;
+    auto draw = [&](const std::vector<WindowRenderer::Pane>& panes, int frame) {
+        renderer->setClockOverride(float(frame + 1));
+        return renderer->renderToImage(size, panes, {}, 0xff000000u);
+    };
+    const auto steps = [](int count) {
+        return qRgb(qRound(count * 0.05 * 255), 0, 0);
+    };
+    // With no configured background chain, the window background of the
+    // script makes the window draw its layers.
+    EXPECT_PIXEL_NEAR(draw({pane}, 0), QPoint(100, 100), steps(1), 3);
+    // No pane shows: its passes before the last still step in each frame.
+    for (int frame = 1; frame <= 3; ++frame)
+        draw({}, frame);
+    EXPECT_PIXEL_NEAR(draw({pane}, 4), QPoint(100, 100), steps(5), 3);
+    EXPECT_TRUE(renderer->takeGraphResets().empty());
+    renderer->setWindowGraphs({});
+    renderer->endGraph(32);
+}
+
 TEST_F(Render, AWindowBackgroundGraphStepsOneTimeInAFrameDuringAnOverlayFade)
 {
     // The pane under the overlay draws first and reads the graph as the last

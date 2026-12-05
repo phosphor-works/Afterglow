@@ -222,7 +222,8 @@ QString ShaderControls::update(const QString& owner, const QList<quint32>& panes
         return QStringLiteral("Shader scope must be pane, tab or window");
     if (panes.isEmpty() || panes.size() > 128 || panes.contains(0))
         return QStringLiteral("Shader update needs 1 to 128 live panes");
-    const bool window = instance->layer == QLatin1String("window");
+    // A window graph of a script runs for the window, as the window chain does.
+    const bool window = instance->layer == QLatin1String("window") || (instance->graph && instance->pane == 0);
     if (window && scope != QLatin1String("window"))
         return QStringLiteral("Window shader instances require window scope");
     // A pushed instance runs on its own pane only: the scope reaches no other.
@@ -351,18 +352,29 @@ QString ShaderControls::push(const QString& owner, quint64 run, quint32 pane, co
                              const AfterglowRender::ShaderProgramPtr& program, QString& instance,
                              const std::optional<QVariantList>& parameters)
 {
-    if (chain != QLatin1String("background") && chain != QLatin1String("text") && chain != QLatin1String("cursor")
-        && chain != QLatin1String("pane"))
-        return QStringLiteral("A pushed shader goes in the background, text, cursor or pane chain");
-    if (std::count_if(m_pushes.begin(), m_pushes.end(),
-                      [pane](const Push& push) {
-                          return push.pane == pane;
-                      })
-        >= MaxPushesPerPane)
-        return QStringLiteral("A pane runs at most %1 pushed shaders and graphs").arg(MaxPushesPerPane);
     const std::uint64_t graph = graphId(*program);
-    if (graph && graphsOn(pane) >= MaxGraphsPerPane)
-        return QStringLiteral("A pane runs at most %1 render graphs").arg(MaxGraphsPerPane);
+    // Only a graph goes in the window chain.
+    if (!(graph && chain == QLatin1String("window")) && chain != QLatin1String("background")
+        && chain != QLatin1String("text") && chain != QLatin1String("cursor") && chain != QLatin1String("pane"))
+        return QStringLiteral("A pushed shader goes in the background, text, cursor or pane chain");
+    // A window graph belongs to the window, not to the pane that named it.
+    const bool window = graph && (chain == QLatin1String("window") || program->windowBackground());
+    if (window && program->windowBackground() && chain != QLatin1String("background"))
+        return QStringLiteral("A window background graph goes in the background chain");
+    if (window) {
+        if (graphsOn(0) >= MaxWindowGraphs)
+            return QStringLiteral("A window runs at most %1 render graphs").arg(MaxWindowGraphs);
+        pane = 0;
+    } else {
+        if (std::count_if(m_pushes.begin(), m_pushes.end(),
+                          [pane](const Push& push) {
+                              return push.pane == pane;
+                          })
+            >= MaxPushesPerPane)
+            return QStringLiteral("A pane runs at most %1 pushed shaders and graphs").arg(MaxPushesPerPane);
+        if (graph && graphsOn(pane) >= MaxGraphsPerPane)
+            return QStringLiteral("A pane runs at most %1 render graphs").arg(MaxGraphsPerPane);
+    }
     // The same budget as the configured packs and the overrides together.
     QSet<qint64> imageKeys;
     qint64 imageBytes = 0;
@@ -393,12 +405,12 @@ QString ShaderControls::push(const QString& owner, quint64 run, quint32 pane, co
     m_pushes.append(std::move(item));
     return {};
 }
-quint32 ShaderControls::release(const QString& owner, const QString& instance)
+std::optional<quint32> ShaderControls::release(const QString& owner, const QString& instance)
 {
     const auto panes = releaseIf([&](const Push& push) {
         return push.owner == owner && push.program->instanceId() == instance;
     });
-    return panes.isEmpty() ? 0 : panes.front();
+    return panes.isEmpty() ? std::nullopt : std::optional<quint32>(panes.front());
 }
 QList<quint32> ShaderControls::releaseRun(const QString& owner, quint64 run)
 {
@@ -433,14 +445,20 @@ QList<quint32> ShaderControls::releaseIf(Test test)
     });
     return panes;
 }
-quint32 ShaderControls::releaseGraph(const QString& owner, std::uint64_t graph)
+std::optional<quint32> ShaderControls::releaseGraph(const QString& owner, std::uint64_t graph)
 {
     if (graph == 0)
-        return 0;
+        return std::nullopt;
     const auto panes = releaseIf([&](const Push& push) {
         return (owner.isEmpty() || push.owner == owner) && graphId(*push.program) == graph;
     });
-    return panes.isEmpty() ? 0 : panes.front();
+    return panes.isEmpty() ? std::nullopt : std::optional<quint32>(panes.front());
+}
+bool ShaderControls::holdsGraph(std::uint64_t graph) const
+{
+    return graph != 0 && std::any_of(m_pushes.begin(), m_pushes.end(), [graph](const Push& push) {
+               return graphId(*push.program) == graph;
+           });
 }
 std::uint64_t ShaderControls::graphId(const AfterglowRender::ShaderProgram& program)
 {
@@ -474,5 +492,13 @@ AfterglowRender::PaneShaderChains ShaderControls::paneChains(quint32 pane) const
         chain.push_back(push.program);
     }
     return chains;
+}
+AfterglowRender::WindowGraphs ShaderControls::windowGraphs() const
+{
+    AfterglowRender::WindowGraphs graphs;
+    for (const Push& push : m_pushes)
+        if (push.pane == 0)
+            (push.chain == QLatin1String("window") ? graphs.window : graphs.background).push_back(push.program);
+    return graphs;
 }
 }

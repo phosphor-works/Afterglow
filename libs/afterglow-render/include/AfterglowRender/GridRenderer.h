@@ -418,6 +418,9 @@ public:
     /// layer and pane chains (PostChain::setPaneChains). Empty chains remove
     /// them. The other panes keep their buffers and text history.
     void setPaneChains(std::uint32_t pane, PaneShaderChains chains);
+    /// The render graphs of scripts that the whole window runs
+    /// (PostChain::setWindowGraphs()), in place of the ones it ran.
+    void setWindowGraphs(WindowGraphs graphs);
     /// Ends script graph @p graph: the targets that it keeps go
     /// (PostChain::endGraph()).
     void endGraph(std::uint64_t graph);

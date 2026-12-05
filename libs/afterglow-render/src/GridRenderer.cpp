@@ -1237,7 +1237,7 @@ void WindowRenderer::setShaderChains(ShaderChains chains)
         m_pointerMaps->clear();
     // The panes' own chains stay: their scripts release them. So do the
     // targets of graphs, which only their end frees.
-    if (chains.empty() && !(m_post && (m_post->hasPaneChains() || m_post->hasGraphs()))) {
+    if (chains.empty() && !(m_post && (m_post->hasPaneChains() || m_post->hasWindowGraphs() || m_post->hasGraphs()))) {
         m_post.reset();
         m_postWasActive = false;
         return;
@@ -1258,6 +1258,17 @@ void WindowRenderer::setPaneChains(std::uint32_t pane, PaneShaderChains chains)
     // A pack that asks for another offscreen format (HDR) makes new render
     // passes in prepare(): the grid's pipelines follow their generation.
     m_post->setPaneChains(pane, std::move(chains));
+    releaseUnusedPost();
+}
+
+void WindowRenderer::setWindowGraphs(WindowGraphs graphs)
+{
+    if (!m_post) {
+        if (graphs.empty())
+            return;
+        m_post = std::make_unique<PostChain>(m_device);
+    }
+    m_post->setWindowGraphs(std::move(graphs));
     releaseUnusedPost();
 }
 
@@ -1360,7 +1371,7 @@ void WindowRenderer::countGraphFrame(const GraphFrame& frame, double gpuSeconds)
 
 void WindowRenderer::releaseUnusedPost()
 {
-    if (m_post->chains().empty() && !m_post->hasPaneChains() && !m_post->hasGraphs()) {
+    if (m_post->chains().empty() && !m_post->hasPaneChains() && !m_post->hasWindowGraphs() && !m_post->hasGraphs()) {
         m_post.reset();
         m_postWasActive = false;
     }

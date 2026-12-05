@@ -382,7 +382,10 @@ export type GraphPass = {
     reads: { string }?, writes: { string }?,
 }
 export type GraphSpec = {
-    chain: ("background" | "text" | "cursor" | "pane")?,
+    -- "window": after the configured window chain, over the whole window.
+    chain: ("background" | "text" | "cursor" | "pane" | "window")?,
+    -- With chain "background": one graph for the whole window, under each visible pane.
+    window_background: boolean?,
     includes: {[string]: string}?,
     uniforms: {[string]: GraphUniform}?,
     targets: {[string]: GraphTarget}?,
@@ -521,8 +524,9 @@ declare afterglow: {
     -- Removes a pack that this script pushed. A pack that has gone already is no error (data.released is false).
     release_shader: (pane: PaneRef, instance: string) -> Effect,
     -- Compiles the render graph off the main thread, then runs it after the pane's chain (spec.chain,
-    -- default "text"), on that pane only. Await it for data.graph and data.instance. lifetime "run" ends
-    -- it with the command run of the handler (the default there), "script" with the script.
+    -- default "text"), on that pane only. A window graph (chain "window", or window_background) runs
+    -- for the window of the pane instead. Await it for data.graph and data.instance. lifetime "run"
+    -- ends it with the command run of the handler (the default there), "script" with the script.
     graph: (pane: PaneRef, spec: GraphSpec, options: { lifetime: ("run" | "script")? }?) -> Effect,
     -- Ends a render graph of this script. One that has ended is no error (data.released is false).
     graph_release: (graph: number) -> Effect,

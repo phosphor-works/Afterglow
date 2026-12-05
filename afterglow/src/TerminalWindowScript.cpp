@@ -223,14 +223,18 @@ QString TerminalWindow::scriptShader(const QString& owner, Pane* pane, const QVa
         return {};
     }
     if (kind == QLatin1String("graph")) {
-        // ScriptHost compiled the graph: it joins the pane's chain as a push.
+        // ScriptHost compiled the graph: it joins the pane's chain as a
+        // push, or the window's graphs when it is a window graph.
         const auto program = effect.value(QStringLiteral("program")).value<AfterglowRender::ShaderProgramPtr>();
         if (!program || !ShaderControls::graphId(*program))
             return QStringLiteral("The graph has no program");
-        // The memory that the graph takes on this pane now. The renderer
-        // stops it when a later resize takes it past the limit.
+        const QString chain = effect.value(QStringLiteral("chain")).toString();
+        const bool window = chain == QLatin1String("window") || program->windowBackground();
+        // The memory that the graph takes on its canvas now: the pane, or
+        // the whole window. The renderer stops it when a later resize takes
+        // it past the limit.
         QSize canvas = m_renderer ? m_renderer->pixelSize() : QSize();
-        if (const int index = tabOf(pane); index >= 0)
+        if (const int index = tabOf(pane); index >= 0 && !window)
             if (const QRect area = m_tabs[std::size_t(index)]->splits->rectOf(pane); !area.isEmpty())
                 canvas = (area.size().toSizeF() * devicePixelRatio()).toSize();
         const std::uint64_t bytes = program->graph()->memory(canvas);
@@ -243,24 +247,23 @@ QString TerminalWindow::scriptShader(const QString& owner, Pane* pane, const QVa
                      0, 'f', 1);
         QString instance;
         const QString error =
-            m_shaderControls.push(owner, effect.value(QStringLiteral("command_run")).toULongLong(), pane->id(),
-                                  effect.value(QStringLiteral("chain")).toString(), program, instance,
-                                  effect.value(QStringLiteral("parameters")).toList());
+            m_shaderControls.push(owner, effect.value(QStringLiteral("command_run")).toULongLong(), pane->id(), chain,
+                                  program, instance, effect.value(QStringLiteral("parameters")).toList());
         if (!error.isEmpty())
             return error;
-        applyPaneShaders({pane->id()});
+        applyPaneShaders({window ? 0 : pane->id()});
         result.insert(QStringLiteral("instance"), instance);
         return {};
     }
     if (kind == QLatin1String("release_shader") || kind == QLatin1String("graph_release")) {
         // A push that has gone already (its pane closed, its run ended) is no error.
-        const quint32 released = kind == QLatin1String("graph_release")
+        const std::optional<quint32> released = kind == QLatin1String("graph_release")
             ? m_shaderControls.releaseGraph(owner, effect.value(QStringLiteral("graph")).toULongLong())
             : m_shaderControls.release(owner, effect.value(QStringLiteral("instance")).toString());
         if (released)
-            applyPaneShaders({released});
+            applyPaneShaders({*released});
         endScriptGraphs(QStringLiteral("released"));
-        result.insert(QStringLiteral("released"), released != 0);
+        result.insert(QStringLiteral("released"), released.has_value());
         return {};
     }
     if (kind == QLatin1String("scene_state")) {
@@ -820,8 +823,9 @@ void TerminalWindow::reportScriptGraphs()
             continue;
         }
         // The third suspension in a minute ends the graph: its push goes.
-        if (const quint32 pane = m_shaderControls.releaseGraph({}, change.graph); pane && !released.contains(pane))
-            released.append(pane);
+        if (const std::optional<quint32> pane = m_shaderControls.releaseGraph({}, change.graph);
+            pane && !released.contains(*pane))
+            released.append(*pane);
     }
     applyPaneShaders(released);
     endScriptGraphs(QStringLiteral("gpu_time"));
@@ -832,8 +836,13 @@ void TerminalWindow::applyPaneShaders(const QList<quint32>& panes)
     // The window's destructor frees the renderer before the panes go.
     if (panes.isEmpty() || !m_renderer)
         return;
-    for (const quint32 pane : panes)
-        m_renderer->setPaneChains(pane, m_shaderControls.paneChains(pane));
+    // Pane 0 stands for the window graphs of scripts.
+    for (const quint32 pane : panes) {
+        if (pane == 0)
+            m_renderer->setWindowGraphs(m_shaderControls.windowGraphs());
+        else
+            m_renderer->setPaneChains(pane, m_shaderControls.paneChains(pane));
+    }
     m_audioUse.pushed = m_shaderControls.anyPushed([](const AfterglowRender::ShaderProgram& p) {
         return p.requiresAudio();
     });

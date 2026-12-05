@@ -17,7 +17,9 @@ namespace Afterglow {
 struct ScriptGraphSpec
 {
     AfterglowRender::GraphSpec spec;
-    /// The chain of the pane that the graph joins: background, text, cursor or pane.
+    /// The chain that the graph joins: background, text, cursor or pane of
+    /// its pane, or window. A window graph (window, or background with
+    /// spec.windowBackground) belongs to the window of the pane.
     QString chain = QStringLiteral("text");
 };
 

@@ -385,6 +385,7 @@ bool PostChain::textHistory() const
 bool PostChain::layered() const
 {
     return !m_chains.background.empty() || !m_chains.text.empty() || !m_chains.cursor.empty() || textHistory()
+        || !m_windowGraphs.background.empty()
         || std::any_of(m_paneChains.begin(), m_paneChains.end(), [](const auto& item) {
                return !item.second.background.empty() || !item.second.text.empty() || !item.second.cursor.empty();
            });
@@ -435,6 +436,21 @@ void PostChain::setPaneChains(std::uint32_t pane, PaneShaderChains chains)
         m_paneChains[pane] = std::move(chains);
     // Held here until their state is gone, so that no new program takes an
     // address that the maps still name.
+    for (const ShaderProgramPtr& program : leaving)
+        forgetProgram(*program);
+}
+
+void PostChain::setWindowGraphs(WindowGraphs graphs)
+{
+    std::vector<ShaderProgramPtr> leaving;
+    for (const auto WindowGraphs::* list : {&WindowGraphs::window, &WindowGraphs::background})
+        for (const ShaderProgramPtr& program : m_windowGraphs.*list)
+            if (!graphs.any([&](const ShaderProgram& p) {
+                    return &p == program.get();
+                }))
+                leaving.push_back(program);
+    m_windowGraphs = std::move(graphs);
+    // Held here until their state is gone, as in setPaneChains().
     for (const ShaderProgramPtr& program : leaving)
         forgetProgram(*program);
 }
@@ -2287,7 +2303,7 @@ int PostChain::runLayerChain(RenderFrame& frame, const std::vector<ShaderProgram
     QRhi* rhi = m_device.rhi();
     int current = input;
     int step = 0;
-    for (const ShaderProgramPtr& program : chain) {
+    const auto runOne = [&](const ShaderProgramPtr& program) {
         // A scene background owns one window-sized buffer set. Split animation
         // changes only the scissors, never its camera, targets or mesh draw count.
         std::vector<ShaderRegionState> sharedRegions;
@@ -2336,8 +2352,16 @@ int PostChain::runLayerChain(RenderFrame& frame, const std::vector<ShaderProgram
             }
         }
         current = out;
-    }
-    return runPaneSteps(frame, paneChain, current, panes, time, ubo, scope, chain.size(), true);
+    };
+    for (const ShaderProgramPtr& program : chain)
+        runOne(program);
+    current = runPaneSteps(frame, paneChain, current, panes, time, ubo, scope, chain.size(), true);
+    // The window backgrounds of scripts come after the packs of the panes.
+    // The state of a script graph is keyed by its ID, not by its step.
+    if (scope == 0)
+        for (const ShaderProgramPtr& program : m_windowGraphs.background)
+            runOne(program);
+    return current;
 }
 
 const ShaderProgram* PostChain::paneStep(const ShaderRegionState& region, PaneChain chain, std::size_t step) const
@@ -2749,6 +2773,14 @@ void PostChain::record(RenderFrame& frame, const std::vector<ShaderRegionState>&
     int ubo = m_nextUbo;
 
     current = runRegionChain(frame, m_chains.pane, current, panes, time, ubo, 3, &PaneShaderChains::pane);
+    // With no visible pane, a window background of a script draws nowhere,
+    // but its passes before the last still step one time in each frame on
+    // the window canvas, so that its simulation goes on. The window gives
+    // its inputs, and its terminal input is the grid with no pane.
+    if (panes.empty())
+        for (const ShaderProgramPtr& program : m_windowGraphs.background)
+            static_cast<void>(
+                runGraph(frame, *program, current, window, time, ubo, GraphStateKey::Scope::WindowBackground, 0, 0));
     // An overlay fading in or out: over its pane, between the pane shaders
     // that both images have and the window shaders over the result.
     if (overlayTransitionShowing() && !m_overlayTransitions.empty())
@@ -2759,7 +2791,11 @@ void PostChain::record(RenderFrame& frame, const std::vector<ShaderRegionState>&
     // Pane effects (frames of panes away from here) run whenever they are
     // active, before the overview or a tab switch takes the window apart,
     // so those start and end on what the window showed.
+    // The window graphs of scripts run after the configured window chain,
+    // before the event chains: the overview and a tab switch receive the
+    // window with them.
     std::vector<ShaderProgramPtr> steps = m_chains.window;
+    steps.insert(steps.end(), m_windowGraphs.window.begin(), m_windowGraphs.window.end());
     if (m_paneEffectsShowing)
         steps.insert(steps.end(), m_chains.paneEffects.begin(), m_chains.paneEffects.end());
     if (const auto* event = eventChain(); event && event != &m_chains.paneEffects)

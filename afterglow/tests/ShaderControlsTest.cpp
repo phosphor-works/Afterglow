@@ -474,9 +474,9 @@ TEST_F(ShaderControlsTest, PushesGoWithTheirOwnerRunAndPane)
     EXPECT_EQ(controls.paneChains(8).background.size(), 1u);
     EXPECT_EQ(controls.paneChains(9).cursor.size(), 1u);
     // Only the owner releases its push, once.
-    EXPECT_EQ(controls.release(QStringLiteral("two"), a), 0u);
+    EXPECT_EQ(controls.release(QStringLiteral("two"), a), std::nullopt);
     EXPECT_EQ(controls.release(QStringLiteral("one"), a), 7u);
-    EXPECT_EQ(controls.release(QStringLiteral("one"), a), 0u);
+    EXPECT_EQ(controls.release(QStringLiteral("one"), a), std::nullopt);
     EXPECT_TRUE(controls.paneChains(7).text.empty());
     // The end of a run releases the pushes of that run of that owner.
     EXPECT_TRUE(controls.releaseRun(QStringLiteral("one"), 0).isEmpty());
@@ -591,7 +591,7 @@ TEST_F(ShaderControlsTest, AScriptGraphIsAPushWithItsOwnUniformsAndTellsWhenItGo
         controls.push(QStringLiteral("two"), 0, 8, QStringLiteral("pane"), graph(51), instance, parameters).isEmpty());
     EXPECT_EQ(controls.graphs(), (std::vector<std::uint64_t>{41, 42, 43, 44, 51}));
     // Only the owner releases its graph, or the window (no owner).
-    EXPECT_EQ(controls.releaseGraph(QStringLiteral("one"), 42), 0u);
+    EXPECT_EQ(controls.releaseGraph(QStringLiteral("one"), 42), std::nullopt);
     EXPECT_EQ(controls.releaseGraph(QStringLiteral("two"), 42), 7u);
     EXPECT_EQ(controls.releaseGraph({}, 43), 7u);
     EXPECT_EQ(controls.takeEndedGraphs(), (std::vector<std::uint64_t>{42, 43}));
@@ -602,6 +602,112 @@ TEST_F(ShaderControlsTest, AScriptGraphIsAPushWithItsOwnUniformsAndTellsWhenItGo
     EXPECT_EQ(controls.clearOwner(QStringLiteral("two")), QList<quint32>{7});
     EXPECT_EQ(controls.takeEndedGraphs(), std::vector<std::uint64_t>{44});
     EXPECT_TRUE(controls.graphs().empty());
+}
+TEST_F(ShaderControlsTest, AWindowGraphBelongsToTheWindowAndNotToItsPane)
+{
+    using namespace AfterglowRender;
+    // A window graph as ScriptHost gives it: on the window chain, or a
+    // window background (GraphSpec::windowBackground) on the background chain.
+    const auto graph = [](std::uint64_t id, bool background) {
+        GraphSpec spec;
+        spec.id = QStringLiteral("graph:%1").arg(id);
+        spec.windowBackground = background;
+        GraphUniform glow;
+        glow.type = GraphUniform::Type::Float;
+        glow.value[0] = 0.5f;
+        spec.uniforms[QStringLiteral("glow")] = glow;
+        GraphPass pass;
+        pass.name = QStringLiteral("show");
+        pass.output = QStringLiteral("out");
+        pass.inputs[QStringLiteral("text")] = GraphInput{};
+        pass.code = "vec4 pTerminal(vec2 uv){ return texture(in_text, uv) * u_glow; }";
+        spec.passes.push_back(pass);
+        QString error;
+        const ShaderProgramPtr program = ShaderProgram::compileGraph(spec, id, &error);
+        EXPECT_TRUE(program) << error.toStdString();
+        return program;
+    };
+    const QVariantList parameters{QVariantMap{{QStringLiteral("id"), QStringLiteral("glow")},
+                                              {QStringLiteral("name"), QStringLiteral("glow")},
+                                              {QStringLiteral("type"), QStringLiteral("float")},
+                                              {QStringLiteral("default"), 0.5},
+                                              {QStringLiteral("slot"), 0},
+                                              {QStringLiteral("supported"), true},
+                                              {QStringLiteral("unit"), QString()}}};
+    QString window, background, instance;
+    ASSERT_TRUE(
+        controls.push(QStringLiteral("one"), 5, 7, QStringLiteral("window"), graph(61, false), window, parameters)
+            .isEmpty());
+    ASSERT_TRUE(
+        controls
+            .push(QStringLiteral("one"), 0, 7, QStringLiteral("background"), graph(62, true), background, parameters)
+            .isEmpty());
+    // The window runs them in the order they came, and no pane does.
+    const WindowGraphs graphs = controls.windowGraphs();
+    ASSERT_EQ(graphs.window.size(), 1u);
+    ASSERT_EQ(graphs.background.size(), 1u);
+    EXPECT_EQ(ShaderControls::graphId(*graphs.window.front()), 61u);
+    EXPECT_EQ(ShaderControls::graphId(*graphs.background.front()), 62u);
+    EXPECT_TRUE(controls.paneChains(7).empty());
+    EXPECT_EQ(controls.graphsOn(7), 0);
+    EXPECT_TRUE(controls.holdsGraph(61));
+    EXPECT_FALSE(controls.holdsGraph(70));
+    // Every pane of the window lists them.
+    for (const quint32 pane : {7u, 8u}) {
+        const auto listed = controls.describe(pane);
+        ASSERT_GE(listed.size(), 2);
+        EXPECT_EQ(listed[listed.size() - 2].toMap().value(QStringLiteral("graph")).toULongLong(), 61u);
+        EXPECT_EQ(listed[listed.size() - 2].toMap().value(QStringLiteral("layer")), QStringLiteral("window"));
+        EXPECT_EQ(listed.last().toMap().value(QStringLiteral("graph")).toULongLong(), 62u);
+        EXPECT_EQ(listed.last().toMap().value(QStringLiteral("layer")), QStringLiteral("background"));
+    }
+    // shader_parameters on a window graph needs the window scope, as for window chain packs.
+    for (const QString& id : {window, background}) {
+        EXPECT_FALSE(
+            controls.update(QStringLiteral("one"), {7}, id, QStringLiteral("pane"), {{QStringLiteral("glow"), 0.75}})
+                .isEmpty());
+        EXPECT_TRUE(
+            controls.update(QStringLiteral("one"), {7}, id, QStringLiteral("window"), {{QStringLiteral("glow"), 0.75}})
+                .isEmpty());
+        EXPECT_NEAR(controls.values(8).value(id).params[0], 0.75, 0.001);
+    }
+    // The window graphs do not count toward the pushes of the pane that named them.
+    QString error;
+    const auto pack = library.loadForPane(QStringLiteral("bloom"), {}, {}, error);
+    ASSERT_TRUE(pack) << error.toStdString();
+    for (int i = 0; i < ShaderControls::MaxPushesPerPane; ++i)
+        ASSERT_TRUE(controls.push(QStringLiteral("two"), 0, 7, QStringLiteral("text"), pack, instance).isEmpty());
+    // 4 window graphs at most, on the window chain and as window backgrounds together.
+    ASSERT_TRUE(
+        controls.push(QStringLiteral("one"), 0, 8, QStringLiteral("window"), graph(63, false), instance, parameters)
+            .isEmpty());
+    ASSERT_TRUE(
+        controls.push(QStringLiteral("one"), 0, 8, QStringLiteral("background"), graph(64, true), instance, parameters)
+            .isEmpty());
+    EXPECT_EQ(controls.graphsOn(0), ShaderControls::MaxWindowGraphs);
+    error =
+        controls.push(QStringLiteral("one"), 0, 8, QStringLiteral("window"), graph(65, false), instance, parameters);
+    EXPECT_EQ(error, QStringLiteral("A window runs at most 4 render graphs"));
+    // A window background goes only in the background chain, and only a graph goes in the window chain.
+    EXPECT_FALSE(
+        controls.push(QStringLiteral("one"), 0, 8, QStringLiteral("text"), graph(66, true), instance, parameters)
+            .isEmpty());
+    EXPECT_FALSE(controls.push(QStringLiteral("one"), 0, 8, QStringLiteral("window"), pack, instance).isEmpty());
+    // A closed pane, also the one that named them, leaves them.
+    EXPECT_TRUE(controls.removePane(7));
+    EXPECT_FALSE(controls.removePane(8));
+    std::vector<std::uint64_t> ended = controls.takeEndedGraphs();
+    EXPECT_TRUE(ended.empty());
+    EXPECT_EQ(controls.windowGraphs().window.size(), 2u);
+    // The end of its run, a release and the unload of the owner end them, on pane 0.
+    EXPECT_EQ(controls.releaseRun(QStringLiteral("one"), 5), QList<quint32>{0});
+    EXPECT_EQ(controls.takeEndedGraphs(), std::vector<std::uint64_t>{61});
+    EXPECT_EQ(controls.releaseGraph(QStringLiteral("one"), 62), 0u);
+    EXPECT_EQ(controls.release(QStringLiteral("one"), background), std::nullopt);
+    EXPECT_EQ(controls.takeEndedGraphs(), std::vector<std::uint64_t>{62});
+    EXPECT_EQ(controls.clearOwner(QStringLiteral("one")), QList<quint32>{0});
+    EXPECT_EQ(controls.takeEndedGraphs(), (std::vector<std::uint64_t>{63, 64}));
+    EXPECT_TRUE(controls.windowGraphs().empty());
 }
 int main(int argc, char** argv)
 {

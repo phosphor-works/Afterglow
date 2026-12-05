@@ -1617,6 +1617,14 @@ ranges of the spec. A graph has no presets.
 
 A graph also ends at `afterglow.graph_release(graph)`, when its pane closes or moves to another window, when the
 window closes, and after 3 suspensions for GPU time in 60 seconds.
+
+A window graph runs for the whole window of the pane, not for the pane: `spec.chain = "window"` runs it after the
+configured window chain, and `spec.chain = "background"` with `window_background = true` runs it as one background
+under each visible pane, as a `windowBackground` pack does. The pane only names the window. A window graph stays when
+its pane closes or moves to another window, and ends with the window, its run, a release or its script. It keeps
+running through the overview, a tab switch and a split. A resize of the window makes its canvas targets again, as zeros.
+`afterglow.shaders` lists it on every pane of the window, and `shader_parameters` sets its uniforms only with the
+`window` scope.
 `graph_release` of a graph that has ended is no error: `data.released` is false.
 The ID of a graph of another script fails with `invalid_effect`, as an ID that never existed.
 
@@ -1644,6 +1652,7 @@ of `Shaders.graphMemory`).
 | A compute pass, or a buffer with `clear = "frame"`, when the device has no compute or `Shaders.compute` is off | `unavailable` |
 | 16 graphs for each script, compiling or running | `operation_failed` |
 | 4 graphs for each pane. A graph counts as one of the 8 pushed packs of the pane | `operation_failed` |
+| 4 window graphs for each window, on the window chain and as window backgrounds together. They do not count for a pane | `operation_failed` |
 | `Shaders.graphMemory` (default 256 MiB) for the graphs of all windows | `operation_failed` |
 | `Scripts.graphCompileTime` (default 10 s) for one compile | `operation_failed` |
 | One compile of each script runs. The other graphs of the script wait in order, at most 16 | One more fails with `operation_failed`. A script can make several graphs with no await |

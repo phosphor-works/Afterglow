@@ -662,7 +662,7 @@ return {
         local cases = {
             afterglow.graph(ev.pane, { passes = {} }),
             afterglow.graph(ev.pane, spec(nil, { frame_rate = 30 })),
-            afterglow.graph(ev.pane, spec(nil, { chain = "window" })),
+            afterglow.graph(ev.pane, spec(nil, { window_background = true })),
             afterglow.graph(ev.pane, spec(nil, { buffers = { data = { bytes = 64, layout = "uint v[];", readback = 16 } } })),
             afterglow.graph(ev.pane, spec(nil, { uniforms = { glow = { type = "float", default = "a" } } })),
             afterglow.graph(ev.pane, spec(), { lifetime = "forever" }),
@@ -707,7 +707,7 @@ return {
     const QStringList expected{
         QStringLiteral("invalid_effect A graph needs passes"),
         QStringLiteral("invalid_effect unknown graph field frame_rate"),
-        QStringLiteral("invalid_effect A pane graph goes in"),
+        QStringLiteral("invalid_effect window_background needs chain \"background\""),
         QStringLiteral("invalid_effect buffers data: unknown buffer field readback"),
         QStringLiteral("invalid_effect uniforms glow: default is a number"),
         QStringLiteral("invalid_effect lifetime must be"),
@@ -868,6 +868,99 @@ return {
     // A graph that has ended is no error.
     EXPECT_EQ(command(QStringLiteral("own"), QStringLiteral("release"), {id}), QStringLiteral("false"));
     EXPECT_EQ(appliedOf(QStringLiteral("graph_release")).size(), 1);
+}
+
+TEST_F(ScriptHostTest, AWindowGraphGoesToTheWindowOfItsPaneWithItsLimitsAndItsEnds)
+{
+    WRITE(user, QStringLiteral("win.luau"), GRAPH_HELPERS R"(
+return {
+    metadata = { commands = {
+        window = { summary = "Make window graphs" },
+        background = { summary = "Make a window background" },
+    } },
+    run_command = function(command, ev)
+        if command == "background" then
+            local data, err = afterglow.await(afterglow.graph(ev.pane,
+                spec(nil, { chain = "background", window_background = true })))
+            return afterglow.output(ev, show(data, err))
+        end
+        local out = ""
+        for i = 1, tonumber(ev.args[1]) do
+            local data, err = afterglow.await(afterglow.graph(ev.pane, spec(nil, { chain = "window" }),
+                { lifetime = "script" }))
+            out ..= show(data, err)
+        end
+        return afterglow.output(ev, out)
+    end,
+    on_graph_state = function(ev)
+        return afterglow.set_title(ev.pane, `{ev.graph}:{ev.state}:{ev.reason}`)
+    end,
+}
+)");
+    // The window takes 4 window graphs, as ShaderControls::MaxWindowGraphs.
+    applyHook = [windowGraphs = std::make_shared<int>(0)](const QVariantMap& e) {
+        if (e.value(QStringLiteral("kind")) != QLatin1String("graph"))
+            return ScriptHost::EffectResult{};
+        if (*windowGraphs == 4)
+            return ScriptHost::EffectResult{QStringLiteral("A window runs at most 4 render graphs"), {}, {}};
+        ++*windowGraphs;
+        return ScriptHost::EffectResult{};
+    };
+    host->setEnabled(true);
+    const auto command = [this](const QString& name, const QStringList& args = {}) {
+        Client& client = newClient();
+        start(QStringLiteral("win"), name, client, args);
+        EXPECT_TRUE(await(
+            [&] {
+                return client.status.has_value();
+            },
+            20000));
+        return client.out.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    };
+    // A window background is one graph for the window, in the background chain.
+    const QStringList background = command(QStringLiteral("background"));
+    ASSERT_EQ(background.size(), 1);
+    const std::uint64_t first = graphOf(background[0]);
+    ASSERT_NE(first, 0u) << background[0].toStdString();
+    QList<QVariantMap> applied = appliedOf(QStringLiteral("graph"));
+    ASSERT_EQ(applied.size(), 1);
+    EXPECT_EQ(applied[0].value(QStringLiteral("chain")), QStringLiteral("background"));
+    EXPECT_EQ(applied[0].value(QStringLiteral("pane")).toUInt(), 7u);
+    // Its run ends it, as for a pane graph.
+    EXPECT_TRUE(applied[0].contains(QStringLiteral("command_run")));
+    auto program = applied[0].value(QStringLiteral("program")).value<AfterglowRender::ShaderProgramPtr>();
+    ASSERT_TRUE(program);
+    EXPECT_TRUE(program->windowBackground());
+
+    // The window chain: the pane names the window. The fifth window graph is
+    // past the limit of the window, and the window's refusal reaches the script.
+    const QStringList window = command(QStringLiteral("window"), {QStringLiteral("4")});
+    ASSERT_EQ(window.size(), 4);
+    for (qsizetype i = 0; i < 3; ++i)
+        EXPECT_NE(graphOf(window[i]), 0u) << window[i].toStdString();
+    EXPECT_TRUE(window[3].startsWith(QStringLiteral("operation_failed A window runs at most 4 render graphs")))
+        << window[3].toStdString();
+    applied = appliedOf(QStringLiteral("graph"));
+    ASSERT_EQ(applied.size(), 5);
+    EXPECT_EQ(applied[1].value(QStringLiteral("chain")), QStringLiteral("window"));
+    EXPECT_FALSE(applied[1].contains(QStringLiteral("command_run")));
+    program = applied[1].value(QStringLiteral("program")).value<AfterglowRender::ShaderProgramPtr>();
+    ASSERT_TRUE(program);
+    EXPECT_FALSE(program->windowBackground());
+    // The refused graph is not the script's: it holds the other 4.
+    EXPECT_TRUE(host->graphScript(graphOf(window[0]) + 3).isEmpty());
+
+    // The window closes: its graphs end, and the script hears why.
+    const std::uint64_t windowGraph = graphOf(window[0]);
+    EXPECT_EQ(host->graphScript(windowGraph), QStringLiteral("win"));
+    host->graphChanged(windowGraph, QStringLiteral("ended"), QStringLiteral("window_closed"));
+    EXPECT_TRUE(host->graphScript(windowGraph).isEmpty());
+    ASSERT_TRUE(await([&] {
+        const auto titles = appliedOf(QStringLiteral("set_title"));
+        return !titles.isEmpty()
+            && titles.last().value(QStringLiteral("title"))
+            == QString::number(windowGraph) + QStringLiteral(":ended:window_closed");
+    }));
 }
 
 TEST_F(ScriptHostTest, AScriptHoldsSixteenGraphsAtMost)
