@@ -1004,6 +1004,8 @@ ScriptHost::EffectResult ScriptHost::startGraph(const ScriptPtr& script, ScriptG
                                      .arg(graphCompiler().timeLimit().count()),
                                  {},
                                  QStringLiteral("operation_failed")});
+                case Status::Refused:
+                    return done({compiled.error, {}, QStringLiteral("operation_failed")});
                 case Status::Failed:
                     return done({compiled.error, {}, QStringLiteral("invalid_effect")});
                 }

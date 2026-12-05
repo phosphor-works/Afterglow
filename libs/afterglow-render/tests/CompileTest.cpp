@@ -138,7 +138,7 @@ GraphSpec oneBuffer(QByteArray code)
 
 } // namespace
 
-TEST(GraphCompiler, AScriptHasOneCompileInFlightAndOneThatWaits)
+TEST(GraphCompiler, AScriptHasOneCompileInFlightAndItsOtherGraphsWaitInOrder)
 {
     QObject context;
     Gate gate;
@@ -148,31 +148,74 @@ TEST(GraphCompiler, AScriptHasOneCompileInFlightAndOneThatWaits)
     ASSERT_TRUE(waitFor([&] {
         return gate.startedGraphs().size() == 1;
     }));
-    // The second request of a waits. A third takes its place.
+    // Graphs 2 and 3 of a wait, both. A newer request for graph 2 takes the
+    // place of the one that waits, not of the request for graph 3.
     compiler.submit(QStringLiteral("a"), 2, {}, results.done(2));
     compiler.submit(QStringLiteral("a"), 3, {}, results.done(3));
+    compiler.submit(QStringLiteral("a"), 2, {}, results.done(2));
     // Another script is in flight behind the first compile.
     compiler.submit(QStringLiteral("b"), 4, {}, results.done(4));
     ASSERT_TRUE(waitFor([&] {
         return results.count(2) == 1;
     }));
     EXPECT_EQ(results.status(2), Status::Cancelled);
+    EXPECT_EQ(results.byGraph.at(2).front().error, QStringLiteral("A newer compile of the graph replaced it"));
     EXPECT_TRUE(compiler.busy());
     gate.release();
     ASSERT_TRUE(waitFor([&] {
-        return results.order.size() == 4;
+        return results.order.size() == 5;
     }));
-    // The worker took b before the request of a that waited: a had one in
-    // flight while b came.
-    EXPECT_EQ(gate.startedGraphs(), (std::vector<std::uint64_t>{1, 4, 3}));
-    EXPECT_EQ(results.order, (std::vector<std::uint64_t>{2, 1, 4, 3}));
+    // The worker took b before the requests of a that waited: a had one in
+    // flight while b came. The requests of a then ran in the order they came.
+    EXPECT_EQ(gate.startedGraphs(), (std::vector<std::uint64_t>{1, 4, 2, 3}));
+    EXPECT_EQ(results.order, (std::vector<std::uint64_t>{2, 1, 4, 2, 3}));
+    EXPECT_EQ(results.byGraph.at(2).back().status, Status::Compiled);
     for (const std::uint64_t graph : {1, 3, 4}) {
         EXPECT_EQ(results.status(graph), Status::Compiled) << graph;
         EXPECT_TRUE(results.byGraph.at(graph).front().program) << graph;
     }
     spin(50ms);
-    EXPECT_EQ(results.order.size(), 4u);
+    EXPECT_EQ(results.order.size(), 5u);
     EXPECT_FALSE(compiler.busy());
+}
+
+TEST(GraphCompiler, AScriptHasAtMostSixteenRequestsThatWait)
+{
+    QObject context;
+    Gate gate;
+    Results results;
+    GraphCompiler compiler(&context, gate.compile());
+    compiler.submit(QStringLiteral("a"), 1, {}, results.done(1));
+    ASSERT_TRUE(waitFor([&] {
+        return gate.startedGraphs().size() == 1;
+    }));
+    static_assert(GraphCompiler::MaxWaiting == 16);
+    for (std::uint64_t graph = 2; graph <= 17; ++graph)
+        compiler.submit(QStringLiteral("a"), graph, {}, results.done(graph));
+    // The 17th request that would wait is refused. A newer request for a
+    // graph that waits still takes its place, and another script is not
+    // bound by the requests of a.
+    compiler.submit(QStringLiteral("a"), 18, {}, results.done(18));
+    compiler.submit(QStringLiteral("a"), 17, {}, results.done(17));
+    compiler.submit(QStringLiteral("b"), 19, {}, results.done(19));
+    ASSERT_TRUE(waitFor([&] {
+        return results.count(18) == 1 && results.count(17) == 1;
+    }));
+    EXPECT_EQ(results.status(18), Status::Refused);
+    EXPECT_EQ(results.byGraph.at(18).front().error,
+              QStringLiteral("The script has 16 graph compiles that wait: await some of them first"));
+    EXPECT_EQ(results.status(17), Status::Cancelled);
+    gate.release();
+    ASSERT_TRUE(waitFor([&] {
+        return results.order.size() == 20;
+    }));
+    std::vector<std::uint64_t> started{1, 19};
+    for (std::uint64_t graph = 2; graph <= 17; ++graph)
+        started.push_back(graph);
+    EXPECT_EQ(gate.startedGraphs(), started);
+    for (std::uint64_t graph = 2; graph <= 17; ++graph)
+        EXPECT_EQ(results.byGraph.at(graph).back().status, Status::Compiled) << graph;
+    EXPECT_EQ(results.count(18), 1u);
 }
 
 TEST(GraphCompiler, ACompilePastTheTimeLimitEndsAndTheWorkerStaysBusyUntilItReturns)

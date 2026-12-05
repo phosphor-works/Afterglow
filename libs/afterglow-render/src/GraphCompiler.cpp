@@ -67,8 +67,9 @@ struct GraphCompiler::State : std::enable_shared_from_this<GraphCompiler::State>
     /// The requests in flight that the worker has not started, in order: at
     /// most one for each script.
     std::deque<Request> queue;
-    /// The request of each script that waits for the one in flight.
-    std::map<QString, Request> waiting;
+    /// The requests of each script that wait for the one in flight, in
+    /// order: at most MaxWaiting, and at most one for each graph.
+    std::map<QString, std::deque<Request>> waiting;
     /// The scripts with a request in flight: in the queue, or running and not
     /// ended.
     std::set<QString> inFlight;
@@ -87,15 +88,17 @@ struct GraphCompiler::State : std::enable_shared_from_this<GraphCompiler::State>
     }
 
     /// With the lock held: the request in flight of @p script ended. The
-    /// request that waits takes its place.
+    /// oldest request that waits takes its place.
     void release(const QString& script)
     {
         inFlight.erase(script);
         const auto next = waiting.find(script);
         if (next == waiting.end())
             return;
-        queue.push_back(std::move(next->second));
-        waiting.erase(next);
+        queue.push_back(std::move(next->second.front()));
+        next->second.pop_front();
+        if (next->second.empty())
+            waiting.erase(next);
         inFlight.insert(script);
         wake.notify_one();
     }
@@ -217,13 +220,25 @@ std::uint64_t GraphCompiler::submit(const QString& script, std::uint64_t graph, 
         state.wake.notify_one();
         return ticket;
     }
-    const auto waiting = state.waiting.find(script);
-    if (waiting == state.waiting.end()) {
-        state.waiting.emplace(script, std::move(request));
+    std::deque<Request>& waiting = state.waiting[script];
+    const auto same = std::find_if(waiting.begin(), waiting.end(), [graph](const Request& other) {
+        return other.graph == graph;
+    });
+    if (same != waiting.end()) {
+        // The newer spec of the graph takes the place of the older one.
+        state.post(std::move(same->done), cancelled(QStringLiteral("A newer compile of the graph replaced it")));
+        *same = std::move(request);
         return ticket;
     }
-    state.post(std::move(waiting->second.done), cancelled(QStringLiteral("A newer compile of the script replaced it")));
-    waiting->second = std::move(request);
+    if (waiting.size() >= MaxWaiting) {
+        GraphCompileResult refused;
+        refused.status = GraphCompileResult::Status::Refused;
+        refused.error =
+            QStringLiteral("The script has %1 graph compiles that wait: await some of them first").arg(MaxWaiting);
+        state.post(std::move(request.done), std::move(refused));
+        return ticket;
+    }
+    waiting.push_back(std::move(request));
     return ticket;
 }
 
@@ -235,10 +250,15 @@ void GraphCompiler::cancel(const QString& script, std::optional<std::uint64_t> g
         return !graph || *graph == id;
     };
     const QString why = QStringLiteral("The compile was cancelled");
-    const auto waiting = state.waiting.find(script);
-    if (waiting != state.waiting.end() && matches(waiting->second.graph)) {
-        state.post(std::move(waiting->second.done), cancelled(why));
-        state.waiting.erase(waiting);
+    if (const auto waiting = state.waiting.find(script); waiting != state.waiting.end()) {
+        std::erase_if(waiting->second, [&](Request& request) {
+            if (!matches(request.graph))
+                return false;
+            state.post(std::move(request.done), cancelled(why));
+            return true;
+        });
+        if (waiting->second.empty())
+            state.waiting.erase(waiting);
     }
     const auto queued = std::find_if(state.queue.begin(), state.queue.end(), [&](const Request& request) {
         return request.script == script;

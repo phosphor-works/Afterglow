@@ -1646,7 +1646,7 @@ of `Shaders.graphMemory`).
 | 4 graphs for each pane. A graph counts as one of the 8 pushed packs of the pane | `operation_failed` |
 | `Shaders.graphMemory` (default 256 MiB) for the graphs of all windows | `operation_failed` |
 | `Scripts.graphCompileTime` (default 10 s) for one compile | `operation_failed` |
-| One compile of each script runs, and one more waits. A newer graph takes the place of the one that waits | The replaced graph fails with `cancelled`. Await each graph to make several |
+| One compile of each script runs. The other graphs of the script wait in order, at most 16 | One more fails with `operation_failed`. A script can make several graphs with no await |
 
 ## Helpers
 

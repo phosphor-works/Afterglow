@@ -33,6 +33,7 @@
 #include <deque>
 #include <optional>
 #include <ostream>
+#include <set>
 #include <cerrno>
 #include <sys/stat.h>
 #include <thread>
@@ -898,6 +899,56 @@ return {
         EXPECT_NE(graphOf(lines[i]), 0u) << lines[i].toStdString();
     EXPECT_TRUE(lines[16].startsWith(QStringLiteral("operation_failed A script holds at most 16")))
         << lines[16].toStdString();
+}
+
+TEST_F(ScriptHostTest, AScriptMakesThreeGraphsWithNoAwaitAndEachCompiles)
+{
+    WRITE(user, QStringLiteral("three.luau"), GRAPH_HELPERS R"(
+return {
+    metadata = { commands = { three = { summary = "Make 3 graphs at once" } } },
+    run_command = function(command, ev)
+        local results = afterglow.await_all({
+            afterglow.graph(ev.pane, spec()),
+            afterglow.graph(ev.pane, spec()),
+            afterglow.graph(ev.pane, spec()),
+        })
+        local out = ""
+        for _, result in results do
+            out ..= show(result.data, result.error)
+        end
+        return afterglow.output(ev, out)
+    end,
+}
+)");
+    GraphGate gate;
+    gate.close();
+    host->setGraphCompileForTest(gate.compile());
+    host->setEnabled(true);
+    Client& client = newClient();
+    start(QStringLiteral("three"), QStringLiteral("three"), client);
+    // The first graph compiles, and the other two wait behind it: none of
+    // them takes the place of another.
+    ASSERT_TRUE(await(
+        [&] {
+            return gate.count() == 1;
+        },
+        5000));
+    gate.open();
+    ASSERT_TRUE(await(
+        [&] {
+            return client.status.has_value();
+        },
+        30000));
+    const QStringList lines = client.out.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    ASSERT_EQ(lines.size(), 3) << client.out.toStdString();
+    std::set<std::uint64_t> graphs;
+    for (const QString& line : lines) {
+        EXPECT_NE(graphOf(line), 0u) << line.toStdString();
+        graphs.insert(graphOf(line));
+    }
+    EXPECT_EQ(graphs.size(), 3u);
+    EXPECT_EQ(gate.count(), 3u);
+    EXPECT_EQ(appliedOf(QStringLiteral("graph")).size(), 3);
 }
 
 TEST(GraphStrikes, AFileThatIsNotValidHoldsNoStrikes)
