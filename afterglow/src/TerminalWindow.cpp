@@ -3547,6 +3547,12 @@ void TerminalWindow::renderNow()
     const FrameResult frame = m_renderer->render(panes, shading, clear, chrome, m_chrome->serial());
     if (frame == FrameResult::Retry)
         scheduleRender();
+    // A lost device: the scripts whose graphs ran in the frames in flight
+    // possibly hung the GPU, and get a strike that outlasts this run.
+    if (frame == FrameResult::Failed) {
+        if (const std::vector<std::uint64_t> lost = m_renderer->takeDeviceLostGraphs(); !lost.empty())
+            m_scripts.strikeGraphs(lost);
+    }
     // Pointer maps arrive frames after their pack, size or values change:
     // what is under a pointer that stays still moves then.
     if (const std::uint64_t serial = m_renderer->pointerMapSerial(); serial != m_pointerMapSerial) {

@@ -159,7 +159,9 @@ any target of the socket. They take no --session or --pane:
                                         COLSxROWS cells
   signal CHANNEL VALUE                  set a shader signal (uSignal[CHANNEL], 0-7)
   notify TITLE [BODY...]                desktop notification from the pane
-  scripts                               show script and package diagnostics as JSON
+  scripts [--clear-strikes]             show script and package diagnostics as JSON, or
+                                        remove the render graph strikes of every script
+                                        and print the IDs of the scripts that had one
   open-directory PATH [--layout NAME]   open a directory, optionally with a saved layout
   projects                              list saved projects
   save-project NAME [--overwrite]       save the pane's window layout
@@ -1257,9 +1259,11 @@ int runCtl(int argc, char** argv)
         return 1;
     }
     if (command == QLatin1String("scripts")) {
+        const bool clearStrikes = takeFlag(QStringLiteral("--clear-strikes"));
         if (const auto error = extra(0))
             return usage(*error);
-        const auto result = client.call(QStringLiteral("scriptDiagnostics"), {});
+        const auto result =
+            client.call(clearStrikes ? QStringLiteral("clearGraphStrikes") : QStringLiteral("scriptDiagnostics"), {});
         if (!result)
             return 1;
         printJson(QJsonDocument(result->toArray()), QJsonDocument::Compact);

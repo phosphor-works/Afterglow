@@ -36,6 +36,10 @@
 
 `afterglow ctl scripts`
 
+- Let scripts make render graphs again after a lost GPU device:
+
+`afterglow ctl scripts --clear-strikes`
+
 - List saved projects:
 
 `afterglow ctl projects`

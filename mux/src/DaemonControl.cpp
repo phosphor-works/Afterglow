@@ -111,7 +111,7 @@ bool windowCall(std::string_view fn)
                  {"setTitle",   "signal",         "notify",      "runAction",         "newWindow",      "openDirectory",
                   "projects",   "saveProject",    "openProject", "scriptDiagnostics", "overlay",        "overlayInput",
                   "screenshot", "resizePane",     "scroll",      "setTabTitle",       "setWindowTitle", "setFontSize",
-                  "setOpacity", "setWindowState", "moveTab"});
+                  "setOpacity", "setWindowState", "moveTab",     "clearGraphStrikes"});
 }
 
 /// The longest name of a user variable, in bytes: as OSC 1337 SetUserVar

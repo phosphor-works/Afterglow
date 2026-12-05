@@ -1490,7 +1490,8 @@ The [creation example](../examples/scripts/create-and-title.luau) uses launch op
 
 ## Diagnostics
 
-`afterglow ctl scripts` reports `id`, `name`, `path`, `version`, `full_trust`, `permissions`, `status`, `error`, `disabled_reason`, `calls`, `handler_errors`, `effect_errors` and `last_error`.
+`afterglow ctl scripts` reports `id`, `name`, `path`, `version`, `full_trust`, `permissions`, `status`, `error`, `disabled_reason`, `graph_strike`, `calls`, `handler_errors`, `effect_errors` and `last_error`.
+`graph_strike` tells why a script cannot make render graphs: the GPU device was lost while its graphs ran. Afterglow keeps the strike in `~/.local/state/phosphor-works/afterglow/graph-strikes.json`, also after a restart. The strike goes when the source of the script changes, or when you run `afterglow ctl scripts --clear-strikes`. Else it is empty.
 `full_trust` and `permissions` are the grant of a loaded script, as `afterglow.host` gives it (see [permissions](PACKAGES.md#permissions)).
 `error` is the load error of a `failed` or `last-good` script, why a script is `superseded`, or why a script is `disabled`. Else it is empty.
 For a `disabled` script whose file changed and does not load, `error` is the load error. `disabled_reason` always tells why a script was disabled.

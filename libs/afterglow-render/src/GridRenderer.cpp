@@ -36,6 +36,7 @@
 #include <memory>
 #include <numeric>
 #include <optional>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -1262,6 +1263,10 @@ void WindowRenderer::setPaneChains(std::uint32_t pane, PaneShaderChains chains)
 
 void WindowRenderer::endGraph(std::uint64_t graph)
 {
+    m_graphTime.forget(graph);
+    std::erase_if(m_graphTimeChanges, [graph](const GraphTimePolicy::Change& change) {
+        return change.graph == graph;
+    });
     if (!m_post)
         return;
     m_post->endGraph(graph);
@@ -1287,6 +1292,70 @@ std::map<QString, QByteArray> WindowRenderer::graphReadbacks(std::uint64_t graph
 std::vector<PostChain::GraphMemoryChange> WindowRenderer::takeGraphMemoryChanges()
 {
     return m_post ? m_post->takeGraphMemoryChanges() : std::vector<PostChain::GraphMemoryChange>{};
+}
+
+std::vector<GraphTimePolicy::Change> WindowRenderer::takeGraphTimeChanges()
+{
+    return std::exchange(m_graphTimeChanges, {});
+}
+
+void WindowRenderer::resumeGraph(std::uint64_t graph)
+{
+    m_graphTime.resume(graph);
+    if (m_post)
+        m_post->setStoppedGraphs(m_graphTime.stoppedGraphs());
+}
+
+std::vector<std::uint64_t> WindowRenderer::takeDeviceLostGraphs()
+{
+    return std::exchange(m_deviceLostGraphs, {});
+}
+
+WindowRenderer::GraphFrame WindowRenderer::takeGraphFrame()
+{
+    GraphFrame frame;
+    frame.recorded = true;
+    frame.at = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (m_post)
+        frame.graphs = m_post->takeGraphsRan();
+    return frame;
+}
+
+void WindowRenderer::beginGraphFrame(std::array<GraphFrame, 3>& frames, int slot, double gpuSeconds)
+{
+    // The GPU time of the frame that this slot held before, which the begin
+    // of the frame waited for. The GPU time policy of graphs counts it with
+    // the graphs that ran in that frame.
+    if (m_gpuTimingEnabled)
+        m_completedGpuSeconds = gpuSeconds;
+    GraphFrame& completed = frames[std::size_t(slot) % frames.size()];
+    if (completed.recorded)
+        countGraphFrame(completed, gpuSeconds);
+    completed = {};
+    if (m_post)
+        m_post->setStoppedGraphs(m_graphTime.stoppedGraphs());
+}
+
+void WindowRenderer::countGraphFrame(const GraphFrame& frame, double gpuSeconds)
+{
+    const std::vector<std::uint64_t> window = m_post ? m_post->scriptGraphs() : std::vector<std::uint64_t>{};
+    const std::vector<GraphTimePolicy::Change> changes =
+        m_graphTime.add({frame.at, gpuSeconds, frame.graphs}, window, m_device.graphTimeLimits());
+    for (const GraphTimePolicy::Change& change : changes) {
+        if (change.ended) {
+            qCInfo(lcRender) << "Graph" << change.graph << "was suspended for GPU time" << GraphTimePolicy::StrikeCount
+                             << "times in" << GraphTimePolicy::StrikeSeconds << "s: it ends";
+            // Its program can stay in a chain until its owner ends it: the
+            // policy keeps it stopped, with no state.
+            if (m_post)
+                m_post->endGraph(change.graph);
+        } else {
+            qCInfo(lcRender) << "Graph" << change.graph
+                             << "is suspended for GPU time: the newest frame of its window took" << gpuSeconds * 1000
+                             << "ms";
+        }
+        m_graphTimeChanges.push_back(change);
+    }
 }
 
 void WindowRenderer::releaseUnusedPost()
@@ -1789,16 +1858,20 @@ WindowRenderer::FrameResult WindowRenderer::render(const std::vector<Pane>& pane
         return FrameResult::Failed;
     }
     FrameResult result = FrameResult::Failed;
+    int frameSlot = -1;
+    bool deviceLost = false;
     // A failure that repeats every frame (a lost device) is logged once, until
     // a frame presents again.
-    auto failed = [this](const char* call, QRhi::FrameOpResult r) {
+    auto failed = [this, &deviceLost](const char* call, QRhi::FrameOpResult r) {
+        if (r == QRhi::FrameOpDeviceLost)
+            deviceLost = true;
         if (!std::exchange(m_frameFailureLogged, true))
             qCWarning(lcRender, "Vulkan %s failed: %s", call, frameOpName(r));
     };
     QRhi* rhi = m_device.rhi();
     Target target;
     target.size = m_swapChain->currentPixelSize();
-    target.begin = [this, rhi, &target, &result, &failed]() -> QRhiCommandBuffer* {
+    target.begin = [this, rhi, &target, &result, &failed, &frameSlot]() -> QRhiCommandBuffer* {
         auto begin = [this, rhi] {
             const auto r = rhi->beginFrame(m_swapChain.get());
 #ifdef AFTERGLOW_QT_612_FRAME_RECOVERY
@@ -1832,8 +1905,8 @@ WindowRenderer::FrameResult WindowRenderer::render(const std::vector<Pane>& pane
         }
         target.size = m_swapChain->currentPixelSize();
         auto* cb = m_swapChain->currentFrameCommandBuffer();
-        if (m_gpuTimingEnabled)
-            m_completedGpuSeconds = cb->lastCompletedGpuTime();
+        frameSlot = rhi->currentFrameSlot();
+        beginGraphFrame(m_graphFrames, frameSlot, cb->lastCompletedGpuTime());
         return cb;
     };
     target.renderTarget = [this] {
@@ -1877,6 +1950,21 @@ WindowRenderer::FrameResult WindowRenderer::render(const std::vector<Pane>& pane
         };
     }
     renderTo(target, panes, docks, overlays, clearColor, overlayTexture, overlaySerial);
+    GraphFrame recorded = takeGraphFrame();
+    if (deviceLost && !std::exchange(m_deviceLost, true)) {
+        // The frames in flight and this one possibly hung the GPU: their
+        // scripts get a strike (GraphStrikes), which their owner writes.
+        std::set<std::uint64_t> graphs(recorded.graphs.begin(), recorded.graphs.end());
+        for (const GraphFrame& frame : m_graphFrames)
+            graphs.insert(frame.graphs.begin(), frame.graphs.end());
+        m_deviceLostGraphs.assign(graphs.begin(), graphs.end());
+        if (!m_deviceLostGraphs.empty())
+            qCWarning(lcRender) << "The GPU device was lost while" << m_deviceLostGraphs.size()
+                                << "script graphs ran in the frames in flight";
+        m_graphFrames = {};
+    } else if (frameSlot >= 0) {
+        m_graphFrames[std::size_t(frameSlot) % m_graphFrames.size()] = std::move(recorded);
+    }
     if (captures.empty()) {
         return result;
     }
@@ -1934,10 +2022,17 @@ QImage WindowRenderer::renderToImage(const QSize& size, const std::vector<Pane>&
     }
     QRhiReadbackResult readback;
     QRhiCommandBuffer* cb = nullptr;
+    int frameSlot = -1;
     Target target;
     target.size = size;
-    target.begin = [rhi, &cb]() -> QRhiCommandBuffer* {
-        return rhi->beginOffscreenFrame(&cb) == QRhi::FrameOpSuccess ? cb : nullptr;
+    target.begin = [this, rhi, &cb, &frameSlot]() -> QRhiCommandBuffer* {
+        if (rhi->beginOffscreenFrame(&cb) != QRhi::FrameOpSuccess)
+            return nullptr;
+        // As for the swapchain: the time is that of the offscreen frame
+        // that this slot held before.
+        frameSlot = rhi->currentFrameSlot();
+        beginGraphFrame(m_offscreenGraphFrames, frameSlot, cb->lastCompletedGpuTime());
+        return cb;
     };
     target.renderTarget = [this] {
         return m_offscreenTarget.get();
@@ -1954,6 +2049,9 @@ QImage WindowRenderer::renderToImage(const QSize& size, const std::vector<Pane>&
         rhi->endOffscreenFrame();
     };
     renderTo(target, panes, docks, overlays, clearColor, nullptr, 0);
+    GraphFrame recorded = takeGraphFrame();
+    if (frameSlot >= 0)
+        m_offscreenGraphFrames[std::size_t(frameSlot) % m_offscreenGraphFrames.size()] = std::move(recorded);
     return readbackImage(readback, false, false);
 }
 

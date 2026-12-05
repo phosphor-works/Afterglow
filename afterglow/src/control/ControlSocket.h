@@ -136,6 +136,9 @@ public:
     /// project that opens into a session answers later.
     Q_INVOKABLE void openProject(const QString& name, bool newInstance, const QString& mode);
     Q_INVOKABLE QVariantList scriptDiagnostics();
+    /// Removes the render graph strikes of every script, and gives the IDs
+    /// of the scripts that had one.
+    Q_INVOKABLE QStringList clearGraphStrikes();
     /// Runs @p argv over @p pane (0: the focused pane) and answers once it
     /// exits, with {exit_code, stdout, truncated}: stdout only with
     /// Control.allowReadText. @p options: stdin, capture (stdout, file or

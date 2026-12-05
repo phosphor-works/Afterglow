@@ -339,7 +339,8 @@ _afterglow_ctl()
     save-project) _afterglow_unused $pane --overwrite ;;
     open-project) _afterglow_unused --new "--into-session|--no-session" ;;
     watch) _afterglow_unused --text-changes ;;
-    scripts | projects) ;;
+    scripts) _afterglow_unused --clear-strikes ;;
+    projects) ;;
     *) _afterglow_unused $pane ;;
     esac
 }

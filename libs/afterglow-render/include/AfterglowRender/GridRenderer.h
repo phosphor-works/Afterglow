@@ -4,6 +4,7 @@
 #pragma once
 
 #include <AfterglowRender/LruCache.h>
+#include <AfterglowRender/GraphTimePolicy.h>
 #include <AfterglowRender/PostChain.h>
 #include <AfterglowRender/ShaderProgram.h>
 #include <AfterglowRender/afterglowrender_export.h>
@@ -432,6 +433,23 @@ public:
     /// The script graphs that stopped or started again for the memory limit
     /// since the last call (PostChain::takeGraphMemoryChanges()).
     std::vector<PostChain::GraphMemoryChange> takeGraphMemoryChanges();
+    /// The script graphs that the GPU time policy suspended or ended since
+    /// the last call, in order (GraphTimePolicy, GpuDevice::graphTimeLimits()).
+    /// A suspended graph keeps its state and shows its input until
+    /// resumeGraph(). An ended graph lost its state here, and does not run
+    /// again: its owner ends it (endGraph()).
+    std::vector<GraphTimePolicy::Change> takeGraphTimeChanges();
+    /// Starts script graph @p graph again after a suspension for GPU time.
+    void resumeGraph(std::uint64_t graph);
+    /// Whether the GPU time policy stops script graph @p graph here.
+    bool graphStopped(std::uint64_t graph) const
+    {
+        return m_graphTime.stopped(graph);
+    }
+    /// After a frame failed with a lost device: the script graphs that ran in
+    /// the frames in flight then, which possibly hung the GPU, in order of
+    /// ID. Given one time; nothing before a lost device.
+    std::vector<std::uint64_t> takeDeviceLostGraphs();
     /// The host keeps scheduling frames while this is true: an always-on
     /// shader animates, the scrollback count eases, the overview or a tab
     /// transition shows, or a pane effect moves. An overlay's fade is the
@@ -663,6 +681,29 @@ private:
     bool m_gpuTimingEnabled = false;
     bool m_frameFailureLogged = false;
     double m_completedGpuSeconds = 0;
+    /// The script graphs that ran in the frame of each frame slot that the
+    /// GPU has not completed, and when it was recorded: the GPU time of the
+    /// slot's next beginFrame is theirs.
+    struct GraphFrame
+    {
+        bool recorded = false;
+        double at = 0;
+        std::vector<std::uint64_t> graphs;
+    };
+    std::array<GraphFrame, 3> m_graphFrames;
+    std::array<GraphFrame, 3> m_offscreenGraphFrames; ///< of renderToImage(), which has slots of its own
+    GraphTimePolicy m_graphTime;
+    std::vector<GraphTimePolicy::Change> m_graphTimeChanges;
+    std::vector<std::uint64_t> m_deviceLostGraphs;
+    bool m_deviceLost = false;
+    /// At the begin of a frame in @p slot of @p frames: counts the frame
+    /// that the slot held before, with @p gpuSeconds, its GPU time.
+    void beginGraphFrame(std::array<GraphFrame, 3>& frames, int slot, double gpuSeconds);
+    /// Counts a completed frame for the GPU time policy, and applies what it
+    /// decides.
+    void countGraphFrame(const GraphFrame& frame, double gpuSeconds);
+    /// The script graphs that the frame records ran, stamped now.
+    GraphFrame takeGraphFrame();
     std::uint64_t m_submittedFrames = 0;
 
     struct PipelineSet

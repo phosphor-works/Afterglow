@@ -17,6 +17,7 @@ qt_add_library(AfterglowRender SHARED
     src/GraphReadback.h
     src/GraphCompiler.cpp
     src/GraphProgram.cpp
+    src/GraphTimePolicy.cpp
     src/GridRenderer.cpp
     src/PointerMap.cpp
     src/PointerMap.h
@@ -34,6 +35,7 @@ qt_add_library(AfterglowRender SHARED
     include/AfterglowRender/GraphCompiler.h
     include/AfterglowRender/GraphMemory.h
     include/AfterglowRender/GraphProgram.h
+    include/AfterglowRender/GraphTimePolicy.h
 )
 add_library(Afterglow::Render ALIAS AfterglowRender)
 
