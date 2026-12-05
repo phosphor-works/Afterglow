@@ -567,6 +567,13 @@ QVariantList ControlApi::scriptDiagnostics()
     return m_control.scriptDiagnostics();
 }
 
+QStringList ControlApi::clearGraphStrikes()
+{
+    QStringList cleared;
+    failed(m_control.clearGraphStrikes(cleared));
+    return cleared;
+}
+
 bool ControlApi::remoteCommandsEnabled()
 {
     return m_remote && m_remote->enabled();

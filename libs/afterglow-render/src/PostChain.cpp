@@ -515,6 +515,7 @@ void PostChain::endGraph(std::uint64_t graph)
     std::erase_if(m_graphMemoryChanges, [graph](const GraphMemoryChange& change) {
         return change.graph == graph;
     });
+    m_stoppedGraphs.erase(graph);
 }
 
 std::vector<std::uint64_t> PostChain::takeGraphResets()
@@ -544,6 +545,21 @@ std::map<QString, QByteArray> PostChain::graphReadbacks(std::uint64_t graph)
 std::vector<PostChain::GraphMemoryChange> PostChain::takeGraphMemoryChanges()
 {
     return std::exchange(m_graphMemoryChanges, {});
+}
+
+std::vector<std::uint64_t> PostChain::takeGraphsRan()
+{
+    const std::set<std::uint64_t> ran = std::exchange(m_graphsRan, {});
+    return {ran.begin(), ran.end()};
+}
+
+std::vector<std::uint64_t> PostChain::scriptGraphs() const
+{
+    std::set<std::uint64_t> graphs;
+    for (const auto& [key, state] : m_graphs)
+        if (key.owner == GraphStateKey::Owner::Script)
+            graphs.insert(key.id);
+    return {graphs.begin(), graphs.end()};
 }
 
 QRhiBuffer* PostChain::layoutStorage()
@@ -1581,6 +1597,10 @@ std::optional<PostChain::BufferInputs> PostChain::runGraph(RenderFrame& frame, c
                         std::uint64_t(std::uint32_t(chain)) << 32 | std::uint32_t(chainStep), pane ? region.pane : 0,
                         pane ? identitySnapshot : 0}
         : GraphStateKey{GraphStateKey::Owner::Script, scope, graph.id(), pane ? region.pane : 0, 0};
+    // A script graph that the GPU time policy stopped shows its input. Its
+    // state stays for the step that resumes it.
+    if (!pack && m_stoppedGraphs.contains(graph.id()))
+        return std::nullopt;
     std::unique_ptr<GraphState>& slot = m_graphs[key];
     // A pack's state belongs to its program: another program at the step
     // starts from zeros.
@@ -2116,6 +2136,8 @@ std::optional<PostChain::BufferInputs> PostChain::runGraph(RenderFrame& frame, c
     if (step) {
         state.stepped = m_frame;
         state.step = state.frame;
+        if (!pack)
+            m_graphsRan.insert(graph.id());
         auto* cb = frame.commands();
         // Zeros into the buffers with clear = "frame", before the uploads of
         // this step: those wait in the staged batch for the first pass.

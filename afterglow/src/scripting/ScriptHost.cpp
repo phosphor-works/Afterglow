@@ -875,6 +875,101 @@ void ScriptHost::setStateDirectory(const QString& directory)
     m_stateDirectory = directory;
 }
 
+void ScriptHost::setGraphStrikesFile(const QString& path)
+{
+    m_graphStrikes = GraphStrikes(path);
+    m_graphStrikesLoaded = false;
+}
+
+void ScriptHost::setGraphOwner(std::uint64_t graph, const QString& script)
+{
+    m_graphOwners.insert(graph, script);
+}
+
+void ScriptHost::forgetGraphOwner(std::uint64_t graph)
+{
+    m_graphOwners.remove(graph);
+}
+
+void ScriptHost::strikeGraphs(const std::vector<std::uint64_t>& graphs)
+{
+    QStringList ids;
+    for (const std::uint64_t graph : graphs)
+        if (const auto owner = m_graphOwners.constFind(graph); owner != m_graphOwners.cend() && !ids.contains(*owner))
+            ids << *owner;
+    strikeScripts(ids);
+}
+
+void ScriptHost::strikeScripts(const QStringList& ids)
+{
+    QHash<QString, QByteArray> sources;
+    for (const ScriptPtr& script : m_scripts)
+        if (ids.contains(script->id))
+            sources.insert(script->id, GraphStrikes::sourceHash(script->source));
+    if (sources.isEmpty())
+        return;
+    // The strike must survive this run: the device is gone, and so possibly
+    // is the process soon.
+    if (!m_graphStrikesLoaded) {
+        if (const QString error = m_graphStrikes.load(); !error.isEmpty())
+            qCWarning(lcScripts).noquote() << "Render graph strikes:" << error;
+        m_graphStrikesLoaded = true;
+    }
+    const QString error = m_graphStrikes.add(sources, QDateTime::currentDateTimeUtc());
+    QStringList struck = sources.keys();
+    struck.sort();
+    qCWarning(lcScripts).noquote() << "The GPU device was lost while the render graphs of"
+                                   << struck.join(QStringLiteral(", "))
+                                   << "ran: they cannot make graphs until their source changes";
+    if (!error.isEmpty())
+        qCWarning(lcScripts).noquote() << "Render graph strikes:" << error;
+}
+
+QString ScriptHost::graphStrike(const QString& id) const
+{
+    const auto script = std::find_if(m_scripts.begin(), m_scripts.end(), [&id](const ScriptPtr& s) {
+        return s->id == id;
+    });
+    if (script == m_scripts.end())
+        return {};
+    const auto strike = m_graphStrikes.strike(id, GraphStrikes::sourceHash((*script)->source));
+    if (!strike)
+        return {};
+    return QStringLiteral(
+               "%1 has a strike: the GPU device was lost at %2 while its render graphs ran. It can make "
+               "graphs again when its source changes, or after afterglow ctl scripts --clear-strikes")
+        .arg(id, strike->at.toString(Qt::ISODate));
+}
+
+QString ScriptHost::clearGraphStrikes(QStringList* cleared)
+{
+    // Strikes that the file holds count too when no scan read it yet.
+    if (!m_graphStrikesLoaded) {
+        static_cast<void>(m_graphStrikes.load());
+        m_graphStrikesLoaded = true;
+    }
+    return m_graphStrikes.clear(cleared);
+}
+
+void ScriptHost::pruneGraphStrikes()
+{
+    if (!m_graphStrikesLoaded) {
+        if (const QString error = m_graphStrikes.load(); !error.isEmpty())
+            qCWarning(lcScripts).noquote() << "Render graph strikes:" << error;
+        m_graphStrikesLoaded = true;
+    }
+    if (m_graphStrikes.strikes().empty())
+        return;
+    QHash<QString, QByteArray> sources;
+    for (const ScriptPtr& script : m_scripts)
+        sources.insert(script->id, GraphStrikes::sourceHash(script->source));
+    QStringList dropped;
+    if (const QString error = m_graphStrikes.prune(sources, &dropped); !error.isEmpty())
+        qCWarning(lcScripts).noquote() << "Render graph strikes:" << error;
+    for (const QString& id : dropped)
+        qCInfo(lcScripts).noquote() << id << "changed: its render graph strike goes";
+}
+
 void ScriptHost::setSearchPaths(const QStringList& dirs)
 {
     m_searchPaths = dirs;
@@ -1248,6 +1343,8 @@ QStringList ScriptHost::performScan(const QStringList& directories)
             retire(script);
     }
     m_scripts = std::move(loaded);
+    // Before on_load: a script that changed can make graphs in it.
+    pruneGraphStrikes();
     // A package's packs exist before its on_load effects run, which may use them.
     publishPackageShaders();
     // Iterates a copy: an on_load effect can rescan, or turn scripting off.
@@ -1560,6 +1657,7 @@ QVariantList ScriptHost::diagnostics() const
                                    ? m_loadErrors.value(script->path)
                                    : script->disabledReason},
                               {QStringLiteral("disabled_reason"), script->disabledReason},
+                              {QStringLiteral("graph_strike"), graphStrike(script->id)},
                               {QStringLiteral("calls"), script->calls},
                               {QStringLiteral("handler_errors"), script->handlerErrors},
                               {QStringLiteral("effect_errors"), script->effectErrors},

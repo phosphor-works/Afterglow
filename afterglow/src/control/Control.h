@@ -210,6 +210,17 @@ public:
     {
         return m_scriptDiagnostics ? m_scriptDiagnostics() : QVariantList{};
     }
+    /// Removes the render graph strikes of every script (GraphStrikes):
+    /// @p cleared gets the IDs of the scripts that had one. Returns an error.
+    using GraphStrikeClearer = std::function<QString(QStringList& cleared)>;
+    void setGraphStrikeClearer(GraphStrikeClearer clear)
+    {
+        m_clearGraphStrikes = std::move(clear);
+    }
+    QString clearGraphStrikes(QStringList& cleared) const
+    {
+        return m_clearGraphStrikes ? m_clearGraphStrikes(cleared) : QString();
+    }
     QStringList projectNames() const;
     QString saveProject(quint32 pane, const QString& name, bool overwrite, QVariantMap& result);
     /// Who owns the overlays and the inputs of @p client of the session that
@@ -807,6 +818,7 @@ private:
     SessionLinkShower m_showSessionLink;
     ScriptCommandRunner m_scriptCommands;
     std::function<QVariantList()> m_scriptDiagnostics;
+    GraphStrikeClearer m_clearGraphStrikes;
     bool m_noticesEnded = false;
     QList<QPointer<TerminalWindow>> m_windows;
     QPointer<TerminalWindow> m_lastActive;

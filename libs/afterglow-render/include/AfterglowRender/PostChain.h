@@ -295,6 +295,18 @@ public:
     };
     /// The changes since the last call, in order.
     std::vector<GraphMemoryChange> takeGraphMemoryChanges();
+    /// The script graphs that do not run (GraphTimePolicy: suspended or
+    /// ended for GPU time). Their steps show their inputs, and their state
+    /// stays.
+    void setStoppedGraphs(std::set<std::uint64_t> graphs)
+    {
+        m_stoppedGraphs = std::move(graphs);
+    }
+    /// The script graphs whose passes ran since the last call, in order of
+    /// ID: the work of the frames that the GPU time policy counts.
+    std::vector<std::uint64_t> takeGraphsRan();
+    /// The script graphs that keep state here, in order of ID.
+    std::vector<std::uint64_t> scriptGraphs() const;
     /// Audio capture feeds a chain that runs this frame.
     bool audioReactive() const;
     bool readsScrollback() const
@@ -621,6 +633,8 @@ private:
     /// The writes that wait for the next step of each script graph.
     std::map<std::uint64_t, std::vector<GraphBufferWrite>> m_graphWrites;
     std::vector<GraphMemoryChange> m_graphMemoryChanges;
+    std::set<std::uint64_t> m_stoppedGraphs;
+    std::set<std::uint64_t> m_graphsRan;
     struct CachedTexture
     {
         std::unique_ptr<QRhiTexture> texture;

@@ -2234,6 +2234,25 @@ TEST_F(ConfigTest, TheCacheOfScriptGraphStagesHasADefaultAndARange)
     EXPECT_EQ(huge.settings().scriptGraphCacheEntries, 4096);
 }
 
+TEST_F(ConfigTest, TheGpuTimeOfScriptGraphsHasDefaultsAndRanges)
+{
+    SettingsStore defaults(write(QStringLiteral("default.json"), "{}"));
+    EXPECT_EQ(defaults.settings().scriptGraphGpuBudget, 8);
+    EXPECT_EQ(defaults.settings().scriptGraphGpuFrameLimit, 100);
+    SettingsStore given(
+        write(QStringLiteral("given.json"), R"({"Scripts": {"graphGpuBudget": 5, "graphGpuFrameLimit": 250}})"));
+    EXPECT_EQ(given.settings().scriptGraphGpuBudget, 5);
+    EXPECT_EQ(given.settings().scriptGraphGpuFrameLimit, 250);
+    SettingsStore low(
+        write(QStringLiteral("low.json"), R"({"Scripts": {"graphGpuBudget": 0, "graphGpuFrameLimit": 1}})"));
+    EXPECT_EQ(low.settings().scriptGraphGpuBudget, 1);
+    EXPECT_EQ(low.settings().scriptGraphGpuFrameLimit, 20);
+    SettingsStore high(
+        write(QStringLiteral("high.json"), R"({"Scripts": {"graphGpuBudget": 1000, "graphGpuFrameLimit": 60000}})"));
+    EXPECT_EQ(high.settings().scriptGraphGpuBudget, 100);
+    EXPECT_EQ(high.settings().scriptGraphGpuFrameLimit, 5000);
+}
+
 TEST_F(ConfigTest, OverlayTransitionAndFadeDefaultsOverridesAndClamps)
 {
     SettingsStore defaults(write(QStringLiteral("default.json"), "{}"));

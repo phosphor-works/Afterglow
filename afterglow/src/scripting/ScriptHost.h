@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "GraphStrikes.h"
 #include "ScriptPackage.h"
 #include "ScriptPermissions.h"
 
@@ -15,6 +16,7 @@
 #include <QStringList>
 #include <QVariantMap>
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -263,6 +265,28 @@ public:
     /// A test hook: the application relies on the file watches.
     void reload();
 
+    /// The file of render graph strikes (GraphStrikes::defaultPath()). The
+    /// first scan reads it: a strike from an earlier run applies from the
+    /// start. Set it before scripts are enabled.
+    void setGraphStrikesFile(const QString& path);
+    /// Script @p script owns render graph @p graph: a lost device gives the
+    /// script a strike when the graph ran then (strikeGraphs()). The graph
+    /// effects record each graph that they make, and forget it when it ends.
+    void setGraphOwner(std::uint64_t graph, const QString& script);
+    void forgetGraphOwner(std::uint64_t graph);
+    /// The GPU device was lost while @p graphs ran: their scripts get a
+    /// strike. A graph with no owner here gives none.
+    void strikeGraphs(const std::vector<std::uint64_t>& graphs);
+    /// Gives each loaded script of @p ids a strike, with the hash of its
+    /// source now.
+    void strikeScripts(const QStringList& ids);
+    /// Why script @p id cannot make render graphs: its strike, for the
+    /// source that it has now. Empty with no strike.
+    QString graphStrike(const QString& id) const;
+    /// Removes every strike (afterglow ctl scripts --clear-strikes). @p cleared
+    /// gets the IDs that had one. Returns the error of the file.
+    QString clearGraphStrikes(QStringList* cleared = nullptr);
+
     /// The loaded scripts' ids. A test hook; users see diagnostics().
     QStringList scriptIds() const;
     QVariantList diagnostics() const;
@@ -474,6 +498,12 @@ private:
     /// all approved (path -> the permissions to approve).
     QMap<QString, QStringList> m_needsApproval;
     QString m_stateDirectory;
+    GraphStrikes m_graphStrikes;
+    bool m_graphStrikesLoaded = false;
+    QHash<std::uint64_t, QString> m_graphOwners;
+    /// Reads the strike file at the first scan, and drops the strikes of
+    /// loaded scripts whose source changed.
+    void pruneGraphStrikes();
     mutable QMap<QString, QString> m_loadErrors;
     /// What the last scan learned about a source it did not keep: why it
     /// failed, or which id it has when another script took that id. A rescan

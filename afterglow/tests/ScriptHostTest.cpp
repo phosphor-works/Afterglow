@@ -155,6 +155,7 @@ protected:
         host = std::make_unique<ScriptHost>(c);
         // Beside the configuration in production, so outside the search path.
         host->setStateDirectory(stateDir.path());
+        host->setGraphStrikesFile(stateDir.filePath(QStringLiteral("graph-strikes.json")));
         QObject::connect(host.get(), &ScriptHost::effectApplied, host.get(),
                          [this](const QString&, const QVariantMap& e, const QString& error) {
                              rec.results.append({e, error});
@@ -417,6 +418,103 @@ return s
     EXPECT_TRUE(commands[1].palette.isEmpty()); // in neither the palette nor the menu
     EXPECT_EQ(commands[1].title(), QStringLiteral("greeter read-list"));
     EXPECT_TRUE(commands[1].input);
+}
+
+// A lost device while a script's graphs ran gives the script a strike in
+// the file. The next start (a new host) reads it, and the script cannot make
+// graphs. A change of its source, or --clear-strikes, takes it away.
+TEST_F(ScriptHostTest, ALostDeviceGivesTheScriptsOfItsGraphsAStrikeThatOutlastsARestart)
+{
+    WRITE(user, QStringLiteral("glow.luau"), "return { metadata = { id = \"glow\" } }\n");
+    WRITE(user, QStringLiteral("calm.luau"), "return { metadata = { id = \"calm\" } }\n");
+    host->setEnabled(true);
+    ASSERT_EQ(host->scriptIds().size(), 2);
+    host->setGraphOwner(41, QStringLiteral("glow"));
+    host->setGraphOwner(42, QStringLiteral("calm"));
+    host->forgetGraphOwner(42); // its graph ended before the device was lost
+    EXPECT_TRUE(host->graphStrike(QStringLiteral("glow")).isEmpty());
+    // Graph 43 has no owner: nothing for it.
+    host->strikeGraphs({41, 42, 43});
+    EXPECT_TRUE(host->graphStrike(QStringLiteral("glow")).contains(QStringLiteral("--clear-strikes")));
+    EXPECT_TRUE(host->graphStrike(QStringLiteral("calm")).isEmpty());
+    const QString file = stateDir.filePath(QStringLiteral("graph-strikes.json"));
+    ASSERT_TRUE(QFileInfo::exists(file));
+
+    // The next start: a new host reads the file at its first scan.
+    makeHost(callbacks);
+    host->setEnabled(true);
+    EXPECT_FALSE(host->graphStrike(QStringLiteral("glow")).isEmpty());
+    const auto strikeOf = [this](const QString& id) {
+        for (const QVariant& entry : host->diagnostics())
+            if (entry.toMap().value(QStringLiteral("id")) == id)
+                return entry.toMap().value(QStringLiteral("graph_strike")).toString();
+        return QStringLiteral("no script");
+    };
+    EXPECT_FALSE(strikeOf(QStringLiteral("glow")).isEmpty());
+    EXPECT_TRUE(strikeOf(QStringLiteral("calm")).isEmpty());
+
+    // A change of the source takes the strike away, from the file too.
+    WRITE(user, QStringLiteral("glow.luau"), "return { metadata = { id = \"glow\" } } -- fixed\n");
+    host->reload();
+    EXPECT_TRUE(host->graphStrike(QStringLiteral("glow")).isEmpty());
+    EXPECT_FALSE(QFileInfo::exists(file));
+
+    // --clear-strikes removes each strike and the file.
+    host->strikeScripts({QStringLiteral("glow"), QStringLiteral("calm"), QStringLiteral("absent")});
+    EXPECT_FALSE(host->graphStrike(QStringLiteral("calm")).isEmpty());
+    QStringList cleared;
+    EXPECT_TRUE(host->clearGraphStrikes(&cleared).isEmpty());
+    cleared.sort();
+    EXPECT_EQ(cleared, (QStringList{QStringLiteral("calm"), QStringLiteral("glow")}));
+    EXPECT_TRUE(host->graphStrike(QStringLiteral("glow")).isEmpty());
+    EXPECT_FALSE(QFileInfo::exists(file));
+}
+
+// The strike of a script that does not load stays: the script can come back
+// unchanged.
+TEST_F(ScriptHostTest, TheStrikeOfAScriptThatDoesNotLoadStays)
+{
+    WRITE(user, QStringLiteral("glow.luau"), "return { metadata = { id = \"glow\" } }\n");
+    host->setEnabled(true);
+    host->strikeScripts({QStringLiteral("glow")});
+    ASSERT_TRUE(QFile::remove(user.filePath(QStringLiteral("glow.luau"))));
+    host->reload();
+    EXPECT_TRUE(host->scriptIds().isEmpty());
+    WRITE(user, QStringLiteral("glow.luau"), "return { metadata = { id = \"glow\" } }\n");
+    host->reload();
+    EXPECT_FALSE(host->graphStrike(QStringLiteral("glow")).isEmpty());
+}
+
+TEST(GraphStrikes, AFileThatIsNotValidHoldsNoStrikes)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("state/graph-strikes.json"));
+    GraphStrikes strikes(path);
+    // No file: no strikes, and no error.
+    EXPECT_TRUE(strikes.load().isEmpty());
+    EXPECT_TRUE(strikes.strikes().empty());
+    const QByteArray hash = GraphStrikes::sourceHash("return {}");
+    EXPECT_EQ(hash.size(), 64);
+    const QDateTime at = QDateTime::fromString(QStringLiteral("2026-12-04T10:00:00Z"), Qt::ISODate);
+    EXPECT_TRUE(strikes.add({{QStringLiteral("glow"), hash}}, at).isEmpty());
+    GraphStrikes again(path);
+    EXPECT_TRUE(again.load().isEmpty());
+    ASSERT_TRUE(again.strike(QStringLiteral("glow"), hash));
+    EXPECT_EQ(again.strike(QStringLiteral("glow"), hash)->at, at);
+    // A strike is for one source.
+    EXPECT_FALSE(again.strike(QStringLiteral("glow"), GraphStrikes::sourceHash("return { }")));
+    // An entry with a hash that no source has holds no strike.
+    for (const QByteArray& text :
+         {QByteArray("not json"), QByteArray("[]"), QByteArray(R"({"scripts": {"glow": {"source": "abc"}}})")}) {
+        QFile file(path);
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        file.write(text);
+        file.close();
+        GraphStrikes broken(path);
+        static_cast<void>(broken.load());
+        EXPECT_TRUE(broken.strikes().empty()) << text.constData();
+    }
 }
 
 TEST_F(ScriptHostTest, ManifestCommandsAreChecked)

@@ -81,10 +81,11 @@ MuxClient::ControlAnswer failed(const QString& error, const QString& code = {})
 /// scripts or the screen of this computer.
 bool localOnly(const QString& fn)
 {
-    static const QStringList Names{
-        QStringLiteral("overlay"),     QStringLiteral("overlayInput"),  QStringLiteral("screenshot"),
-        QStringLiteral("newWindow"),   QStringLiteral("openDirectory"), QStringLiteral("openProject"),
-        QStringLiteral("saveProject"), QStringLiteral("projects"),      QStringLiteral("scriptDiagnostics")};
+    static const QStringList Names{QStringLiteral("overlay"),           QStringLiteral("overlayInput"),
+                                   QStringLiteral("screenshot"),        QStringLiteral("newWindow"),
+                                   QStringLiteral("openDirectory"),     QStringLiteral("openProject"),
+                                   QStringLiteral("saveProject"),       QStringLiteral("projects"),
+                                   QStringLiteral("scriptDiagnostics"), QStringLiteral("clearGraphStrikes")};
     return Names.contains(fn);
 }
 
@@ -218,6 +219,12 @@ MuxClient::ControlAnswer answerNow(Control& control, TerminalWindow& window, con
         return {QJsonArray::fromStringList(control.projectNames()), {}};
     if (fn == QLatin1String("scriptDiagnostics"))
         return {QJsonArray::fromVariantList(control.scriptDiagnostics()), {}};
+    if (fn == QLatin1String("clearGraphStrikes")) {
+        QStringList cleared;
+        if (const QString error = control.clearGraphStrikes(cleared); !error.isEmpty())
+            return failed(error);
+        return {QJsonArray::fromStringList(cleared), {}};
+    }
 
     // The calls on a pane: the daemon named one of its session.
     Pane* pane = paneAt(window, args, 0);

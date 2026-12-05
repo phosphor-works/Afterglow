@@ -356,7 +356,8 @@ _afterglow_ctl() {
     open-project) _arguments '--new[launch the layout again]' '(--no-session)--into-session[open into a mux session]' '(--into-session)--no-session[open into a window]' '1:name:' ;;
     action) _arguments $pane '1:action:_afterglow_actions' ;;
     watch) _arguments '--text-changes[print textChanged too]' ;;
-    scripts|projects) ;;
+    scripts) _arguments '--clear-strikes[remove the render graph strikes of every script]' ;;
+    projects) ;;
     *) _arguments $pane ;;
     esac
 }

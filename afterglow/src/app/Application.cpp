@@ -72,6 +72,13 @@ QJsonObject withoutCommands(QJsonObject tree)
     return tree;
 }
 
+/// Scripts.graphGpuBudget and Scripts.graphGpuFrameLimit, in seconds.
+AfterglowRender::GraphTimeLimits graphTimeLimits(const Settings& settings)
+{
+    return {.frameSeconds = settings.scriptGraphGpuFrameLimit / 1000.0,
+            .budgetSeconds = settings.scriptGraphGpuBudget / 1000.0};
+}
+
 } // namespace
 
 /// What came of the calls of a session window's attach that wait for the
@@ -189,6 +196,7 @@ Application::Application(InstanceSocket& socket, const QString& configPath, cons
     AfterglowRender::ShaderProgram::setScriptBakeCache(PhosphorPaths::appCacheDir() + QStringLiteral("/script-shaders"),
                                                        m_settings.settings().scriptGraphCacheEntries);
     m_device.setGraphCompute(m_settings.settings().shaderCompute);
+    m_device.setGraphTimeLimits(graphTimeLimits(m_settings.settings()));
     AfterglowRender::ShaderProgram::setGraphLoopLimit(std::uint32_t(m_settings.settings().scriptGraphLoopLimit));
     // Panes that leave a session's window go to a new session, in a window
     // of its own, and a project's session whose window closed gets a new
@@ -261,6 +269,9 @@ Application::Application(InstanceSocket& socket, const QString& configPath, cons
     m_control.setScriptDiagnostics([this] {
         return m_scripts.diagnostics();
     });
+    m_control.setGraphStrikeClearer([this](QStringList& cleared) {
+        return m_scripts.clearGraphStrikes(&cleared);
+    });
     const QString ownScripts = QFileInfo(m_settings.path()).absolutePath() + QStringLiteral("/scripts");
     QStringList scriptPaths{ownScripts};
     if (scriptDirectories == ScriptDirectories::System) {
@@ -314,6 +325,7 @@ Application::Application(InstanceSocket& socket, const QString& configPath, cons
             m_device.setFontSpec(m_settings.settings().font);
         }
         m_device.setGraphCompute(m_settings.settings().shaderCompute);
+        m_device.setGraphTimeLimits(graphTimeLimits(m_settings.settings()));
         AfterglowRender::ShaderProgram::setGraphLoopLimit(std::uint32_t(m_settings.settings().scriptGraphLoopLimit));
         AfterglowRender::ShaderProgram::setScriptBakeCache(AfterglowRender::ShaderProgram::scriptBakeCache(),
                                                            m_settings.settings().scriptGraphCacheEntries);
@@ -593,6 +605,7 @@ Application::~Application()
     // The scripts go before Control: its callbacks into them must not outlive them.
     m_control.setScriptCommandRunner({});
     m_control.setScriptDiagnostics({});
+    m_control.setGraphStrikeClearer({});
     // Nor its callbacks into this object, which open windows.
     m_control.setSessionWindowOpener({});
     m_control.setSessionLinkShower({});

@@ -1190,6 +1190,18 @@ PhosphorConfig::Schema buildSchema()
                    "Loop iterations that one invocation of a shader of a script render graph can run, in all its "
                    "loops together. At the limit, each loop of the invocation ends, so a loop that never ends "
                    "cannot stop the GPU. A change applies to the graphs that compile after it.")),
+        intKey(QStringLiteral("graphGpuBudget"), d.scriptGraphGpuBudget, 1, 100,
+               QStringLiteral(
+                   "Milliseconds of GPU time that the frames of a window with script render graphs can take on "
+                   "average over one second. Above it, Afterglow suspends every graph of the window, when the "
+                   "window was below it in the second before its newest graph started. A suspended graph shows "
+                   "its input and keeps its state until its script updates it. A graph that is suspended 3 times "
+                   "in 60 seconds ends.")),
+        intKey(QStringLiteral("graphGpuFrameLimit"), d.scriptGraphGpuFrameLimit, 20, 5000,
+               QStringLiteral(
+                   "Milliseconds of GPU time that one frame of a window can take while script render graphs run "
+                   "in it. A slower frame suspends every graph of the window at once. All windows share the GPU, so "
+                   "a slow frame delays each of them.")),
         intKey(QStringLiteral("graphCacheEntries"), d.scriptGraphCacheEntries, 0, 4096,
                QStringLiteral(
                    "Compiled shader stages of script render graphs that Afterglow keeps in "
@@ -2682,6 +2694,8 @@ Settings SettingsStore::read()
     s.scriptCpuBudget = st.read<int>(ScriptsGroup, QStringLiteral("cpuBudget"));
     s.scriptGraphLoopLimit = st.read<int>(ScriptsGroup, QStringLiteral("graphLoopLimit"));
     s.scriptGraphCacheEntries = st.read<int>(ScriptsGroup, QStringLiteral("graphCacheEntries"));
+    s.scriptGraphGpuBudget = st.read<int>(ScriptsGroup, QStringLiteral("graphGpuBudget"));
+    s.scriptGraphGpuFrameLimit = st.read<int>(ScriptsGroup, QStringLiteral("graphGpuFrameLimit"));
     s.scriptsAllowAgentSessions = st.read<bool>(ScriptsGroup, QStringLiteral("allowAgentSessions"));
     s.scriptConfigs = objectEntries(ScriptsGroup, QStringLiteral("config"), QStringLiteral("option values"));
     s.scriptPackages.clear();

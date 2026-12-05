@@ -7662,6 +7662,193 @@ TEST_F(Render, TheWorstCaseOfTheLoopGuardsIsMeasured)
 
 namespace {
 
+/// A graph of @p passes compute passes of the largest size, whose
+/// invocations spin in nested loops until the loop limit, as in the worst
+/// case of the guards. Four passes are the invocations of one graph.
+GraphSpec spinGraph(int passes)
+{
+    constexpr std::uint32_t Groups = 65535, Local = 256;
+    GraphSpec spec;
+    spec.id = QStringLiteral("spin");
+    spec.buffers[QStringLiteral("sink")] = graphBuffer(16, "uint hits; uint pad[3];", 16, true);
+    for (int i = 0; i < passes; ++i) {
+        const QByteArray name = "spin" + QByteArray::number(i);
+        GraphPass spin = computePassOf(name.constData(),
+                                       "void pCompute(uvec3 id){\n"
+                                       "    uint x = id.x;\n"
+                                       "    for (;;) {\n"
+                                       "        for (;;) {\n"
+                                       "            for (;;) { x = x * 1664525u + 1013904223u; if (x == 0u) break; }\n"
+                                       "            if (x == 0u) break;\n"
+                                       "        }\n"
+                                       "        if (x == 0u) break;\n"
+                                       "    }\n"
+                                       "    atomicAdd(sink.hits, x & 1u);\n"
+                                       "}\n",
+                                       {Groups * Local, 1, 1}, {Local, 1, 1});
+        spin.writes = {QStringLiteral("sink")};
+        spec.passes.push_back(spin);
+    }
+    spec.passes.push_back(graphPassOf("show", "out", "vec4 pTerminal(vec2 uv){return vec4(0,1,0,1);}"));
+    return spec;
+}
+
+/// Sets the GPU time limits of the shared device back when it goes.
+struct TimeLimitsGuard
+{
+    ~TimeLimitsGuard()
+    {
+        s_device->setGraphTimeLimits({});
+    }
+};
+
+} // namespace
+
+// The GPU time policy, section 9.3 of the render graph RFC: a frame that
+// ran a graph and took more than 100 ms of GPU time suspends the graph. The
+// time of a frame comes when its slot begins the next frame, so the frames
+// in flight run the graph before the policy sees the first one. Then the
+// step shows its input, the graph keeps its state, and the window's frames
+// are fast again. The third suspension in 60 s ends it. The graph is the
+// invocations of one graph at the default loop limit, which took about 0.4 s
+// in a frame on an RX 9070 XT.
+TEST_F(Render, ASlowGraphIsSuspendedAndItsWindowRecoversItsFrameRate)
+{
+    const QImage plain = render("\x1b[?25l\x1b]11;rgb:00/00/80\x1b\\");
+    const QSize size(Cols * cw, Rows * ch);
+    WindowRenderer::Pane pane{&snapshot, {}};
+    pane.params.id = 1;
+    pane.params.rect = QRect(QPoint(0, 0), size);
+    renderer->setGpuTimingEnabled(true);
+    // The first frames of a renderer have no time yet.
+    for (int i = 0; i < 3; ++i)
+        renderer->renderToImage(size, {pane}, {}, 0xff000000u);
+    if (renderer->completedGpuSeconds() <= 0)
+        GTEST_SKIP() << "the device gives no GPU time";
+    const int inFlight = s_device->rhi()->resourceLimit(QRhi::FramesInFlight);
+    PaneShaderChains chains;
+    chains.pane = {guardedGraph(spinGraph(4), 33, ShaderProgram::DefaultGraphLoopLimit)};
+    ASSERT_TRUE(chains.pane.front());
+    renderer->setPaneChains(1, chains);
+    const QPoint inside = cellCenter(2, 2);
+    for (int suspension = 1; suspension <= GraphTimePolicy::StrikeCount; ++suspension) {
+        int ran = 0;
+        std::vector<GraphTimePolicy::Change> changes;
+        std::vector<double> times;
+        for (int i = 0; i < 8 && changes.empty(); ++i) {
+            const QImage image = renderer->renderToImage(size, {pane}, {}, 0xff000000u);
+            ran += image.pixel(inside) == qRgb(0, 255, 0) ? 1 : 0;
+            times.push_back(renderer->completedGpuSeconds());
+            changes = renderer->takeGraphTimeChanges();
+        }
+        EXPECT_EQ(changes, (std::vector<GraphTimePolicy::Change>{{33, suspension == GraphTimePolicy::StrikeCount}}));
+        EXPECT_TRUE(renderer->graphStopped(33));
+        // The frames in flight ran it, and the frame that saw the first one
+        // showed the input.
+        EXPECT_EQ(ran, inFlight);
+        EXPECT_GT(times.back(), 0.1);
+        // The time of the other frames in flight comes, and counts for
+        // nothing. Then the frames are fast.
+        for (int i = 0; i < inFlight + 3; ++i) {
+            EXPECT_PIXEL(renderer->renderToImage(size, {pane}, {}, 0xff000000u), inside, plain.pixel(inside));
+            times.push_back(renderer->completedGpuSeconds());
+            if (i >= inFlight - 1) {
+                EXPECT_LT(times.back(), 0.02);
+            }
+        }
+        EXPECT_TRUE(renderer->takeGraphTimeChanges().empty());
+        std::printf("suspension %d after %d frames that ran the graph, GPU times:", suspension, ran);
+        for (const double time : times)
+            std::printf(" %.5f", time);
+        std::printf("\n");
+        if (suspension < GraphTimePolicy::StrikeCount) {
+            // The state stays: the readback of the steps that ran is there.
+            const std::map<QString, QByteArray> readbacks = renderer->graphReadbacks(33);
+            ASSERT_TRUE(readbacks.contains(QStringLiteral("sink")));
+            EXPECT_GT(wordsOf(readbacks.at(QStringLiteral("sink"))).at(0), 0u);
+            renderer->resumeGraph(33);
+            EXPECT_FALSE(renderer->graphStopped(33));
+        }
+    }
+    // It ended: its state is gone, and it does not resume.
+    EXPECT_TRUE(renderer->graphReadbacks(33).empty());
+    renderer->resumeGraph(33);
+    EXPECT_PIXEL(renderer->renderToImage(size, {pane}, {}, 0xff000000u), inside, plain.pixel(inside));
+    EXPECT_TRUE(renderer->takeGraphTimeChanges().empty());
+    renderer->setPaneChains(1, {});
+    renderer->endGraph(33);
+    EXPECT_FALSE(renderer->graphStopped(33));
+}
+
+// The mean of section 9.3: a graph that keeps the window's frames over the
+// budget for one second, after a second below it, is suspended then. The
+// budget is half way between the frames with the graph and without it on
+// this GPU, so the test does not depend on the speed of the GPU.
+TEST_F(Render, AGraphOverTheBudgetIsSuspendedAfterOneSecond)
+{
+    render("\x1b[?25l");
+    const QSize size(Cols * cw, Rows * ch);
+    WindowRenderer::Pane pane{&snapshot, {}};
+    pane.params.id = 1;
+    pane.params.rect = QRect(QPoint(0, 0), size);
+    renderer->setGpuTimingEnabled(true);
+    // The first frame of a renderer has no time yet.
+    for (int i = 0; i < 3; ++i)
+        renderer->renderToImage(size, {pane}, {}, 0xff000000u);
+    if (renderer->completedGpuSeconds() <= 0)
+        GTEST_SKIP() << "the device gives no GPU time";
+    const TimeLimitsGuard restore;
+    const auto frames = [&](double seconds, std::vector<double>* times = nullptr) {
+        double sum = 0;
+        int count = 0;
+        const auto start = std::chrono::steady_clock::now();
+        while (std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < seconds) {
+            renderer->renderToImage(size, {pane}, {}, 0xff000000u);
+            sum += renderer->completedGpuSeconds();
+            ++count;
+            if (times)
+                times->push_back(renderer->completedGpuSeconds());
+            if (!renderer->takeGraphTimeChanges().empty())
+                break;
+        }
+        return count > 0 ? sum / count : 0.0;
+    };
+    // The GPU time of a frame with the graph, with no limit that applies.
+    s_device->setGraphTimeLimits({.frameSeconds = 10, .budgetSeconds = 10});
+    PaneShaderChains chains;
+    chains.pane = {guardedGraph(spinGraph(1), 34, 128)};
+    ASSERT_TRUE(chains.pane.front());
+    renderer->setPaneChains(1, chains);
+    renderer->renderToImage(size, {pane}, {}, 0xff000000u); // makes the pipelines
+    const double withGraph = frames(0.3);
+    renderer->setPaneChains(1, {});
+    renderer->endGraph(34);
+    // One second and more below the budget before the graph starts.
+    const double without = frames(1.2);
+    ASSERT_GT(withGraph, 4 * without) << "the graph is too light on this GPU";
+    const double budget = (withGraph + without) / 2;
+    s_device->setGraphTimeLimits({.frameSeconds = 10, .budgetSeconds = budget});
+    chains.pane = {guardedGraph(spinGraph(1), 35, 128)};
+    renderer->setPaneChains(1, chains);
+    const auto start = std::chrono::steady_clock::now();
+    std::vector<double> times;
+    frames(3, &times);
+    const double after = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    EXPECT_TRUE(renderer->graphStopped(35));
+    EXPECT_GE(after, GraphTimePolicy::MeanSeconds);
+    EXPECT_LT(after, GraphTimePolicy::MeanSeconds + 0.5);
+    std::printf(
+        "frames of %.5f s with the graph and %.5f s without it, a budget of %.5f s: suspended after %.3f s "
+        "and %zu frames\n",
+        withGraph, without, budget, after, times.size());
+    // The window's frames are below the budget again.
+    EXPECT_LT(frames(0.3), budget);
+    renderer->setPaneChains(1, {});
+    renderer->endGraph(35);
+}
+
+namespace {
+
 /// A script graph whose compile takes a long time: four passes of 60 KiB,
 /// near the 256 KiB of a graph. @p seed makes a source that no other compile
 /// baked.

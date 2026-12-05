@@ -283,6 +283,8 @@ function __afterglow_ctl
             contains -- --json $argv; or set -a offer --json\t'Print JSON'
         case watch
             contains -- --text-changes $argv; or set -a offer --text-changes\t'Print textChanged too'
+        case scripts
+            contains -- --clear-strikes $argv; or set -a offer --clear-strikes\t'Remove the render graph strikes'
         case run
             for flag in --timeout --tail --json
                 contains -- $flag $argv; or set -a offer $flag

@@ -434,6 +434,10 @@ struct Settings
     int scriptGraphLoopLimit = 4096;
     /// Compiled stages of script graphs that the cache of script stages keeps.
     int scriptGraphCacheEntries = 256;
+    /// Milliseconds of mean GPU time over one second of a window with script graphs (GraphTimeLimits).
+    int scriptGraphGpuBudget = 8;
+    /// Milliseconds of GPU time of one frame of a window while script graphs run in it.
+    int scriptGraphGpuFrameLimit = 100;
     /// Scripts.config: an object of options for each script or package ID,
     /// each at most MaxScriptConfigBytes of JSON, with no null option.
     QVariantMap scriptConfigs;

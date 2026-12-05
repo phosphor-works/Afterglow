@@ -350,6 +350,7 @@ Another number fails with `CALL_FAILED`.
 | `saveProject` | pane, name, overwrite | An object: the name and the window. When a pane has a command that a project cannot keep, the object also has `warnings`: those commands, which the project saves as the shell. |
 | `openProject` | name, new instance, mode | An object: the window and its panes. The mode is `session`, `window`, or empty for what the project says. Into a session, the object also has `session`, its name, and the answer comes when the window of the session opens. |
 | `scriptDiagnostics` | None | Script and package diagnostics |
+| `clearGraphStrikes` | None | The IDs of the scripts that had a render graph strike. Removes every strike, so that those scripts can make render graphs again. `afterglow ctl scripts --clear-strikes` calls it. |
 | `overlay` | pane, argv, options | An object: `exit_code`, `stdout` and `truncated`. See [overlays](#overlays). |
 | `screenshot` | pane, scope | An object: `png` (the PNG image in base64), `width` and `height` in device pixels. See [screenshots](#screenshots). |
 | `overlayInput` | input name, text, end | `true`. Standard input for an `overlay` of the connection, in parts. See [overlays](#overlays). |

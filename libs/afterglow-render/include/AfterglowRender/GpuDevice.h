@@ -7,6 +7,7 @@
 #include <AfterglowRender/GlyphCache.h>
 #include <AfterglowRender/GraphMemory.h>
 #include <AfterglowRender/GraphProgram.h>
+#include <AfterglowRender/GraphTimePolicy.h>
 #include <AfterglowRender/afterglowrender_export.h>
 
 #include <AfterglowVt/Graphics.h>
@@ -167,6 +168,16 @@ public:
     {
         m_graphCompute = on;
     }
+    /// The GPU time that the script graphs of each window may take
+    /// (Scripts.graphGpuBudget and Scripts.graphGpuFrameLimit).
+    const GraphTimeLimits& graphTimeLimits() const noexcept
+    {
+        return m_graphTimeLimits;
+    }
+    void setGraphTimeLimits(const GraphTimeLimits& limits) noexcept
+    {
+        m_graphTimeLimits = limits;
+    }
 
     /// Mono, low-to-high logarithmic spectrum (50 Hz–10 kHz), 64 bars.
     static constexpr int AudioBars = 64;
@@ -198,6 +209,7 @@ private:
     /// The limits of the device: none until it exists.
     GraphCaps m_graphCaps{.storagePerPass = 0, .compute = false};
     bool m_graphCompute = true;
+    GraphTimeLimits m_graphTimeLimits;
     VkDeviceMemory m_wakeMemory = VK_NULL_HANDLE;
     volatile std::uint32_t* m_wakeWord = nullptr;
     std::uint32_t m_wakeCount = 0;
