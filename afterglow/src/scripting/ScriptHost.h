@@ -458,6 +458,10 @@ private:
     /// then gives the program to the window. The result comes then.
     EffectResult startGraph(const ScriptPtr& script, ScriptGraphSpec spec, quint32 pane, quint64 run,
                             const QString& request, quint32 eventPane);
+    /// The graph_update effect after its checks: compiles @p spec on the
+    /// worker, then the window puts it in the place of live graph @p graph.
+    EffectResult updateGraph(const ScriptPtr& script, std::uint64_t graph, ScriptGraphSpec spec, const QString& request,
+                             quint32 eventPane);
     GraphDevice graphDevice() const;
     AfterglowRender::GraphCompiler& graphCompiler();
     QVariantMap state() const;
@@ -563,6 +567,9 @@ private:
         quint32 pane = 0;
         quint64 run = 0; ///< the command run whose end ends it, 0 for none
         bool live = false;
+        /// Where it runs: a graph_update keeps it there.
+        QString chain;
+        bool windowBackground = false;
     };
     std::map<std::uint64_t, Graph> m_graphs;
     std::function<GraphDevice()> m_graphDevice;

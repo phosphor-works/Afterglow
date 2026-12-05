@@ -104,6 +104,7 @@ const QHash<QString, QString>& effectTable()
         // A graph reads its own pane, as a pushed pack does.
         {QStringLiteral("graph"), {}},
         {QStringLiteral("graph_release"), {}},
+        {QStringLiteral("graph_update"), {}},
         {QStringLiteral("graph_caps"), {}},
         {QStringLiteral("read_text"), TerminalRead},
         {QStringLiteral("read_region"), TerminalRead},

@@ -186,7 +186,8 @@ ScriptHost::Callbacks scriptCallbacks(Control& control)
             || kind == QLatin1String("push_shader") || kind == QLatin1String("release_shader")
             || kind == QLatin1String("shader_presets") || kind == QLatin1String("shader_preset")
             || kind == QLatin1String("save_shader_preset") || kind == QLatin1String("scene_state")
-            || kind == QLatin1String("graph") || kind == QLatin1String("graph_release")) {
+            || kind == QLatin1String("graph") || kind == QLatin1String("graph_release")
+            || kind == QLatin1String("graph_update")) {
             QVariantMap data;
             const auto error = control.scriptShader(owner, pane, e, data);
             return {error, data, code(error, QStringLiteral("operation_failed"))};

@@ -1044,6 +1044,184 @@ return {
     EXPECT_EQ(appliedOf(QStringLiteral("graph")).size(), 3);
 }
 
+TEST_F(ScriptHostTest, AGraphUpdateCompilesThenTheWindowSwitchesTheProgramOfTheSameGraph)
+{
+    WRITE(user, QStringLiteral("rewire.luau"), GRAPH_HELPERS R"(
+local function result(data, err)
+    if err then return err.code .. " " .. err.message .. "\n" end
+    return "ok " .. table.concat(data.reset.targets, ",") .. "|" .. table.concat(data.reset.buffers, ",") .. "\n"
+end
+return {
+    metadata = { commands = {
+        make = { summary = "Make a graph" },
+        update = { summary = "Update a graph" },
+        three = { summary = "Three updates at once" },
+    } },
+    run_command = function(command, ev)
+        if command == "make" then
+            local data, err = afterglow.await(afterglow.graph(ev.pane, spec(), { lifetime = "script" }))
+            return afterglow.output(ev, show(data, err))
+        end
+        local id = tonumber(ev.args[1])
+        if command == "three" then
+            local results = afterglow.await_all({
+                afterglow.graph_update(id, spec()),
+                afterglow.graph_update(id, spec()),
+                afterglow.graph_update(id, spec("vec4 pTerminal(vec2 uv){ return vec4(1.0); }")),
+            })
+            local out = ""
+            for _, r in results do
+                out ..= result(r.data, r.error)
+            end
+            return afterglow.output(ev, out)
+        end
+        local how = ev.args[2]
+        local code = if how == "broken" then "vec4 pTerminal(vec2 uv){ return nothing; }" else nil
+        local extra = if how == "chain" then { chain = "background" }
+            elseif how == "compute" then { buffers = { b = { bytes = 16, layout = "uint n;" } } }
+            else nil
+        if how == "nospec" then
+            return afterglow.output(ev, result(afterglow.await(afterglow.graph_update(id, nil))))
+        end
+        return afterglow.output(ev, result(afterglow.await(afterglow.graph_update(id, spec(code, extra)))))
+    end,
+}
+)");
+    WRITE(user, QStringLiteral("other.luau"), GRAPH_HELPERS R"(
+return {
+    metadata = { commands = { update = { summary = "Update a graph" } } },
+    run_command = function(command, ev)
+        local data, err = afterglow.await(afterglow.graph_update(tonumber(ev.args[1]), spec()))
+        return afterglow.output(ev, if err then err.code .. "\n" else "ok\n")
+    end,
+}
+)");
+    bool refuse = false;
+    applyHook = [&refuse](const QVariantMap& e) {
+        if (e.value(QStringLiteral("kind")) == QLatin1String("graph_update")) {
+            if (refuse)
+                return ScriptHost::EffectResult{QStringLiteral("The graph needs 300 MiB"), {}, {}};
+            return ScriptHost::EffectResult{
+                {},
+                {{QStringLiteral("reset"),
+                  QVariantMap{{QStringLiteral("targets"), QVariantList{QStringLiteral("trail")}},
+                              {QStringLiteral("buffers"), QVariantList{}}}}},
+                {}};
+        }
+        return ScriptHost::EffectResult{};
+    };
+    GraphGate gate;
+    // A check that fails while the gate is closed must not leave the
+    // compile blocked.
+    struct Opener
+    {
+        GraphGate& gate;
+        ~Opener()
+        {
+            gate.open();
+        }
+    } opener{gate};
+    host->setGraphCompileForTest(gate.compile());
+    host->setEnabled(true);
+    const auto command = [this](const QString& script, const QString& name, const QStringList& args = {}) {
+        Client& client = newClient();
+        start(script, name, client, args);
+        EXPECT_TRUE(await(
+            [&] {
+                return client.status.has_value();
+            },
+            20000));
+        return client.out.trimmed();
+    };
+    const std::uint64_t graph = graphOf(command(QStringLiteral("rewire"), QStringLiteral("make")));
+    ASSERT_NE(graph, 0u);
+    const QString id = QString::number(graph);
+
+    // The new spec compiles as the same graph, and goes to the window with
+    // the pane of the graph and its uniforms. The window's reset comes back.
+    EXPECT_EQ(command(QStringLiteral("rewire"), QStringLiteral("update"), {id}), QStringLiteral("ok trail|"));
+    QList<QVariantMap> updates = appliedOf(QStringLiteral("graph_update"));
+    ASSERT_EQ(updates.size(), 1);
+    EXPECT_EQ(updates[0].value(QStringLiteral("graph")).toULongLong(), graph);
+    EXPECT_EQ(updates[0].value(QStringLiteral("pane")).toUInt(), 7u);
+    const auto program = updates[0].value(QStringLiteral("program")).value<AfterglowRender::ShaderProgramPtr>();
+    ASSERT_TRUE(program && program->graph());
+    EXPECT_EQ(program->graph()->id(), graph);
+    EXPECT_EQ(updates[0].value(QStringLiteral("parameters")).toList().size(), 2);
+    EXPECT_EQ(host->graphScript(graph), QStringLiteral("rewire"));
+
+    // Checks before the compile: the chain stays, the spec is valid, and
+    // the graph is one of this script.
+    const qsizetype compiles = qsizetype(gate.count());
+    EXPECT_TRUE(command(QStringLiteral("rewire"), QStringLiteral("update"), {id, QStringLiteral("chain")})
+                    .startsWith(QStringLiteral("invalid_effect graph_update keeps the chain")));
+    EXPECT_TRUE(command(QStringLiteral("rewire"), QStringLiteral("update"), {id, QStringLiteral("nospec")})
+                    .startsWith(QStringLiteral("invalid_effect ")));
+    EXPECT_EQ(command(QStringLiteral("other"), QStringLiteral("update"), {id}), QStringLiteral("invalid_effect"));
+    EXPECT_TRUE(command(QStringLiteral("rewire"), QStringLiteral("update"), {QString::number(graph + 1)})
+                    .startsWith(QStringLiteral("invalid_effect ")));
+    EXPECT_EQ(qsizetype(gate.count()), compiles);
+    // GLSL that does not compile, or a refusal of the window, leaves the
+    // graph as it was.
+    const QString broken = command(QStringLiteral("rewire"), QStringLiteral("update"), {id, QStringLiteral("broken")});
+    EXPECT_TRUE(broken.startsWith(QStringLiteral("invalid_effect "))) << broken.toStdString();
+    EXPECT_TRUE(broken.contains(QStringLiteral("nothing"))) << broken.toStdString();
+    refuse = true;
+    EXPECT_EQ(command(QStringLiteral("rewire"), QStringLiteral("update"), {id}),
+              QStringLiteral("operation_failed The graph needs 300 MiB"));
+    refuse = false;
+    EXPECT_EQ(appliedOf(QStringLiteral("graph_update")).size(), 2);
+    EXPECT_EQ(host->graphScript(graph), QStringLiteral("rewire"));
+
+    // Three updates at once: the first compiles, and the third takes the
+    // place of the second, which waits.
+    gate.close();
+    const std::size_t started = gate.count();
+    Client& client = newClient();
+    start(QStringLiteral("rewire"), QStringLiteral("three"), client, {id});
+    ASSERT_TRUE(await(
+        [&] {
+            return gate.count() == started + 1;
+        },
+        5000));
+    gate.open();
+    ASSERT_TRUE(await(
+        [&] {
+            return client.status.has_value();
+        },
+        30000));
+    const QStringList lines = client.out.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    ASSERT_EQ(lines.size(), 3) << client.out.toStdString();
+    EXPECT_EQ(lines[0], QStringLiteral("ok trail|"));
+    EXPECT_TRUE(lines[1].startsWith(QStringLiteral("cancelled "))) << lines[1].toStdString();
+    EXPECT_EQ(lines[2], QStringLiteral("ok trail|"));
+    updates = appliedOf(QStringLiteral("graph_update"));
+    ASSERT_EQ(updates.size(), 4);
+    EXPECT_EQ(gate.count(), started + 2);
+
+    // The graph ends while an update compiles: the update is cancelled.
+    gate.close();
+    Client& late = newClient();
+    start(QStringLiteral("rewire"), QStringLiteral("update"), late, {id});
+    ASSERT_TRUE(await(
+        [&] {
+            return gate.count() == started + 3;
+        },
+        5000));
+    host->graphChanged(graph, QStringLiteral("ended"), QStringLiteral("released"));
+    gate.open();
+    ASSERT_TRUE(await(
+        [&] {
+            return late.status.has_value();
+        },
+        30000));
+    EXPECT_TRUE(late.out.startsWith(QStringLiteral("cancelled "))) << late.out.toStdString();
+    EXPECT_EQ(appliedOf(QStringLiteral("graph_update")).size(), 4);
+    // An update of a graph that has ended fails.
+    EXPECT_EQ(command(QStringLiteral("rewire"), QStringLiteral("update"), {id}),
+              QStringLiteral("operation_failed The graph has ended"));
+}
+
 TEST(GraphStrikes, AFileThatIsNotValidHoldsNoStrikes)
 {
     QTemporaryDir dir;

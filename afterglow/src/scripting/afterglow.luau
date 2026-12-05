@@ -546,6 +546,9 @@ afterglow = {
         end
         return { kind = "graph", pane = paneId(pane), spec = spec, lifetime = options and options.lifetime }
     end,
+    graph_update = function(graph, spec)
+        return { kind = "graph_update", graph = graph, spec = spec }
+    end,
     graph_release = function(graph)
         return { kind = "graph_release", graph = graph }
     end,

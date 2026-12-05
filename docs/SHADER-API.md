@@ -255,6 +255,7 @@ The focused pane gives the signals, the palette, the cursor and the colors of a 
 A pass of a script graph has no `depth`, `mesh` or `objects`.
 Each pass, also the last, writes its `output`: the last pass writes `out`.
 A script graph has its own [GPU memory limit](#memory-limits) and its own loop limit (`Scripts.graphLoopLimit`).
+`afterglow.graph_update` gives a graph a new spec and keeps its state: a target with the same name, format and pixel size, and a buffer with the same name, `bytes` and `layout`, keep their contents. The others start as zeros.
 
 ## Pass order and coordinates
 

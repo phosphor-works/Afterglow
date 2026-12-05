@@ -697,6 +697,25 @@ std::uint64_t GraphProgram::memory(QSize canvas) const
     return bytes;
 }
 
+GraphReset GraphProgram::reset(const GraphProgram& before, QSize canvas) const
+{
+    GraphReset reset;
+    for (const Target& target : m_targets) {
+        const auto old = std::find_if(before.m_targets.begin(), before.m_targets.end(), [&](const Target& t) {
+            return t.name == target.name;
+        });
+        if (old == before.m_targets.end() || old->settings.format != target.settings.format
+            || targetSize(old->settings, canvas) != targetSize(target.settings, canvas))
+            reset.targets.push_back(target.name);
+    }
+    for (const Buffer& buffer : m_buffers) {
+        const Buffer* old = before.buffer(buffer.name);
+        if (!old || old->settings.bytes != buffer.settings.bytes || old->settings.layout != buffer.settings.layout)
+            reset.buffers.push_back(buffer.name);
+    }
+    return reset;
+}
+
 std::optional<GraphStage> GraphProgram::stage(const GraphSpec& spec, std::size_t index, QString* error)
 {
     const GraphPass& pass = spec.passes.at(index);

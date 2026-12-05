@@ -1628,13 +1628,24 @@ running through the overview, a tab switch and a split. A resize of the window m
 `graph_release` of a graph that has ended is no error: `data.released` is false.
 The ID of a graph of another script fails with `invalid_effect`, as an ID that never existed.
 
+`afterglow.graph_update(graph, spec)` gives a live graph of the script a new spec.
+The old spec runs until the new one has compiled. Then the new one takes its place in one frame, with the same ID
+and instance. The new spec has the chain and the `window_background` of the graph: to move a graph, release it and
+make a new one. A target keeps its contents when the new spec has a target with its name, format and pixel size,
+and a buffer keeps its contents when the new spec has a buffer with its name, `bytes` and `layout`. The others
+start as zeros: `data.reset.targets` and `data.reset.buffers` name them. A uniform keeps the value that
+`shader_parameters` gave it when the new spec has a uniform with its name and type, in the new range.
+A failed update leaves the graph as it was. A newer update of the same graph takes the place of one that waits for
+its compile, which fails with `cancelled`. An update of a graph that was suspended for GPU time starts it again,
+and its budget counts from zero.
+
 A script that defines `on_graph_state(ev)` gets the changes of its graphs: `ev.graph`, `ev.state` and `ev.reason`.
 
 | State | Reasons |
 | --- | --- |
 | `ended` | `released`, `run_ended`, `pane_closed`, `pane_moved`, `window_closed`, `gpu_time` |
 | `suspended` | `gpu_time` (the graph took too much GPU time), `memory` (after a resize, its targets do not fit `Shaders.graphMemory`) |
-| `running` | `memory`: the targets fit again |
+| `running` | `memory`: the targets fit again. `updated`: a `graph_update` started the graph again after a suspension for GPU time |
 | `reset` | `released_gpu`: the window freed its GPU resources, and the targets and buffers start as zeros |
 
 A script that unloads gets no event: its VM has gone.
@@ -1648,12 +1659,14 @@ of `Shaders.graphMemory`).
 | Limit | At the limit |
 | --- | --- |
 | A spec that is not valid: an unknown field, a wrong type, a limit of [SHADER-API.md](SHADER-API.md#script-graphs) | `invalid_effect`, before the compile |
+| `graph_update` with another chain or `window_background`, or the ID of a graph of another script | `invalid_effect`, before the compile |
+| `graph_update` of a graph that has ended | `operation_failed` |
 | GLSL that does not compile | `invalid_effect`, with the error of the compiler |
 | A compute pass, or a buffer with `clear = "frame"`, when the device has no compute or `Shaders.compute` is off | `unavailable` |
 | 16 graphs for each script, compiling or running | `operation_failed` |
 | 4 graphs for each pane. A graph counts as one of the 8 pushed packs of the pane | `operation_failed` |
 | 4 window graphs for each window, on the window chain and as window backgrounds together. They do not count for a pane | `operation_failed` |
-| `Shaders.graphMemory` (default 256 MiB) for the graphs of all windows | `operation_failed` |
+| `Shaders.graphMemory` (default 256 MiB) for the graphs of all windows | `operation_failed`. A `graph_update` keeps the old spec |
 | `Scripts.graphCompileTime` (default 10 s) for one compile | `operation_failed` |
 | One compile of each script runs. The other graphs of the script wait in order, at most 16 | One more fails with `operation_failed`. A script can make several graphs with no await |
 
@@ -1726,6 +1739,7 @@ The [typed declarations](../afterglow/src/scripting/afterglow.d.luau) give the s
 | `afterglow.push_shader` | `(pane: PaneRef, pack: string, values: {[string]: number \| boolean \| string}?, chain: ("background" \| "text" \| "cursor" \| "pane")?) -> Effect` |
 | `afterglow.release_shader` | `(pane: PaneRef, instance: string) -> Effect` |
 | `afterglow.graph` | `(pane: PaneRef, spec: GraphSpec, options: { lifetime: ("run" \| "script")? }?) -> Effect` |
+| `afterglow.graph_update` | `(graph: number, spec: GraphSpec) -> Effect` |
 | `afterglow.graph_release` | `(graph: number) -> Effect` |
 | `afterglow.graph_caps` | `(pane: PaneRef) -> Effect` |
 | `afterglow.graph_input` | `{ terminal: () -> GraphInput, target: (name: string) -> GraphInput, previous: (name: string) -> GraphInput }`, a frozen table of functions that are not effects |

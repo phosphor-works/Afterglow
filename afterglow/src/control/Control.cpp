@@ -833,7 +833,8 @@ QString Control::scriptShader(const QString& owner, quint32 id, const QVariantMa
     // A graph belongs to the window that holds it, which is not the window
     // of the pane that made it when that pane moved, or closed and left a
     // window graph.
-    if (effect.value(QStringLiteral("kind")) == QLatin1String("graph_release")) {
+    if (effect.value(QStringLiteral("kind")) == QLatin1String("graph_release")
+        || effect.value(QStringLiteral("kind")) == QLatin1String("graph_update")) {
         const std::uint64_t graph = effect.value(QStringLiteral("graph")).toULongLong();
         for (const auto& holder : std::as_const(m_windows))
             if (holder && holder->holdsScriptGraph(graph)) {
