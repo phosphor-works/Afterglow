@@ -10,6 +10,7 @@
 #include <QString>
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -26,7 +27,8 @@ struct GraphCompileResult
         Compiled, ///< program holds the graph
         Failed, ///< the compile refused the spec: error tells why
         TimedOut, ///< the compile passed the time limit: its result, when it comes, is dropped
-        Cancelled ///< a newer request of the script took its place, or GraphCompiler::cancel()
+        Cancelled, ///< a newer request for the same graph took its place, or GraphCompiler::cancel()
+        Refused ///< the script had GraphCompiler::MaxWaiting requests that wait: error tells
     };
     Status status = Status::Failed;
     ShaderProgramPtr program;
@@ -38,8 +40,11 @@ struct GraphCompileResult
 /// GUI thread, the packs of the configuration or push_shader. Packs still
 /// compile where they did.
 ///
-/// Each script has one request in flight and one that waits. A newer
-/// request takes the place of the one that waits, which ends as Cancelled.
+/// Each script has one request in flight. Its other requests wait in the
+/// order they came, at most MaxWaiting of them: one more ends as Refused. A
+/// newer request for a graph takes the place of the request for the same
+/// graph that waits, which ends as Cancelled. The requests for different
+/// graphs of a script all wait, so a script can make several graphs at once.
 /// The compiler (glslang) cannot stop in the middle of a compile: past the
 /// time limit, the request ends as TimedOut, and the worker stays busy until
 /// the compiler returns. The script's next request then waits for the worker.
@@ -54,6 +59,9 @@ public:
     /// unless a test gives another.
     using Compile = std::function<std::shared_ptr<ShaderProgram>(const GraphSpec&, std::uint64_t, QString*)>;
     static constexpr std::chrono::milliseconds DefaultTimeLimit{10'000};
+    /// The requests of one script that wait at most, behind the one in
+    /// flight: the 16 graphs that a script holds (ScriptHost).
+    static constexpr std::size_t MaxWaiting = 16;
 
     /// The results go to the thread of @p context, which must outlive this
     /// object. The worker thread starts at the first request.
@@ -72,7 +80,7 @@ public:
     /// Compiles @p spec as graph @p graph for @p script. @p done gets the
     /// result. Returns the number of the request, which grows from 1.
     std::uint64_t submit(const QString& script, std::uint64_t graph, GraphSpec spec, Done done);
-    /// Ends the requests of @p script as Cancelled: the one that waits, and
+    /// Ends the requests of @p script as Cancelled: those that wait, and
     /// the one in flight, whose result is then dropped. With @p graph, only
     /// the requests for that graph. For a script that unloads, or a graph
     /// that ends before it compiled.
