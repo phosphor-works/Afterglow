@@ -709,6 +709,87 @@ TEST(GraphMemory, TheMemoryOfAGraphCountsTargetsAndEachBufferThreeTimes)
     EXPECT_EQ(largest->graph()->memory(QSize(100, 100)), 768ull * 1024 * 1024);
 }
 
+// graph_update: the targets and buffers of a new spec that keep their
+// contents, and those that start as zeros (data.reset).
+TEST(GraphUpdate, ATargetOrABufferOfTheSameShapeKeepsItsContents)
+{
+    const QString half = QStringLiteral("half"), fixed = QStringLiteral("fixed"), counts = QStringLiteral("counts"),
+                  colors = QStringLiteral("colors");
+    const auto specWith = [&](const std::function<void(GraphSpec&)>& change) {
+        GraphSpec spec = bufferSpec();
+        GraphTarget scaled;
+        scaled.scale = 0.5f;
+        scaled.feedback = true;
+        GraphTarget sized;
+        sized.size = QSize(16, 32);
+        sized.format = GraphFormat::R32f;
+        spec.targets[half] = scaled;
+        spec.targets[fixed] = sized;
+        spec.passes.insert(spec.passes.begin(), {passOf("a", "half"), passOf("b", "fixed")});
+        change(spec);
+        return spec;
+    };
+    const auto compile = [](const GraphSpec& spec) {
+        QString error;
+        const auto program = ShaderProgram::compileGraph(spec, 30, &error);
+        EXPECT_TRUE(program) << error.toStdString();
+        return program;
+    };
+    const auto before = compile(specWith([](GraphSpec&) { }));
+    ASSERT_TRUE(before);
+    const QSize canvas(200, 100);
+    const auto resetBy = [&](const std::function<void(GraphSpec&)>& change) {
+        const auto after = compile(specWith(change));
+        return after ? after->graph()->reset(*before->graph(), canvas) : GraphReset{{QStringLiteral("?")}, {}};
+    };
+    // The same spec keeps everything. So do a new filter, wrap, feedback
+    // and readback, new pass code and passes that swap their outputs.
+    EXPECT_EQ(resetBy([](GraphSpec&) { }), GraphReset{});
+    EXPECT_EQ(resetBy([&](GraphSpec& spec) {
+                  GraphTarget& target = spec.targets[half];
+                  target.nearest = true;
+                  target.wrap = ShaderWrap::Repeat;
+                  target.feedback = false;
+                  spec.buffers[colors].readback = 0;
+                  spec.passes[0].code = "vec4 pTerminal(vec2 uv){return vec4(0.5);}";
+                  std::swap(spec.passes[0].output, spec.passes[1].output);
+              }),
+              GraphReset{});
+    // Another rule that gives the same pixels keeps the contents: the
+    // renderer compares the textures that it has.
+    EXPECT_EQ(resetBy([&](GraphSpec& spec) {
+                  spec.targets[half].size = QSize(100, 50);
+              }),
+              GraphReset{});
+    // A new format, a new pixel size or a new name starts as zeros.
+    EXPECT_EQ(resetBy([&](GraphSpec& spec) {
+                  spec.targets[half].format = GraphFormat::Rgba8;
+                  spec.targets[fixed].size = QSize(32, 32);
+              }),
+              (GraphReset{{fixed, half}, {}}));
+    EXPECT_EQ(resetBy([&](GraphSpec& spec) {
+                  spec.targets[QStringLiteral("extra")] = spec.targets[fixed];
+                  spec.passes.insert(spec.passes.begin(), passOf("c", "extra"));
+              }),
+              (GraphReset{{QStringLiteral("extra")}, {}}));
+    // A buffer with new bytes or a new layout starts as zeros, and so does a new one.
+    EXPECT_EQ(resetBy([&](GraphSpec& spec) {
+                  spec.buffers[counts].bytes = 128;
+                  spec.buffers[QStringLiteral("more")] = bufferOf(16);
+              }),
+              (GraphReset{{}, {counts, QStringLiteral("more")}}));
+    EXPECT_EQ(resetBy([&](GraphSpec& spec) {
+                  spec.buffers[colors].layout = "vec4 color[15]; vec4 last;";
+              }),
+              (GraphReset{{}, {colors}}));
+    // A resource that goes is not listed: it has no contents to keep.
+    EXPECT_EQ(resetBy([&](GraphSpec& spec) {
+                  spec.targets.erase(fixed);
+                  spec.passes.erase(spec.passes.begin() + 1);
+              }),
+              GraphReset{});
+}
+
 TEST(GraphMemory, ReservationsStayUnderTheLimit)
 {
     GraphMemory memory;
