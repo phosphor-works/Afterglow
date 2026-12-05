@@ -453,6 +453,16 @@ SHADER_VARIANTS = {
     'orrery': ({'background': ['orrery']}, ['examples/shaders/orrery']),
     'mesh-reactor': ({'background': ['mesh-reactor']}, ['examples/shaders/mesh-reactor']),
     'phosphor': (None, ['examples/phosphor/shaders']),
+    # Script graphs: no packs, and the example script of GRAPH_SCRIPTS.
+    'load-glow': ({}, []),
+    'window-drift': ({}, []),
+}
+# The variants of the shader case that measure a render graph of an example
+# script: the script, which the case copies to the scripts folder, and the
+# command that makes its graph on the pane.
+GRAPH_SCRIPTS = {
+    'load-glow': ('examples/scripts/load-glow.luau', 'load-glow.load-glow'),
+    'window-drift': ('examples/scripts/window-drift.luau', 'window-drift.window-drift'),
 }
 # The packs of the overview case: Shaders.overview.
 OVERVIEW_PACKS = {'phosphor-overview': [], 'plain-overview': [], 'pane-deck': ['examples/shaders/pane-deck']}
@@ -521,6 +531,11 @@ def run_window_case(binary, output, config_root, case, path, width, height, repe
         cmd += ['--window-history', str(window_history)]
     if shaders is not None:
         cmd += ['--shaders', json.dumps(shaders)]
+    if mode == 'shader' and variant in GRAPH_SCRIPTS:
+        script, command = GRAPH_SCRIPTS[variant]
+        (config / 'scripts').mkdir(exist_ok=True)
+        shutil.copy(REPO / script, config / 'scripts')
+        cmd += ['--graph-command', command]
     if mode == 'transfer':
         cmd += ['--transfer-data', variant]
     if mode == 'wheel':
