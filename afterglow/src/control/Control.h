@@ -32,6 +32,7 @@
 #include <memory>
 #include <functional>
 #include <optional>
+#include <utility>
 #include <vector>
 
 class QFileSystemWatcher;
@@ -620,6 +621,16 @@ public:
     /// Where a pane split from: {"split_from": pane ID, "edge": 1-4}, empty when it did not.
     QVariantMap paneOrigin(quint32 pane) const;
     QString scriptShader(const QString& owner, quint32 pane, const QVariantMap& effect, QVariantMap& result);
+    /// What script render graph @p graph did since the last call, from the
+    /// window that holds it (TerminalWindow::scriptGraphFrame()). Empty when
+    /// no window holds it.
+    QVariantMap scriptGraphFrame(std::uint64_t graph);
+    /// The batches of graph_frame writes that wait for script render graph
+    /// @p graph in the window that holds it, the oldest first: their serials
+    /// and bytes.
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> scriptGraphWritesWaiting(std::uint64_t graph) const;
+    /// Drops the waiting batch @p serial of script render graph @p graph.
+    void dropScriptGraphWrites(std::uint64_t graph, std::uint64_t serial);
 
     /// Expands a leading ~ of @p cwd. An error when it is not empty and
     /// names no existing absolute directory then: the rule of new-tab, split

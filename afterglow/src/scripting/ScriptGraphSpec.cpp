@@ -242,7 +242,8 @@ QString readBuffer(const QVariant& value, AfterglowRender::GraphBuffer& buffer)
     const auto object = table(value);
     if (!object)
         return QStringLiteral("must be a table");
-    if (auto error = unknownKey(*object, {"bytes", "layout", "clear"}, QStringLiteral("buffer")); !error.isEmpty())
+    if (auto error = unknownKey(*object, {"bytes", "layout", "clear", "readback"}, QStringLiteral("buffer"));
+        !error.isEmpty())
         return error;
     double bytes = 0;
     if (!readInteger(object->value(QStringLiteral("bytes")), 1, std::numeric_limits<std::uint32_t>::max(), 0, bytes)
@@ -255,6 +256,12 @@ QString readBuffer(const QVariant& value, AfterglowRender::GraphBuffer& buffer)
     if (clear.isValid() && clear != QStringLiteral("never") && clear != QStringLiteral("frame"))
         return QStringLiteral("clear is \"never\" or \"frame\"");
     buffer.clearEachFrame = clear == QStringLiteral("frame");
+    // GraphProgram::validate() checks the limit and the size of the buffer.
+    double readback = 0;
+    if (!readInteger(object->value(QStringLiteral("readback")), 0, std::numeric_limits<std::uint32_t>::max(), 0,
+                     readback))
+        return QStringLiteral("readback is the bytes from offset 0 that on_graph_frame gets, a whole number");
+    buffer.readback = std::uint32_t(readback);
     return {};
 }
 
@@ -390,11 +397,17 @@ QString readScriptGraph(const QVariant& value, ScriptGraphSpec& out)
     const auto spec = table(value);
     if (!spec)
         return QStringLiteral("A graph spec must be a table");
-    if (auto error =
-            unknownKey(*spec, {"chain", "window_background", "includes", "uniforms", "targets", "buffers", "passes"},
-                       QStringLiteral("graph"));
+    if (auto error = unknownKey(
+            *spec, {"chain", "window_background", "includes", "uniforms", "targets", "buffers", "passes", "frame_rate"},
+            QStringLiteral("graph"));
         !error.isEmpty())
         return error;
+    if (const QVariant rate = spec->value(QStringLiteral("frame_rate")); rate.isValid()) {
+        const double n = rate.toDouble();
+        if (!isNumber(rate) || !std::isfinite(n) || n < 0 || n > MaxGraphFrameRate)
+            return QStringLiteral("frame_rate is the on_graph_frame calls each second, 0 to %1").arg(MaxGraphFrameRate);
+        out.frameRate = n;
+    }
     const QVariant chain = spec->value(QStringLiteral("chain"), QStringLiteral("text"));
     if (chain != QStringLiteral("background") && chain != QStringLiteral("text") && chain != QStringLiteral("cursor")
         && chain != QStringLiteral("pane") && chain != QStringLiteral("window"))

@@ -834,7 +834,8 @@ QString Control::scriptShader(const QString& owner, quint32 id, const QVariantMa
     // of the pane that made it when that pane moved, or closed and left a
     // window graph.
     if (effect.value(QStringLiteral("kind")) == QLatin1String("graph_release")
-        || effect.value(QStringLiteral("kind")) == QLatin1String("graph_update")) {
+        || effect.value(QStringLiteral("kind")) == QLatin1String("graph_update")
+        || effect.value(QStringLiteral("kind")) == QLatin1String("graph_frame")) {
         const std::uint64_t graph = effect.value(QStringLiteral("graph")).toULongLong();
         for (const auto& holder : std::as_const(m_windows))
             if (holder && holder->holdsScriptGraph(graph)) {
@@ -852,6 +853,33 @@ QString Control::scriptShader(const QString& owner, quint32 id, const QVariantMa
         return {};
     }
     return pane ? window->scriptShader(owner, pane, effect, result) : noPane(id);
+}
+
+QVariantMap Control::scriptGraphFrame(std::uint64_t graph)
+{
+    for (const auto& window : std::as_const(m_windows))
+        if (window && window->holdsScriptGraph(graph))
+            return window->scriptGraphFrame(graph);
+    return {};
+}
+
+std::vector<std::pair<std::uint64_t, std::uint64_t>> Control::scriptGraphWritesWaiting(std::uint64_t graph) const
+{
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> batches;
+    for (const auto& window : m_windows)
+        if (window && window->holdsScriptGraph(graph)) {
+            for (const auto& batch : window->scriptGraphWritesWaiting(graph))
+                batches.emplace_back(batch.serial, batch.bytes);
+            break;
+        }
+    return batches;
+}
+
+void Control::dropScriptGraphWrites(std::uint64_t graph, std::uint64_t serial)
+{
+    for (const auto& window : std::as_const(m_windows))
+        if (window && window->holdsScriptGraph(graph))
+            window->dropScriptGraphWrites(graph, serial);
 }
 
 void Control::endScriptRun(const QString& owner, quint64 run)

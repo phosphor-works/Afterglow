@@ -184,6 +184,8 @@ struct PostChain::GraphState
     int frame = 0; ///< the steps so far: iFrame of its passes
     int step = 0; ///< frame at the start of the newest step: uGraphFrame.x of its passes
     double made = -1; ///< the shader time of the first step: uGraphTime.x
+    double stepTime = 0; ///< the shader time of the newest step
+    bool ranSinceTaken = false; ///< a step ran since takeGraphFrame()
     bool suspended = false; ///< the last step did not fit the memory limit
     bool refused = false; ///< a pass reads more storage buffers than the device has: logged once
     bool computeRefused = false; ///< a compute pass that the device cannot run now: logged once
@@ -539,10 +541,44 @@ std::vector<std::uint64_t> PostChain::takeGraphResets()
     return std::exchange(m_graphResets, {});
 }
 
-void PostChain::writeGraphBuffers(std::uint64_t graph, std::vector<GraphBufferWrite> writes)
+void PostChain::writeGraphBuffers(std::uint64_t graph, std::vector<GraphBufferWrite> writes, std::uint64_t serial)
 {
-    std::vector<GraphBufferWrite>& waiting = m_graphWrites[graph];
-    waiting.insert(waiting.end(), std::make_move_iterator(writes.begin()), std::make_move_iterator(writes.end()));
+    std::uint64_t bytes = 0;
+    for (const GraphBufferWrite& write : writes)
+        bytes += std::uint64_t(write.data.size());
+    m_graphWrites[graph].push_back({{serial, bytes}, std::move(writes)});
+}
+
+std::vector<PostChain::GraphWriteBatch> PostChain::graphWritesWaiting(std::uint64_t graph) const
+{
+    std::vector<GraphWriteBatch> batches;
+    if (const auto waiting = m_graphWrites.find(graph); waiting != m_graphWrites.end())
+        for (const WaitingWrites& item : waiting->second)
+            batches.push_back(item.batch);
+    return batches;
+}
+
+bool PostChain::dropGraphWrites(std::uint64_t graph, std::uint64_t serial)
+{
+    const auto waiting = m_graphWrites.find(graph);
+    if (waiting == m_graphWrites.end())
+        return false;
+    const auto dropped = std::erase_if(waiting->second, [serial](const WaitingWrites& item) {
+        return item.batch.serial == serial;
+    });
+    if (waiting->second.empty())
+        m_graphWrites.erase(waiting);
+    return dropped != 0;
+}
+
+std::optional<PostChain::GraphFrame> PostChain::takeGraphFrame(std::uint64_t graph)
+{
+    for (auto& [key, state] : m_graphs) {
+        if (key.owner != GraphStateKey::Owner::Script || key.id != graph)
+            continue;
+        return GraphFrame{std::exchange(state->ranSinceTaken, false), state->frame, state->stepTime};
+    }
+    return std::nullopt;
 }
 
 std::map<QString, QByteArray> PostChain::graphReadbacks(std::uint64_t graph)
@@ -2079,18 +2115,21 @@ std::optional<PostChain::BufferInputs> PostChain::runGraph(RenderFrame& frame, c
         // The writes that wait for this graph, in order.
         if (const auto waiting = pack ? m_graphWrites.end() : m_graphWrites.find(graph.id());
             waiting != m_graphWrites.end()) {
-            for (const GraphBufferWrite& write : waiting->second) {
-                const auto buffer = state.buffers.find(write.buffer);
-                if (buffer == state.buffers.end() || write.offset % GraphLimits::WriteAlignment
-                    || std::uint64_t(write.offset) + std::uint64_t(write.data.size()) > buffer->second.settings.bytes) {
-                    qCWarning(lcRender) << "Graph" << graph.id() << "drops a write of" << write.data.size()
-                                        << "bytes at" << write.offset << "into" << write.buffer
-                                        << ": its program has no such place";
-                    continue;
+            for (const WaitingWrites& batch : waiting->second) {
+                for (const GraphBufferWrite& write : batch.writes) {
+                    const auto buffer = state.buffers.find(write.buffer);
+                    if (buffer == state.buffers.end() || write.offset % GraphLimits::WriteAlignment
+                        || std::uint64_t(write.offset) + std::uint64_t(write.data.size())
+                            > buffer->second.settings.bytes) {
+                        qCWarning(lcRender)
+                            << "Graph" << graph.id() << "drops a write of" << write.data.size() << "bytes at"
+                            << write.offset << "into" << write.buffer << ": its program has no such place";
+                        continue;
+                    }
+                    if (!write.data.isEmpty())
+                        uploadBatch()->uploadStaticBuffer(buffer->second.buffer.get(), write.offset,
+                                                          quint32(write.data.size()), write.data.constData());
                 }
-                if (!write.data.isEmpty())
-                    uploadBatch()->uploadStaticBuffer(buffer->second.buffer.get(), write.offset,
-                                                      quint32(write.data.size()), write.data.constData());
             }
             m_graphWrites.erase(waiting);
         }
@@ -2152,8 +2191,11 @@ std::optional<PostChain::BufferInputs> PostChain::runGraph(RenderFrame& frame, c
     if (step) {
         state.stepped = m_frame;
         state.step = state.frame;
-        if (!pack)
+        state.stepTime = time.time;
+        if (!pack) {
             m_graphsRan.insert(graph.id());
+            state.ranSinceTaken = true;
+        }
         auto* cb = frame.commands();
         // Zeros into the buffers with clear = "frame", before the uploads of
         // this step: those wait in the staged batch for the first pass.

@@ -7065,6 +7065,60 @@ TEST_F(Render, AGraphReadsWritesAtOffsetsInItsFragmentAndVertexStages)
     EXPECT_TRUE(renderer->graphReadbacks(6).empty());
 }
 
+TEST_F(Render, GraphWritesWaitInBatchesWhileHiddenAndTheFrameInfoTellsWhetherTheGraphRan)
+{
+    render("\x1b[?25l");
+    const QSize size(Cols * cw, Rows * ch);
+    PaneSnapshot other = snapshot;
+    WindowRenderer::Pane pane{&snapshot, {}}, away{&other, {}};
+    pane.params.id = 1;
+    away.params.id = 2;
+    pane.params.rect = away.params.rect = QRect(QPoint(0, 0), size);
+    PaneShaderChains chains;
+    chains.pane = {bufferGraph(11)};
+    ASSERT_TRUE(chains.pane.front());
+    renderer->setPaneChains(1, chains);
+    // No state before the first step.
+    EXPECT_FALSE(renderer->takeGraphFrame(11));
+    renderer->renderToImage(size, {pane}, {}, 0xff000000u);
+    std::optional<PostChain::GraphFrame> frame = renderer->takeGraphFrame(11);
+    ASSERT_TRUE(frame);
+    EXPECT_TRUE(frame->ran);
+    EXPECT_EQ(frame->frame, 1);
+    // Taken: no step since.
+    EXPECT_FALSE(renderer->takeGraphFrame(11)->ran);
+
+    // While the pane does not show, the graph does not run, and the
+    // batches of writes wait, in order, each with its serial and bytes.
+    renderer->writeGraphBuffers(11, {graphWrite("data", 32, bytesOf<std::uint32_t>({1, 2}))}, 5);
+    renderer->writeGraphBuffers(11, {graphWrite("data", 40, bytesOf<std::uint32_t>({3}))}, 6);
+    renderer->writeGraphBuffers(11, {graphWrite("data", 44, bytesOf<std::uint32_t>({4}))}, 7);
+    for (int i = 0; i < 3; ++i)
+        renderer->renderToImage(size, {away}, {}, 0xff000000u);
+    frame = renderer->takeGraphFrame(11);
+    EXPECT_FALSE(frame->ran);
+    EXPECT_EQ(frame->frame, 1);
+    EXPECT_EQ(renderer->graphWritesWaiting(11), (std::vector<PostChain::GraphWriteBatch>{{5, 8}, {6, 4}, {7, 4}}));
+    // The owner drops a whole batch past its limit of waiting bytes.
+    EXPECT_TRUE(renderer->dropGraphWrites(11, 6));
+    EXPECT_FALSE(renderer->dropGraphWrites(11, 6));
+    EXPECT_EQ(renderer->graphWritesWaiting(11), (std::vector<PostChain::GraphWriteBatch>{{5, 8}, {7, 4}}));
+
+    // The next step takes the batches that wait, and the readback values
+    // arrive some frames later.
+    renderer->renderToImage(size, {pane}, {}, 0xff000000u);
+    EXPECT_TRUE(renderer->graphWritesWaiting(11).empty());
+    EXPECT_TRUE(renderer->takeGraphFrame(11)->ran);
+    for (int i = 0; i < 4; ++i)
+        renderer->renderToImage(size, {pane}, {}, 0xff000000u);
+    EXPECT_EQ(renderer->takeGraphFrame(11)->frame, 6);
+    EXPECT_EQ(renderer->graphReadbacks(11).at(QStringLiteral("data")).mid(32), bytesOf<std::uint32_t>({1, 2, 0, 4}));
+    renderer->setPaneChains(1, {});
+    renderer->endGraph(11);
+    EXPECT_FALSE(renderer->takeGraphFrame(11));
+    EXPECT_TRUE(renderer->graphWritesWaiting(11).empty());
+}
+
 TEST_F(Render, AGraphKeepsItsBuffersThroughAnUpdateAndStartsAgainAfterARelease)
 {
     render("\x1b[?25l");

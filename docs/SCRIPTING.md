@@ -199,6 +199,7 @@ Afterglow converts the values that a handler returns, and the fields of its effe
 | --- | --- |
 | `nil`, a function, a coroutine, userdata | Nothing: the field is absent |
 | A boolean, a string | The same. Bytes that are not UTF-8 become U+FFFD |
+| A `buffer` | Bytes, each byte as it is. Only `graph_frame` writes take bytes. A buffer in another field is an error of that effect |
 | A whole number of at most 2^53 | An integer. Other numbers stay numbers with a fraction |
 | A table whose `#` is more than 0 | A list of the values 1 to `#t`. Its other keys are dropped |
 | Another table | An object. Number keys become strings, such as `"1.5"`. Boolean and table keys are dropped |
@@ -227,7 +228,7 @@ Afterglow refuses an effect with a malformed request ID and does not apply it. T
 | Other event handler calls (see the notes) | 64 each second | Afterglow drops the call |
 | Effects in one returned list | 64 | No effect applies |
 | Values in a returned table, nested tables included | 262,144 | The call fails. A handler that waits for these effects stops |
-| Text in a returned table, each use of a string counted again | 64 MiB | The call fails. A handler that waits for these effects stops |
+| Text and buffer bytes in a returned table, each use counted again | 64 MiB | The call fails. A handler that waits for these effects stops |
 | Applied effects | 20 each second | `rate_limited` |
 | Applied `dock` effects | 60 each second | `rate_limited` |
 | Structural effects | 3 each 10 seconds | `rate_limited` |
@@ -238,6 +239,10 @@ Afterglow refuses an effect with a malformed request ID and does not apply it. T
 | Effects in one `await_all` | 16 | An error in the handler |
 | Sleeps at once | 16 | `busy` |
 | Delay of one sleep | 0 to 600,000 ms | `invalid_effect` |
+| `graph_frame` effects | 120 each second | `rate_limited`. They do not count as applied effects |
+| Bytes of `graph_frame` writes | 1 MiB in one effect, 8 MiB each second | `invalid_effect` for one effect, `rate_limited` for the second |
+| `graph_frame` bytes that wait for their graphs to run | 8 MiB for each script | Afterglow drops the oldest `graph_frame` writes |
+| Uniform values in one `graph_frame` | 48 | `invalid_effect` |
 | CPU time of one script, `Scripts.cpuBudget` | 250 ms in each second. 10 to 1,000 ms | Afterglow drops or delays the calls (see [CPU time](#cpu-time)) |
 | Log message | 2,048 characters | Afterglow cuts the message |
 
@@ -1507,6 +1512,8 @@ Diagnostics also count what Afterglow dropped.
 `dropped_callbacks` counts calls dropped at either handler call limit, or at the CPU budget.
 It also counts the ticks and the changes that a waiting call of a timer or a watcher takes in.
 `delayed_callbacks` counts calls that waited for the CPU budget.
+`graph_frames` counts the `graph_frame` effects that Afterglow refused or dropped: `rate_limited` at 120 each second,
+`bytes_limited` at 8 MiB each second, and `dropped`, whose writes waited past the limit of waiting bytes.
 `dropped_effects` and `dropped_results` count dropped effects and results.
 `waiting` is the number of handlers that wait for a result.
 The timing fields count the CPU time of the handlers, as the time limits do.
@@ -1639,6 +1646,46 @@ A failed update leaves the graph as it was. A newer update of the same graph tak
 its compile, which fails with `cancelled`. An update of a graph that was suspended for GPU time starts it again,
 and its budget counts from zero.
 
+### Data each frame
+
+`afterglow.graph_frame(graph, { uniforms = ..., writes = ... })` gives a live graph of the script new data.
+`uniforms` sets uniforms by name, with the types and ranges of the spec, at most 48 in one effect.
+`writes` is a list of `{ buffer = name, offset = bytes, data = buffer }`. `data` is a Luau `buffer`, `offset` is a
+multiple of 4 (default 0), and the bytes go into the storage buffer of the spec at that offset.
+The data goes in before the next step of the graph, in the order of the effects. A graph that does not run (its pane
+does not show) keeps the writes until it runs again.
+
+```luau
+local data = buffer.create(16)
+buffer.writef32(data, 0, level)
+return afterglow.graph_frame(graph, {
+    uniforms = { glow = level },
+    writes = { { buffer = "state", data = data } },
+})
+```
+
+`graph_frame` has no result: an await or a request ID fails with `invalid_effect`. It is checked against the newest
+spec of the graph that Afterglow accepted. A write that the spec has no place for fails the whole effect, and nothing
+of it applies. The uniforms of `graph_frame` and of `shader_parameters` are the same values: the newest write wins.
+
+A graph spec with `frame_rate` (1 to 120) calls `on_graph_frame(ev)` of the script that many times each second, while
+the graph lives. The call also comes while the graph does not run. `ev` has:
+
+| Field | Value |
+| --- | --- |
+| `graph` | The ID of the graph |
+| `ran` | True when the graph ran a step since the last call |
+| `frame` | The count of steps of the graph, as `frame` in the stages |
+| `time` | The shader time of the newest step, in seconds |
+| `delta` | The seconds since the last call, 0 at the first |
+| `canvas` | `{ width, height }` of the canvas in pixels |
+| `readback` | By buffer name, a Luau `buffer` with the first `readback` bytes of each buffer that has one |
+
+The readback values are some frames old: the GPU copies them after a step, and Afterglow takes them when the copy is
+done. A call is dropped, not delayed, while the handler of the last call still waits, or at the CPU budget.
+A graph that the handler of a `remote` run (see [text and semantic regions](#text-and-semantic-regions)) made or updated gets an empty `readback`, unless
+`Control.allowRemoteReadText` is on.
+
 A script that defines `on_graph_state(ev)` gets the changes of its graphs: `ev.graph`, `ev.state` and `ev.reason`.
 
 | State | Reasons |
@@ -1741,6 +1788,7 @@ The [typed declarations](../afterglow/src/scripting/afterglow.d.luau) give the s
 | `afterglow.graph` | `(pane: PaneRef, spec: GraphSpec, options: { lifetime: ("run" \| "script")? }?) -> Effect` |
 | `afterglow.graph_update` | `(graph: number, spec: GraphSpec) -> Effect` |
 | `afterglow.graph_release` | `(graph: number) -> Effect` |
+| `afterglow.graph_frame` | `(graph: number, frame: { uniforms: {[string]: number \| boolean \| string}?, writes: { GraphWrite }? }) -> Effect` |
 | `afterglow.graph_caps` | `(pane: PaneRef) -> Effect` |
 | `afterglow.graph_input` | `{ terminal: () -> GraphInput, target: (name: string) -> GraphInput, previous: (name: string) -> GraphInput }`, a frozen table of functions that are not effects |
 | `afterglow.signal` | `(pane: PaneRef, channel: number, value: number?) -> Effect` |

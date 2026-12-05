@@ -326,6 +326,12 @@ public:
     {
         return m_shaderControls.holdsGraph(graph);
     }
+    /// What script render graph @p graph did since the last call, for
+    /// on_graph_frame (ScriptHost::Callbacks::graphFrame).
+    QVariantMap scriptGraphFrame(std::uint64_t graph);
+    /// The batches of graph_frame writes that wait for @p graph here.
+    std::vector<AfterglowRender::PostChain::GraphWriteBatch> scriptGraphWritesWaiting(std::uint64_t graph) const;
+    void dropScriptGraphWrites(std::uint64_t graph, std::uint64_t serial);
     /// The canvas of a script render graph of @p pane now, in pixels: the
     /// pane, or the whole window for a window graph.
     QSize scriptGraphCanvas(Pane* pane, bool window) const;

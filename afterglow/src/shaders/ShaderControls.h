@@ -69,7 +69,8 @@ public:
     /// A push holds script render graph @p graph.
     bool holdsGraph(std::uint64_t graph) const;
     /// The program that the push of script render graph @p graph of
-    /// @p owner holds, or null. @p pane gets its pane (0 for a window graph).
+    /// @p owner (of any owner when @p owner is empty) holds, or null. @p pane
+    /// gets its pane (0 for a window graph).
     AfterglowRender::ShaderProgramPtr graphProgram(const QString& owner, std::uint64_t graph,
                                                    quint32* pane = nullptr) const;
     /// Gives the push of script render graph @p graph of @p owner the new
@@ -81,6 +82,13 @@ public:
     /// would move it between a pane and the window.
     bool updateGraph(const QString& owner, std::uint64_t graph, const AfterglowRender::ShaderProgramPtr& program,
                      const QVariantList& parameters);
+    /// Sets uniforms of script render graph @p graph of @p owner
+    /// (graph_frame), checked as shader_parameters checks them. Each value
+    /// replaces the one that @p owner set before for that uniform, and wins
+    /// over older values of other owners. The other uniforms keep their
+    /// values, and a transition that runs goes on for them. Returns an
+    /// error, and changes nothing then.
+    QString setGraphValues(const QString& owner, std::uint64_t graph, const QVariantMap& values);
     /// The ID of the script render graph that @p program ends, or 0 for a pack.
     static std::uint64_t graphId(const AfterglowRender::ShaderProgram& program);
     /// The script render graphs that @p pane runs.

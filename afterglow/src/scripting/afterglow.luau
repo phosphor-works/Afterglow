@@ -200,6 +200,22 @@ local function resume(ev)
     return drive(flow.co, if ev.ok then ev.data else nil, ev.error, ev)
 end
 
+-- Afterglow calls this to learn whether a handler that registered flows after
+-- @since, up to @upto, still waits: an on_graph_frame that waits drops the
+-- next one.
+local function flowWaits(since, upto)
+    if type(since) ~= "number" or type(upto) ~= "number" then
+        return false
+    end
+    for id in pairs(flows) do
+        local n = tonumber(id)
+        if n > since and n <= upto then
+            return true
+        end
+    end
+    return false
+end
+
 -- Afterglow calls this when a call that registered a flow failed, for example
 -- because its effects were too large to convert: none of those effects reached
 -- the host, so no result will ever resume the flows after @since. Returns
@@ -301,6 +317,8 @@ local function wrap(module)
                 return abandon
             elseif key == "__flows" then
                 return nextFlow
+            elseif key == "__flow_waits" then
+                return flowWaits
             elseif key == "__command" then
                 return function(run, name, ev) return runCommand(module, run, name, ev) end
             elseif key == "__cancel_run" then
@@ -548,6 +566,13 @@ afterglow = {
     end,
     graph_update = function(graph, spec)
         return { kind = "graph_update", graph = graph, spec = spec }
+    end,
+    -- Uniform values and buffer writes for the next frame that the graph runs. It gives no result.
+    graph_frame = function(graph, frame)
+        if type(frame) ~= "table" then
+            error("afterglow.graph_frame expects a table with uniforms and writes", 2)
+        end
+        return { kind = "graph_frame", graph = graph, uniforms = frame.uniforms, writes = frame.writes }
     end,
     graph_release = function(graph)
         return { kind = "graph_release", graph = graph }

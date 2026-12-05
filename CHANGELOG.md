@@ -170,6 +170,7 @@ Native desktop tests use KDE Plasma and KWin. Other compositors and screen reade
 - Render graphs of scripts on a pane (`afterglow.graph`, `graph_release`, `graph_caps` and `on_graph_state`), with the GLSL in the script. They compile off the GUI thread, end with their command run or their script, and share one GPU memory limit (`Shaders.graphMemory`).
 - Window graphs of scripts: a render graph after the window chain (`chain = "window"`), or one background for the whole window (`window_background`). They stay through pane closes, splits, the overview and tab switches, and end with their window.
 - `afterglow.graph_update` gives a live render graph a new spec. The old spec runs until the new one has compiled, and targets and buffers with the same shape keep their contents.
+- `afterglow.graph_frame` gives a script graph uniform values and bytes of Luau buffers each frame, and `on_graph_frame` gives the script the readback of its buffers at the `frame_rate` of the spec, also while the graph does not run.
 - Four image parameters, auxiliary depth outputs, quad vertex stages and instanced OBJ or generated meshes.
 - Object hierarchies for mesh passes, with transforms that follow parameters, scripts and transitions.
 - System audio input through CAVA, with its framerate, smoothing and frequency range in `Audio` settings.

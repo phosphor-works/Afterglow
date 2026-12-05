@@ -309,8 +309,32 @@ public:
     /// that step is frames away (the pane does not show). A write to a buffer
     /// that the program of that step does not have, or past the end of it,
     /// is dropped with a log line: the owner checks writes against its spec
-    /// first (GraphProgram::validateWrite()).
-    void writeGraphBuffers(std::uint64_t graph, std::vector<GraphBufferWrite> writes);
+    /// first (GraphProgram::validateWrite()). The writes of one call are a
+    /// batch, which @p serial names for graphWritesWaiting() and
+    /// dropGraphWrites().
+    void writeGraphBuffers(std::uint64_t graph, std::vector<GraphBufferWrite> writes, std::uint64_t serial = 0);
+    /// A batch of writes that waits for the next step of its graph.
+    struct GraphWriteBatch
+    {
+        std::uint64_t serial = 0;
+        std::uint64_t bytes = 0; ///< the data of its writes
+        bool operator==(const GraphWriteBatch&) const = default;
+    };
+    /// The batches that wait for script graph @p graph, the oldest first.
+    std::vector<GraphWriteBatch> graphWritesWaiting(std::uint64_t graph) const;
+    /// Drops the waiting batch @p serial of script graph @p graph. False
+    /// when it does not wait (a step took it).
+    bool dropGraphWrites(std::uint64_t graph, std::uint64_t serial);
+    /// What script graph @p graph did since the last call, for its owner.
+    struct GraphFrame
+    {
+        bool ran = false; ///< its passes ran since the last call
+        int frame = 0; ///< the steps that it ran (iFrame of its next step)
+        double time = 0; ///< the shader time of its newest step, in seconds
+    };
+    /// What script graph @p graph did since the last call. Empty when no
+    /// state of the graph is here.
+    std::optional<GraphFrame> takeGraphFrame(std::uint64_t graph);
     /// The newest readback of each buffer of script graph @p graph that has
     /// a readback (GraphBuffer::readback), by name. A readback arrives 1 to 3
     /// frames after the step that made it. The data stays until a newer
@@ -663,8 +687,14 @@ private:
     struct GraphState;
     std::map<GraphStateKey, std::unique_ptr<GraphState>> m_graphs;
     std::vector<std::uint64_t> m_graphResets;
-    /// The writes that wait for the next step of each script graph.
-    std::map<std::uint64_t, std::vector<GraphBufferWrite>> m_graphWrites;
+    /// The writes that wait for the next step of each script graph, in
+    /// batches, the oldest first.
+    struct WaitingWrites
+    {
+        GraphWriteBatch batch;
+        std::vector<GraphBufferWrite> writes;
+    };
+    std::map<std::uint64_t, std::vector<WaitingWrites>> m_graphWrites;
     std::vector<GraphMemoryChange> m_graphMemoryChanges;
     std::set<std::uint64_t> m_stoppedGraphs;
     std::set<std::uint64_t> m_graphsRan;

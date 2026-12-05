@@ -105,6 +105,7 @@ const QHash<QString, QString>& effectTable()
         {QStringLiteral("graph"), {}},
         {QStringLiteral("graph_release"), {}},
         {QStringLiteral("graph_update"), {}},
+        {QStringLiteral("graph_frame"), {}},
         {QStringLiteral("graph_caps"), {}},
         {QStringLiteral("read_text"), TerminalRead},
         {QStringLiteral("read_region"), TerminalRead},
@@ -276,6 +277,7 @@ const QSet<QString>& freeHandlers()
         QStringLiteral("on_key_mode_ended"),
         // Only the script's own graphs, which needed no permission, call it.
         QStringLiteral("on_graph_state"),
+        QStringLiteral("on_graph_frame"),
         QStringLiteral("on_timer"),
         QStringLiteral("on_pane_created"),
         QStringLiteral("on_pane_closed"),

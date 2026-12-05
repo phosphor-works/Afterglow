@@ -12,6 +12,7 @@
 
 #include <PhosphorFsLoader/IScanStrategy.h>
 
+#include <QChronoTimer>
 #include <QElapsedTimer>
 #include <QHash>
 #include <QObject>
@@ -66,6 +67,13 @@ public:
         bool deferred = false; ///< completion is delivered asynchronously
     };
 
+    /// A graph_frame whose writes wait for the next step of its graph.
+    struct GraphWriteBatch
+    {
+        std::uint64_t serial = 0; ///< the order of the graph_frame effects of the host
+        std::uint64_t bytes = 0;
+    };
+
     struct Callbacks
     {
         /// The pane as scripts see it, empty if there is no such pane.
@@ -107,6 +115,16 @@ public:
         /// The list of sessions as on_mux_changed gave it last, while the
         /// watch is on. A script that loads then gets it once.
         std::function<QVariantList()> muxSessions;
+        /// What render graph @p graph did since the last call, for
+        /// on_graph_frame: ran (bool), frame, time, canvas ({width,
+        /// height}) and readback (the bytes of each buffer by name). Empty
+        /// when no window holds the graph.
+        std::function<QVariantMap(std::uint64_t graph)> graphFrame;
+        /// The batches of graph_frame writes that wait for render graph
+        /// @p graph, the oldest first.
+        std::function<std::vector<GraphWriteBatch>(std::uint64_t graph)> graphWritesWaiting;
+        /// Drops the waiting batch @p serial of render graph @p graph.
+        std::function<void(std::uint64_t graph, std::uint64_t serial)> dropGraphWrites;
     };
 
     /// Where a command run's output goes. A run with no client (the palette,
@@ -295,6 +313,16 @@ public:
 
     /// Render graphs that one script holds at most, compiling or running.
     static constexpr int MaxGraphsPerScript = 16;
+    /// The limits of graph_frame (docs/SCRIPTING.md, "Data each frame").
+    /// At a limit the effect does nothing, and the diagnostics or the log
+    /// tell, as it gives no result.
+    static constexpr int MaxGraphFramesPerSecond = 120; ///< for each script
+    static constexpr qint64 MaxGraphFrameBytes = 1024 * 1024; ///< in one graph_frame
+    static constexpr qint64 MaxGraphBytesPerSecond = 8 * 1024 * 1024; ///< for each script
+    /// The writes that wait for their graphs to run, for each script. Past
+    /// it, the oldest whole graph_frame of the script goes.
+    static constexpr qint64 MaxGraphWaitingBytes = 8 * 1024 * 1024;
+    static constexpr int MaxGraphFrameUniforms = 48; ///< in one graph_frame
     /// What the GPU device gives to the render graphs of scripts: graph_caps
     /// reports it, and the graph effect checks specs against its limits.
     struct GraphDevice
@@ -334,6 +362,9 @@ public:
     /// The ID of the script that holds render graph @p graph, compiling or
     /// running. Empty for none. A test hook.
     QString graphScript(std::uint64_t graph) const;
+    /// Calls on_graph_frame for render graph @p graph now, as its
+    /// frame_rate timer does, with the same drops. A test hook.
+    void graphFrameTick(std::uint64_t graph);
 
     /// The loaded scripts' ids. A test hook; users see diagnostics().
     QStringList scriptIds() const;
@@ -456,12 +487,21 @@ private:
     void applyEffect(const ScriptPtr& script, const QVariantMap& effect, quint32 eventPane);
     /// The graph effect after its checks: compiles @p spec on the worker,
     /// then gives the program to the window. The result comes then.
-    EffectResult startGraph(const ScriptPtr& script, ScriptGraphSpec spec, quint32 pane, quint64 run,
+    /// @p remote: a handler of a remote run made it (readbacks need
+    /// Control.allowRemoteReadText).
+    EffectResult startGraph(const ScriptPtr& script, ScriptGraphSpec spec, quint32 pane, quint64 run, bool remote,
                             const QString& request, quint32 eventPane);
     /// The graph_update effect after its checks: compiles @p spec on the
     /// worker, then the window puts it in the place of live graph @p graph.
     EffectResult updateGraph(const ScriptPtr& script, std::uint64_t graph, ScriptGraphSpec spec, const QString& request,
                              quint32 eventPane);
+    /// The graph_frame effect after its checks: the limits of the script,
+    /// then the window takes the values and the writes.
+    EffectResult applyGraphFrame(const ScriptPtr& script, std::uint64_t graph, const QVariantMap& uniforms,
+                                 const QVariantList& writes, qint64 bytes);
+    /// The spec that a graph runs from now: its frame_rate timer and what
+    /// graph_frame checks against.
+    void acceptGraphSpec(std::uint64_t graph, const ScriptGraphSpec& spec);
     GraphDevice graphDevice() const;
     AfterglowRender::GraphCompiler& graphCompiler();
     QVariantMap state() const;
@@ -570,6 +610,18 @@ private:
         /// Where it runs: a graph_update keeps it there.
         QString chain;
         bool windowBackground = false;
+        /// A handler of a remote run made or updated it: its readbacks go to
+        /// on_graph_frame only with Control.allowRemoteReadText.
+        bool remote = false;
+        /// The buffers of the newest accepted spec, which graph_frame
+        /// checks writes against.
+        AfterglowRender::GraphSpec accepted;
+        /// Calls on_graph_frame at the frame_rate of the newest accepted spec.
+        std::unique_ptr<QChronoTimer> timer;
+        qint64 lastFrameMs = -1; ///< the clock (clockMs()) at the last on_graph_frame
+        /// The flows that the last on_graph_frame registered: (since, upto].
+        /// While one waits, the next call is dropped.
+        qint64 flowsSince = 0, flowsUpto = 0;
     };
     std::map<std::uint64_t, Graph> m_graphs;
     std::function<GraphDevice()> m_graphDevice;
@@ -613,6 +665,7 @@ private:
     quint64 m_nextRun = 0;
     QHash<quint64, std::weak_ptr<Script>> m_runScripts; ///< the script of each live run
     CallContext m_call;
+    std::uint64_t m_graphWriteSerial = 0; ///< the last GraphWriteBatch::serial
     // Last, so a pending rescan cannot run into a partly destroyed host.
     std::unique_ptr<PhosphorFsLoader::WatchedDirectorySet> m_directories; ///< while enabled
 };
