@@ -831,7 +831,9 @@ QString Control::scriptShader(const QString& owner, quint32 id, const QVariantMa
     TerminalWindow* window = nullptr;
     Pane* pane = find(id, &window);
     // A release after the pane closed finds what it asked for: the pack has gone.
-    if (!pane && effect.value(QStringLiteral("kind")) == QLatin1String("release_shader")) {
+    if (!pane
+        && (effect.value(QStringLiteral("kind")) == QLatin1String("release_shader")
+            || effect.value(QStringLiteral("kind")) == QLatin1String("graph_release"))) {
         result.insert(QStringLiteral("released"), false);
         return {};
     }

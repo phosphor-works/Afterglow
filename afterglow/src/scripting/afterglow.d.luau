@@ -227,7 +227,8 @@ export type ShaderParameter = {
     min: number?, max: number?, slot: number, unit: string, supported: boolean,
 }
 export type ShaderInstance = {
-    instance: string, shader: string, layer: string,
+    -- kind: "pack", or "graph" for a render graph of a script, with its ID in graph.
+    instance: string, shader: string, kind: ("pack" | "graph")?, graph: number?, layer: string,
     parameters: { ShaderParameter }, values: {[string]: number | boolean | string},
 }
 export type OperationError = { code: string, message: string }
@@ -274,8 +275,14 @@ export type OperationData = {
     pane: Pane?, pane_id: number?, tab_id: number?, window_id: number?, panes: { number }?,
     -- The values that a shader_preset applied.
     values: {[string]: number | boolean | string}?,
-    -- push_shader: the instance ID of the pushed pack. release_shader: whether the pack was still there.
+    -- push_shader and graph: the instance ID of the pushed pack or graph. release_shader and
+    -- graph_release: whether it was still there.
     instance: string?, released: boolean?,
+    -- graph: the ID of the render graph, for graph_release and on_graph_state.
+    graph: number?,
+    -- graph_caps: what render graphs can have on this device.
+    backend: string?, compute: boolean?, storage_per_pass: number?, max_local_size: { number }?,
+    max_group_invocations: number?, max_groups: number?, storage_budget: number?, storage_free: number?,
     -- Overview results.
     open: boolean?, highlighted: number?, cards: { number }?,
     -- Durable state results; revision must be supplied to the next state_write.
@@ -333,6 +340,64 @@ export type Effects = Effect | { Effect }
 --   on_timer(ev: HostEvent & { name: string })
 --   on_file_changed(ev: HostEvent & { name: string, path: string, exists: boolean })
 --   on_result(ev: ResultEvent) -- for effects with a request_id: afterglow.request, exec, read_file and read_bytes
+--   on_graph_state(ev: GraphStateEvent) -- a render graph of this script stopped, started again, reset or ended
+
+-- Render graphs (docs/SCRIPTING.md, "Render graphs"). The code of each stage is GLSL in a string.
+export type GraphUniform = {
+    type: "float" | "int" | "bool" | "color",
+    default: number | boolean | string,
+    -- float and int only.
+    min: number?, max: number?,
+    label: string?,
+}
+export type GraphTarget = {
+    -- size: pixels. Without it, the pane's size times scale (default 1).
+    size: { number }?, scale: number?,
+    format: ("rgba8" | "rgba16f" | "r32f")?, filter: ("linear" | "nearest")?,
+    wrap: ("clamp" | "repeat" | "mirror")?,
+    -- feedback: the last frame's content stays readable through afterglow.graph_input.previous.
+    feedback: boolean?, samples: number?,
+}
+export type GraphBuffer = {
+    bytes: number,
+    -- The members of a std430 block, such as "vec4 points[256];".
+    layout: string,
+    -- "frame" zeroes the buffer before each frame: it needs compute.
+    clear: ("never" | "frame")?,
+}
+export type GraphInput = { kind: "terminal" } | { kind: "target", name: string, previous: boolean? }
+export type GraphPass = {
+    name: string,
+    kind: "fragment" | "mesh" | "compute",
+    -- fragment and mesh: defines pTerminal(uv). compute: defines pCompute(id).
+    code: string,
+    -- mesh only: defines pMesh(), with vertex_count vertices and instances instances.
+    vertex: string?, vertex_count: number?, instances: number?,
+    -- compute only: the invocations, and the size of a work group.
+    invocations: { number }?, local_size: { number }?,
+    inputs: {[string]: GraphInput}?,
+    -- fragment and mesh: a target name. Without it, the pass draws the step's output.
+    output: string?, aux_output: string?, quad_vertex: string?,
+    -- Storage buffers that the pass reads, and that a compute pass writes.
+    reads: { string }?, writes: { string }?,
+}
+export type GraphSpec = {
+    chain: ("background" | "text" | "cursor" | "pane")?,
+    includes: {[string]: string}?,
+    uniforms: {[string]: GraphUniform}?,
+    targets: {[string]: GraphTarget}?,
+    buffers: {[string]: GraphBuffer}?,
+    passes: { GraphPass },
+}
+export type GraphStateEvent = {
+    graph: number,
+    state: "running" | "suspended" | "reset" | "ended",
+    -- released, run_ended, pane_closed, pane_moved, window_closed and gpu_time end a graph.
+    -- memory and gpu_time suspend one; memory starts it again; released_gpu resets it.
+    reason: string,
+    pane: Pane?,
+    terminal: State,
+}
 
 export type PackageLoadEvent = {
     terminal: State,
@@ -455,6 +520,19 @@ declare afterglow: {
     push_shader: (pane: PaneRef, pack: string, values: {[string]: number | boolean | string}?, chain: ("background" | "text" | "cursor" | "pane")?) -> Effect,
     -- Removes a pack that this script pushed. A pack that has gone already is no error (data.released is false).
     release_shader: (pane: PaneRef, instance: string) -> Effect,
+    -- Compiles the render graph off the main thread, then runs it after the pane's chain (spec.chain,
+    -- default "text"), on that pane only. Await it for data.graph and data.instance. lifetime "run" ends
+    -- it with the command run of the handler (the default there), "script" with the script.
+    graph: (pane: PaneRef, spec: GraphSpec, options: { lifetime: ("run" | "script")? }?) -> Effect,
+    -- Ends a render graph of this script. One that has ended is no error (data.released is false).
+    graph_release: (graph: number) -> Effect,
+    -- What render graphs can have on this device: compute, storage buffers, limits and free memory.
+    graph_caps: (pane: PaneRef) -> Effect,
+    graph_input: {
+        terminal: () -> GraphInput,
+        target: (name: string) -> GraphInput,
+        previous: (name: string) -> GraphInput,
+    },
     -- sets uSignal[channel] (0-7) on the pane's shaders: the value (default 1), and its age from now
     signal: (pane: PaneRef, channel: number, value: number?) -> Effect,
     -- One effect, 1-8 unique channels, at most 128 panes. Defaults to anchor's tab.

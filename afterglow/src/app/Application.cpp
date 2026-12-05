@@ -36,6 +36,7 @@
 #include <QQuickStyle>
 
 #include <AfterglowRender/ShaderProgram.h>
+#include <rhi/qrhi.h>
 #include <AfterglowVt/StateSync.h>
 #include <PhosphorPaths/SuiteDirectories.h>
 
@@ -77,6 +78,13 @@ AfterglowRender::GraphTimeLimits graphTimeLimits(const Settings& settings)
 {
     return {.frameSeconds = settings.scriptGraphGpuFrameLimit / 1000.0,
             .budgetSeconds = settings.scriptGraphGpuBudget / 1000.0};
+}
+
+/// Shaders.graphMemory and Scripts.graphCompileTime.
+void applyGraphLimits(const Settings& settings, AfterglowRender::GpuDevice& device, ScriptHost& scripts)
+{
+    device.graphMemory().setLimit(std::uint64_t(settings.shaderGraphMemory) << 20);
+    scripts.setGraphCompileTimeLimit(std::chrono::seconds(settings.scriptGraphCompileTime));
 }
 
 } // namespace
@@ -198,6 +206,20 @@ Application::Application(InstanceSocket& socket, const QString& configPath, cons
     m_device.setGraphCompute(m_settings.settings().shaderCompute);
     m_device.setGraphTimeLimits(graphTimeLimits(m_settings.settings()));
     AfterglowRender::ShaderProgram::setGraphLoopLimit(std::uint32_t(m_settings.settings().scriptGraphLoopLimit));
+    applyGraphLimits(m_settings.settings(), m_device, m_scripts);
+    // The render graphs of scripts check their specs against the device,
+    // and resolve #include <name> in the shared/ folders of the packs.
+    m_scripts.setGraphDevice([this] {
+        AfterglowRender::GraphMemory& memory = m_device.graphMemory();
+        return ScriptHost::GraphDevice{.caps = m_device.graphCaps(),
+                                       .backend = m_device.rhi() ? QString::fromLatin1(m_device.rhi()->backendName())
+                                                                 : QString(),
+                                       .memoryLimit = memory.limit(),
+                                       .memoryFree = memory.limit() - std::min(memory.used(), memory.limit())};
+    });
+    m_scripts.setGraphIncludeDirs([this] {
+        return m_shaders.sharedIncludeDirs();
+    });
     // Panes that leave a session's window go to a new session, in a window
     // of its own, and a project's session whose window closed gets a new
     // one: no other window shows the session, which stays with another
@@ -327,6 +349,7 @@ Application::Application(InstanceSocket& socket, const QString& configPath, cons
         m_device.setGraphCompute(m_settings.settings().shaderCompute);
         m_device.setGraphTimeLimits(graphTimeLimits(m_settings.settings()));
         AfterglowRender::ShaderProgram::setGraphLoopLimit(std::uint32_t(m_settings.settings().scriptGraphLoopLimit));
+        applyGraphLimits(m_settings.settings(), m_device, m_scripts);
         AfterglowRender::ShaderProgram::setScriptBakeCache(AfterglowRender::ShaderProgram::scriptBakeCache(),
                                                            m_settings.settings().scriptGraphCacheEntries);
         if (m_settings.settings().quickTerminal.shortcut != previous.quickTerminal.shortcut) {

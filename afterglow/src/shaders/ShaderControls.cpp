@@ -5,8 +5,11 @@
 #include <QColor>
 #include <PhosphorAnimation/CurveRegistry.h>
 #include <QUuid>
+#include <AfterglowRender/GraphProgram.h>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace Afterglow {
 namespace {
@@ -21,6 +24,59 @@ std::shared_ptr<const PhosphorAnimation::Curve> transitionCurve(const PhosphorAn
     if (name == QLatin1String("spring"))
         return curves.tryCreate(QStringLiteral("spring:12,1"));
     return curves.tryCreate(name);
+}
+
+/// Checks @p values against the uniforms of a script render graph, in the
+/// form of ShaderLibrary::parameters() (graphParameters()), as
+/// ShaderLibrary::validateParameters() checks the parameters of a pack.
+QString validateGraphValues(const QVariantList& parameters, const QVariantMap& values,
+                            AfterglowRender::ShaderParameterValues& packed)
+{
+    AfterglowRender::ShaderParameterValues candidate;
+    for (auto it = values.begin(); it != values.end(); ++it) {
+        const auto found = std::find_if(parameters.begin(), parameters.end(), [&](const QVariant& p) {
+            return p.toMap().value(QStringLiteral("id")) == it.key();
+        });
+        if (found == parameters.end())
+            return QStringLiteral("Unknown shader parameter: %1").arg(it.key());
+        const QVariantMap p = found->toMap();
+        const QString type = p.value(QStringLiteral("type")).toString();
+        const int slot = p.value(QStringLiteral("slot")).toInt();
+        const QVariant& v = it.value();
+        const int id = v.metaType().id();
+        if (type == QLatin1String("color")) {
+            const QColor c(v.toString());
+            if (id != QMetaType::QString || !c.isValid())
+                return QStringLiteral("Parameter %1 needs a color string").arg(it.key());
+            candidate.colorMask |= std::uint16_t(1u << slot);
+            float* out = candidate.colors.data() + slot * 4;
+            out[0] = float(c.redF());
+            out[1] = float(c.greenF());
+            out[2] = float(c.blueF());
+            out[3] = float(c.alphaF());
+            continue;
+        }
+        float value = 0;
+        if (type == QLatin1String("bool")) {
+            if (id != QMetaType::Bool)
+                return QStringLiteral("Parameter %1 needs a boolean").arg(it.key());
+            value = v.toBool() ? 1.0f : 0.0f;
+        } else {
+            const double n = v.toDouble();
+            if ((id != QMetaType::Double && id != QMetaType::Int && id != QMetaType::LongLong) || !std::isfinite(n)
+                || std::abs(n) > std::numeric_limits<float>::max()
+                || (type == QLatin1String("int") && n != std::floor(n)))
+                return QStringLiteral("Parameter %1 needs a finite %2").arg(it.key(), type);
+            if ((p.contains(QStringLiteral("min")) && n < p.value(QStringLiteral("min")).toDouble())
+                || (p.contains(QStringLiteral("max")) && n > p.value(QStringLiteral("max")).toDouble()))
+                return QStringLiteral("Shader parameter outside its declared range");
+            value = float(n);
+        }
+        candidate.paramMask |= std::uint32_t(1) << slot;
+        candidate.params[std::size_t(slot)] = value;
+    }
+    packed = candidate;
+    return {};
 }
 } // namespace
 
@@ -87,8 +143,11 @@ void ShaderControls::rebuild(AfterglowRender::ShaderChains& chains)
     add(chains.pane, QStringLiteral("pane"));
     add(chains.window, QStringLiteral("window"));
     // A push keeps its instance: a script that holds the ID can still release it.
-    for (const Push& push : std::as_const(m_pushes))
-        m_instances.append({push.program, push.chain, m_library.parameters(push.program->id()), push.pane});
+    for (const Push& push : std::as_const(m_pushes)) {
+        const std::uint64_t graph = graphId(*push.program);
+        m_instances.append({push.program, push.chain,
+                            graph ? push.parameters : m_library.parameters(push.program->id()), push.pane, graph});
+    }
 }
 
 AfterglowRender::ShaderParameterMap ShaderControls::values(quint32 pane) const
@@ -138,11 +197,15 @@ QVariantList ShaderControls::describe(quint32 pane) const
             }
             effective.insert(p.value(QStringLiteral("id")).toString(), value);
         }
-        result.append(QVariantMap{{QStringLiteral("instance"), program.instanceId()},
-                                  {QStringLiteral("shader"), program.id()},
-                                  {QStringLiteral("layer"), instance.layer},
-                                  {QStringLiteral("parameters"), instance.parameters},
-                                  {QStringLiteral("values"), effective}});
+        QVariantMap entry{{QStringLiteral("instance"), program.instanceId()},
+                          {QStringLiteral("shader"), program.id()},
+                          {QStringLiteral("kind"), instance.graph ? QStringLiteral("graph") : QStringLiteral("pack")},
+                          {QStringLiteral("layer"), instance.layer},
+                          {QStringLiteral("parameters"), instance.parameters},
+                          {QStringLiteral("values"), effective}};
+        if (instance.graph)
+            entry.insert(QStringLiteral("graph"), qulonglong(instance.graph));
+        result.append(entry);
     }
     return result;
 }
@@ -167,7 +230,8 @@ QString ShaderControls::update(const QString& owner, const QList<quint32>& panes
         return QStringLiteral("The pushed shader instance belongs to another pane");
     AfterglowRender::ShaderParameterValues packed;
     if (!values.isEmpty()) {
-        const auto error = m_library.validateParameters(instance->program->id(), values, packed);
+        const auto error = instance->graph ? validateGraphValues(instance->parameters, values, packed)
+                                           : m_library.validateParameters(instance->program->id(), values, packed);
         if (!error.isEmpty())
             return error;
     }
@@ -284,7 +348,8 @@ bool ShaderControls::removePane(quint32 pane)
             }).isEmpty();
 }
 QString ShaderControls::push(const QString& owner, quint64 run, quint32 pane, const QString& chain,
-                             const AfterglowRender::ShaderProgramPtr& program, QString& instance)
+                             const AfterglowRender::ShaderProgramPtr& program, QString& instance,
+                             const std::optional<QVariantList>& parameters)
 {
     if (chain != QLatin1String("background") && chain != QLatin1String("text") && chain != QLatin1String("cursor")
         && chain != QLatin1String("pane"))
@@ -294,7 +359,10 @@ QString ShaderControls::push(const QString& owner, quint64 run, quint32 pane, co
                           return push.pane == pane;
                       })
         >= MaxPushesPerPane)
-        return QStringLiteral("A pane runs at most %1 pushed shaders").arg(MaxPushesPerPane);
+        return QStringLiteral("A pane runs at most %1 pushed shaders and graphs").arg(MaxPushesPerPane);
+    const std::uint64_t graph = graphId(*program);
+    if (graph && graphsOn(pane) >= MaxGraphsPerPane)
+        return QStringLiteral("A pane runs at most %1 render graphs").arg(MaxGraphsPerPane);
     // The same budget as the configured packs and the overrides together.
     QSet<qint64> imageKeys;
     qint64 imageBytes = 0;
@@ -314,8 +382,14 @@ QString ShaderControls::push(const QString& owner, quint64 run, quint32 pane, co
         return QStringLiteral("Shader images exceed the %1 MiB decoded-image budget")
             .arg(ShaderLibrary::MaxDecodedImageBytes >> 20);
     instance = QStringLiteral("push:") + QUuid::createUuid().toString(QUuid::WithoutBraces);
-    Push item{owner, run, pane, chain, program->instance(instance)};
-    m_instances.append({item.program, chain, m_library.parameters(program->id()), pane});
+    Push item{owner,
+              run,
+              pane,
+              chain,
+              program->instance(instance),
+              graph ? parameters.value_or(QVariantList{}) : QVariantList{}};
+    m_instances.append(
+        {item.program, chain, graph ? item.parameters : m_library.parameters(program->id()), pane, graph});
     m_pushes.append(std::move(item));
     return {};
 }
@@ -345,6 +419,8 @@ QList<quint32> ShaderControls::releaseIf(Test test)
         if (!panes.contains(push.pane))
             panes.append(push.pane);
         instances.insert(push.program->instanceId());
+        if (const std::uint64_t graph = graphId(*push.program))
+            m_endedGraphs.push_back(graph);
         return true;
     });
     if (instances.isEmpty())
@@ -356,6 +432,34 @@ QList<quint32> ShaderControls::releaseIf(Test test)
         return instances.contains(item.instance);
     });
     return panes;
+}
+quint32 ShaderControls::releaseGraph(const QString& owner, std::uint64_t graph)
+{
+    if (graph == 0)
+        return 0;
+    const auto panes = releaseIf([&](const Push& push) {
+        return (owner.isEmpty() || push.owner == owner) && graphId(*push.program) == graph;
+    });
+    return panes.isEmpty() ? 0 : panes.front();
+}
+std::uint64_t ShaderControls::graphId(const AfterglowRender::ShaderProgram& program)
+{
+    const AfterglowRender::GraphProgram* graph = program.graph();
+    return graph && !graph->pack() ? graph->id() : 0;
+}
+int ShaderControls::graphsOn(quint32 pane) const
+{
+    return int(std::count_if(m_pushes.begin(), m_pushes.end(), [pane](const Push& push) {
+        return push.pane == pane && graphId(*push.program) != 0;
+    }));
+}
+std::vector<std::uint64_t> ShaderControls::graphs() const
+{
+    std::vector<std::uint64_t> result;
+    for (const Push& push : m_pushes)
+        if (const std::uint64_t graph = graphId(*push.program))
+            result.push_back(graph);
+    return result;
 }
 AfterglowRender::PaneShaderChains ShaderControls::paneChains(quint32 pane) const
 {

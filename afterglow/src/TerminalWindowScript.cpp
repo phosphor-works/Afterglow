@@ -222,11 +222,44 @@ QString TerminalWindow::scriptShader(const QString& owner, Pane* pane, const QVa
         result.insert(QStringLiteral("instance"), instance);
         return {};
     }
-    if (kind == QLatin1String("release_shader")) {
+    if (kind == QLatin1String("graph")) {
+        // ScriptHost compiled the graph: it joins the pane's chain as a push.
+        const auto program = effect.value(QStringLiteral("program")).value<AfterglowRender::ShaderProgramPtr>();
+        if (!program || !ShaderControls::graphId(*program))
+            return QStringLiteral("The graph has no program");
+        // The memory that the graph takes on this pane now. The renderer
+        // stops it when a later resize takes it past the limit.
+        QSize canvas = m_renderer ? m_renderer->pixelSize() : QSize();
+        if (const int index = tabOf(pane); index >= 0)
+            if (const QRect area = m_tabs[std::size_t(index)]->splits->rectOf(pane); !area.isEmpty())
+                canvas = (area.size().toSizeF() * devicePixelRatio()).toSize();
+        const std::uint64_t bytes = program->graph()->memory(canvas);
+        if (!m_device.graphMemory().fits(bytes))
+            return QStringLiteral("The graph needs %1 MiB of GPU memory, and %2 MiB of Shaders.graphMemory are free")
+                .arg(double(bytes) / (1024.0 * 1024.0), 0, 'f', 1)
+                .arg(double(m_device.graphMemory().limit()
+                            - std::min(m_device.graphMemory().used(), m_device.graphMemory().limit()))
+                         / (1024.0 * 1024.0),
+                     0, 'f', 1);
+        QString instance;
+        const QString error =
+            m_shaderControls.push(owner, effect.value(QStringLiteral("command_run")).toULongLong(), pane->id(),
+                                  effect.value(QStringLiteral("chain")).toString(), program, instance,
+                                  effect.value(QStringLiteral("parameters")).toList());
+        if (!error.isEmpty())
+            return error;
+        applyPaneShaders({pane->id()});
+        result.insert(QStringLiteral("instance"), instance);
+        return {};
+    }
+    if (kind == QLatin1String("release_shader") || kind == QLatin1String("graph_release")) {
         // A push that has gone already (its pane closed, its run ended) is no error.
-        const quint32 released = m_shaderControls.release(owner, effect.value(QStringLiteral("instance")).toString());
+        const quint32 released = kind == QLatin1String("graph_release")
+            ? m_shaderControls.releaseGraph(owner, effect.value(QStringLiteral("graph")).toULongLong())
+            : m_shaderControls.release(owner, effect.value(QStringLiteral("instance")).toString());
         if (released)
             applyPaneShaders({released});
+        endScriptGraphs(QStringLiteral("released"));
         result.insert(QStringLiteral("released"), released != 0);
         return {};
     }
@@ -267,6 +300,8 @@ QString TerminalWindow::scriptShader(const QString& owner, Pane* pane, const QVa
             }
         if (instance.isEmpty())
             return QStringLiteral("Shader instance expired. Query shaders again");
+        if (instance.value(QStringLiteral("kind")) == QLatin1String("graph"))
+            return QStringLiteral("A render graph has no presets: set its uniforms with shader_parameters");
         const auto ref = instance.value(QStringLiteral("shader")).toString();
         if (kind == QLatin1String("shader_presets")) {
             result.insert(QStringLiteral("presets"), m_shaders.presets(ref));
@@ -757,6 +792,39 @@ void TerminalWindow::closeRunWaits(const QString& owner, const QString& prefix)
 void TerminalWindow::endScriptRun(const QString& owner, quint64 run)
 {
     applyPaneShaders(m_shaderControls.releaseRun(owner, run));
+    endScriptGraphs(QStringLiteral("run_ended"));
+}
+
+void TerminalWindow::endScriptGraphs(const QString& reason)
+{
+    for (const std::uint64_t graph : m_shaderControls.takeEndedGraphs()) {
+        if (m_renderer)
+            m_renderer->endGraph(graph);
+        m_scripts.graphChanged(graph, QStringLiteral("ended"), reason);
+    }
+}
+
+void TerminalWindow::reportScriptGraphs()
+{
+    if (!m_renderer)
+        return;
+    for (const std::uint64_t graph : m_renderer->takeGraphResets())
+        m_scripts.graphChanged(graph, QStringLiteral("reset"), QStringLiteral("released_gpu"));
+    for (const auto& change : m_renderer->takeGraphMemoryChanges())
+        m_scripts.graphChanged(change.graph, change.suspended ? QStringLiteral("suspended") : QStringLiteral("running"),
+                               QStringLiteral("memory"));
+    QList<quint32> released;
+    for (const auto& change : m_renderer->takeGraphTimeChanges()) {
+        if (!change.ended) {
+            m_scripts.graphChanged(change.graph, QStringLiteral("suspended"), QStringLiteral("gpu_time"));
+            continue;
+        }
+        // The third suspension in a minute ends the graph: its push goes.
+        if (const quint32 pane = m_shaderControls.releaseGraph({}, change.graph); pane && !released.contains(pane))
+            released.append(pane);
+    }
+    applyPaneShaders(released);
+    endScriptGraphs(QStringLiteral("gpu_time"));
 }
 
 void TerminalWindow::applyPaneShaders(const QList<quint32>& panes)
@@ -780,6 +848,8 @@ void TerminalWindow::clearScriptOwner(const QString& owner)
 {
     endScriptKeyMode(owner);
     applyPaneShaders(m_shaderControls.clearOwner(owner));
+    // The script has gone: it hears nothing of these.
+    endScriptGraphs(QStringLiteral("script_stopped"));
     if (m_scriptDialog && m_scriptDialog->owner == owner)
         finishScriptDialog(false, {});
     if (m_scriptMenu && m_scriptMenu->owner == owner)

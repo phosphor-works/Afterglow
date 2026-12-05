@@ -2234,6 +2234,25 @@ TEST_F(ConfigTest, TheCacheOfScriptGraphStagesHasADefaultAndARange)
     EXPECT_EQ(huge.settings().scriptGraphCacheEntries, 4096);
 }
 
+TEST_F(ConfigTest, TheMemoryAndCompileTimeOfScriptGraphsHaveDefaultsAndRanges)
+{
+    SettingsStore defaults(write(QStringLiteral("default.json"), "{}"));
+    EXPECT_EQ(defaults.settings().shaderGraphMemory, 256);
+    EXPECT_EQ(defaults.settings().scriptGraphCompileTime, 10);
+    SettingsStore set(
+        write(QStringLiteral("set.json"), R"({"Shaders": {"graphMemory": 512}, "Scripts": {"graphCompileTime": 3}})"));
+    EXPECT_EQ(set.settings().shaderGraphMemory, 512);
+    EXPECT_EQ(set.settings().scriptGraphCompileTime, 3);
+    SettingsStore low(
+        write(QStringLiteral("low.json"), R"({"Shaders": {"graphMemory": 1}, "Scripts": {"graphCompileTime": 0}})"));
+    EXPECT_EQ(low.settings().shaderGraphMemory, 16);
+    EXPECT_EQ(low.settings().scriptGraphCompileTime, 1);
+    SettingsStore high(write(QStringLiteral("high.json"),
+                             R"({"Shaders": {"graphMemory": 100000}, "Scripts": {"graphCompileTime": 600}})"));
+    EXPECT_EQ(high.settings().shaderGraphMemory, 4096);
+    EXPECT_EQ(high.settings().scriptGraphCompileTime, 60);
+}
+
 TEST_F(ConfigTest, TheGpuTimeOfScriptGraphsHasDefaultsAndRanges)
 {
     SettingsStore defaults(write(QStringLiteral("default.json"), "{}"));
@@ -2704,8 +2723,8 @@ TEST(Config, ShaderKeysOfTheSchemaAreTheSharedLists)
             EXPECT_EQ(key.expectedType, QMetaType::QString) << key.key.toStdString();
         }
     }
-    QStringList expected =
-        ShaderChainKeys + ShaderEventKeys + QStringList{QStringLiteral("params"), QStringLiteral("compute")};
+    QStringList expected = ShaderChainKeys + ShaderEventKeys
+        + QStringList{QStringLiteral("params"), QStringLiteral("compute"), QStringLiteral("graphMemory")};
     keys.sort();
     expected.sort();
     EXPECT_EQ(keys, expected);

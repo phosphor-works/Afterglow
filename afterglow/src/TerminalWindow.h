@@ -320,6 +320,14 @@ public:
     /// Gives the renderer what @p panes run after the configured chains, as
     /// m_shaderControls holds it, and updates what those packs read.
     void applyPaneShaders(const QList<quint32>& panes);
+    /// Ends the script render graphs whose pushes went from m_shaderControls
+    /// (ShaderControls::takeEndedGraphs()): their state goes from the
+    /// renderer, and the script host hears that they ended for @p reason.
+    void endScriptGraphs(const QString& reason);
+    /// Tells the script host what the renderer did to the script render
+    /// graphs in the last frame: a reset, a stop or a start for memory, and a
+    /// suspension or an end for GPU time.
+    void reportScriptGraphs();
     /// A script's key mode: the window's keys go to the script's on_key until
     /// it ends the mode, fails or unloads. One script at a time.
     QString startScriptKeyMode(const QString& owner, Pane* pane, const QString& label);

@@ -4,6 +4,11 @@
 #include "ShaderLibrary.h"
 #include <PhosphorAnimation/AnimatedValue.h>
 
+#include <cstdint>
+#include <optional>
+#include <utility>
+#include <vector>
+
 namespace Afterglow {
 /// GUI-thread scene state. Rebuilding invalidates the IDs of the configured
 /// instances and retires all overrides. The packs that scripts push stay.
@@ -33,16 +38,38 @@ public:
 
     /// Pushes per pane at most.
     static constexpr int MaxPushesPerPane = 8;
+    /// Script render graphs on one pane at most. Each counts as a push too.
+    static constexpr int MaxGraphsPerPane = 4;
     /// Adds @p program after the configured @p chain of @p pane alone, as a
     /// new instance. @p run: the command run whose end releases it, 0 for
-    /// none. Returns an error, or empty with the instance ID in @p instance.
+    /// none. A script render graph (graphId()) gives its uniforms as
+    /// @p parameters (graphParameters()), in the form of
+    /// ShaderLibrary::parameters(): a pack has its own. Returns an error, or
+    /// empty with the instance ID in @p instance.
     QString push(const QString& owner, quint64 run, quint32 pane, const QString& chain,
-                 const AfterglowRender::ShaderProgramPtr& program, QString& instance);
+                 const AfterglowRender::ShaderProgramPtr& program, QString& instance,
+                 const std::optional<QVariantList>& parameters = std::nullopt);
     /// Releases the owner's push @p instance. Returns its pane, or 0 when the
     /// owner has no such push (released already, or never made).
     quint32 release(const QString& owner, const QString& instance);
     /// Releases the pushes that run @p run of @p owner made. Returns their panes.
     QList<quint32> releaseRun(const QString& owner, quint64 run);
+    /// Releases the push of script render graph @p graph, of @p owner, or of
+    /// any owner when @p owner is empty. Returns its pane, or 0.
+    quint32 releaseGraph(const QString& owner, std::uint64_t graph);
+    /// The ID of the script render graph that @p program ends, or 0 for a pack.
+    static std::uint64_t graphId(const AfterglowRender::ShaderProgram& program);
+    /// The script render graphs that @p pane runs.
+    int graphsOn(quint32 pane) const;
+    /// Every script render graph that a push holds, in the order of the pushes.
+    std::vector<std::uint64_t> graphs() const;
+    /// The script render graphs whose pushes went since the last call, in
+    /// the order they went: a release, the end of a run, the pane, the owner.
+    /// The renderer keeps their state until the window ends them.
+    std::vector<std::uint64_t> takeEndedGraphs()
+    {
+        return std::exchange(m_endedGraphs, {});
+    }
     /// What @p pane runs after the configured chains.
     AfterglowRender::PaneShaderChains paneChains(quint32 pane) const;
     /// Some pushed program matches @p test.
@@ -61,6 +88,7 @@ private:
         QString layer;
         QVariantList parameters;
         quint32 pane = 0; ///< a push's pane: only it lists and runs the instance. 0 for every pane
+        std::uint64_t graph = 0; ///< a script render graph: its ID. Its parameters are its uniforms
     };
     struct Push
     {
@@ -69,6 +97,7 @@ private:
         quint32 pane = 0;
         QString chain;
         AfterglowRender::ShaderProgramPtr program;
+        QVariantList parameters; ///< a script render graph: its uniforms (graphParameters())
     };
     /// Removes the pushes that @p test matches, with their instances and
     /// overrides. Returns their panes.
@@ -93,5 +122,6 @@ private:
     QList<Instance> m_instances;
     QList<Override> m_overrides; // last write wins per parameter, across owners
     QList<Push> m_pushes; // in the order that they run on their panes
+    std::vector<std::uint64_t> m_endedGraphs; ///< takeEndedGraphs()
 };
 }

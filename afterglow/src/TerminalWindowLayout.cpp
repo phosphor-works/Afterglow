@@ -59,6 +59,8 @@ void TerminalWindow::reparentPane(Pane* pane, TerminalWindow* destination)
     // Instance IDs belong to the source window, and so do the packs that scripts pushed on the pane.
     if (m_shaderControls.removePane(pane->id()))
         applyPaneShaders({pane->id()});
+    // A pane graph ends with the move, as a pushed pack does.
+    endScriptGraphs(QStringLiteral("pane_moved"));
     QObject::disconnect(pane, nullptr, this, nullptr);
     // The destroyed handler that cleans these is disconnected: clean them now.
     m_paneOpening.remove(pane);
