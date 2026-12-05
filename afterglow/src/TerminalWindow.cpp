@@ -25,6 +25,7 @@
 #include "KeyMapping.h"
 #include "chrome/ChromeController.h"
 
+#include <PhosphorShaders/BaseUniforms.h>
 #include <PhosphorWayland/LayerSurface.h>
 
 #include <KWindowEffects>
@@ -1899,7 +1900,7 @@ Pane* TerminalWindow::splitFocused(SplitTree::Direction direction, const QString
                                                               : 4;
     m_paneOrigin.insert(added, {m_focused->id(), edge});
     if (paneEffectsAllowed())
-        m_paneOpening.insert(added, {std::chrono::steady_clock::now(), edge});
+        m_paneOpening.insert(added, {std::chrono::steady_clock::now(), edge, PhosphorShaders::drawLegSeed()});
     setFocusedPane(added);
     m_layoutSize = QSize();
     // A split from a script or `afterglow ctl` may come in a window that
@@ -1991,7 +1992,8 @@ void TerminalWindow::closePane(Pane* pane)
                         std::move(docks),
                         std::chrono::steady_clock::now(),
                         tab.id,
-                        last.backgroundAlpha};
+                        last.backgroundAlpha,
+                        PhosphorShaders::drawLegSeed()};
     }
     // The current tab's focus is m_focused; a background tab's is its saved one.
     if (index == m_currentTab ? m_focused == pane : tab.focused == pane) {
@@ -3359,6 +3361,7 @@ void TerminalWindow::renderNow()
         if (const auto opening = m_paneOpening.constFind(p); opening != m_paneOpening.constEnd()) {
             wp.params.openProgress = paneEffectProgress(opening->at);
             wp.params.openEdge = opening->edge;
+            wp.params.openSeed = opening->seed;
         }
         applyPaneEffectState(p, wp.params, animating);
         wp.params.cursorBlinkOn = m_blinkOn;

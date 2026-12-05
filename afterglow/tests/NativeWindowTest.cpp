@@ -1358,6 +1358,48 @@ TEST_F(NativeWindow, FailedLaunchDoesNotAddPaneOrTab)
     EXPECT_FALSE(splitError.isEmpty());
     EXPECT_EQ(window->panes().size(), panes);
 }
+TEST_F(NativeWindow, EachSignalSetHasOneSeedForEveryPaneAndChannelItReaches)
+{
+    // A set is an event: it has a seed in [0, 1), which the shaders read with
+    // signalSeed(). Each set draws a new one. A batch is one event: every
+    // channel and every pane that it sets get the same seed and time.
+    TestControl test(directory, QStringLiteral("control.conf"), window);
+    Control& control = test.control;
+    Pane* first = window->focusedPane();
+    ASSERT_NE(first, nullptr);
+    quint32 created = 0;
+    const QString split = control.split(first->id(), QStringLiteral("right"), {}, {}, created);
+    ASSERT_TRUE(split.isEmpty()) << split.toStdString();
+    Pane* second = window->focusedPane();
+    ASSERT_NE(second, first);
+    ASSERT_TRUE(control.signal(first->id(), 2, 0.5).isEmpty());
+    const float once = first->shaderSignals()[2].seed;
+    EXPECT_GE(once, 0.0f);
+    EXPECT_LT(once, 1.0f);
+    EXPECT_EQ(second->shaderSignals()[2].seed, 0.0f); // not set there
+    // The same value again is a new set: a new seed.
+    ASSERT_TRUE(control.signal(first->id(), 2, 0.5).isEmpty());
+    EXPECT_NE(first->shaderSignals()[2].seed, once);
+    const QVariantList values{QVariantMap{{QStringLiteral("channel"), 0}, {QStringLiteral("value"), 1.0}},
+                              QVariantMap{{QStringLiteral("channel"), 3}, {QStringLiteral("value"), 2.0}}};
+    QVariantList updated;
+    ASSERT_TRUE(control.signalsBatch(first->id(), QStringLiteral("window"), values, updated).isEmpty());
+    EXPECT_EQ(updated.size(), 2);
+    const auto& batch = first->shaderSignals();
+    EXPECT_GE(batch[0].seed, 0.0f);
+    EXPECT_LT(batch[0].seed, 1.0f);
+    EXPECT_EQ(batch[3].seed, batch[0].seed);
+    EXPECT_EQ(batch[3].at, batch[0].at);
+    for (const int channel : {0, 3}) {
+        EXPECT_EQ(second->shaderSignals()[std::size_t(channel)].seed, batch[0].seed);
+        EXPECT_EQ(second->shaderSignals()[std::size_t(channel)].at, batch[0].at);
+    }
+    const float batchSeed = batch[0].seed;
+    ASSERT_TRUE(control.signalsBatch(first->id(), QStringLiteral("window"), values, updated).isEmpty());
+    EXPECT_NE(first->shaderSignals()[0].seed, batchSeed);
+    EXPECT_EQ(second->shaderSignals()[0].seed, first->shaderSignals()[0].seed);
+}
+
 TEST_F(NativeWindow, LaunchOptionsAndClosedIdentity)
 {
     TestControl test(directory, QStringLiteral("control.conf"), window);
@@ -6370,6 +6412,171 @@ float pOverviewCard(vec2 p) {
         return !window->overviewOpen();
     }));
     EXPECT_EQ(window->focusedPane(), first);
+}
+
+// Writes the pack @p pack into the test's shader folder: @p frag is its
+// effect.frag, and @p category its category.
+void writeTestPack(const QTemporaryDir& directory, const QString& pack, const QByteArray& frag, const char* category)
+{
+    const QString folder = directory.filePath(QStringLiteral("shaders/") + pack);
+    ASSERT_TRUE(QDir().mkpath(folder));
+    QFile fragment(folder + QStringLiteral("/effect.frag"));
+    ASSERT_TRUE(fragment.open(QIODevice::WriteOnly));
+    fragment.write(frag);
+    fragment.close();
+    QFile metadata(folder + QStringLiteral("/metadata.json"));
+    ASSERT_TRUE(metadata.open(QIODevice::WriteOnly));
+    metadata.write(QStringLiteral(R"({"id":"%1","name":"%1","category":"%2","description":"A test pack.",
+        "author":"afterglow","version":"1.0","fragmentShader":"effect.frag"})")
+                       .arg(pack, QLatin1String(category))
+                       .toUtf8());
+}
+
+TEST_F(NativeWindow, EventSeedsReachThePixelsOfEveryPaneThatSeesTheEvent)
+{
+    // Probe packs paint seeds, each in three channels of growing precision:
+    // two seeds give one colour with a chance of about 2^-24. The pane pack
+    // paints the top half of each pane: the seeds of the last cursor move,
+    // focus change and set of signal 0. The pane effects pack paints the
+    // bottom half of each card with the seed of its pulse, while one runs.
+    const QByteArray seedColor =
+        "vec4 seedColor(float s) {\n"
+        "    return vec4(s, fract(s * 255.0), fract(s * 65025.0), 1.0);\n"
+        "}\n";
+    writeTestPack(directory, QStringLiteral("seed-probe"),
+                  "// SPDX-License-Identifier: GPL-3.0-or-later\n" + seedColor + R"(
+vec4 pTerminal(vec2 uv) {
+    if (uv.y > 0.5) return terminalTexel(uv);
+    if (uv.x < 1.0 / 3.0) return seedColor(cursorSeed());
+    if (uv.x < 2.0 / 3.0) return seedColor(focusSeed());
+    return seedColor(signalSeed(0));
+}
+)",
+                  "Glow");
+    writeTestPack(directory, QStringLiteral("seed-pulse"),
+                  "// SPDX-License-Identifier: GPL-3.0-or-later\n#include <terminal_panes.glsl>\n" + seedColor + R"(
+vec4 pTerminal(vec2 uv) {
+    vec2 p = terminalPixel(uv);
+    for (int i = 0; i < paneCount(); ++i) {
+        vec4 r = paneRect(i);
+        if (p.x >= r.x && p.x < r.x + r.z && p.y >= r.y + r.w * 0.5 && p.y < r.y + r.w)
+            return seedColor(panePulseSeed(i));
+    }
+    return terminalTexel(uv);
+}
+)",
+                  "Transition");
+    if (HasFatalFailure())
+        return;
+    restartApplication(QStringLiteral("seeds.conf"),
+                       testSettings({{QStringLiteral("Shaders"),
+                                      QJsonObject{{QStringLiteral("pane"), QJsonArray{QStringLiteral("seed-probe")}},
+                                                  {QStringLiteral("paneEffects"), QStringLiteral("seed-pulse")}}}}),
+                       catWithoutEcho());
+    if (HasFatalFailure())
+        return;
+    Capture capture(directory, QStringLiteral("seeds-capture.conf"), window);
+    Control& control = capture.control;
+    Pane* left = window->focusedPane();
+    PaneLaunchOptions launch;
+    launch.command = catWithoutEcho();
+    Pane* right = window->splitPane(left, SplitTree::Direction::Right, launch, nullptr);
+    ASSERT_NE(right, nullptr);
+    expectIdle(window);
+    // The seeds of both panes, read from screenshots of each.
+    struct Seeds
+    {
+        QRgb cursor, focus, signal, pulse;
+    };
+    auto seedsOf = [&](Pane* pane) {
+        Shot shot = captureShot(control, pane, CaptureScope::Pane);
+        // The headless compositor can take the window off screen for a
+        // moment, and the capture then refuses at once: ask again once it
+        // shows.
+        if (shot.code == QLatin1String("not_shown")) {
+            EXPECT_TRUE(waitFor([&] {
+                return window->isExposed();
+            }));
+            shot = captureShot(control, pane, CaptureScope::Pane);
+        }
+        EXPECT_TRUE(shot.error.isEmpty()) << qPrintable(shot.error);
+        if (shot.image.isNull())
+            return Seeds{};
+        return Seeds{pixelAt(shot.image, 1.0 / 6.0, 0.25), pixelAt(shot.image, 0.5, 0.25),
+                     pixelAt(shot.image, 5.0 / 6.0, 0.25), pixelAt(shot.image, 0.5, 0.75)};
+    };
+    const QRgb none = qRgb(0, 0, 0);
+
+    // Which pane saw a focus change at the split depends on when the window
+    // took the keyboard: the checks of focus start at a move of our own.
+    const Seeds a = seedsOf(left);
+    EXPECT_EQ(a.signal, none);
+    EXPECT_EQ(seedsOf(right).signal, none);
+    // Frames with no event keep every seed.
+    ASSERT_TRUE(nextFrame(window));
+    const Seeds again = seedsOf(left);
+    EXPECT_EQ(again.focus, a.focus);
+    EXPECT_EQ(again.cursor, a.cursor);
+    // The next focus change: a new seed, one for the pane that takes the
+    // focus and the pane that gives it up.
+    window->revealPane(left);
+    ASSERT_EQ(window->focusedPane(), left);
+    expectIdle(window);
+    const Seeds a2 = seedsOf(left), b2 = seedsOf(right);
+    EXPECT_NE(a2.focus, none);
+    EXPECT_NE(a2.focus, a.focus);
+    EXPECT_EQ(a2.focus, b2.focus);
+    // And the next one: a new seed, again shared.
+    window->revealPane(right);
+    ASSERT_EQ(window->focusedPane(), right);
+    expectIdle(window);
+    const Seeds b5 = seedsOf(right);
+    EXPECT_NE(b5.focus, a2.focus);
+    EXPECT_EQ(seedsOf(left).focus, b5.focus);
+    window->revealPane(left);
+    ASSERT_EQ(window->focusedPane(), left);
+    expectIdle(window);
+
+    // A cursor move is the pane's own event: a new seed in that pane only.
+    left->withTerminal([](AfterglowVt::Terminal& t) {
+        t.feed("\x1b[3;5H");
+    });
+    expectIdle(window);
+    const Seeds a3 = seedsOf(left), b3 = seedsOf(right);
+    EXPECT_NE(a3.cursor, a2.cursor);
+    EXPECT_EQ(b3.cursor, b2.cursor);
+    left->withTerminal([](AfterglowVt::Terminal& t) {
+        t.feed("\x1b[1;1H");
+    });
+    expectIdle(window);
+    EXPECT_NE(seedsOf(left).cursor, a3.cursor);
+
+    // A signal batch over the window: one seed in both panes; the next set
+    // is a new event.
+    const QVariantList values{QVariantMap{{QStringLiteral("channel"), 0}, {QStringLiteral("value"), 1.0}}};
+    QVariantList updated;
+    ASSERT_TRUE(control.signalsBatch(left->id(), QStringLiteral("window"), values, updated).isEmpty());
+    expectIdle(window);
+    const Seeds a4 = seedsOf(left), b4 = seedsOf(right);
+    EXPECT_NE(a4.signal, none);
+    EXPECT_EQ(a4.signal, b4.signal);
+    ASSERT_TRUE(control.signalsBatch(left->id(), QStringLiteral("window"), values, updated).isEmpty());
+    expectIdle(window);
+    EXPECT_NE(seedsOf(left).signal, a4.signal);
+    EXPECT_EQ(seedsOf(left).signal, seedsOf(right).signal);
+
+    // A pulse on the left pane: its seed in the pane effects pass, the same
+    // in each frame while the pulse runs, and new for the next pulse.
+    ASSERT_TRUE(window->pulsePane(left, 2, 10000, 1).isEmpty());
+    ASSERT_TRUE(nextFrame(window));
+    const QRgb pulse = seedsOf(left).pulse;
+    EXPECT_NE(pulse, none);
+    ASSERT_TRUE(nextFrame(window));
+    EXPECT_EQ(seedsOf(left).pulse, pulse);
+    EXPECT_EQ(seedsOf(right).pulse, none); // no pulse there
+    ASSERT_TRUE(window->pulsePane(left, 2, 10000, 1).isEmpty());
+    ASSERT_TRUE(nextFrame(window));
+    EXPECT_NE(seedsOf(left).pulse, pulse);
 }
 
 TEST_F(NativeWindow, AnOverviewUpdatesTheCardUnderARestingPointer)

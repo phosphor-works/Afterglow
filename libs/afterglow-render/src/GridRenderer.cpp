@@ -14,6 +14,7 @@
 #include <AfterglowRender/RenderFrame.h>
 
 #include <AfterglowVt/Unicode.h>
+#include <PhosphorShaders/BaseUniforms.h>
 
 #include <fribidi.h>
 #include <hb.h>
@@ -1861,6 +1862,11 @@ void WindowRenderer::setTabTransition(TabTransition transition)
     m_transition = std::move(transition);
 }
 
+float WindowRenderer::drawEventSeed() const
+{
+    return m_seedOverride ? PhosphorShaders::clampLegSeed(*m_seedOverride) : PhosphorShaders::drawLegSeed();
+}
+
 void WindowRenderer::setPaneEffects(PaneEffects effects)
 {
     if (effects.closing) {
@@ -2687,6 +2693,9 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
         float pulseProgress = 1.0f;
         int pulseEffect = 0;
         int pulseColor = 0;
+        float openSeed = 0;
+        float contextSeed = 0;
+        float pulseSeed = 0;
     };
     std::vector<Card> cards;
     auto toUv = [&px](const QRect& r) {
@@ -2745,6 +2754,7 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
         windowState.rect = QRect(QPoint(0, 0), px);
         // A pane's inputs, and its cursor's history: empty off the target.
         // @p scrollback: the pane's own snapshot, also under an overlay.
+        std::optional<float> frameFocusSeed; ///< drawn by the first focus change of this frame
         auto regionOf = [&](const Pane& pane, const PaneSnapshot& scrollback) {
             const PaneSnapshot& snap = *pane.snapshot;
             ShaderRegionState st;
@@ -2790,6 +2800,7 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
                 track.previous = track.cursor;
                 track.cursor = cursor;
                 track.changeTime = now;
+                track.changeSeed = drawEventSeed();
             }
             if (color != track.color) {
                 track.previousColor = track.color;
@@ -2802,6 +2813,11 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
             if (pane.params.focused != track.focused) {
                 track.focused = pane.params.focused;
                 track.focusTime = now;
+                // The pane that takes the focus and the pane that gives it
+                // up in this frame see one change: one seed.
+                if (!frameFocusSeed)
+                    frameFocusSeed = drawEventSeed();
+                track.focusSeed = *frameFocusSeed;
             }
             track.seenFrame = m_frameCounter;
             // Where the cursor is drawn: the same shift as the text.
@@ -2813,13 +2829,15 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
             st.previousCursorStyle = track.previousStyle;
             st.cursorVisible = typed.cursorVisible;
             st.cursorChangeTime = track.changeTime;
+            st.cursorChangeSeed = track.changeSeed;
             st.focused = track.focused;
             st.focusChangeTime = track.focusTime;
+            st.focusChangeSeed = track.focusSeed;
             const auto wall = std::chrono::steady_clock::now();
             for (std::size_t i = 0; i < st.signals.size(); ++i) {
                 const FrameBuilder::PaneParams::Signal& sig = pane.params.signals[i];
                 const double age = sig.at ? std::chrono::duration<double>(wall - *sig.at).count() : 1e6;
-                st.signals[i] = {sig.value, now - age};
+                st.signals[i] = {sig.value, now - age, sig.at ? sig.seed : 0.0f};
             }
             st.shaderParameters = pane.params.shaderParameters;
             st.pane = pane.params.id;
@@ -2850,7 +2868,8 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
                              pane.params.highlighted, pane.params.highlightOrigin, pane.params.openProgress,
                              pane.params.openEdge, pane.params.context, pane.params.previousContext,
                              pane.params.contextProgress, pane.params.pulseProgress, pane.params.pulseEffect,
-                             pane.params.pulseColor});
+                             pane.params.pulseColor, pane.params.openSeed, pane.params.contextSeed,
+                             pane.params.pulseSeed});
             regions.push_back(st);
             if (maps && pane.params.id != 0)
                 maps->show(pane.params.id, st.rect, m_post->chains().pane, st.shaderParameters);
@@ -2858,6 +2877,9 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
                 hostRegions.push_back(*under);
                 ShaderRegionState fading = st;
                 fading.overlayTransition = overlayFades[index];
+                // resolveOverlays took the overlay out of the pane: its seed is in the given pane.
+                const auto& given = givenPanes[index].overlay;
+                fading.overlayTransitionSeed = given ? given->seed : 0.0f;
                 overlayRegions.push_back(std::move(fading));
             }
             if (pane.params.focused || windowState.snapshot == nullptr) {
@@ -2896,7 +2918,8 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
                 cards.push_back({slice.tab, indexInTab++, r, slice.sharp ? 1 : 2, uv, false, params.highlighted,
                                  params.highlightOrigin, params.openProgress, params.openEdge, params.context,
                                  params.previousContext, params.contextProgress, params.pulseProgress,
-                                 params.pulseEffect, params.pulseColor});
+                                 params.pulseEffect, params.pulseColor, params.openSeed, params.contextSeed,
+                                 params.pulseSeed});
             }
         }
         // Cards in tab order, then layout order within each tab.
@@ -2915,7 +2938,9 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
                 {float(card.uv.x()), float(card.uv.y()), float(card.uv.width()), float(card.uv.height())},
                 {card.tab, card.source, card.indexInTab, 0},
                 {card.openProgress, float(card.openEdge), card.contextProgress, float(card.context)},
-                {card.pulseProgress, float(card.pulseEffect), float(card.pulseColor), float(card.previousContext)}};
+                {card.pulseProgress, float(card.pulseEffect), float(card.pulseColor), float(card.previousContext)},
+                {PhosphorShaders::clampLegSeed(card.openSeed), PhosphorShaders::clampLegSeed(card.contextSeed),
+                 PhosphorShaders::clampLegSeed(card.pulseSeed), 0.0f}};
             paneBlock.uPaneState[0] = index + 1;
             if (card.focused)
                 paneBlock.uPaneState[1] = index;
@@ -2935,6 +2960,7 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
             paneBlock.uClosedRect[3] = float(r.height());
             paneBlock.uClosed[0] = m_effects.closingProgress;
             paneBlock.uClosed[1] = 1.0f;
+            paneBlock.uPaneSeeds[3] = PhosphorShaders::clampLegSeed(m_effects.closingSeed);
         }
         if (transitionShowing()) {
             paneBlock.uTabTransition[0] = m_transition.progress;
@@ -2943,6 +2969,7 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
                 ? std::chrono::duration<float>(std::chrono::steady_clock::now() - *m_transition.startedAt).count()
                 : 1e6f;
             paneBlock.uTabTransition[3] = 1.0f;
+            paneBlock.uPaneSeeds[2] = PhosphorShaders::clampLegSeed(m_transition.seed);
         }
         const auto wall = std::chrono::steady_clock::now();
         auto age = [&](const auto& at) {
@@ -2953,6 +2980,8 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
         paneBlock.uOverview[1] = m_overview.position;
         paneBlock.uOverview[2] = age(m_overview.changedAt);
         paneBlock.uOverview[3] = age(m_overview.movedAt);
+        paneBlock.uPaneSeeds[0] = m_overview.changedAt ? PhosphorShaders::clampLegSeed(m_overview.changeSeed) : 0.0f;
+        paneBlock.uPaneSeeds[1] = m_overview.movedAt ? PhosphorShaders::clampLegSeed(m_overview.moveSeed) : 0.0f;
         const auto setArea = [&px](float (&to)[4], const QRect& given) {
             const QRect r = given.isEmpty() ? QRect(QPoint(), px) : given;
             to[0] = float(r.x());

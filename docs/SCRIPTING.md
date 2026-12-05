@@ -1365,6 +1365,7 @@ A `pulse` without an effect causes an error in the handler.
 `options.duration_ms` sets the time, a whole number of ms from 50 to 10,000. The default is 600 ms.
 `options.color` is a palette index from 0 to 255. The default is 4.
 A new pulse on the same pane replaces the old one.
+Each pulse has a seed of its own, a random value that `panePulseSeed()` reads. A pack can use it to make each pulse look different. See [event seeds](SHADER-API.md#event-seeds).
 The [pulse example](../examples/scripts/pane-pulses.luau) flashes failed commands and shakes on the bell.
 
 ## Launch options

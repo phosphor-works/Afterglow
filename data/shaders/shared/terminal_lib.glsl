@@ -69,12 +69,27 @@ float focusAge() {
     return uEventAges.y;
 }
 
+// The seeds of the last cursor move and the last focus change, in [0, 1): 0
+// when never. See SEEDS in terminal_uniforms.glsl.
+float cursorSeed() {
+    return uEventAges.z;
+}
+
+float focusSeed() {
+    return uEventAges.w;
+}
+
 float signalValue(int channel) {
     return uSignal[clamp(channel, 0, 7)].x;
 }
 
 float signalAge(int channel) {
     return uSignal[clamp(channel, 0, 7)].y;
+}
+
+// The seed of the set that gave the channel its value, in [0, 1): 0 when never set.
+float signalSeed(int channel) {
+    return uSignal[clamp(channel, 0, 7)].z;
 }
 
 // TIME. These read the full clock (iTimeHi + iTime), so nothing jumps when

@@ -8,6 +8,7 @@
 #include "desktop/Accessibility.h"
 #include <PhosphorAnimation/CurveRegistry.h>
 #include <PhosphorAnimation/Spring.h>
+#include <PhosphorShaders/BaseUniforms.h>
 #include <QKeyEvent>
 #include <QLoggingCategory>
 #include <algorithm>
@@ -319,6 +320,7 @@ void TerminalWindow::applyPaneEffectState(Pane* pane, AfterglowRender::FrameBuil
         params.pulseProgress = std::clamp(seconds * 1000.0f / float(std::max(1, pulse->durationMs)), 0.0f, 1.0f);
         params.pulseEffect = pulse->effect;
         params.pulseColor = pulse->color;
+        params.pulseSeed = pulse->seed;
         animating |= params.pulseProgress < 1.0f;
     }
     // A change of host, user or container animates; the first sighting does
@@ -340,13 +342,14 @@ void TerminalWindow::applyPaneEffectState(Pane* pane, AfterglowRender::FrameBuil
             m_paneContext.insert(pane, {context, std::chrono::steady_clock::now() - std::chrono::hours(1), context});
     } else if (known->kind != context && paneEffectsAllowed()) {
         // The pack eases from the old context's mark to the new one's.
-        *known = {context, std::chrono::steady_clock::now(), known->kind};
+        *known = {context, std::chrono::steady_clock::now(), known->kind, PhosphorShaders::drawLegSeed()};
     } else {
         known->kind = context;
     }
     params.context = context;
     params.previousContext = known->previous;
     params.contextProgress = contextChangeProgress(known->at);
+    params.contextSeed = known->seed;
     m_anyPaneAway |= context != 0;
     animating |= params.contextProgress < 1.0f;
 }
@@ -399,6 +402,12 @@ QVariantMap TerminalWindow::applyScriptOverrides(Pane* pane, AfterglowRender::Fr
     return overrides;
 }
 
+void TerminalWindow::keepOrDrawSeed(float& seed, bool continues)
+{
+    if (!continues)
+        seed = PhosphorShaders::drawLegSeed();
+}
+
 void TerminalWindow::startTabTransition(int from, int to)
 {
     if (!m_tabTransitionAvailable || from == to || from < 0 || from >= int(m_tabs.size()) || overviewShowing()
@@ -407,6 +416,8 @@ void TerminalWindow::startTabTransition(int from, int to)
     const AnimationSettings& anim = m_settings.settings().animation;
     m_tabTransition.from = m_tabs[std::size_t(from)]->id;
     m_tabTransition.direction = to > from ? 1.0f : -1.0f;
+    // Each switch starts again from the tab being left: a new seed.
+    m_tabTransition.seed = PhosphorShaders::drawLegSeed();
     m_tabTransition.progress.start(
         0.0, 1.0,
         motionSpec(anim.tabCurve, anim.tabDuration, m_tabCurve, "Animation.tabCurve", AnimationSettings{}.tabCurve));
@@ -486,6 +497,7 @@ void TerminalWindow::advancePaneEffects(bool& animating)
         ghost.params.backgroundAlpha = m_closingPane->backgroundAlpha;
         effects.closing = ghost;
         effects.closingProgress = paneEffectProgress(m_closingPane->at);
+        effects.closingSeed = m_closingPane->seed;
         effects.active = effects.moving = true;
     }
     animating |= effects.moving;
@@ -509,9 +521,12 @@ void TerminalWindow::advanceTabTransition(std::uint8_t backgroundAlpha, bool& ho
             // Only the tab being left is drawn: lay out that one at the window's size.
             if ((*from)->splits)
                 (*from)->splits->layout(paneArea(), dividerPixels());
-            transition = {true, float(m_tabTransition.progress.value()), m_tabTransition.direction,
+            transition = {true,
+                          float(m_tabTransition.progress.value()),
+                          m_tabTransition.direction,
                           m_tabTransition.startedAt,
-                          prepareOtherTab(int(from - m_tabs.begin()), nullptr, backgroundAlpha, holding, animating)};
+                          prepareOtherTab(int(from - m_tabs.begin()), nullptr, backgroundAlpha, holding, animating),
+                          m_tabTransition.seed};
             animating = true;
         }
     }
@@ -620,7 +635,10 @@ bool TerminalWindow::openOverview()
     // The highlight has not moved yet: it fades from no pane.
     m_overview.movedFrom = nullptr;
     const auto spec = overviewSpec();
-    // Reopening while it closes continues from where it is.
+    // Reopening while it closes continues from where it is, with the seed of
+    // that motion. An open from rest is a new one.
+    keepOrDrawSeed(m_overview.changeSeed, m_overview.amount.isAnimating());
+    keepOrDrawSeed(m_overview.moveSeed, m_overview.position.isAnimating());
     m_overview.amount.start(m_overview.amount.value(), 1.0, spec);
     const int index = int(focused - panes.begin());
     if (fresh) {
@@ -698,6 +716,8 @@ void TerminalWindow::closeOverview(Pane* chosen)
         }
     }
     const auto spec = overviewSpec();
+    keepOrDrawSeed(m_overview.changeSeed, m_overview.amount.isAnimating());
+    const bool highlightMoving = m_overview.position.isAnimating();
     m_overview.amount.start(m_overview.amount.value(), 0.0, spec);
     // The zooms can take cards away: count from the card the deck shows.
     const auto after = overviewPanes();
@@ -714,6 +734,7 @@ void TerminalWindow::closeOverview(Pane* chosen)
     if (target != m_overview.highlighted) {
         m_overview.movedFrom = m_overview.highlighted;
         m_overview.movedAt = m_overview.changedAt;
+        keepOrDrawSeed(m_overview.moveSeed, highlightMoving);
     }
     if (m_overview.movedFrom == target)
         m_overview.movedFrom = nullptr;
@@ -794,6 +815,7 @@ void TerminalWindow::moveOverview(int index, int direction)
     if (direction < 0 || (direction == 0 && delta * 2 > count))
         delta -= count;
     m_overview.positionTarget += delta;
+    keepOrDrawSeed(m_overview.moveSeed, m_overview.position.isAnimating());
     m_overview.movedFrom = m_overview.highlighted;
     m_overview.highlighted = panes[std::size_t(index)];
     m_overview.movedAt = std::chrono::steady_clock::now();

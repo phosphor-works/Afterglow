@@ -99,8 +99,12 @@ vec4 pageFlip(vec2 uv, float progress, float dir) {
     return terminalTexel(underUv) * vec4(vec3(shadow), 1.0);
 }
 
+// One value in 0..1 for each point, with no sin(): the seed of the switch
+// moves the input far from 0, where sin() loses precision on some GPUs.
 float hash(vec2 p) {
-    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+    vec3 q = fract(vec3(p.xyx) * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
 }
 
 vec4 shatter(vec2 uv, float progress, float dir) {
@@ -132,7 +136,9 @@ vec4 shatter(vec2 uv, float progress, float dir) {
         for (float k = -1.0; k <= 2.0; k += 1.0) {
             vec2 id = vec2(home.x + k * ahead, row);
             if (id.x < 0.0 || id.x >= Columns) continue;
-            float r1 = hash(id), r2 = hash(id + 17.3), r3 = hash(id + 41.9);
+            // Each switch has its own seed: the tab breaks up differently each time.
+            vec2 key = id + tabTransitionSeed() * 1000.0;
+            float r1 = hash(key), r2 = hash(key + 17.3), r3 = hash(key + 41.9);
             // A wave crosses the tab against the direction of travel.
             float across = dir > 0.0 ? id.x / Columns : 1.0 - id.x / Columns;
             float delay = across * 0.45 + r1 * 0.2;

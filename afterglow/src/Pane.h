@@ -691,8 +691,11 @@ public:
     /// control interface. GUI thread.
     using Signals = decltype(AfterglowRender::FrameBuilder::PaneParams::signals);
     static constexpr int SignalCount = int(std::tuple_size_v<Signals>);
+    /// One set of one channel: a new event, with a seed of its own.
     void setSignal(int channel, float value);
-    void setSignals(const QList<QPair<int, float>>& values, std::chrono::steady_clock::time_point time);
+    /// One set of several channels, at @p time with @p seed: a set that
+    /// reaches several panes gives each of them the same time and seed.
+    void setSignals(const QList<QPair<int, float>>& values, std::chrono::steady_clock::time_point time, float seed);
     const Signals& shaderSignals() const noexcept
     {
         return m_signals;

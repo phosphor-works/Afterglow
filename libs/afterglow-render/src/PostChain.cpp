@@ -6,6 +6,7 @@
 #include <AfterglowRender/GpuDevice.h>
 #include <AfterglowRender/PostChain.h>
 #include <AfterglowRender/Snapshot.h>
+#include <PhosphorShaders/BaseUniforms.h>
 
 #include "GraphReadback.h"
 #include "ShaderBindings.h"
@@ -2701,6 +2702,8 @@ void PostChain::fill(TerminalUniforms& u, const ShaderRegionState& s, const Shad
     terminal.uCursorState[3] = s.focused ? 1 : 0;
     terminal.uEventAges[0] = age(t.time, s.cursorChangeTime);
     terminal.uEventAges[1] = age(t.time, s.focusChangeTime);
+    terminal.uEventAges[2] = PhosphorShaders::clampLegSeed(s.cursorChangeSeed);
+    terminal.uEventAges[3] = PhosphorShaders::clampLegSeed(s.focusChangeSeed);
     if (const PaneSnapshot* snap = s.snapshot) {
         for (int i = 0; i < 256; ++i) {
             setRgb(terminal.uPalette[i], snap->palette[std::size_t(i)]);
@@ -2717,9 +2720,11 @@ void PostChain::fill(TerminalUniforms& u, const ShaderRegionState& s, const Shad
     for (std::size_t i = 0; i < s.signals.size(); ++i) {
         terminal.uSignal[i][0] = s.signals[i].value;
         terminal.uSignal[i][1] = age(t.time, s.signals[i].at);
+        terminal.uSignal[i][2] = PhosphorShaders::clampLegSeed(s.signals[i].seed);
     }
     if (s.overlayTransition >= 0) {
         terminal.uOverlayTransition[0] = std::clamp(s.overlayTransition, 0.0f, 1.0f);
+        terminal.uOverlayTransition[1] = PhosphorShaders::clampLegSeed(s.overlayTransitionSeed);
         terminal.uOverlayTransition[3] = 1.0f;
     }
 }
