@@ -447,6 +447,7 @@ The packages then load with the permissions that you approved. `sync` turns no p
 | `afterglow pkg rollback` | Goes back to the packages before the last `add`, `update`, `remove` or `rollback`. It needs no network: the store keeps the previous versions. |
 | `afterglow pkg sync` | Installs what `packages.lock.json` names, at the commits and archive hashes that it pins. A version that the store holds needs no network. A tag that points to another commit now, or an archive with another hash, is refused. |
 | `afterglow pkg verify` | Checks the files of each installed package against its tree hash, and each link. |
+| `afterglow pkg search [WORDS]` | Lists the packages of the [package index](#the-package-index) whose ID, name or description holds each word. |
 
 ### The package index
 
@@ -461,6 +462,7 @@ The index holds no package files.
 With an index:
 
 - `afterglow pkg add ID` installs the package with that ID from the index.
+- `afterglow pkg search WORDS` lists the packages whose ID, name or description holds each word, with the highest version and the installed one.
 - A dependency in the short form `"fmt": "^0.3"` resolves through the index.
 
 A package that `add ID` or a short-form dependency installs from the index installs only at the versions that the index lists.

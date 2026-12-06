@@ -464,6 +464,7 @@ _afterglow_pkg() {
             'rollback:go back to the packages before the last change'
             'sync:install what packages.lock.json names'
             'verify:check the installed packages against packages.lock.json'
+            'search:find packages in the package index'
         )
         _describe -t commands 'pkg command' commands
         return
@@ -495,6 +496,9 @@ _afterglow_pkg() {
         ;;
     sync|verify)
         _arguments "$config"
+        ;;
+    search)
+        _arguments "$config" '*:word:'
         ;;
     esac
 }

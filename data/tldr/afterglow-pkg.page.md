@@ -35,6 +35,10 @@
 
 `afterglow pkg {{update|rollback}}`
 
+- Find packages in the package index:
+
+`afterglow pkg search {{words}}`
+
 - Install a package of the package index by its ID:
 
 `afterglow pkg add {{package_id}}`

@@ -457,7 +457,7 @@ struct Settings
     static constexpr qsizetype MaxScriptConfigBytes = 64 * 1024;
     bool scriptsAllowAgentSessions = false; ///< Scripts.allowAgentSessions: mux_new can start agent sessions
     /// Scripts.packageIndex: the https or file URL of the index.json of the
-    /// package index, for afterglow pkg add ID. Empty when
+    /// package index, for afterglow pkg add ID and pkg search. Empty when
     /// there is no index.
     QString scriptPackageIndex;
     QString pager = QStringLiteral("less -R");

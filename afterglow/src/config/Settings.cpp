@@ -1236,7 +1236,7 @@ PhosphorConfig::Schema buildSchema()
         {QStringLiteral("packageIndex"), d.scriptPackageIndex, QMetaType::QString,
          QStringLiteral(
              "The https or file URL of the index.json of the package index. afterglow pkg add installs a package of "
-             "the index by its ID, and a dependency in the short form "
+             "the index by its ID, afterglow pkg search finds packages in it, and a dependency in the short form "
              "\"fmt\": \"^0.3\" resolves through it. A package from the index installs only at the versions that "
              "it lists. When the URL is empty, Afterglow uses no index, and each package and dependency must name "
              "its source.")},

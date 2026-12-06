@@ -754,11 +754,26 @@ TEST_F(PkgInstallTest, InstallsAPackageOfTheIndexByItsId)
     Result r = pkg({QStringLiteral("add"), QStringLiteral("tool")});
     EXPECT_EQ(r.status, 1);
     EXPECT_TRUE(r.err.contains(QLatin1String("no package index"))) << r.err.toStdString();
+    // Without an index, search says where to name one.
+    r = pkg({QStringLiteral("search")});
+    EXPECT_EQ(r.status, 1);
+    EXPECT_TRUE(r.err.contains(QLatin1String("Scripts.packageIndex"))) << r.err.toStdString();
     ASSERT_NO_FATAL_FAILURE(put(m_config,
                                 QJsonDocument(QJsonObject{{QStringLiteral("Scripts"),
                                                            QJsonObject{{QStringLiteral("packageIndex"),
                                                                         QStringLiteral("file://") + indexFile}}}})
                                     .toJson()));
+    r = pkg({QStringLiteral("search"), QStringLiteral("formats")});
+    ASSERT_EQ(r.status, 0) << r.err.toStdString();
+    EXPECT_EQ(
+        row(r.out, QStringLiteral("tool")).mid(0, 4),
+        (QStringList{QStringLiteral("tool"), QStringLiteral("package"), QStringLiteral("1.0.0"), QStringLiteral("-")}))
+        << r.out.toStdString();
+    EXPECT_EQ(row(r.out, QStringLiteral("fmt")).value(1), QStringLiteral("library")) << r.out.toStdString();
+    // Each word must match.
+    r = pkg({QStringLiteral("search"), QStringLiteral("formats"), QStringLiteral("pane")});
+    EXPECT_FALSE(row(r.out, QStringLiteral("tool")).isEmpty()) << r.out.toStdString();
+    EXPECT_TRUE(row(r.out, QStringLiteral("fmt")).isEmpty()) << r.out.toStdString();
     EXPECT_TRUE(
         pkg({QStringLiteral("add"), QStringLiteral("nosuch")}).err.contains(QLatin1String("not in the package index")));
     // A tag that no review listed does not install.
@@ -774,8 +789,16 @@ TEST_F(PkgInstallTest, InstallsAPackageOfTheIndexByItsId)
     // The short form loads from the lock file: the package is on, not invalid.
     r = pkg({QStringLiteral("list")});
     EXPECT_EQ(row(r.out, QStringLiteral("tool")).value(1), QStringLiteral("on")) << r.out.toStdString();
-    // Offline: the copy of the last read, and a note.
+    r = pkg({QStringLiteral("search"), QStringLiteral("tool")});
+    EXPECT_EQ(row(r.out, QStringLiteral("tool")).mid(3, 2),
+              (QStringList{QStringLiteral("installed"), QStringLiteral("1.0.0")}))
+        << r.out.toStdString();
+    // Offline: the copy of the last read.
     ASSERT_TRUE(QFile::remove(indexFile));
+    r = pkg({QStringLiteral("search")});
+    EXPECT_EQ(r.status, 0) << r.err.toStdString();
+    EXPECT_TRUE(r.err.contains(QLatin1String("copy of its last read"))) << r.err.toStdString();
+    EXPECT_FALSE(row(r.out, QStringLiteral("tool")).isEmpty()) << r.out.toStdString();
     r = pkg({QStringLiteral("update")});
     EXPECT_EQ(r.status, 0) << r.err.toStdString();
     EXPECT_TRUE(r.err.contains(QLatin1String("copy of its last read"))) << r.err.toStdString();

@@ -87,6 +87,10 @@ Install packages by their source or by their ID in the package index:
                       store already, it uses no network.
   verify              Check the files of each installed package against the
                       tree hash that packages.lock.json pins.
+  search [WORDS]      List the packages of the package index whose ID, name
+                      or description holds each word. Scripts.packageIndex
+                      names the index. add ID installs a package of the
+                      index by its ID.
 
 Each command takes --config FILE: the config file to read and write, as
 afterglow --config takes it. Its scripts directory is beside it. By default,
@@ -830,7 +834,66 @@ int verifyPackages(const Args& args, Packages& packages)
     return 0;
 }
 
-/// What each command takes (nothing, an ID, an optional ID or a source),
+int searchPackages(const Args& args, Packages& packages)
+{
+    const PhosphorPackages::AppProfile profile = packages.profile();
+    if (profile.indexUrl.isEmpty())
+        return fail(args.command, QStringLiteral("no package index is set up. Scripts.packageIndex names the index"));
+    PhosphorPackages::Installer installer(profile);
+    PhosphorPackages::PackageIndex index;
+    bool offline = false;
+    QString why = installer.open();
+    if (why.isEmpty())
+        why = installer.loadIndex(index, offline);
+    if (!why.isEmpty())
+        return fail(args.command, why);
+    if (offline)
+        std::fputs("Afterglow cannot reach the package index. The list comes from the copy of its last read.\n",
+                   stderr);
+    const QList<PhosphorPackages::IndexEntry> found = index.search(args.id);
+    if (found.isEmpty()) {
+        print(QStringLiteral("No package of the index matches."));
+        return 0;
+    }
+    struct Row
+    {
+        QString id, kind, version, state, description;
+    };
+    QList<Row> rows{{QStringLiteral("ID"), QStringLiteral("KIND"), QStringLiteral("VERSION"), QStringLiteral("STATE"),
+                     QStringLiteral("DESCRIPTION")}};
+    for (const PhosphorPackages::IndexEntry& entry : found) {
+        const auto installed = installer.lock().packages.constFind(entry.id);
+        // Installed from the source that the index names, or another package
+        // with the same ID.
+        QString state = QStringLiteral("-");
+        if (installed != installer.lock().packages.cend()) {
+            const auto from = PhosphorPackages::Source::parse(installed->source);
+            const auto listed = PhosphorPackages::Source::parse(entry.source);
+            state = from && listed && from->sameAs(*listed)
+                ? QStringLiteral("installed %1").arg(installed->version.toString())
+                : QStringLiteral("other-source");
+        }
+        rows.append({entry.id, PhosphorPackages::Manifest::kindName(entry.kind),
+                     entry.versions.isEmpty() ? QStringLiteral("-") : entry.versions.lastKey().toString(), state,
+                     entry.description});
+    }
+    qsizetype widths[4] = {};
+    for (const Row& row : rows) {
+        widths[0] = std::max(widths[0], row.id.size());
+        widths[1] = std::max(widths[1], row.kind.size());
+        widths[2] = std::max(widths[2], row.version.size());
+        widths[3] = std::max(widths[3], row.state.size());
+    }
+    for (const Row& row : rows)
+        print((row.id.leftJustified(widths[0]) + QStringLiteral("  ") + row.kind.leftJustified(widths[1])
+               + QStringLiteral("  ") + row.version.leftJustified(widths[2]) + QStringLiteral("  ")
+               + row.state.leftJustified(widths[3]) + QStringLiteral("  ") + row.description)
+                  .trimmed());
+    return 0;
+}
+
+/// What each command takes (nothing, an ID, an optional ID, a source or
+/// words),
 /// and whether it takes --yes.
 struct Command
 {
@@ -838,7 +901,8 @@ struct Command
         Nothing,
         Id,
         OptionalId,
-        Source
+        Source,
+        Words
     };
     const char* name;
     int (*run)(const Args&, Packages&);
@@ -859,6 +923,7 @@ const Command Commands[] = {
     {"rollback", rollbackPackages, Command::Takes::Nothing, true},
     {"sync", syncPackages, Command::Takes::Nothing, false},
     {"verify", verifyPackages, Command::Takes::Nothing, false},
+    {"search", searchPackages, Command::Takes::Words, false},
 };
 
 } // namespace
@@ -894,6 +959,8 @@ int runPkg(int argc, char** argv)
             if (++i == argc)
                 return usage(QStringLiteral("--version takes a range of versions"));
             args.range = QString::fromLocal8Bit(argv[i]);
+        } else if (command->takes == Command::Takes::Words && !arg.startsWith(QLatin1Char('-'))) {
+            args.id = args.id.isNull() ? arg : args.id + QLatin1Char(' ') + arg;
         } else if (command->takes != Command::Takes::Nothing && args.id.isNull() && !arg.startsWith(QLatin1Char('-'))) {
             args.id = arg;
         } else {
