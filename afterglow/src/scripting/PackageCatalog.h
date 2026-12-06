@@ -54,6 +54,14 @@ QString originName(PackageEntry::Origin origin);
 QList<PackageEntry> scanPackages(const QStringList& scripts, const QStringList& library, const QString& installed,
                                  const QHash<QString, bool>& states, const QHash<QString, QStringList>& approved);
 
+/// The IDs that @p states turns on, which no entry of @p packages, no
+/// single-file script of the directories @p scripts, and no link that points
+/// to nothing in @p scripts or @p library has. A misspelled ID or a package
+/// that an upgrade removed causes one. A single-file script counts by its file
+/// name only: the catalog runs no script to read its metadata.id. Sorted.
+QStringList missingPackages(const QList<PackageEntry>& packages, const QStringList& scripts, const QStringList& library,
+                            const QHash<QString, bool>& states);
+
 /// The bundled packages of @p packages that are off and that @p stateFile
 /// does not name yet: those that the user has not been told about. The file
 /// then names every bundled package, so each one is told once, after the

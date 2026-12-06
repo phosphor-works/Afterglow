@@ -1506,6 +1506,7 @@ For a `disabled` script whose file changed and does not load, `error` is the loa
 `status` is `active`, `disabled`, `last-good`, `failed`, `superseded`, `available`, `needs-approval`, `overridden`, `off`, `unused-package` or `unused-config`.
 A `needs-approval` package is on, but you have not approved each permission that it declares (see [permissions](PACKAGES.md#permissions)).
 An `unused-config` entry names an ID of `Scripts.config` that no loaded script has, in `id`. Its options reach no script.
+An `unused-package` entry is an entry of `Scripts.packages` that turns on an ID that no script or package has. An entry that turns an ID off is never reported.
 An error in a package module names the module file and its line.
 Timing fields are `last_call_ms`, `max_call_ms` and `total_call_ms`: the last call, the longest call and all calls together.
 `cpu_ms` is the CPU time of the calls in the last second, which `Scripts.cpuBudget` limits.

@@ -2114,9 +2114,12 @@ QVariantList ScriptHost::diagnostics() const
                               {QStringLiteral("path"), it.key()},
                               {QStringLiteral("status"), QStringLiteral("off")},
                               {QStringLiteral("error"), QString()}};
-    // An entry that turns on a package that no directory has: a misspelled
-    // ID, or a package that an upgrade removed.
+    // An entry that turns on a package that no directory has. A misspelled
+    // ID or a package that an upgrade removed causes one. An entry that
+    // turns an ID off is not wrong: nothing loads either way.
     for (auto it = m_packageStates.cbegin(); m_enabled && it != m_packageStates.cend(); ++it) {
+        if (!it.value())
+            continue;
         const auto named = [&](const QMap<QString, QString>& rows) {
             return std::find(rows.cbegin(), rows.cend(), it.key()) != rows.cend();
         };
@@ -2132,16 +2135,19 @@ QVariantList ScriptHost::diagnostics() const
             || std::any_of(m_loadErrors.keyBegin(), m_loadErrors.keyEnd(), [&](const QString& path) {
                    // A package or a script that failed to load has the ID too.
                    const QFileInfo info(path);
-                   return (info.fileName() == QLatin1String("package.json") ? info.absoluteDir().dirName()
-                                                                            : info.completeBaseName())
-                       == it.key();
+                   // A link that points to nothing is a folder of a package,
+                   // named by its whole name, unless it is a .luau file.
+                   const QString id = info.fileName() == QLatin1String("package.json") ? info.absoluteDir().dirName()
+                       : info.fileName().endsWith(QLatin1String(".luau"))              ? info.completeBaseName()
+                                                                                       : info.fileName();
+                   return id == it.key();
                }))
             continue;
         result << QVariantMap{
             {QStringLiteral("id"), it.key()},
             {QStringLiteral("status"), QStringLiteral("unused-package")},
             {QStringLiteral("error"),
-             QStringLiteral("Scripts.packages names %1, but no script or package has that ID").arg(it.key())}};
+             QStringLiteral("Scripts.packages turns on %1, but no script or package has that ID").arg(it.key())}};
     }
     // A misspelled ID would configure nothing, without a word. While scripts
     // are off, no script loads, and no entry is wrong for it.

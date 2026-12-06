@@ -1231,7 +1231,8 @@ PhosphorConfig::Schema buildSchema()
              "permissions lists every permission that it declares: the permissions that you approved when you "
              "turned it on with afterglow pkg enable or Packages…. A script or package in a scripts directory "
              "loads unless its entry is off. A change loads or stops the script at once. afterglow ctl scripts "
-             "lists the packages that are off as available, and those that need approval as needs-approval.")},
+             "lists the packages that are off as available, and those that need approval as needs-approval. It "
+             "reports an entry that turns on an ID that no script or package has as unused-package.")},
         {QStringLiteral("allowAgentSessions"), d.scriptsAllowAgentSessions, QMetaType::Bool,
          QStringLiteral(
              "Allow Luau scripts to start agent sessions with afterglow.mux_new and agent set to true. The clients "

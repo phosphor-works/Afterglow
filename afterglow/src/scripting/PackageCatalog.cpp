@@ -105,6 +105,36 @@ QList<PackageEntry> scanPackages(const QStringList& scripts, const QStringList& 
     return result;
 }
 
+QStringList missingPackages(const QList<PackageEntry>& packages, const QStringList& scripts, const QStringList& library,
+                            const QHash<QString, bool>& states)
+{
+    // The IDs of the directories, with the filters of ScriptHost's scan: a
+    // single-file script of a scripts directory (not a .d.luau), and a link
+    // that points to nothing in any directory, which ScriptHost reports as a
+    // load error, not as missing.
+    QSet<QString> present;
+    for (const PackageEntry& entry : packages)
+        present.insert(entry.id);
+    for (const QString& dir : scripts) {
+        for (const QFileInfo& file :
+             QDir(dir).entryInfoList({QStringLiteral("*.luau")}, QDir::Files | QDir::System, QDir::Name))
+            if (!file.fileName().endsWith(QLatin1String(".d.luau")))
+                present.insert(file.completeBaseName());
+    }
+    for (const QString& dir : scripts + library) {
+        for (const QFileInfo& folder :
+             QDir(dir).entryInfoList(QDir::Dirs | QDir::System | QDir::NoDotAndDotDot, QDir::Name))
+            if (folder.isSymLink() && !folder.exists() && !folder.fileName().endsWith(QLatin1String(".luau")))
+                present.insert(folder.fileName());
+    }
+    QStringList missing;
+    for (auto it = states.cbegin(); it != states.cend(); ++it)
+        if (it.value() && !present.contains(it.key()))
+            missing << it.key();
+    missing.sort();
+    return missing;
+}
+
 QList<PackageEntry> newBundledPackages(const QList<PackageEntry>& packages, const QString& stateFile)
 {
     QStringList known;

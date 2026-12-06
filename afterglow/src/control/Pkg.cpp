@@ -39,6 +39,8 @@ Scripts.packages in config.json, and a running Afterglow follows at once.
 Commands:
   list                List the packages: the state, the version and the
                       origin of each, and the copies that one overrides.
+                      An ID that Scripts.packages turns on, but that no
+                      package or script has, shows as missing.
   info ID             Show a package: its description, its permissions, its
                       commands and options, and its directory.
   enable ID [--yes]   Turn a package on. When it declares permissions, show
@@ -121,11 +123,18 @@ public:
         scripts.last() = m_scriptsDirectory;
         m_packages = scanPackages(scripts, ScriptHost::defaultLibraryPaths(), installedLibraryPath(),
                                   m_store->settings().scriptPackages, m_store->settings().scriptPackagePermissions);
+        m_missing =
+            missingPackages(m_packages, scripts, ScriptHost::defaultLibraryPaths(), m_store->settings().scriptPackages);
     }
 
     const QList<PackageEntry>& all() const
     {
         return m_packages;
+    }
+    /// The IDs that Scripts.packages turns on, which nothing has.
+    const QStringList& missing() const
+    {
+        return m_missing;
     }
     const PackageEntry* find(const QString& id) const
     {
@@ -157,6 +166,7 @@ private:
     std::unique_ptr<SettingsStore> m_store;
     QString m_scriptsDirectory;
     QList<PackageEntry> m_packages;
+    QStringList m_missing;
 };
 
 /// The note for a command that changes a state while no script loads.
@@ -175,7 +185,7 @@ QString describe(const PackageEntry& copy)
 int list(const Args&, Packages& packages)
 {
     noteScriptsOff(packages);
-    if (packages.all().isEmpty()) {
+    if (packages.all().isEmpty() && packages.missing().isEmpty()) {
         print(QStringLiteral("No packages."));
         return 0;
     }
@@ -199,6 +209,19 @@ int list(const Args&, Packages& packages)
                      entry.error.isEmpty() ? entry.package.version : QStringLiteral("-"), originName(entry.origin),
                      notes.join(QStringLiteral("; "))});
     }
+    // After an upgrade that removed a package that was on, the entry stays
+    // in the config file and turns on nothing. In the order of the IDs.
+    for (const QString& id : packages.missing())
+        // afterglow pkg disable takes only a valid ID: another one needs an
+        // edit of the config file.
+        rows.append({id, QStringLiteral("missing"), QStringLiteral("-"), QStringLiteral("-"),
+                     validScriptId(id)
+                         ? QStringLiteral("Scripts.packages turns it on, but no package or script has the ID")
+                         : QStringLiteral("Scripts.packages turns it on, but it is not a valid ID. Remove "
+                                          "the entry from the config file")});
+    std::sort(rows.begin() + 1, rows.end(), [](const Row& a, const Row& b) {
+        return a.id < b.id;
+    });
     qsizetype widths[4] = {};
     for (const Row& row : rows) {
         widths[0] = std::max(widths[0], row.id.size());
@@ -239,12 +262,23 @@ void printPermissions(const ScriptPackage& package, FILE* to)
         std::fprintf(to, "%s\n", shown(warning).constData());
 }
 
+/// The error for an ID that no package has.
+int notFound(const Args& args, const Packages& packages)
+{
+    if (packages.missing().contains(args.id))
+        return fail(args.command,
+                    QStringLiteral("no package or script has the ID %1, but Scripts.packages turns it on. The ID "
+                                   "may be misspelled, or an upgrade may have removed the package. "
+                                   "afterglow pkg disable %1 turns the entry off")
+                        .arg(args.id));
+    return fail(args.command, QStringLiteral("no package has the ID %1. afterglow pkg list shows them").arg(args.id));
+}
+
 int info(const Args& args, Packages& packages)
 {
     const PackageEntry* entry = packages.find(args.id);
     if (!entry)
-        return fail(args.command,
-                    QStringLiteral("no package has the ID %1. afterglow pkg list shows them").arg(args.id));
+        return notFound(args, packages);
     const ScriptPackage& package = entry->package;
     print(entry->error.isEmpty() ? QStringLiteral("%1 %2").arg(entry->id, package.version) : entry->id);
     if (!package.name.isEmpty())
@@ -287,8 +321,7 @@ int enable(const Args& args, Packages& packages)
 {
     const PackageEntry* entry = packages.find(args.id);
     if (!entry)
-        return fail(args.command,
-                    QStringLiteral("no package has the ID %1. afterglow pkg list shows them").arg(args.id));
+        return notFound(args, packages);
     if (!entry->error.isEmpty())
         return fail(args.command, QStringLiteral("%1 does not load: %2").arg(args.id, entry->error));
     if (entry->on) {
@@ -346,8 +379,7 @@ int path(const Args& args, Packages& packages)
 {
     const PackageEntry* entry = packages.find(args.id);
     if (!entry)
-        return fail(args.command,
-                    QStringLiteral("no package has the ID %1. afterglow pkg list shows them").arg(args.id));
+        return notFound(args, packages);
     print(entry->directory);
     return 0;
 }
@@ -406,8 +438,7 @@ int fork(const Args& args, Packages& packages)
 {
     const PackageEntry* entry = packages.find(args.id);
     if (!entry)
-        return fail(args.command,
-                    QStringLiteral("no package has the ID %1. afterglow pkg list shows them").arg(args.id));
+        return notFound(args, packages);
     if (entry->origin == PackageEntry::Origin::Scripts)
         return fail(args.command,
                     QStringLiteral("%1 is in a scripts directory already: %2").arg(args.id, entry->directory));

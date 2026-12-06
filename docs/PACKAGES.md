@@ -396,7 +396,7 @@ A change applies at once: the package loads, or stops.
 
 A copy of a bundled package in a scripts directory overrides the bundled package.
 `afterglow ctl scripts` shows each package of the library that is off as `available`, one that waits for the approval of a permission as `needs-approval`, a bundled package that a copy overrides as `overridden`, and a script that its entry turns off as `off`.
-It reports an entry of `Scripts.packages` that names no script or package as `unused-package`.
+It reports each entry of `Scripts.packages` that turns on an ID that no script or package has. The status of such an entry is `unused-package`.
 
 ### Turn packages on and off
 
@@ -404,7 +404,7 @@ It reports an entry of `Scripts.packages` that names no script or package as `un
 
 | Command | What it does |
 | --- | --- |
-| `afterglow pkg list` | Lists the packages of the scripts directories and of the package library, with the state (`on`, `off`, `needs-approval` or `invalid`), the version and the origin of each: `bundled`, `installed` or `scripts`. It names the copies that a package overrides. |
+| `afterglow pkg list` | Lists the packages of the scripts directories and of the package library, with the state (`on`, `off`, `needs-approval` or `invalid`), the version and the origin of each: `bundled`, `installed` or `scripts`. It names the copies that a package overrides. An entry that turns on an ID that no package or script has shows as `missing`. `afterglow ctl scripts` shows the same entry as `unused-package` while scripts are on. A misspelled ID causes this, or an upgrade that removes a package that is on. `afterglow pkg disable ID` turns the entry off. An entry whose key is not a valid ID needs an edit of the config file. The list knows a single-file script by its file name only. So an entry for a `metadata.id` that differs from the file name shows as `missing`, and an entry for the file name never does. |
 | `afterglow pkg info ID` | Shows the name, the description, the state, the directory, the permissions, the commands, the options and the shader packs of a package |
 | `afterglow pkg enable ID` | Turns a package on, or approves the new permissions of a package that is on and waits for them. When the package declares permissions, it shows them and asks first, and writes those that you approve. `--yes` approves them without a question. Without a terminal, the command needs `--yes`. |
 | `afterglow pkg disable ID` | Turns a package off. An ID that no package has turns off the single-file script with that ID. |

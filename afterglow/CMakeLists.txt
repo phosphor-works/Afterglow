@@ -373,8 +373,8 @@ foreach(AFTERGLOW_HOOK_PROGRAM aglow-agent-hook aglow-session-start)
             DESTINATION ${CMAKE_INSTALL_BINDIR})
 endforeach()
 # tldr pages for the three installed programs and their subcommands. tldr
-# clients read a per-user pages directory, so the README tells users to link
-# these files into it.
+# clients read a per-user pages directory, so the README tells users to point
+# that directory here, or to link these files into it.
 install(DIRECTORY ${PROJECT_SOURCE_DIR}/data/tldr/ DESTINATION ${CMAKE_INSTALL_DATADIR}/${AFTERGLOW_DATA_SUBDIR}/tldr)
 # Scripting: the types for editors. They do not load on their own.
 install(FILES src/scripting/afterglow.d.luau DESTINATION ${CMAKE_INSTALL_DATADIR}/${AFTERGLOW_DATA_SUBDIR}/api)

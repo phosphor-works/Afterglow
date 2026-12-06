@@ -52,7 +52,7 @@ protected:
         env.insert(QStringLiteral("HOME"), m_root.filePath(QStringLiteral("home")));
         env.insert(QStringLiteral("XDG_CONFIG_HOME"), m_root.filePath(QStringLiteral("config")));
         env.insert(QStringLiteral("XDG_DATA_HOME"), m_root.filePath(QStringLiteral("data")));
-        env.insert(QStringLiteral("XDG_DATA_DIRS"), m_root.filePath(QStringLiteral("system")));
+        env.insert(QStringLiteral("XDG_DATA_DIRS"), m_root.filePath(m_system));
         env.insert(QStringLiteral("XDG_STATE_HOME"), m_root.filePath(QStringLiteral("state")));
         process.setProcessEnvironment(env);
         process.setStandardInputFile(QProcess::nullDevice());
@@ -115,6 +115,8 @@ protected:
     }
 
     QTemporaryDir m_root;
+    /// The system data directory, below m_root: an upgrade on Nix moves it.
+    QString m_system = QStringLiteral("system");
     QString m_bundled;
     QString m_installed;
     QString m_scripts;
@@ -340,6 +342,68 @@ TEST_F(PkgCommandTest, ForkKeepsTheGrantOfThePackage)
     EXPECT_EQ(tool.value(QLatin1String("id")).toString(), QStringLiteral("tool"));
     EXPECT_EQ(manifestOf(QStringLiteral("fleet")).value(QLatin1String("permissions")),
               FleetFields.value(QLatin1String("permissions")));
+}
+
+// workspace#121: the config holds the ID of a package, not its directory.
+// An upgrade that moves the bundled packages keeps the package on. One that
+// removes the package leaves an entry that turns on nothing, and the list
+// says so.
+TEST_F(PkgCommandTest, AnUpgradeKeepsTheStateAndTellsAboutAPackageThatItRemoved)
+{
+    ASSERT_NO_FATAL_FAILURE(package(m_bundled, QStringLiteral("fleet"), QStringLiteral("1.0.0"), FleetFields));
+    ASSERT_NO_FATAL_FAILURE(package(m_bundled, QStringLiteral("tool")));
+    ASSERT_NO_FATAL_FAILURE(put(m_scripts + QStringLiteral("/loose.luau"), "return {}"));
+    ASSERT_EQ(pkg({QStringLiteral("enable"), QStringLiteral("fleet"), QStringLiteral("--yes")}).status, 0);
+    ASSERT_EQ(pkg({QStringLiteral("enable"), QStringLiteral("tool")}).status, 0);
+    // A single-file script that an entry turns on is not missing, and a
+    // link that points to nothing is a load error, not missing, as in
+    // ScriptHost. A type declaration is no script.
+    ASSERT_NO_FATAL_FAILURE(put(m_scripts + QStringLiteral("/types.d.luau"), "export type T = number"));
+    ASSERT_TRUE(QFile::link(m_root.filePath(QStringLiteral("nowhere")), m_scripts + QStringLiteral("/linked")));
+    // A link that points to nothing in the package library is a load error
+    // too, as in ScriptHost.
+    ASSERT_TRUE(QDir().mkpath(m_installed));
+    ASSERT_TRUE(QFile::link(m_root.filePath(QStringLiteral("gone")), m_installed + QStringLiteral("/checkout")));
+    QJsonObject packages = states();
+    for (const char* id : {"loose", "linked", "checkout", "types.d"})
+        packages.insert(QLatin1String(id), QJsonObject{{QStringLiteral("enabled"), true}});
+    ASSERT_NO_FATAL_FAILURE(
+        put(m_config,
+            QJsonDocument(QJsonObject{{QStringLiteral("Scripts"), QJsonObject{{QStringLiteral("packages"), packages}}}})
+                .toJson()));
+
+    // The upgrade moves the data directory, as a new Nix store path does,
+    // with a new version of fleet and without tool.
+    m_system = QStringLiteral("system-upgraded");
+    const QString moved = m_root.filePath(QStringLiteral("system-upgraded/phosphor-works/afterglow/packages"));
+    ASSERT_NO_FATAL_FAILURE(package(moved, QStringLiteral("fleet"), QStringLiteral("1.1.0"), FleetFields));
+    const Result r = pkg({QStringLiteral("list")});
+    ASSERT_EQ(r.status, 0) << r.err.toStdString();
+    EXPECT_EQ(row(r.out, QStringLiteral("fleet")),
+              (QStringList{QStringLiteral("fleet"), QStringLiteral("on"), QStringLiteral("1.1.0"),
+                           QStringLiteral("bundled")}));
+    EXPECT_EQ(pkg({QStringLiteral("path"), QStringLiteral("fleet")}).out, moved + QStringLiteral("/fleet\n"));
+    EXPECT_EQ(
+        row(r.out, QStringLiteral("tool")).mid(0, 4),
+        (QStringList{QStringLiteral("tool"), QStringLiteral("missing"), QStringLiteral("-"), QStringLiteral("-")}))
+        << r.out.toStdString();
+    EXPECT_TRUE(r.out.contains(QLatin1String("Scripts.packages turns it on, but no package or script has the ID")))
+        << r.out.toStdString();
+    EXPECT_TRUE(row(r.out, QStringLiteral("loose")).isEmpty()) << r.out.toStdString();
+    EXPECT_TRUE(row(r.out, QStringLiteral("linked")).isEmpty()) << r.out.toStdString();
+    EXPECT_TRUE(row(r.out, QStringLiteral("checkout")).isEmpty()) << r.out.toStdString();
+    // pkg disable refuses an ID that is not valid: the note says to edit the file.
+    EXPECT_EQ(row(r.out, QStringLiteral("types.d")).value(1), QStringLiteral("missing")) << r.out.toStdString();
+    EXPECT_TRUE(r.out.contains(QLatin1String("it is not a valid ID. Remove the entry from the config file")))
+        << r.out.toStdString();
+    EXPECT_EQ(pkg({QStringLiteral("disable"), QStringLiteral("types.d")}).status, 2);
+    const Result info = pkg({QStringLiteral("info"), QStringLiteral("tool")});
+    EXPECT_EQ(info.status, 1);
+    EXPECT_TRUE(info.err.contains(QLatin1String("afterglow pkg disable tool"))) << info.err.toStdString();
+
+    // Off, the entry is no longer missing. It turns off a script that can come back.
+    ASSERT_EQ(pkg({QStringLiteral("disable"), QStringLiteral("tool")}).status, 0);
+    EXPECT_TRUE(row(pkg({QStringLiteral("list")}).out, QStringLiteral("tool")).isEmpty());
 }
 
 TEST_F(PkgCommandTest, RefusesWhatItDoesNotKnow)
