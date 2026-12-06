@@ -3,7 +3,7 @@
 
 -- The footer: a window dock at the bottom with the keys of the fleet's commands,
 -- the keys of the fleet menu while it is open, and the details of the sidebar
--- item under the pointer. It hides while the pane overview shows.
+-- or inspector item under the pointer. It hides while the pane overview shows.
 local st = require("state")
 local T = st.THEME
 
@@ -85,7 +85,10 @@ function M.build(
     activeMode: string?,
     dockCols: number?,
     keybinds: any?,
-    config: any?
+    config: any?,
+    inspectorHover: string?,
+    sidebarRefs: any?,
+    inspectorRefs: any?
 )
     local runs = {}
     local cols = dockCols or window.cols or 100
@@ -103,10 +106,15 @@ function M.build(
             { key = "a", label = "Triage", item = "open_triage" },
             { key = "d", label = "Overview", item = "open_overview" },
             { key = "g", label = "Spawn", item = "spawn_agent" },
-            { key = "b", label = "Sidebar", item = "toggle_sidebar" },
+            { key = "m", label = "Fan-out", item = "spawn_fanout" },
             { key = "v", label = "Diff", item = "open_diff" },
+            { key = "i", label = "Inspector", item = "toggle_inspector" },
+            { key = "w", label = "Worktrees", item = "open_worktrees" },
+            { key = "c", label = "Git", item = "open_git_actions" },
+            { key = "p", label = "PR", item = "open_pr_feedback" },
+            { key = "b", label = "Sidebar", item = "toggle_sidebar" },
+            { key = "r", label = "Mode", item = "toggle_sidebar_mode" },
             { key = "n", label = "Next", item = "next_attention" },
-            { key = "f", label = "Footer", item = "hide_footer" },
             { key = "1-9", label = "Pane", item = nil },
         }
         for _, sp in ipairs(menuSpecs) do
@@ -143,11 +151,60 @@ function M.build(
         table.insert(runs, { text = badge, fg = palette.fg, bg = palette.bg, bold = true, item = "end_mode" })
         table.insert(runs, { text = "  " .. st.truncate(detail, math.max(12, cols - st.displayWidth(badge) - 4)), fg = T.text, bg = T.bar_bg })
         table.insert(runs, { spacer = true, bg = T.bar_bg })
+    elseif inspectorHover and inspectorRefs then
+        local fileIdx = tonumber(string.match(inspectorHover, "^ifile:(%d+)$") or "")
+        local chkIdx = tonumber(string.match(inspectorHover, "^ichk:(%d+)$") or "")
+        local wtIdx = tonumber(string.match(inspectorHover, "^iwt:(%d+)$") or "")
+        if fileIdx and inspectorRefs.files and inspectorRefs.files[fileIdx] then
+            local f = inspectorRefs.files[fileIdx]
+            local badge = " " .. f.entry.status .. " " .. st.truncate(st.basename(f.entry.path), 24) .. " "
+            local rightHint = " L:Diff File · R:Stage/Discard "
+            local budget = math.max(10, cols - st.displayWidth(badge) - st.displayWidth(rightHint) - 4)
+            table.insert(runs, { text = badge, fg = T.accent, bg = T.accent_bg, bold = true })
+            table.insert(runs, { text = "  " .. st.truncate(f.entry.path, budget), fg = T.text, bg = T.bar_bg })
+            table.insert(runs, { spacer = true, bg = T.bar_bg })
+            table.insert(runs, { text = rightHint, fg = T.text_subtle, bg = T.bar_bg })
+        elseif chkIdx and inspectorRefs.checks and inspectorRefs.checks[chkIdx] then
+            local chk = inspectorRefs.checks[chkIdx]
+            local pal = chk.bucket == "fail" and st.COLORS.error or (chk.bucket == "pending" and st.COLORS.working or st.COLORS.done)
+            local badge = " " .. string.upper(chk.bucket) .. " "
+            local rightHint = chk.bucket == "fail" and " L:Send Logs to Agent · R:Menu " or " L:Open Check · R:Menu "
+            local budget = math.max(10, cols - st.displayWidth(badge) - st.displayWidth(rightHint) - 4)
+            table.insert(runs, { text = badge, fg = pal.fg, bg = pal.bg, bold = true })
+            table.insert(runs, { text = "  " .. st.truncate(chk.name, budget), fg = T.text, bg = T.bar_bg })
+            table.insert(runs, { spacer = true, bg = T.bar_bg })
+            table.insert(runs, { text = rightHint, fg = T.text_subtle, bg = T.bar_bg })
+        elseif wtIdx and inspectorRefs.worktrees and inspectorRefs.worktrees[wtIdx] then
+            local w = inspectorRefs.worktrees[wtIdx]
+            local badge = " ⎇ " .. st.truncate(w.entry.branch, 24) .. " "
+            local rightHint = w.pane_id and " L:Focus · R:Worktree Menu " or " L:Spawn Here · R:Worktree Menu "
+            local budget = math.max(10, cols - st.displayWidth(badge) - st.displayWidth(rightHint) - 4)
+            table.insert(runs, { text = badge, fg = T.accent, bg = T.accent_bg, bold = true })
+            table.insert(runs, { text = "  " .. st.truncate(w.entry.path, budget), fg = T.text, bg = T.bar_bg })
+            table.insert(runs, { spacer = true, bg = T.bar_bg })
+            table.insert(runs, { text = rightHint, fg = T.text_subtle, bg = T.bar_bg })
+        end
     elseif sidebarHover then
         local paneIdStr = string.match(sidebarHover, "^pane:(%d+)$")
         local subPaneStr, subHandle = string.match(sidebarHover, "^sub:(%d+):(%d+)$")
         local muxHandle = tonumber(string.match(sidebarHover, "^mux:(%d+)$") or "")
-        if subPaneStr and subHandle then
+        local wtHandle = tonumber(string.match(sidebarHover, "^wt:(%d+)$") or "")
+        local repoHandle = tonumber(string.match(sidebarHover, "^repo_wt:(%d+)$") or "")
+        if wtHandle and sidebarRefs and sidebarRefs.worktrees and sidebarRefs.worktrees[wtHandle] then
+            local wt = sidebarRefs.worktrees[wtHandle]
+            local badge = " ⎇ " .. st.truncate(wt.branch, 28) .. " "
+            local rightHint = wt.pane_id and " L:Focus · R:Worktree Menu " or " L:Spawn Here · R:Worktree Menu "
+            local budget = math.max(10, cols - st.displayWidth(badge) - st.displayWidth(rightHint) - 4)
+            table.insert(runs, { text = badge, fg = T.accent, bg = T.accent_bg, bold = true })
+            table.insert(runs, { text = "  " .. st.truncate(wt.path, budget), fg = T.text, bg = T.bar_bg })
+            table.insert(runs, { spacer = true, bg = T.bar_bg })
+            table.insert(runs, { text = rightHint, fg = T.text_subtle, bg = T.bar_bg })
+        elseif repoHandle and sidebarRefs and sidebarRefs.repos and sidebarRefs.repos[repoHandle] then
+            local r = sidebarRefs.repos[repoHandle]
+            table.insert(runs, { text = " + Worktree ", fg = T.accent, bg = T.accent_bg, bold = true })
+            table.insert(runs, { text = "  Create a new Git worktree in " .. st.truncate(r.repo_name, 32), fg = T.text, bg = T.bar_bg })
+            table.insert(runs, { spacer = true, bg = T.bar_bg })
+        elseif subPaneStr and subHandle then
             local paneId = tonumber(subPaneStr)
             local p = paneId and afterglow.panes(terminal, "pane", paneId)[1] or nil
             local meta = paneId and panesMeta[paneId] or nil
@@ -220,7 +277,9 @@ function M.build(
         table.insert(entries, { raw = firstBinding(cmds, "triage"), label = "Triage", item = "open_triage" })
         table.insert(entries, { raw = firstBinding(cmds, "overview"), label = "Overview", item = "open_overview" })
         table.insert(entries, { raw = firstBinding(cmds, "spawn"), label = "Spawn", item = "spawn_agent" })
+        table.insert(entries, { raw = firstBinding(cmds, "diff"), label = "Diff", item = "open_diff" })
         table.insert(entries, { raw = firstBinding(cmds, "toggle-sidebar"), label = "Sidebar", item = "toggle_sidebar" })
+        table.insert(entries, { raw = firstBinding(cmds, "toggle-inspector"), label = "Inspector", item = "toggle_inspector" })
 
         local wideTotal = 1
         for _, e in ipairs(entries) do

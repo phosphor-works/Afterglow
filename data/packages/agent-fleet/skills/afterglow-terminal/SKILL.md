@@ -115,9 +115,13 @@ aglow run agent-fleet spawn-worker tests --detach --cwd /abs/repo -- ctest --out
 aglow run agent-fleet subagent start research-1 "Codebase researcher" "Reading the shaders"
 aglow run agent-fleet subagent update research-1 working "Grep: overviewCardAt"
 aglow run agent-fleet subagent stop research-1 done "Found 3 matches"
+
+# Refresh Git, worktree and PR status in the fleet sidebar and right inspector
+aglow run agent-fleet refresh
 ```
 
 `report` takes `working`, `blocked`, `done`, `error` or `idle`. Another state fails with exit status 2.
+Interactive user commands in the palette and fleet menu also cover `diff`, `spawn`, `spawn-fanout`, `worktrees`, `git-actions`, `pr-feedback`, `toggle-inspector` and `toggle-sidebar-mode`.
 
 ## Subagents and swarms
 

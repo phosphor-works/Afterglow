@@ -141,6 +141,7 @@ local INTERACTIVE_PROCS: { [string]: boolean } = {
     codex = true,
     aider = true,
     opencode = true,
+    gemini = true,
     fish = true,
     bash = true,
     zsh = true,

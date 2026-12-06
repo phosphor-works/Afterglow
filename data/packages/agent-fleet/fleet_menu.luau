@@ -11,7 +11,7 @@ export type MenuState = {
     pane_id: number?,
 }
 
-M.LABEL = "Fleet · a Triage · d Overview · g Spawn · v Diff · n Next · b Sidebar · t Top bar · f Footer · h Headers · 1-9 Pane · Esc"
+M.LABEL = "Fleet · a Triage · d Overview · g Spawn · m Fan-out · v Diff · i Inspector · w Worktrees · c Git · p PR · b Sidebar · r Mode · 1-9 Pane · Esc"
 
 function M.new(): MenuState
     return {
@@ -80,8 +80,14 @@ function M.resolveAction(ev: any): (string, number?)
         return "overview", nil
     elseif lower == "g" or lower == "s" then
         return "spawn", nil
+    elseif lower == "m" then
+        return "spawn-fanout", nil
     elseif lower == "b" then
         return "toggle-sidebar", nil
+    elseif lower == "i" then
+        return "toggle-inspector", nil
+    elseif lower == "r" then
+        return "toggle-sidebar-mode", nil
     elseif lower == "f" then
         return "toggle-footer", nil
     elseif lower == "t" then
@@ -90,6 +96,12 @@ function M.resolveAction(ev: any): (string, number?)
         return "toggle-headers", nil
     elseif lower == "v" then
         return "diff", nil
+    elseif lower == "w" then
+        return "worktrees", nil
+    elseif lower == "c" then
+        return "git-actions", nil
+    elseif lower == "p" then
+        return "pr-feedback", nil
     elseif lower == "n" or key == "Tab" then
         return "next-attention", nil
     end

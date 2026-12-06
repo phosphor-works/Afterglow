@@ -2,8 +2,9 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 
 -- The triage key mode, which goes through the panes that need attention, and
--- the overlay that shows the Git diff of a pane.
+-- the interactive Git diff and review overlay.
 local st = require("state")
+local gitMod = require("git")
 
 local M = {}
 
@@ -12,6 +13,16 @@ export type TriageState = {
     return_pane: number?,
     current_pane: number?,
     window_id: number?,
+}
+
+export type DiffOptions = {
+    script_path: string?,
+    mode: string?, -- "working" | "staged" | "branch"
+    file: string?,
+    base: string?,
+    side_by_side: boolean?,
+    submit_mode: string?, -- "ask" | "submit" | "paste"
+    pane_label: string?,
 }
 
 M.LABEL = "Triage · Enter Focus · y/n Reply · v Diff · Tab Next · Esc Back"
@@ -48,14 +59,58 @@ function M.localDirectoryProblem(pane: any): string?
     return nil
 end
 
--- The overlay with the Git diff of the pane's directory, or nil and why not.
-function M.diffOverlay(pane: any): (any?, string?)
+-- Builds the overlay effect for the interactive diff and review TUI (falling
+-- back to delta/less when the bundled Python helper is absent).
+function M.diffOverlay(pane: any, opts: DiffOptions?): (any?, string?)
     local problem = M.localDirectoryProblem(pane)
     if problem then
         return nil, problem
     end
-    -- delta when it is installed, else less -R. No external diff or text
-    -- conversion that the repository's configuration names runs.
+    local o = opts or {}
+    local scriptPath = o.script_path
+    local wide = (pane.cols or 100) >= 100
+    local popupW = wide and "94%" or "100%"
+    local popupH = wide and "90%" or "100%"
+
+    if type(scriptPath) == "string" and scriptPath ~= "" then
+        local argv: { string } = { "python3", "-I", scriptPath, "--cwd", pane.cwd }
+        if type(o.mode) == "string" and (o.mode == "working" or o.mode == "staged" or o.mode == "branch") then
+            table.insert(argv, "--mode")
+            table.insert(argv, o.mode)
+        end
+        if type(o.file) == "string" and o.file ~= "" then
+            table.insert(argv, "--file")
+            table.insert(argv, o.file)
+        end
+        if type(o.base) == "string" and o.base ~= "" then
+            table.insert(argv, "--base")
+            table.insert(argv, o.base)
+        end
+        if o.side_by_side == true then
+            table.insert(argv, "--side-by-side")
+        end
+        if type(o.submit_mode) == "string" and (o.submit_mode == "ask" or o.submit_mode == "submit" or o.submit_mode == "paste") then
+            table.insert(argv, "--submit-mode")
+            table.insert(argv, o.submit_mode)
+        end
+        if type(o.pane_label) == "string" and o.pane_label ~= "" then
+            table.insert(argv, "--pane-label")
+            table.insert(argv, st.truncate(o.pane_label, 40))
+        end
+        local title = "Diff Review · " .. st.truncate(o.file and o.file ~= "" and st.basename(o.file) or st.basename(pane.cwd), 44)
+        return afterglow.overlay(pane, argv, {
+            cwd = pane.cwd,
+            title = title,
+            width = popupW,
+            height = popupH,
+            position = "center",
+            border = true,
+            capture = "file",
+        }),
+            nil
+    end
+
+    -- Fallback when the bundled diff_review.py asset is unavailable.
     local shCmd = "if command -v delta >/dev/null 2>&1; then git diff --no-ext-diff --no-textconv --color=always | delta --paging=always; "
         .. "else git diff --no-ext-diff --no-textconv --color=always | less -R; fi"
     return afterglow.overlay(pane, { "sh", "-c", shCmd }, {
@@ -68,6 +123,37 @@ function M.diffOverlay(pane: any): (any?, string?)
         capture = "none",
     }),
         nil
+end
+
+-- Applies the structured result emitted by diff_review.py (such as sending
+-- inline review comments back to the agent pane).
+function M.applyDiffResult(paneId: number, rawStdout: string?, terminal: any): ({ any }, string?)
+    local parsed = gitMod.parseDiffResult(rawStdout)
+    if not parsed then
+        return {}, nil
+    end
+    local target = afterglow.panes(terminal, "pane", paneId)[1]
+    if not target then
+        return {}, nil
+    end
+    if parsed.action == "send_review" and parsed.prompt ~= "" then
+        local payload = parsed.submit and (parsed.prompt .. "\n") or parsed.prompt
+        local n = parsed.count > 0 and parsed.count or 1
+        local verb = parsed.submit and "Sent" or "Pasted"
+        return {
+            afterglow.focus(target),
+            afterglow.send_text(target, payload),
+            afterglow.notify(
+                "Agent Fleet",
+                string.format("%s %d review comment%s to agent", verb, n, n == 1 and "" or "s"),
+                target
+            ),
+        },
+            nil
+    elseif parsed.action == "open_pr" then
+        return {}, "open_pr"
+    end
+    return {}, nil
 end
 
 -- Focuses the next pane that needs attention. With @p enterKeyMode, or while
@@ -83,7 +169,6 @@ function M.jumpNext(triage: TriageState, terminal: any, panesMeta: { [number]: s
         return {}, false
     end
 
-    -- The first pane of the queue that does not have the focus, else the first.
     local chosen = queue[1].pane
     if #queue > 1 and chosen.id == terminal.active_pane then
         chosen = queue[2].pane
@@ -97,8 +182,6 @@ function M.jumpNext(triage: TriageState, terminal: any, panesMeta: { [number]: s
     triage.window_id = chosen.window
 
     local effects = { afterglow.focus(chosen) }
-    -- A key mode belongs to one window: the keys of the chosen pane's window
-    -- go to the triage only when the mode moves there.
     if enterKeyMode or moved then
         triage.active = true
         table.insert(effects, afterglow.key_mode(chosen, M.LABEL))
@@ -127,8 +210,6 @@ local function answer(triage: TriageState, ev: any, panesMeta: { [number]: st.Pa
     meta.source = "agent"
     meta.unread = false
     meta.text = note
-    -- The answer goes to the prompt that the pane shows, which is the prompt
-    -- of a blocked subagent when one waits. The subagent goes on either way.
     for _, sid in ipairs(meta.subagent_order) do
         local sub = meta.subagents[sid]
         if sub and sub.state == "blocked" then
@@ -138,8 +219,9 @@ local function answer(triage: TriageState, ev: any, panesMeta: { [number]: st.Pa
     return { afterglow.send_text(ev.pane, text) }
 end
 
--- Returns the effects of a key, and whether triage took it.
-function M.handleKey(triage: TriageState, ev: any, panesMeta: { [number]: st.PaneMeta }, config: any): ({ any }, boolean)
+-- Returns the effects of a key, whether triage took it, and an optional
+-- follow-up action ("diff") for init.luau to run after ending the key mode.
+function M.handleKey(triage: TriageState, ev: any, panesMeta: { [number]: st.PaneMeta }, config: any): ({ any }, boolean, string?)
     local key = ev.key
     local noMods = not ev.ctrl and not ev.alt and not ev.meta
 
@@ -147,25 +229,24 @@ function M.handleKey(triage: TriageState, ev: any, panesMeta: { [number]: st.Pan
         local effects = { afterglow.end_key_mode() }
         backToStart(triage, ev.terminal, effects)
         M.reset(triage)
-        return effects, true
+        return effects, true, nil
     end
 
     if noMods and (key == "Enter" or key == "Space") then
         M.reset(triage)
-        return { afterglow.end_key_mode() }, true
+        return { afterglow.end_key_mode() }, true, nil
     end
 
     if noMods and (key == "Tab" or key == "j" or key == "Down") then
         local effects = M.jumpNext(triage, ev.terminal, panesMeta, false)
-        return effects, true
+        return effects, true, nil
     end
 
     if noMods and (key == "y" or key == "Y") then
         local effects = answer(triage, ev, panesMeta, config.approve_text, "working", "Approved")
         if not effects then
-            return {}, true
+            return {}, true, nil
         end
-        -- The next pane that waits, else the end of triage.
         if #st.attentionQueue(ev.terminal, panesMeta) > 0 then
             for _, eff in ipairs(M.jumpNext(triage, ev.terminal, panesMeta, false)) do
                 table.insert(effects, eff)
@@ -174,30 +255,25 @@ function M.handleKey(triage: TriageState, ev: any, panesMeta: { [number]: st.Pan
             M.reset(triage)
             table.insert(effects, afterglow.end_key_mode())
         end
-        return effects, true
+        return effects, true, nil
     end
 
     if noMods and (key == "n" or key == "N") then
         local effects = answer(triage, ev, panesMeta, config.deny_text, "idle", "Denied")
         if not effects then
-            return {}, true
+            return {}, true, nil
         end
         M.reset(triage)
         table.insert(effects, afterglow.end_key_mode())
-        return effects, true
+        return effects, true, nil
     end
 
     if noMods and (key == "d" or key == "D" or key == "v" or key == "V") then
-        local fullPane = ev.pane and afterglow.panes(ev.terminal, "pane", ev.pane)[1]
-        local overlay, problem = M.diffOverlay(fullPane)
         M.reset(triage)
-        if overlay then
-            return { afterglow.end_key_mode(), overlay }, true
-        end
-        return { afterglow.end_key_mode(), afterglow.notify("Agent Fleet", problem or "No diff", ev.pane) }, true
+        return { afterglow.end_key_mode() }, true, "diff"
     end
 
-    return {}, false
+    return {}, false, nil
 end
 
 return M

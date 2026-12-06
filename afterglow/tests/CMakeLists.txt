@@ -203,6 +203,10 @@ if(Python3_Interpreter_FOUND)
     # The shell completions against a stub afterglow. Exit status 77: no shell to test.
     add_test(NAME afterglow_shell_completion COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/completion_test.py)
     set_tests_properties(afterglow_shell_completion PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+    # Unit, integration and PTY tests for the bundled Agent Fleet Python helpers.
+    add_test(NAME afterglow_agent_fleet_tools
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/agent_fleet_tools_test.py)
+    set_tests_properties(afterglow_agent_fleet_tools PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
     # afterglow mcp as an MCP client drives it, against a daemon of its own in
     # directories under /tmp. Bash is required. Zsh and gdb cases skip without them.
     add_test(NAME afterglow_mcp_session

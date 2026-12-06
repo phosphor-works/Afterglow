@@ -3,8 +3,8 @@
 
 # Agent Fleet
 
-This page tells users how to turn on and set up Agent Fleet, the bundled package that shows the coding agents that
-run in Afterglow. It also tells how agents report their state to it.
+This page tells users how to turn on and configure Agent Fleet, the bundled package that manages coding agents across
+Git worktrees and mux sessions in Afterglow. It also tells how agents report their state to it.
 
 ## Turn on Agent Fleet
 
@@ -17,7 +17,7 @@ afterglow pkg enable agent-fleet
 
 The command lists the permissions of Agent Fleet and asks first. **Packages…** in the command palette does the same.
 Both write this entry in `config.json`, which you can also write yourself.
-`permissions` lists the permissions that you approve. Agent Fleet loads only when it lists all six:
+`permissions` lists the permissions that you approve. Agent Fleet loads only when it lists all seven:
 
 ```json
 {
@@ -25,15 +25,16 @@ Both write this entry in `config.json`, which you can also write yourself.
     "packages": {
       "agent-fleet": {
         "enabled": true,
-        "permissions": ["terminal.read", "terminal.input", "process", "mux", "mux.agent", "remote"]
+        "permissions": ["terminal.read", "terminal.input", "process", "open_url", "mux", "mux.agent", "remote"]
       }
     }
   }
 }
 ```
 
-The sidebar, the top bar, the footer and the pane headers show. Run `afterglow pkg disable agent-fleet`, set
-`"enabled": false`, or remove the entry, to turn Agent Fleet off. Afterglow unloads the package and removes its docks.
+The left sidebar, the right inspector, the top bar, the footer and the pane headers show. Run
+`afterglow pkg disable agent-fleet`, set `"enabled": false`, or remove the entry, to turn Agent Fleet off. Afterglow
+unloads the package and removes its docks.
 
 ### Agent sessions
 
@@ -72,6 +73,88 @@ The package has two shader packs. Run **Use Package Shaders…** from the comman
 
 The packs show only while the package is loaded.
 
+## Workspace layout
+
+Agent Fleet arranges each window around Git worktrees and active agent sessions.
+
+- **Left sidebar (`fleet_sidebar`):** Pins panes and detached mux sessions that need attention at the top. Below that,
+  it groups active panes and linked worktrees by repository and branch, showing PR badges and diff stats. Click the mode
+  button (`⎇` / `⊞`) or run `toggle-sidebar-mode` to switch between worktree grouping and flat window view.
+- **Right inspector (`fleet_inspector`):** Follows the focused pane with three tabs: **Chg** (changed files in Working
+  or Branch-vs-base scope, with quick Diff, Stage All, Commit and Push buttons), **PR** (GitHub pull request status,
+  CI checks via `gh`, and actions to send failing CI logs or unresolved PR comments to the agent), and **WT** (create,
+  switch, fan out or remove Git worktrees).
+- **Top bar (`fleet_topbar`):** Replaces the tab bar with agent status icons, attention counters, an overview button
+  (`⊞`) and an inspector toggle (`◫`).
+- **Pane headers (`fleet_pane`):** Show each pane's agent state, branch, diff stats, PR badge, active subagents, and a
+  `diff` button.
+- **Footer (`fleet_footer`):** Shows bound fleet shortcuts, active key modes, and hover details for items in both the
+  left sidebar and the right inspector.
+
+## Interactive diff and review
+
+Run `diff`, click `diff` on a pane header, or click any changed file in the right inspector to open the split-pane diff
+and review overlay (`tools/diff_review.py`). It loads each file's diff on demand so large change sets stay responsive.
+
+| Key | Action |
+| --- | --- |
+| `1`, `2`, `3` | Switch between Working Tree, Staged and Branch-vs-base diff modes |
+| `Tab` or `f` | Switch focus between the file list and the diff view, or toggle the file panel |
+| `j`, `k`, arrows, `]`, `[` | Move by line or file, or jump to the next or previous file |
+| `{` or `}` | Jump to the previous or next diff hunk |
+| `/` and `n` / `N` | Filter files in the file list, or search inside the diff |
+| `v` | Toggle between Unified and Side-by-Side diff views |
+| `c`, `C`, `V`, `d` | Add a line comment, add a file note, select a multi-line range, or delete a comment |
+| `L` | Open the list of all review comments across files |
+| `S` or Ctrl+S | Send all review comments back to the agent pane (submit or paste only) |
+| `s`, `a`, `u`, `x` | Stage or unstage the current file, stage all, unstage all, or discard changes |
+| `K`, `P`, `R` | Commit staged changes, push the branch, or open or create a pull request |
+| `?`, `r`, `q` or Escape | Show help, refresh Git state, or close the viewer |
+
+The viewer supports mouse clicks on tabs, files and diff lines, and mouse wheel scrolling over either panel. Without
+`python3`, the `diff` command falls back to `delta` or `less -R`.
+
+## Spawn agents and worktrees
+
+The `spawn` command checks `PATH` and shows the installed coding CLIs (`agy`, `claude`, `codex`, `opencode`, `aider`,
+`gemini`) plus `shell` and any custom presets from `agents` whose command is available. You can launch into the current
+directory, a new Git worktree branched from a chosen base branch, or an existing worktree of the repository.
+
+The `spawn-fanout` command launches 2 or 3 agents at once into separate Git worktrees created from a shared branch stem
+and base branch, with an optional initial prompt passed directly to agents that accept one (such as `agy -i`, `claude`
+or `codex`).
+
+The `worktrees` command creates, focuses, opens shells in, diffs or removes linked worktrees. Removing a worktree checks
+for uncommitted changes, asks before forcing removal or deleting the local branch, and refuses to remove the primary
+checkout.
+
+### Custom agent presets
+
+Add or override agent entries in `Scripts.config.agent-fleet.agents`:
+
+```json
+{
+  "Scripts": {
+    "config": {
+      "agent-fleet": {
+        "default_agent": "agy-auto",
+        "agents": [
+          {
+            "id": "agy-auto",
+            "title": "Antigravity (auto)",
+            "argv": ["agy", "--mode", "auto"],
+            "prompt_flag": "-i"
+          }
+        ]
+      }
+    }
+  }
+}
+```
+
+Set `prompt_flag` to the option before an initial prompt (`"-i"` for `agy`), to `""` for a positional prompt argument,
+or omit it when the command takes no initial prompt.
+
 ## Keys
 
 The footer shows the keys that you bind to the package's commands, with `Keybinds.leader` as a short label.
@@ -86,7 +169,9 @@ The package binds no keys itself. Bind them in `Keybinds.bindings`:
       "script:agent-fleet.triage": "Leader, A",
       "script:agent-fleet.overview": "Leader, D",
       "script:agent-fleet.spawn": "Leader, G",
-      "script:agent-fleet.toggle-sidebar": "Leader, B"
+      "script:agent-fleet.diff": "Leader, V",
+      "script:agent-fleet.toggle-sidebar": "Leader, B",
+      "script:agent-fleet.toggle-inspector": "Leader, I"
     }
   }
 }
@@ -99,9 +184,15 @@ The fleet menu (`menu`) runs each action with one more key:
 | `a` | Start triage |
 | `d` or `o` | Open the pane overview |
 | `g` or `s` | Spawn an agent |
-| `v` | Show the Git diff of the pane |
+| `m` | Fan out agents across parallel worktrees |
+| `v` | Open the interactive Git diff and review overlay |
+| `i` | Show or hide the right inspector |
+| `w` | Manage Git worktrees |
+| `c` | Open Git and PR actions |
+| `p` | Send failing CI logs or PR comments to the agent |
 | `n` or Tab | Focus the next agent that needs attention |
-| `b` | Show or hide the sidebar |
+| `b` | Show or hide the left sidebar |
+| `r` | Switch the left sidebar between worktree grouping and window view |
 | `t` | Show or hide the top bar |
 | `f` | Show or hide the footer |
 | `h` | Show or hide the pane headers |
@@ -115,7 +206,7 @@ Triage (`triage`) focuses each pane that needs attention in turn:
 | Enter or Space | Stay in the pane and end triage |
 | `y` | Type `approve_text` into the pane, then go to the next pane |
 | `n` | Type `deny_text` into the pane, and end triage |
-| `v` or `d` | Show the Git diff of the pane |
+| `v` or `d` | Open the interactive Git diff and review overlay |
 | Tab, `j` or Down | Go to the next pane |
 | Escape or `q` | End triage and go back to the pane where it started |
 
@@ -129,7 +220,7 @@ The fleet's overview (`overview`) has its own keys while it is open:
 | Tab or Shift+Tab | Move to the next or the previous card |
 | `1` to `9` | Choose that card |
 | `n` or `!` | Highlight the next card that needs attention |
-| `v` or `d` | Close the overview and show the Git diff of the highlighted pane |
+| `v` or `d` | Close the overview and open the interactive diff of the highlighted pane |
 | `a` | Close the overview and start triage |
 | `g` or `s` | Close the overview and spawn an agent |
 | `x` | Close the highlighted pane |
@@ -142,17 +233,15 @@ The fleet's overview (`overview`) has its own keys while it is open:
 | Where | Left click | Middle click | Right click |
 | --- | --- | --- | --- |
 | A pane in the sidebar | Focus the pane | Close the pane, after a confirmation | The pane's menu |
+| A worktree in the sidebar or inspector | Focus its pane, or spawn an agent there | | The worktree's menu |
 | A detached session in the sidebar | Show the session in a window | End the session, after a confirmation | The session's menu |
+| A changed file in the inspector | Open the diff overlay on that file | | Stage, unstage, discard or copy path |
+| A CI check in the inspector | Send failing logs to the agent, or open the check URL | | Send logs or open in browser |
 | A tab in the top bar | Focus the tab | Close the tab | The tab's menu |
 
 A right click opens a menu at the pointer, with the same look and keys as the context menu of the terminal.
-The menu of a pane can focus it, show its Git diff, interrupt its agent with Ctrl+C, move it to a new tab or window,
-clear its subagents and close it. Show Git Diff shows the key of the `diff` command when you bind one.
-The menu of a session can show it in a window, rename it and end it.
-Interrupt the Agent and Close Pane in the menu of a pane, and End Session in the menu of a session, ask for a
-confirmation first. Rename Session asks for the new name.
 Drag a pane in the sidebar onto another pane to move it beside that pane.
-The mouse wheel scrolls the sidebar.
+The mouse wheel scrolls both the left sidebar and the right inspector.
 
 ## Options
 
@@ -161,13 +250,21 @@ A value of the wrong type takes the default, and a number goes into its range.
 
 | Option | Default | Range | What it does |
 | --- | --- | --- | --- |
-| `sidebar` | `true` | | Shows the sidebar |
-| `sidebar_width` | `30` | 18 to 80 | The columns of the sidebar |
+| `sidebar` | `true` | | Shows the left sidebar |
+| `sidebar_width` | `30` | 18 to 80 | The columns of the left sidebar |
+| `sidebar_mode` | `"worktree"` | `"worktree"`, `"window"` | Groups panes by repository and worktree, or lists them by window |
+| `inspector` | `true` | | Shows the right inspector dock |
+| `inspector_width` | `32` | 20 to 80 | The columns of the right inspector |
+| `inspector_tab` | `"changes"` | `"changes"`, `"pr"`, `"worktrees"` | The initial tab of the right inspector |
 | `topbar` | `true` | | Shows the top bar in place of the tab bar |
 | `footer` | `true` | | Shows the footer |
 | `pane_headers` | `true` | | Shows a header on each pane |
-| `git` | `true` | | Shows the Git branch and the size of the change of each pane's directory |
+| `git` | `true` | | Probes Git branches, worktrees and changed files for local panes |
 | `git_refresh_seconds` | `15` | 5 to 300 | The seconds between two reads of a directory's Git state |
+| `diff_base` | `""` | 64 bytes | Base branch for branch diffs (empty auto-detects `origin/main` or `main`) |
+| `diff_side_by_side` | `false` | | Opens the diff overlay in side-by-side mode by default |
+| `pr_status` | `true` | | Queries GitHub pull request and CI check state through `gh` |
+| `pr_refresh_seconds` | `60` | 15 to 600 | The seconds between two reads of a branch's pull request state |
 | `ports` | `true` | | Finds the TCP ports that the programs of the panes listen on, with `ss` |
 | `port_poll_seconds` | `10` | 5 to 120 | The seconds between two reads of the ports |
 | `subagent_scan` | `true` | | Reads the subagents that Claude Code lists at the bottom of its screen |
@@ -179,6 +276,11 @@ A value of the wrong type takes the default, and a number goes into its range.
 | `deny_text` | `"3\n"` | 64 bytes | What `n` types in triage |
 | `signal_channel` | `6` | 0 to 7 | The signal channel of the agent states. Set the `channel` parameter of `agent-fleet.rim` to the same value |
 | `agent_sessions` | `false` | | Starts detached sessions as agent sessions (see [Agent sessions](#agent-sessions)) |
+| `default_agent` | `""` | 64 bytes | Agent preset ID pinned at the top of the spawn list |
+| `agents` | `[]` | up to 32 presets | Custom agent presets merged ahead of the built-in presets |
+| `worktree_dir` | `".worktrees"` | 128 bytes | Directory for newly created worktrees (relative to repo root, `~/...`, or absolute) |
+| `worktree_setup_cmd` | `""` | 256 bytes | Optional shell command run inside each newly created worktree |
+| `review_submit_mode` | `"ask"` | `"ask"`, `"submit"`, `"paste"` | Whether sending review comments or PR feedback asks, submits with Enter, or pastes only |
 
 A dock that a command shows or hides in all windows stays so after a restart. A later change of its option wins over
 the command.
@@ -314,6 +416,10 @@ packs and scripts of your panes do not use.
 | Subagents of a pane | 32 | A new one takes the place of the oldest that ended. While all 32 run, a new one is not shown. |
 | Subagent rows under a pane in the sidebar | 8 | The last row counts the others. |
 | Length of a subagent ID | 128 bytes | The command fails with status 2. |
+| Changed files listed per scope in the inspector | 150 | Extra files still open in the interactive diff overlay. |
+| Worktrees listed per repository | 64 | Extra worktrees are omitted from the sidebar and inspector. |
+| Parallel fan-out workers per batch | 3 | Matches Afterglow's structural limit of 3 new panes or sessions in 10 seconds. |
+| Diff lines loaded per file in the diff overlay | 30,000 lines or 1.5 MiB | Remaining lines are truncated with a notice. |
 | Tabs in the top bar | 24, and the room of the bar | The bar shows the tabs nearest to the active tab, and counts the others at each end. |
 | Effects of the package in two seconds | 18 effects and 56 docks | Afterglow allows 20 effects and 60 docks in each second. Background work waits for the next second. A dock that waits shows at a later tick. |
 
@@ -321,7 +427,9 @@ packs and scripts of your panes do not use.
 
 | Problem | Cause and solution |
 | --- | --- |
+| Package shows as `needs-approval` after an update | Agent Fleet added the `open_url` permission. Run `afterglow pkg enable agent-fleet` or approve it in **Packages…**. |
 | No dock shows | The package is not in your scripts directory. Run `afterglow ctl scripts` and look for `agent-fleet`. |
+| PR tab says `gh CLI not installed` or unavailable | Install and authenticate `gh`, then click `↻` in the inspector or run `refresh`. |
 | A pane stays idle while its agent works | The agent reports no state. Add the [agent hooks](#agent-hooks), or report with `aglow run agent-fleet report`. |
 | `report` fails with "no pane" | The run has no pane. Run it in a pane of Afterglow, where `AFTERGLOW_PANE_ID` is set. |
 | The rim shows the wrong color | Another pack or script uses the same signal channel. Change `signal_channel` and the `channel` parameter of `agent-fleet.rim`. |
