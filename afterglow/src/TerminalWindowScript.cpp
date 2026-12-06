@@ -732,7 +732,14 @@ bool TerminalWindow::managePackages(Pane* pane)
                             m_settings.settings().scriptPackages, m_settings.settings().scriptPackagePermissions);
     };
     const QList<PackageEntry> packages = scan();
-    if (packages.isEmpty()) {
+    // The entries that turn on an ID that nothing has, as afterglow pkg list
+    // shows them.
+    const auto missing = [this](const QList<PackageEntry>& found) {
+        return missingPackages(found, m_scripts.searchPaths(), m_scripts.libraryPaths(),
+                               m_settings.settings().scriptPackages);
+    };
+    const QStringList absent = missing(packages);
+    if (packages.isEmpty() && absent.isEmpty()) {
         NotificationCenter::instance().showNotice(pane, tr("No packages"),
                                                   tr("Afterglow found no package in the scripts directories or in "
                                                      "the package library."));
@@ -762,6 +769,12 @@ bool TerminalWindow::managePackages(Pane* pane)
                              {QStringLiteral("title"), QStringLiteral("%1 (%2)").arg(name, state)},
                              {QStringLiteral("detail"), detail.join(QLatin1Char(' '))}};
     }
+    for (const QString& id : absent)
+        items << QVariantMap{{QStringLiteral("id"), id},
+                             {QStringLiteral("title"), QStringLiteral("%1 (%2)").arg(id, tr("missing"))},
+                             {QStringLiteral("detail"),
+                              tr("Scripts.packages turns it on, but no package or script has "
+                                 "the ID. Choose it to turn the entry off.")}};
     const QPointer<TerminalWindow> self(this);
     const QPointer<Pane> guard(pane);
     const QString error = showScriptDialog(
@@ -769,7 +782,7 @@ bool TerminalWindow::managePackages(Pane* pane)
         {{QStringLiteral("kind"), QStringLiteral("select")},
          {QStringLiteral("title"), tr("Packages: choose one to turn it on or off")},
          {QStringLiteral("items"), items}},
-        [self, guard, scan](const QString& error, const QVariantMap& data) {
+        [self, guard, scan, missing](const QString& error, const QVariantMap& data) {
             const QString id = data.value(QStringLiteral("id")).toString();
             if (!self || !error.isEmpty() || id.isEmpty())
                 return;
@@ -782,8 +795,15 @@ bool TerminalWindow::managePackages(Pane* pane)
             const auto found = std::find_if(now.cbegin(), now.cend(), [&id](const PackageEntry& entry) {
                 return entry.id == id;
             });
-            if (found == now.cend())
+            if (found == now.cend()) {
+                // An entry that turns on nothing: the choice turns it off.
+                if (missing(now).contains(id)) {
+                    if (!self->m_settings.setPackageEnabled(id, false, std::nullopt))
+                        notice(tr("Scripts.packages could not be written to the config file."));
+                    return;
+                }
                 return notice(tr("The package %1 is gone.").arg(id));
+            }
             if (!found->error.isEmpty())
                 return notice(tr("%1 does not load: %2").arg(id, found->error));
             const ScriptPackage& package = found->package;

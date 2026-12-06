@@ -2253,6 +2253,12 @@ TEST_F(ScriptHostTest, LibraryPackagesLoadOnlyWhenTurnedOn)
         return ids().contains(QStringLiteral("own"));
     }));
     EXPECT_EQ(statusOf(QStringLiteral("missing")), QStringList{QStringLiteral("unused-package")});
+    // An entry that turns an ID off is not wrong when nothing has the ID:
+    // afterglow pkg disable writes one for a package that an upgrade removed.
+    host->setPackageStates({{QStringLiteral("missing"), false}});
+    ASSERT_TRUE(await([&] {
+        return statusOf(QStringLiteral("missing")).isEmpty();
+    })) << statusOf(QStringLiteral("missing")).join(QLatin1Char(',')).toStdString();
 }
 
 TEST_F(ScriptHostTest, BrokenScriptsAreSkipped)
