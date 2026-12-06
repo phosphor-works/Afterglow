@@ -446,7 +446,7 @@ _afterglow_pkg()
         if [[ $cur == -* ]]; then
             _afterglow_matching -h --help
         else
-            _afterglow_matching list info enable disable path fork unfork add update remove rollback sync verify search
+            _afterglow_matching list info enable disable path fork unfork add update remove rollback sync verify search index
         fi
         return
     fi
@@ -460,6 +460,7 @@ _afterglow_pkg()
     enable | unfork | update | rollback) _afterglow_unused --yes --config ;;
     add) _afterglow_unused --yes --version --replace --config ;;
     list | info | disable | path | fork | remove | sync | verify | search) _afterglow_unused --config ;;
+    index) _afterglow_unused --first --config ;;
     esac
 }
 

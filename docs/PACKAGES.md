@@ -441,36 +441,59 @@ The packages then load with the permissions that you approved. `sync` turns no p
 
 | Command | What it does |
 | --- | --- |
-| `afterglow pkg add SOURCE [--version RANGE] [--replace] [--yes]` | Installs the package at `SOURCE`, or the package of the [package index](#the-package-index) with the ID `SOURCE`, and its libraries, and turns it on. An installed package with the same ID and source changes to the new range. One from another source needs `--replace`, and its approved permissions do not count. |
+| `afterglow pkg add SOURCE [--version RANGE] [--replace] [--yes]` | Installs the package at `SOURCE`, or the package of a [package index](#package-indexes) with the ID `SOURCE` (`NAME/ID` for the index `NAME`), and its libraries, and turns it on. An installed package with the same ID and source changes to the new range. One from another source needs `--replace`, and its approved permissions do not count. |
 | `afterglow pkg update [ID]` | Changes `ID`, or each package that `add` installed, and its libraries, to the highest versions in their ranges. A new permission asks again. |
 | `afterglow pkg remove ID` | Removes a package that `add` installed, and each library that no other package requires. When no other copy has the ID, it turns the entry off and clears its approved permissions. |
 | `afterglow pkg rollback` | Goes back to the packages before the last `add`, `update`, `remove` or `rollback`. It needs no network: the store keeps the previous versions. |
 | `afterglow pkg sync` | Installs what `packages.lock.json` names, at the commits and archive hashes that it pins. A version that the store holds needs no network. A tag that points to another commit now, or an archive with another hash, is refused. |
 | `afterglow pkg verify` | Checks the files of each installed package against its tree hash, and each link. |
-| `afterglow pkg search [WORDS]` | Lists the packages of the [package index](#the-package-index) whose ID, name or description holds each word. |
+| `afterglow pkg search [WORDS]` | Lists the packages of the [package indexes](#package-indexes) whose ID, name or description holds each word, with the index of each. |
 
-### The package index
+### Package indexes
 
 A package index is a reviewed list of packages. For each package, it names the source and the versions that a review pinned by commit or archive hash, and by tree hash.
 The index holds no package files.
-`Scripts.packageIndex` in `config.json` names the `index.json` of the index, by an `https` or a `file` URL.
+`Scripts.packageIndexes` in `config.json` lists the indexes, in order. Each one has a short name and the `https` or `file` URL of its `index.json`.
+Each index needs its own name and its own URL. An entry that repeats a name or a URL is left out, and the settings report it.
+The default list holds the official index, [afterglow-packages](https://github.com/phosphor-works/afterglow-packages):
 
 ```json
-{"Scripts": {"packageIndex": "https://example.org/packages/index.json"}}
+{"Scripts": {"packageIndexes": [
+  {"name": "official", "url": "https://raw.githubusercontent.com/phosphor-works/afterglow-packages/main/index.json"},
+  {"name": "mine", "url": "https://example.org/packages/index.json"}]}}
 ```
 
-With an index:
+| Command | What it does |
+| --- | --- |
+| `afterglow pkg index list` | Shows the indexes, in order |
+| `afterglow pkg index add NAME URL [--first]` | Adds an index at the end of the list, or first with `--first`. A name is 1 to 32 lowercase letters, digits and `-`, and does not start with `-`. |
+| `afterglow pkg index remove NAME` | Removes an index |
 
-- `afterglow pkg add ID` installs the package with that ID from the index.
-- `afterglow pkg search WORDS` lists the packages whose ID, name or description holds each word, with the highest version and the installed one.
-- A dependency in the short form `"fmt": "^0.3"` resolves through the index.
+With indexes:
 
-A package that `add ID` or a short-form dependency installs from the index installs only at the versions that the index lists.
+- `afterglow pkg add ID` installs the package with that ID. When more than one index lists the ID, it refuses and names the indexes. `afterglow pkg add NAME/ID` installs it from the index `NAME`.
+- To take an installed package from another index, add it with `afterglow pkg add NAME/ID --replace`.
+- `afterglow pkg search WORDS` lists the packages of every index whose ID, name or description holds each word, with the index, the highest version and a state. When an index cannot be read, the search reports it and lists the packages of the other indexes.
+- A dependency in the short form `"fmt": "^0.3"` of a package that an index gave resolves through that index only. For any other package, it resolves when exactly one index lists the ID. When several indexes list it, it keeps the index that `packages.lock.json` records, and is refused when the lock records none.
+- One command takes a source from one index only. When two packages need one source from two indexes, the command refuses and names both.
+
+The STATE column of `afterglow pkg search`:
+
+| State | Meaning |
+| --- | --- |
+| `-` | No installed package has the ID. |
+| `installed VERSION` | The package is installed from this index, at `VERSION`. |
+| `other-index` | The package is installed from the same source, but from another index or by its source. |
+| `other-source` | An installed package with the ID comes from another source. |
+
+A package that `add ID` or a short-form dependency installs from an index installs only at the versions that the index lists.
 Its files must match the pins of the index, and its kind and permissions must match the index.
 A package that you add by its source is not held to the index.
-An update of a package from the index keeps to the index, because `packages.lock.json` records that the index gave its source.
-When the index cannot be reached (no connection, a time-out, or no file), the commands use the copy of its last read, in `~/.cache/phosphor-works/afterglow/`, and say so.
-Each index URL has a copy of its own. An index that is not valid stops the command.
+An update of a package from an index keeps to that index, because `packages.lock.json` records the name of the index that gave its source.
+When the index of a package is removed from the list, `afterglow pkg update ID` refuses a new version of that package, and `afterglow pkg update` leaves it as it is and updates the others. Add the index again, or remove the package.
+`packages.lock.json` records the index by its name. A rename of an index acts as a remove. An index that you add later with the old name, also with another URL, checks the packages that the old index gave.
+When an index cannot be reached (no connection, a time-out, or no file), the commands use the copy of its last read, in `~/.cache/phosphor-works/afterglow/`, and say so.
+Each index URL has a copy of its own, and its own pin checks. An index that is not valid stops the command, except `afterglow pkg search`, which reports it and lists the other indexes.
 A file URL names an index on this computer, whose packages can come from local Git repositories and archives. An `https` index cannot name a local source.
 
 `index.json` has these fields:
@@ -519,7 +542,7 @@ A package names a library in `dependencies`, with its source and a range of vers
 Each ID has one version and one source for all the packages of Afterglow.
 `add` chooses the highest version that is in every range that asks for the ID, and keeps an installed version that still fits.
 Two sources for one ID, or no version in every range, stop the install.
-The short form `"fmt": "^0.3"`, with no source, needs a [package index](#the-package-index). At load, it uses the library that the index gave, as the lock file records it.
+The short form `"fmt": "^0.3"`, with no source, needs a [package index](#package-indexes). At load, it uses the library that an index gave, as the lock file records it.
 
 A library runs in the sandbox of the package that requires it, with the permissions of that package.
 So a library declares no permissions, and the manifest of a library that declares a permission does not install.

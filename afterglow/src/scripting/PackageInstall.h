@@ -13,7 +13,9 @@ namespace Afterglow {
 /// the store in the data directory, the links in the package library of the
 /// user (installedLibraryPath()), and packages.lock.json in the config
 /// directory of the app. They belong to the user, not to one config file.
-PhosphorPackages::AppProfile packageProfile(const QString& indexUrl = {});
+/// @p indexes are the package indexes of Scripts.packageIndexes, each a
+/// name and a URL, in order.
+PhosphorPackages::AppProfile packageProfile(const QList<QPair<QString, QString>>& indexes = {});
 
 /// The packages that `afterglow pkg add` installed, for the checks of each
 /// load (workspace#148, D15): an installed package loads only while its files

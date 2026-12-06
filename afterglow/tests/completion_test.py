@@ -234,7 +234,8 @@ def mcp_options():
 
 def pkg_commands():
     """COMMAND -> options of afterglow pkg, from the Commands table in Pkg.cpp: --config for each, --yes for those
-    that take it, and --version and --replace for those that take a source."""
+    that take it, --version and --replace for those that take a source, and an option that one command parses by
+    name."""
     table = re.search(r'^const Command Commands\[\] = \{(.*?)^\};', PKG.read_text(), re.M | re.S)
     if not table:
         raise SystemExit(f'FAIL: no Commands table in {PKG}')
@@ -244,6 +245,9 @@ def pkg_commands():
                                                    table.group(1))}
     if not commands:
         raise SystemExit(f'FAIL: no commands in the Commands table of {PKG}')
+    # An option that one command parses by name: arg == "--first" && name == "index".
+    for option, name in re.findall(r'arg == QLatin1String\("(--[a-z-]+)"\) && name == "([a-z]+)"', PKG.read_text()):
+        commands[name].add(option)
     return commands
 
 

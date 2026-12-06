@@ -506,12 +506,13 @@ function __afterglow_pkg
                 disable\t'Turn a package off' path\t'Print the directory of a package' \
                 fork\t'Copy a package into the scripts directory to change it' \
                 unfork\t'Remove the copy that fork made' \
-                add\t'Install a package by its source or its ID in the package index' \
+                add\t'Install a package by its source or its ID in a package index' \
                 update\t'Update the installed packages' remove\t'Remove an installed package' \
                 rollback\t'Go back to the packages before the last change' \
                 sync\t'Install what packages.lock.json names' \
                 verify\t'Check the installed packages against packages.lock.json' \
-                search\t'Find packages in the package index'
+                search\t'Find packages in the package indexes' \
+                index\t'List, add or remove package indexes'
         end
         return
     end
@@ -529,6 +530,8 @@ function __afterglow_pkg
     and set -a offer --version\t'The range of versions'
     test $command = add; and not contains -- --replace $argv
     and set -a offer --replace\t'Replace an installed package of another source'
+    test $command = index; and not contains -- --first $argv
+    and set -a offer --first\t'Put the new index first'
     contains -- --config $argv; or set -a offer --config\t'The config file to read and write'
     __afterglow_print $offer
 end

@@ -35,13 +35,17 @@
 
 `afterglow pkg {{update|rollback}}`
 
-- Find packages in the package index:
+- Find packages in the package indexes:
 
 `afterglow pkg search {{words}}`
 
-- Install a package of the package index by its ID:
+- Install a package of a package index by its ID, or from the index with that name:
 
-`afterglow pkg add {{package_id}}`
+`afterglow pkg add {{package_id|index_name/package_id}}`
+
+- Add a package index by its name and the URL of its `index.json`:
+
+`afterglow pkg index add {{name}} {{https://example.org/index.json}}`
 
 - Install what `packages.lock.json` pins, for example on a new computer:
 

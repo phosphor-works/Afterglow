@@ -8,7 +8,7 @@
 
 namespace Afterglow {
 
-PhosphorPackages::AppProfile packageProfile(const QString& indexUrl)
+PhosphorPackages::AppProfile packageProfile(const QList<QPair<QString, QString>>& indexes)
 {
     PhosphorPackages::AppProfile profile;
     profile.appName = QStringLiteral("afterglow");
@@ -22,15 +22,16 @@ PhosphorPackages::AppProfile packageProfile(const QString& indexUrl)
     profile.storeDir = PhosphorPaths::appDataDir() + QStringLiteral("/package-store");
     profile.linkDir = installedLibraryPath();
     profile.lockFile = PhosphorPaths::appPackagesLockFile();
-    // Scripts.packageIndex, and the copy of its last read for offline use.
-    profile.indexUrl = indexUrl;
-    // One copy for each index URL: the copy of one index never stands in
-    // for another.
-    if (!indexUrl.isEmpty())
-        profile.indexCache = PhosphorPaths::appCacheDir()
-            + QStringLiteral("/package-index-%1.json")
-                  .arg(QString::fromLatin1(
-                      QCryptographicHash::hash(indexUrl.toUtf8(), QCryptographicHash::Sha256).toHex().left(16)));
+    // Scripts.packageIndexes, each with the copy of its last read for
+    // offline use. One copy for each URL: the copy of one index never
+    // stands in for another.
+    for (const auto& [name, url] : indexes)
+        profile.indexes.append(
+            {name, url,
+             PhosphorPaths::appCacheDir()
+                 + QStringLiteral("/package-index-%1.json")
+                       .arg(QString::fromLatin1(
+                           QCryptographicHash::hash(url.toUtf8(), QCryptographicHash::Sha256).toHex().left(16)))});
     return profile;
 }
 

@@ -456,10 +456,24 @@ struct Settings
     /// The largest entry of Scripts.config, in bytes of compact JSON, as a package's config.json.
     static constexpr qsizetype MaxScriptConfigBytes = 64 * 1024;
     bool scriptsAllowAgentSessions = false; ///< Scripts.allowAgentSessions: mux_new can start agent sessions
-    /// Scripts.packageIndex: the https or file URL of the index.json of the
-    /// package index, for afterglow pkg add ID and pkg search. Empty when
-    /// there is no index.
-    QString scriptPackageIndex;
+    /// One package index of Scripts.packageIndexes: its short name and the
+    /// https or file URL of its index.json.
+    struct PackageIndex
+    {
+        QString name;
+        QString url;
+        bool operator==(const PackageIndex&) const = default;
+    };
+    /// Why @p name and @p url cannot be an entry of Scripts.packageIndexes,
+    /// or empty when they can: a name of 1 to 32 of a-z, 0-9 and -, not
+    /// starting with -, and an https or file URL.
+    static QString packageIndexProblem(const QString& name, const QString& url);
+    /// The index of phosphor-works/afterglow-packages.
+    static inline const QString OfficialPackageIndexUrl =
+        QStringLiteral("https://raw.githubusercontent.com/phosphor-works/afterglow-packages/main/index.json");
+    /// Scripts.packageIndexes: the package indexes, in the user's order, for
+    /// afterglow pkg add ID, pkg search and short-form dependencies.
+    QList<PackageIndex> scriptPackageIndexes{{QStringLiteral("official"), OfficialPackageIndexUrl}};
     QString pager = QStringLiteral("less -R");
     /// Terminal.pagerOutputLimit: bytes of a command's output that the pager
     /// gets (the last output, the first on the screen, the last visited, or
@@ -676,6 +690,10 @@ public:
     /// permissions that the user approved. False when the file cannot be
     /// written.
     bool setPackageEnabled(const QString& id, bool enabled, const std::optional<QStringList>& permissions = {});
+    /// Writes Scripts.packageIndexes, each entry an object with a name and a
+    /// URL. The caller starts from persisted(), so that an entry that read()
+    /// leaves out stays in the file. False when the file cannot be written.
+    bool setPackageIndexes(const QVariantList& entries);
     /// What the file holds now for one key, or its default: the value without
     /// command-line overrides. A write built on a current value (a shader
     /// chain that gains a pack) starts from this, so that an override never

@@ -63,6 +63,15 @@ constinit const int Settings::MaxUploadLimit = [] {
 
 namespace {
 
+/// Scripts.packageIndexes as the config file holds it.
+QVariantList packageIndexList(const QList<Settings::PackageIndex>& indexes)
+{
+    QVariantList out;
+    for (const Settings::PackageIndex& index : indexes)
+        out << QVariantMap{{QStringLiteral("name"), index.name}, {QStringLiteral("url"), index.url}};
+    return out;
+}
+
 using PhosphorConfig::KeyDef;
 
 const QString Font = QStringLiteral("Font");
@@ -1233,13 +1242,17 @@ PhosphorConfig::Schema buildSchema()
              "loads unless its entry is off. A change loads or stops the script at once. afterglow ctl scripts "
              "lists the packages that are off as available, and those that need approval as needs-approval. It "
              "reports an entry that turns on an ID that no script or package has as unused-package.")},
-        {QStringLiteral("packageIndex"), d.scriptPackageIndex, QMetaType::QString,
+        {QStringLiteral("packageIndexes"), packageIndexList(d.scriptPackageIndexes), QMetaType::QVariantList,
          QStringLiteral(
-             "The https or file URL of the index.json of the package index. afterglow pkg add installs a package of "
-             "the index by its ID, afterglow pkg search finds packages in it, and a dependency in the short form "
-             "\"fmt\": \"^0.3\" resolves through it. A package from the index installs only at the versions that "
-             "it lists. When the URL is empty, Afterglow uses no index, and each package and dependency must name "
-             "its source.")},
+             "The package indexes, in the order that Afterglow reads them. Each entry is an object with a name and "
+             "the https or file URL of its index.json, such as {\"name\": \"official\", \"url\": \"%1\"}. A name "
+             "is 1 to 32 lowercase letters, digits and -, and does not start with -. An entry with a name or URL "
+             "that is not valid, or that another entry has too, is left out. afterglow pkg add ID installs a "
+             "package of an index by its ID, and afterglow pkg add NAME/ID names the index when several list the "
+             "ID. afterglow pkg search searches every index. A package from an index installs only at the "
+             "versions that the index lists. An empty list uses no index. afterglow pkg index add, remove and "
+             "list change and show it.")
+             .arg(Settings::OfficialPackageIndexUrl)},
         {QStringLiteral("allowAgentSessions"), d.scriptsAllowAgentSessions, QMetaType::Bool,
          QStringLiteral(
              "Allow Luau scripts to start agent sessions with afterglow.mux_new and agent set to true. The clients "
@@ -1842,6 +1855,21 @@ bool SettingsStore::setPackageEnabled(const QString& id, bool enabled, const std
         entry.insert(QStringLiteral("permissions"), *permissions);
     all.insert(id, entry);
     return write(group, key, all);
+}
+
+QString Settings::packageIndexProblem(const QString& name, const QString& url)
+{
+    static const QRegularExpression pattern(QStringLiteral("\\A[a-z0-9][a-z0-9-]{0,31}\\z"));
+    if (!pattern.match(name).hasMatch())
+        return QStringLiteral("an index name is 1 to 32 lowercase letters, digits and -, and does not start with -");
+    if (!url.startsWith(QLatin1String("https://")) && !url.startsWith(QLatin1String("file:///")))
+        return QStringLiteral("the URL of an index is the https or file URL of its index.json");
+    return {};
+}
+
+bool SettingsStore::setPackageIndexes(const QVariantList& entries)
+{
+    return write(QStringLiteral("Scripts"), QStringLiteral("packageIndexes"), entries);
 }
 
 bool SettingsStore::ensureFile()
@@ -2717,7 +2745,29 @@ Settings SettingsStore::read()
     s.scriptGraphGpuBudget = st.read<int>(ScriptsGroup, QStringLiteral("graphGpuBudget"));
     s.scriptGraphGpuFrameLimit = st.read<int>(ScriptsGroup, QStringLiteral("graphGpuFrameLimit"));
     s.scriptsAllowAgentSessions = st.read<bool>(ScriptsGroup, QStringLiteral("allowAgentSessions"));
-    s.scriptPackageIndex = st.read<QString>(ScriptsGroup, QStringLiteral("packageIndex"));
+    // Each entry as one index: an entry that breaks a rule is left out, and
+    // the others stay.
+    s.scriptPackageIndexes.clear();
+    {
+        QStringList names;
+        QStringList urls;
+        for (const QVariant& value : st.read<QVariantList>(ScriptsGroup, QStringLiteral("packageIndexes"))) {
+            const QVariantMap entry = value.toMap();
+            const QString n = entry.value(QStringLiteral("name")).toString();
+            const QString url = entry.value(QStringLiteral("url")).toString();
+            QString why = Settings::packageIndexProblem(n, url);
+            if (why.isEmpty() && (names.contains(n) || urls.contains(url)))
+                why = QStringLiteral("another entry has the same name or URL");
+            if (!why.isEmpty()) {
+                problem(QStringLiteral("Scripts.packageIndexes leaves out the entry \"%1\" (%2), because %3")
+                            .arg(n.left(32), url.left(128), why));
+                continue;
+            }
+            names << n;
+            urls << url;
+            s.scriptPackageIndexes.append({n, url});
+        }
+    }
     s.scriptConfigs = objectEntries(ScriptsGroup, QStringLiteral("config"), QStringLiteral("option values"));
     s.scriptPackages.clear();
     s.scriptPackagePermissions.clear();

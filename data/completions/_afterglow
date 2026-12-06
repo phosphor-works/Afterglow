@@ -458,13 +458,14 @@ _afterglow_pkg() {
             'path:print the directory of a package'
             'fork:copy a package into the scripts directory to change it'
             'unfork:remove the copy that fork made'
-            'add:install a package by its source or its ID in the package index'
+            'add:install a package by its source or its ID in a package index'
             'update:update the installed packages'
             'remove:remove an installed package'
             'rollback:go back to the packages before the last change'
             'sync:install what packages.lock.json names'
             'verify:check the installed packages against packages.lock.json'
-            'search:find packages in the package index'
+            'search:find packages in the package indexes'
+            'index:list, add or remove package indexes'
         )
         _describe -t commands 'pkg command' commands
         return
@@ -499,6 +500,9 @@ _afterglow_pkg() {
         ;;
     search)
         _arguments "$config" '*:word:'
+        ;;
+    index)
+        _arguments '--first[put the new index first]' "$config" ':action:(list add remove)' '*:argument:'
         ;;
     esac
 }
