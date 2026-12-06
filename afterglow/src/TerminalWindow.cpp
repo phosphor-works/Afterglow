@@ -1947,9 +1947,11 @@ void TerminalWindow::closePane(Pane* pane)
     if (m_scriptDialog && m_scriptDialog->pane == pane)
         finishScriptDialog(false, {});
     dropPanePrompts(pane);
-    // The closing frame keeps the opacity a script gave the pane.
+    // The closing frame keeps the opacity, signals and parameter overrides of the pane.
     AfterglowRender::FrameBuilder::PaneParams last;
     applyScriptOverrides(pane, last, std::uint8_t(std::lround(backgroundOpacity() * 255)));
+    last.signals = pane->shaderSignals();
+    last.shaderParameters = m_shaderControls.values(pane->id());
     if (m_shaderControls.removePane(pane->id()))
         applyPaneShaders({pane->id()});
     endScriptGraphs(QStringLiteral("pane_closed"));
@@ -1993,7 +1995,9 @@ void TerminalWindow::closePane(Pane* pane)
                         std::chrono::steady_clock::now(),
                         tab.id,
                         last.backgroundAlpha,
-                        PhosphorShaders::drawLegSeed()};
+                        PhosphorShaders::drawLegSeed(),
+                        last.signals,
+                        std::move(last.shaderParameters)};
     }
     // The current tab's focus is m_focused; a background tab's is its saved one.
     if (index == m_currentTab ? m_focused == pane : tab.focused == pane) {

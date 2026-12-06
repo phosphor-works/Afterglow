@@ -385,13 +385,24 @@ bool PostChain::textHistory() const
             }));
 }
 
-bool PostChain::layered() const
+bool PostChain::sliceLayered() const noexcept
 {
-    return !m_chains.background.empty() || !m_chains.text.empty() || !m_chains.cursor.empty() || textHistory()
+    return !m_chains.background.empty() || !m_chains.text.empty() || !m_chains.cursor.empty()
         || !m_windowGraphs.background.empty()
         || std::any_of(m_paneChains.begin(), m_paneChains.end(), [](const auto& item) {
                return !item.second.background.empty() || !item.second.text.empty() || !item.second.cursor.empty();
            });
+}
+
+bool PostChain::hasSliceShaders() const noexcept
+{
+    return sliceLayered() || !m_chains.pane.empty() || !m_chains.window.empty() || !m_paneChains.empty()
+        || !m_windowGraphs.window.empty();
+}
+
+bool PostChain::layered() const
+{
+    return sliceLayered() || textHistory();
 }
 
 void PostChain::setChains(ShaderChains chains)
@@ -741,6 +752,7 @@ QRhiTextureRenderTarget* PostChain::prepare(const QSize& size)
     QRhi* rhi = m_device.rhi();
     ++m_frame;
     m_nextUbo = 0;
+    m_nextCompositeUbo = 0;
     m_bindings.clear();
     m_tabAtlasCleared = false;
     std::erase_if(m_localTextures, [this](const auto& item) {
@@ -1160,19 +1172,21 @@ QRhiShaderResourceBindings* PostChain::bindings(int ubo, int texture, const Shad
     // bind it before that.
     QRhiTexture* audio = audioReactive() ? m_device.audioTexture() : nullptr;
     // The history holds the frame's own panes' text: under a fading overlay
-    // that is the overlay's, so the pane under it reads its own.
+    // that is the overlay's, so the pane under it reads its own. Offscreen tab
+    // slices keep no text history of their own and never read the current tab's.
     if (m_previousText && program && program->readsPreviousText()) {
         history = !region          ? m_previousText.get()
+            : region->offscreenTab ? (updates ? parameterTexture({}, updates) : input)
             : !region->overlayHost ? localTexture(m_previousText.get(), region->rect, updates)
             : m_hostHistory        ? localTexture(m_hostHistory.get(), region->rect, updates)
             : updates              ? parameterTexture({}, updates)
                                    : input;
     }
     // The tab image and the atlas hold other panes: a graph reads only its
-    // own pane, so they are empty in its passes.
+    // own pane, and an offscreen slice is what fills them, so both are empty.
     QRhiTexture* tabImage = m_tabImage && !source ? m_tabImage.get() : input;
     QRhiTexture* tabAtlas = m_tabAtlas && !source ? m_tabAtlas.get() : input;
-    if (program && program->graphStage() && updates)
+    if (((program && program->graphStage()) || (region && region->offscreenTab)) && updates)
         tabImage = tabAtlas = parameterTexture({}, updates);
     // Phosphor's binding table (PhosphorShaders::Bindings), with the canvas in
     // the consumer slot and the previous text in the first free one.
@@ -1644,11 +1658,14 @@ std::optional<PostChain::BufferInputs> PostChain::runGraph(RenderFrame& frame, c
     // window background: one state for the window, on the window canvas. A
     // pack: one state for each step of each chain (@p chain, @p chainStep),
     // and on a pane chain one for each pane region, as pack buffers had.
+    // Offscreen tab slices share one offscreen window state (pane 1) for
+    // multi-pass window packs so the current tab's state (pane 0) stays intact.
+    const bool window = scope == GraphStateKey::Scope::Window;
     const bool pane = scope == GraphStateKey::Scope::Pane;
     const GraphStateKey key = pack
         ? GraphStateKey{GraphStateKey::Owner::Pack, scope,
-                        std::uint64_t(std::uint32_t(chain)) << 32 | std::uint32_t(chainStep), pane ? region.pane : 0,
-                        pane ? identitySnapshot : 0}
+                        std::uint64_t(std::uint32_t(chain)) << 32 | std::uint32_t(chainStep),
+                        pane ? region.pane : (window && region.offscreenTab ? 1u : 0u), pane ? identitySnapshot : 0}
         : GraphStateKey{GraphStateKey::Owner::Script, scope, graph.id(), pane ? region.pane : 0, 0};
     // A script graph that the GPU time policy stopped shows its input. Its
     // state stays for the step that resumes it.
@@ -1802,11 +1819,10 @@ std::optional<PostChain::BufferInputs> PostChain::runGraph(RenderFrame& frame, c
             uploads = frame.stage(rhi->nextResourceUpdateBatch());
         return uploads;
     };
-    // A window background steps for the frame's own panes. The panes under
-    // fading overlays draw first, and read it as the last frame left it,
-    // unless it has no step yet (the rule of windowBackground packs). A pack
-    // on another region in the same frame steps again from zeros, as its
-    // buffers did.
+    // A window background or a script window graph steps once for the frame's
+    // own window. Overlay hosts and offscreen slices draw first and read it as
+    // the last frame left it, unless it has no step yet. Multi-pass window
+    // packs step for each offscreen slice on their shared offscreen state.
     const bool ready = state.stepped != 0
         && std::all_of(graph.targets().begin(), graph.targets().end(),
                        [&](const GraphProgram::Target& target) {
@@ -1815,8 +1831,11 @@ std::optional<PostChain::BufferInputs> PostChain::runGraph(RenderFrame& frame, c
         && std::all_of(graph.buffers().begin(), graph.buffers().end(), [&](const GraphProgram::Buffer& buffer) {
                            return state.buffers.contains(buffer.name);
                        });
-    const bool step = (state.stepped != m_frame || (pack && !windowBackground && state.identity != identity))
-        && !(windowBackground && region.overlayHost && ready);
+    const bool sharedWindow = windowBackground || (!pack && window);
+    const bool offscreenWindowPack = pack && window && region.offscreenTab;
+    const bool step =
+        (state.stepped != m_frame || offscreenWindowPack || (pack && !windowBackground && state.identity != identity))
+        && !(windowBackground && region.overlayHost && ready) && !(sharedWindow && region.offscreenTab && ready);
     // The storage buffers that this program has and the state does not: they
     // start as zeros.
     const auto makeBuffers = [&] {
@@ -1974,9 +1993,10 @@ std::optional<PostChain::BufferInputs> PostChain::runGraph(RenderFrame& frame, c
                 makeTarget(state.targets[aux->name], aux->settings, budget.size);
         }
         makeBuffers();
-        // A new region, a clock that goes back, or the first step: the last
-        // frames of the targets are zeros, and iFrame starts again.
-        if (state.frame == 0 || state.identity != identity || time.time < state.time) {
+        // A new region, a clock that goes back, a second offscreen slice in
+        // the same frame, or the first step: feedback targets start at zeros.
+        if (state.frame == 0 || state.identity != identity || time.time < state.time
+            || (offscreenWindowPack && state.stepped == m_frame)) {
             for (const GraphProgram::Target& target : graph.targets()) {
                 GraphTargetState& t = state.targets.at(target.name);
                 if (!target.settings.feedback)
@@ -2497,12 +2517,12 @@ int PostChain::runPaneSteps(RenderFrame& frame, PaneChain chain, int current,
 
 void PostChain::composite(RenderFrame& frame, const std::vector<ShaderRegionState>& panes,
                           const std::vector<bool>& cursorBelowText, const ShaderFrameTime& time, const QColor& clear,
-                          bool otherCursors, bool hosts, std::size_t uboBase)
+                          bool otherCursors, CompositeMode mode)
 {
     auto* cb = frame.commands();
-    // The text history is the frame's own panes': the panes under fading
-    // overlays leave it as it is, and keep their own.
-    if (m_previousText && !hosts) {
+    // The text history belongs to the current tab's panes. Overlay hosts keep
+    // their own history, and offscreen tab slices leave both untouched.
+    if (m_previousText && mode == CompositeMode::CurrentTab) {
         std::vector<HistoryRegion> regions = historyRegions(panes);
         // Never carry another tab's text, or text in its old position, into
         // newly exposed panes. Clock resets also start a fresh history.
@@ -2516,7 +2536,7 @@ void PostChain::composite(RenderFrame& frame, const std::vector<ShaderRegionStat
         }
         m_historyRegions = std::move(regions);
         m_historyTime = time.time;
-    } else if (m_previousText && hostsReadHistory()) {
+    } else if (m_previousText && mode == CompositeMode::OverlayHosts && hostsReadHistory()) {
         std::vector<HistoryRegion> regions = historyRegions(panes);
         const bool goesOn = m_hostHistory && m_hostHistoryFrame + 1 == m_frame && regions == m_hostHistoryRegions
             && time.time >= m_hostHistoryTime;
@@ -2555,6 +2575,8 @@ void PostChain::composite(RenderFrame& frame, const std::vector<ShaderRegionStat
         : m_layerTexture[3];
     m_nextUbo = ubo;
 
+    const std::size_t uboBase = std::size_t(m_nextCompositeUbo);
+    m_nextCompositeUbo += int(panes.size());
     QRhiResourceUpdateBatch* updates = frame.stage(m_device.rhi()->nextResourceUpdateBatch());
     for (std::size_t i = 0; i < panes.size(); ++i) {
         compositeBindings(int(uboBase + i), background, text, cursor, other); // makes the buffer
@@ -2792,6 +2814,48 @@ void PostChain::captureOverlayHosts(RenderFrame& frame, const std::vector<Shader
     QRhiResourceUpdateBatch* updates = m_device.rhi()->nextResourceUpdateBatch();
     updates->copyTexture(m_tabImage.get(), m_textures[current].get());
     frame.commands()->resourceUpdate(updates);
+}
+
+void PostChain::captureTabSlice(RenderFrame& frame, const std::vector<ShaderRegionState>& panes,
+                                const ShaderRegionState& window, const ShaderFrameTime& time, const QColor& clear)
+{
+    auto* cb = frame.commands();
+    QRhi* rhi = m_device.rhi();
+    const QSize px = m_size;
+    int current = 0;
+    int ubo = m_nextUbo;
+    if (!panes.empty())
+        current = runRegionChain(frame, m_chains.pane, current, panes, time, ubo, 3, &PaneShaderChains::pane);
+    if (!window.rect.isEmpty()) {
+        std::vector<ShaderProgramPtr> steps = m_chains.window;
+        steps.insert(steps.end(), m_windowGraphs.window.begin(), m_windowGraphs.window.end());
+        for (std::size_t i = 0; i < steps.size(); ++i) {
+            std::vector<const ShaderProgram*> drawn;
+            auto buffers = runStep(frame, *steps[i], 4, int(i), current, {window}, time, ubo, drawn);
+            const ShaderProgram& program = *drawn.front();
+            const int out = 1 - current;
+            QRhiResourceUpdateBatch* updates = frame.stage(rhi->nextResourceUpdateBatch());
+            TerminalUniforms u;
+            fill(u, window, time, program, &buffers.front());
+            updates->updateDynamicBuffer(uniformBuffer(ubo), 0, sizeof u, &u);
+            auto* resources = bindings(ubo, current, &window, &program, &buffers.front(), updates);
+            frame.beginPass(m_windowTargets[out].get(), clear, {1.0f, 0}, updates);
+            cb->setGraphicsPipeline(pipeline(program, m_gridPass.get()));
+            cb->setViewport({0, 0, float(px.width()), float(px.height())});
+            cb->setScissor(scissorFor(QRect(QPoint(0, 0), px), px));
+            cb->setShaderResources(resources);
+            cb->draw(program.vertexCount());
+            frame.endPass();
+            ++ubo;
+            current = out;
+        }
+    }
+    m_nextUbo = ubo;
+    tabImageTarget(); // makes the tab image for this frame
+    // Recorded now, between passes: the next slice or the current tab clears the grid texture next.
+    QRhiResourceUpdateBatch* updates = rhi->nextResourceUpdateBatch();
+    updates->copyTexture(m_tabImage.get(), m_textures[current].get());
+    cb->resourceUpdate(updates);
 }
 
 void PostChain::record(RenderFrame& frame, const std::vector<ShaderRegionState>& panes, const ShaderRegionState& window,

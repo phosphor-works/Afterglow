@@ -8553,6 +8553,227 @@ TEST_F(Render, AnOverlayTransitionReadsTheSeedOfItsFade)
     EXPECT_PIXEL(image, cellCenter(10, 2), qRgb(191, 128, 0));
 }
 
+TEST_F(Render, TabTransitionLeavingTabRunsLayerPanePushedAndWindowShaders)
+{
+    // The tab being left runs through the layer, pane, per-pane pushed and
+    // multi-pass window chains without clobbering the current tab's output.
+    const ShaderProgramPtr bg = layerShader("slice-bg", "fragColor = vec4(max(c.r, 0.25), c.gb, 1.0);");
+    const ShaderProgramPtr paneRim =
+        layerShader("slice-rim", "fragColor = vec4(c.r, max(c.g, signalValue(0)), c.b, 1.0);");
+    const ShaderProgramPtr pushed = layerShader("slice-pushed", "fragColor = vec4(c.rg, max(c.b, 0.5), 1.0);");
+    ASSERT_TRUE(compiledShader(bg));
+    ASSERT_TRUE(compiledShader(paneRim));
+    ASSERT_TRUE(compiledShader(pushed));
+
+    PackSource winSrc;
+    winSrc.id = QStringLiteral("slice-win-multipass");
+    PackBuffer winBuf;
+    winBuf.scale = 0.5f;
+    winBuf.code =
+        "#include <terminal_multipass.glsl>\n"
+        "vec4 pTerminal(vec2 uv) { vec4 t = terminalTexel(uv); return vec4(min(t.r + 0.25, 1.0), t.gb, 1.0); }";
+    winSrc.buffers = {winBuf};
+    winSrc.code = "#include <terminal_multipass.glsl>\nvec4 pTerminal(vec2 uv) { return texture(iChannel0, uv); }";
+    QString error;
+    const auto winPack = compilePack(winSrc, &error);
+    ASSERT_TRUE(winPack) << error.toStdString();
+
+    const ShaderProgramPtr transition = panesShader(
+        "slice-transition", "return vec4(uv.x < 0.5 ? previousTabTexel(uv).rgb : terminalTexel(uv).rgb, 1.0);");
+    ASSERT_TRUE(compiledShader(transition));
+
+    ShaderChains chains;
+    chains.background = {bg};
+    chains.pane = {paneRim};
+    chains.window = {winPack};
+    chains.tabTransition = {transition};
+    renderer->setShaderChains(chains);
+
+    PaneShaderChains leavingPushed;
+    leavingPushed.pane = {pushed};
+    renderer->setPaneChains(77, leavingPushed);
+
+    terminal->feed("\x1b[?25l");
+    snapshot.capture(*terminal);
+    snapshot.defaultBg = 0xFF000000u;
+    PaneSnapshot leftSnap = snapshot;
+
+    const QSize size(Cols * cw * 2, Rows * ch);
+    WindowRenderer::Pane current{&snapshot, {}};
+    current.params.rect = QRect(QPoint(), size);
+    current.params.focused = true;
+    current.params.id = 88;
+    WindowRenderer::Pane leaving = current;
+    leaving.snapshot = &leftSnap;
+    leaving.params.focused = false;
+    leaving.params.id = 77;
+    leaving.params.signals[0] = {0.75f, Clock::now(), 0.0f};
+
+    renderer->setTabTransition(switchFrom(0.5f, 1.0f, tabOf(0, {leaving})));
+    const QImage image = renderer->renderToImage(size, {current}, {}, 0xff000000u);
+    const QPoint inLeft(size.width() / 4, size.height() / 2), inRight(size.width() * 3 / 4, size.height() / 2);
+    // Leaving tab: 0.25 bg + 0.25 multipass window = 0.50 red, 0.75 signal green, 0.50 pushed blue.
+    EXPECT_PIXEL(image, inLeft, qRgb(128, 191, 128));
+    // Current tab: 0.25 bg + 0.25 multipass window = 0.50 red, 0 signal, 0 pushed.
+    EXPECT_PIXEL(image, inRight, qRgb(128, 0, 0));
+
+    renderer->setTabTransition({});
+    renderer->setPaneChains(77, {});
+}
+
+TEST_F(Render, OverviewOtherTabsRunLayerPaneAndWindowShadersInAtlasAndFullImage)
+{
+    const ShaderProgramPtr bg = layerShader("ov-bg", "fragColor = vec4(max(c.r, 0.25), c.gb, 1.0);");
+    const ShaderProgramPtr paneRim =
+        layerShader("ov-rim", "fragColor = vec4(c.r, max(c.g, signalValue(0)), c.b, 1.0);");
+    const ShaderProgramPtr win = layerShader("ov-win", "fragColor = vec4(c.rg, max(c.b, 0.25), 1.0);");
+    const ShaderProgramPtr overviewShader = panesShader("ov-stripes", R"(
+    int card = min(int(uv.x * float(paneCount())), paneCount() - 1);
+    return vec4(paneTexel(card, vec2(0.5)).rgb, 1.0);)");
+    ASSERT_TRUE(compiledShader(bg));
+    ASSERT_TRUE(compiledShader(paneRim));
+    ASSERT_TRUE(compiledShader(win));
+    ASSERT_TRUE(compiledShader(overviewShader));
+
+    ShaderChains chains;
+    chains.background = {bg};
+    chains.pane = {paneRim};
+    chains.window = {win};
+    chains.overview = {overviewShader};
+    renderer->setShaderChains(chains);
+
+    terminal->feed("\x1b[?25l");
+    snapshot.capture(*terminal);
+    snapshot.defaultBg = 0xFF000000u;
+    PaneSnapshot first = snapshot, second = snapshot, third = snapshot;
+
+    const QSize size(Cols * cw * 3, Rows * ch);
+    WindowRenderer::Pane current{&second, {}};
+    current.params.rect = QRect(QPoint(), size);
+    current.params.focused = true;
+    current.params.signals[0] = {0.5f, Clock::now(), 0.0f};
+    WindowRenderer::Pane before = current, after = current;
+    before.snapshot = &first;
+    before.params.focused = false;
+    before.params.signals[0] = {0.25f, Clock::now(), 0.0f};
+    after.snapshot = &third;
+    after.params.focused = false;
+    after.params.highlighted = true; // sharp full-resolution tab image
+    after.params.signals[0] = {0.75f, Clock::now(), 0.0f};
+
+    auto overview = overviewAt(true, 1.0f, 2.0f, Clock::now(), Clock::now());
+    overview.currentTab = 1;
+    overview.otherTabs = {tabOf(0, {before}), tabOf(2, {after})};
+    renderer->setOverview(overview);
+
+    const QImage image = renderer->renderToImage(size, {current}, {}, 0xff000000u);
+    const int stripe = size.width() / 3, midY = size.height() / 2;
+    EXPECT_PIXEL(image, QPoint(stripe / 2, midY), qRgb(64, 64, 64));
+    EXPECT_PIXEL(image, QPoint(stripe * 3 / 2, midY), qRgb(64, 128, 64));
+    EXPECT_PIXEL(image, QPoint(stripe * 5 / 2, midY), qRgb(64, 191, 64));
+
+    renderer->setOverview({});
+}
+
+TEST_F(Render, ClosingPaneGhostRunsPaneAndWindowShaders)
+{
+    const ShaderProgramPtr paneRim =
+        layerShader("ghost-rim", "fragColor = vec4(c.r, max(c.g, signalValue(0)), c.b, 1.0);");
+    const ShaderProgramPtr win = layerShader("ghost-win", "fragColor = vec4(c.rg, max(c.b, 0.25), 1.0);");
+    const ShaderProgramPtr effectsShader =
+        panesShader("ghost-check", "return vec4(uv.x < 0.5 ? closingPaneTexel(uv).rgb : terminalTexel(uv).rgb, 1.0);");
+    ASSERT_TRUE(compiledShader(paneRim));
+    ASSERT_TRUE(compiledShader(win));
+    ASSERT_TRUE(compiledShader(effectsShader));
+
+    ShaderChains chains;
+    chains.pane = {paneRim};
+    chains.window = {win};
+    chains.paneEffects = {effectsShader};
+    renderer->setShaderChains(chains);
+
+    terminal->feed("\x1b[?25l");
+    snapshot.capture(*terminal);
+    snapshot.defaultBg = 0xFF000000u;
+    PaneSnapshot closedSnap = snapshot;
+
+    const QSize size(Cols * cw * 2, Rows * ch);
+    WindowRenderer::Pane open{&snapshot, {}};
+    open.params.rect = QRect(QPoint(), size);
+    open.params.focused = true;
+    WindowRenderer::Pane ghost = open;
+    ghost.snapshot = &closedSnap;
+    ghost.params.focused = false;
+    ghost.params.rect = QRect(QPoint(), QSize(size.width() / 2, size.height()));
+    ghost.params.signals[0] = {0.75f, Clock::now(), 0.0f};
+
+    renderer->setPaneEffects({true, true, ghost, 0.25f});
+    const QImage image = renderer->renderToImage(size, {open}, {}, 0xff000000u);
+    const QPoint inLeft(size.width() / 4, size.height() / 2), inRight(size.width() * 3 / 4, size.height() / 2);
+    EXPECT_PIXEL(image, inLeft, qRgb(0, 191, 64));
+    EXPECT_PIXEL(image, inRight, qRgb(0, 0, 64));
+
+    renderer->setPaneEffects({});
+}
+
+TEST_F(Render, OffscreenTabSlicesDoNotCorruptCurrentTabTextHistory)
+{
+    // A text layer shader copies last frame's green text into red. Rendering an
+    // offscreen tab slice in the same frame must not erase the current tab's
+    // text history, and the offscreen tab must not sample the current tab's.
+    const ShaderProgramPtr trail = layerShader(
+        "slice-history",
+        "vec4 prev = texture(uPreviousText, uv); fragColor = vec4(max(c.r, prev.g), c.g, c.b, max(c.a, prev.a));");
+    const ShaderProgramPtr overviewShader =
+        panesShader("hist-ov",
+                    "vec2 cell = vec2(uv.x < 0.5 ? uv.x * 2.0 : (uv.x - 0.5) * 2.0, uv.y);"
+                    "return vec4(paneTexel(uv.x < 0.5 ? 0 : 1, cell).rgb, 1.0);");
+    ASSERT_TRUE(compiledShader(trail));
+    ASSERT_TRUE(compiledShader(overviewShader));
+
+    ShaderChains chains;
+    chains.text = {trail};
+    chains.overview = {overviewShader};
+    renderer->setShaderChains(chains);
+
+    const QSize size(Cols * cw, Rows * ch);
+    // Frame 1: current tab draws a solid green block at cell (2, 2).
+    terminal->feed("\x1b[?25l\x1b[3;3H\x1b[38;2;0;220;0m\xe2\x96\x88\x1b[0m");
+    snapshot.capture(*terminal);
+    snapshot.defaultBg = 0xFF000000u;
+    WindowRenderer::Pane current{&snapshot, {}};
+    current.params.rect = QRect(QPoint(), size);
+    current.params.focused = true;
+    renderer->setClockOverride(1.0);
+    renderer->renderToImage(size, {current}, {}, 0xff000000u);
+
+    // Frame 2: current tab clears its glyph while overview draws another blank tab.
+    terminal->feed("\x1b[2J\x1b[H");
+    snapshot.capture(*terminal);
+    snapshot.defaultBg = 0xFF000000u;
+    PaneSnapshot otherSnap = snapshot;
+    WindowRenderer::Pane other = current;
+    other.snapshot = &otherSnap;
+    other.params.focused = false;
+    other.params.highlighted = true;
+
+    auto overview = overviewAt(true, 1.0f, 1.0f, Clock::now(), Clock::now());
+    overview.currentTab = 0;
+    overview.otherTabs = {tabOf(1, {other})};
+    renderer->setOverview(overview);
+    renderer->setClockOverride(2.0);
+    const QImage image = renderer->renderToImage(size, {current}, {}, 0xff000000u);
+    // Left half shows card 0 (current tab): its cell (2, 2) still carries red from Frame 1's green glyph.
+    const QPoint c22 = cellCenter(2, 2);
+    const QColor currentPixel(image.pixel(QPoint(c22.x() / 2, c22.y())));
+    EXPECT_GT(currentPixel.red(), 150);
+    // Right half shows card 1 (other tab): its cell (2, 2) must not inherit card 0's history.
+    const QColor otherPixel(image.pixel(QPoint(size.width() / 2 + c22.x() / 2, c22.y())));
+    EXPECT_LT(otherPixel.red(), 10);
+
+    renderer->setOverview({});
+}
+
 int main(int argc, char** argv)
 {
     ::testing::InitGoogleTest(&argc, argv);

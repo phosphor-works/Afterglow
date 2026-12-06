@@ -1830,6 +1830,8 @@ private:
         quint32 tab = 0; ///< the tab it closed in, by id
         std::uint8_t backgroundAlpha = 255; ///< with the pane's script override
         float seed = 0;
+        std::array<AfterglowRender::FrameBuilder::PaneParams::Signal, 8> signals{};
+        AfterglowRender::ShaderParameterMap shaderParameters;
     };
     std::optional<ClosingPane> m_closingPane;
     struct PaneContext

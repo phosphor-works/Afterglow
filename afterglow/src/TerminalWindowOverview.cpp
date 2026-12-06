@@ -304,6 +304,8 @@ AfterglowRender::WindowRenderer::OverviewTab TerminalWindow::prepareOtherTab(int
         const QVariantMap overrides = applyScriptOverrides(p, wp.params, backgroundAlpha);
         const QRect shown = wp.params.rect;
         prepareOverlay(p, r, wp, holding, animating);
+        if (p == owner.focused)
+            other.focusedPane = int(other.panes.size());
         other.panes.push_back(std::move(wp));
         // The dim and dividers the tab had while it was current, so a tab switch
         // starts from exactly what was shown.
@@ -495,6 +497,8 @@ void TerminalWindow::advancePaneEffects(bool& animating)
             ghost.docks.push_back({snapshot.get(), rect});
         ghost.params.focused = false;
         ghost.params.backgroundAlpha = m_closingPane->backgroundAlpha;
+        ghost.params.signals = m_closingPane->signals;
+        ghost.params.shaderParameters = m_closingPane->shaderParameters;
         effects.closing = ghost;
         effects.closingProgress = paneEffectProgress(m_closingPane->at);
         effects.closingSeed = m_closingPane->seed;

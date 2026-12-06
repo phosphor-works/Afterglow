@@ -2147,8 +2147,11 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
         std::size_t begin, end;
         bool sharp; ///< holds the highlighted pane: kept at full resolution
         int tile = -1;
-        bool card = true; ///< an overview card; a tab being left is not
+        bool card = true; ///< an overview card, a tab being left is not
+        int focusedPane = -1; ///< index relative to begin of the tab's active pane, or -1
         const std::vector<std::pair<QRect, std::uint32_t>>* overlays = nullptr;
+        std::vector<ShaderRegionState> regions{};
+        ShaderRegionState window{};
     };
     std::vector<TabSlice> slices;
     if (transition || ghost) {
@@ -2156,6 +2159,7 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
         combined = panes;
         TabSlice slice{transition ? m_transition.from.index : m_overview.currentTab, combined.size(), 0, true};
         slice.card = false;
+        slice.focusedPane = transition ? m_transition.from.focusedPane : 0;
         if (transition)
             combined.insert(combined.end(), m_transition.from.panes.begin(), m_transition.from.panes.end());
         else
@@ -2168,6 +2172,7 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
         combined = panes;
         for (const OverviewTab& tab : m_overview.otherTabs) {
             TabSlice slice{tab.index, combined.size(), 0, false};
+            slice.focusedPane = tab.focusedPane;
             slice.overlays = &tab.overlays;
             for (const Pane& pane : tab.panes) {
                 combined.push_back(pane);
@@ -2896,6 +2901,33 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
             maps->show(std::nullopt, windowState.rect, m_post->chains().window, windowState.shaderParameters);
             maps->endRegions();
         }
+        // Build shader regions for offscreen tab slices before pruning cursor
+        // tracks, so a leaving tab's cursor and focus transitions continue smoothly.
+        for (TabSlice& slice : slices) {
+            slice.window.rect = QRect(QPoint(0, 0), px);
+            slice.window.offscreenTab = true;
+            int chosenPriority = 0;
+            for (std::size_t i = slice.begin; i < slice.end; ++i) {
+                const Pane& pane = drawn[i];
+                ShaderRegionState st = regionOf(pane, *pane.snapshot);
+                st.offscreenTab = true;
+                if (st.rect.isEmpty())
+                    continue;
+                const int localIndex = int(i - slice.begin);
+                const int priority = pane.params.focused ? 4
+                    : pane.params.highlighted            ? 3
+                    : localIndex == slice.focusedPane    ? 2
+                                                         : 1;
+                if (priority > chosenPriority) {
+                    const QRect whole = slice.window.rect;
+                    slice.window = st;
+                    slice.window.rect = whole;
+                    slice.window.grid = QRect();
+                    chosenPriority = priority;
+                }
+                slice.regions.push_back(std::move(st));
+            }
+        }
         std::erase_if(m_cursorTracks, [this](const auto& kv) {
             return kv.second.seenFrame != m_frameCounter;
         });
@@ -3083,11 +3115,11 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
 
     // The first pass takes the frame's uploads.
     QRhiResourceUpdateBatch* firstUpdates = updates;
-    // Each layer into its own texture; the layer chains then run on them and
+    // Each layer into its own texture: the layer chains then run on them and
     // the composite puts them together in the grid target, over @p ranges
-    // and their @p states. @p hosts: the panes under fading overlays.
+    // and their @p states.
     auto drawLayered = [&](std::span<const DrawRange> ranges, const std::vector<ShaderRegionState>& states,
-                           bool hosts) {
+                           PostChain::CompositeMode mode) {
         const struct
         {
             PostChain::Layer layer;
@@ -3158,11 +3190,20 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
                 otherCursors |= r.cursorOtherStart < r.end;
             });
         }
-        m_post->composite(frame, states, cursorBelowText, time, clear, otherCursors, hosts, hosts ? regions.size() : 0);
+        m_post->composite(frame, states, cursorBelowText, time, clear, otherCursors, mode);
         bindGrid();
         for (const DrawRange& range : ranges)
             drawDim(range);
-        drawOverlays();
+        if (mode == PostChain::CompositeMode::OffscreenTab) {
+            for (const DrawRange& range : ranges) {
+                if (range.overlayEnd > range.overlayFirst) {
+                    cb->setScissor(scissor(QRect(QPoint(0, 0), px)));
+                    cb->draw(4, range.overlayEnd - range.overlayFirst, 0, range.overlayFirst);
+                }
+            }
+        } else {
+            drawOverlays();
+        }
         frame.endPass();
     };
     // The docks that fade, each whole, in the first pass: the window pass
@@ -3193,7 +3234,7 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
                                                 overlayHosts.empty() ? 0 : m_ranges.size() - hostBegin);
     if (post && !hostRanges.empty()) {
         if (m_post->layered()) {
-            drawLayered(hostRanges, hostRegions, true);
+            drawLayered(hostRanges, hostRegions, PostChain::CompositeMode::OverlayHosts);
         } else {
             frame.beginPass(gridTarget, clear, {1.0f, 0}, std::exchange(firstUpdates, nullptr));
             bindGrid();
@@ -3204,8 +3245,45 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
         }
         m_post->captureOverlayHosts(frame, hostRegions, time);
     }
+    // Panes outside the current tab (overview cards of other tabs, the tab a
+    // switch leaves, a closing pane) draw before the current tab so they can
+    // reuse the grid and layer targets through the layer, pane and window
+    // chains. Each slice lands in the tab image in turn, then a card's tab is
+    // shrunk into its atlas tile. The highlighted pane's tab, or the full-size
+    // image, goes last and stays.
+    if (post && !slices.empty()) {
+        std::stable_partition(slices.begin(), slices.end(), [](const TabSlice& slice) {
+            return !slice.sharp;
+        });
+        const bool shadeSlices = m_post->hasSliceShaders();
+        const bool layeredSlices = m_post->sliceLayered();
+        QRhiTextureRenderTarget* tabTarget = shadeSlices ? nullptr : m_post->tabImageTarget();
+        for (const TabSlice& slice : slices) {
+            const std::span<const DrawRange> sliceRanges(m_ranges.data() + slice.begin, slice.end - slice.begin);
+            if (!shadeSlices) {
+                frame.beginPass(tabTarget, clear, {1.0f, 0}, std::exchange(firstUpdates, nullptr));
+                bindGrid();
+                for (const DrawRange& range : sliceRanges)
+                    drawRange(range);
+                frame.endPass();
+            } else {
+                if (layeredSlices) {
+                    drawLayered(sliceRanges, slice.regions, PostChain::CompositeMode::OffscreenTab);
+                } else {
+                    frame.beginPass(gridTarget, clear, {1.0f, 0}, std::exchange(firstUpdates, nullptr));
+                    bindGrid();
+                    for (const DrawRange& range : sliceRanges)
+                        drawRange(range);
+                    frame.endPass();
+                }
+                m_post->captureTabSlice(frame, slice.regions, slice.window, time, clear);
+            }
+            if (slice.tile >= 0)
+                m_post->shrinkTabToAtlas(frame, atlasTile(slice.tile));
+        }
+    }
     if (post && m_post->layered()) {
-        drawLayered(visible, regions, false);
+        drawLayered(visible, regions, PostChain::CompositeMode::CurrentTab);
     } else {
         // One pass, in drawRange()'s order.
         frame.beginPass(gridTarget, clear, {1.0f, 0}, std::exchange(firstUpdates, nullptr));
@@ -3215,25 +3293,6 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
         drawOverlays();
         if (post) {
             frame.endPass();
-        }
-    }
-    if (post && !slices.empty()) {
-        // Panes outside the current tab (overview cards of other tabs, the tab
-        // a switch leaves, a closing pane): each slice into the tab target in
-        // turn, then a card's tab is shrunk into its atlas tile. The
-        // highlighted pane's tab, or the full-size image, goes last and stays.
-        QRhiTextureRenderTarget* tabTarget = m_post->tabImageTarget();
-        std::stable_partition(slices.begin(), slices.end(), [](const TabSlice& slice) {
-            return !slice.sharp;
-        });
-        for (const TabSlice& slice : slices) {
-            frame.beginPass(tabTarget, clear, {1.0f, 0}, nullptr);
-            bindGrid();
-            for (std::size_t i = slice.begin; i < slice.end; ++i)
-                drawRange(m_ranges[i]);
-            frame.endPass();
-            if (slice.tile >= 0)
-                m_post->shrinkTabToAtlas(frame, atlasTile(slice.tile));
         }
     }
     if (post) {
