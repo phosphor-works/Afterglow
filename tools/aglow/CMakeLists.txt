@@ -180,6 +180,13 @@ elseif(AGLOW_STATIC)
     target_link_options(aglow PRIVATE -static ${AGLOW_STATIC_DIRS})
 endif()
 if(AGLOW_STATIC)
+    # aglow links C archives (zlib-ng, the image codecs), so CMake adds the
+    # implicit libraries of the C compiler that the C++ list lacks. With GCC
+    # 16 one of them is gcc_s_asneeded, the shared libgcc, which a static link
+    # cannot find (Fedora 44 with CMake 4.3). The compiler driver adds the
+    # static libgcc itself. CMake reads this list of the directory of aglow
+    # when it generates the build.
+    list(REMOVE_ITEM CMAKE_C_IMPLICIT_LINK_LIBRARIES gcc_s gcc_s_asneeded)
     if(CMAKE_READELF)
         add_custom_command(TARGET aglow POST_BUILD
                            COMMAND ${CMAKE_COMMAND} -DREADELF=${CMAKE_READELF} -DBINARY=$<TARGET_FILE:aglow> -DNOTES_ONLY=ON
