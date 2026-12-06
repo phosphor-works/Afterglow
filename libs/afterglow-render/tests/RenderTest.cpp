@@ -39,18 +39,21 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <condition_variable>
 #include <cstring>
 #include <initializer_list>
 #include <iostream>
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <tuple>
 #include <random>
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -7986,42 +7989,6 @@ TEST_F(Render, AGraphOverTheBudgetIsSuspendedAfterOneSecond)
     renderer->endGraph(35);
 }
 
-namespace {
-
-/// A script graph whose compile takes a long time: four passes of 60 KiB,
-/// near the 256 KiB of a graph. @p seed makes a source that no other compile
-/// baked.
-GraphSpec slowGraph(int seed)
-{
-    GraphSpec spec;
-    spec.id = QStringLiteral("slow");
-    const auto code = [&](int pass) {
-        QByteArray text = "vec4 pTerminal(vec2 uv){\n    vec4 v = vec4(uv, 0.0, 1.0);\n";
-        for (int i = 0; text.size() < 60 * 1024; ++i)
-            text += "    v = sin(v * " + QByteArray::number(1.0 + seed + pass * 0.1 + i * 1e-4, 'f', 6)
-                + ") + cos(v.yzwx);\n";
-        return text + "    return vec4(0.0, 1.0, 0.0, 1.0) + 0.0 * v;\n}\n";
-    };
-    std::map<QString, GraphInput> reads;
-    for (int pass = 0; pass < 4; ++pass) {
-        const QString name = QStringLiteral("t%1").arg(pass);
-        spec.targets[name] = GraphTarget{};
-        GraphPass step;
-        step.name = name;
-        step.output = name;
-        step.code = code(pass);
-        spec.passes.push_back(step);
-        reads[name] = graphTarget(name.toLatin1().constData());
-    }
-    spec.passes.push_back(graphPassOf("show", "out",
-                                      "vec4 pTerminal(vec2 uv){ return texture(in_t0, uv) * texture(in_t1, uv)"
-                                      " * texture(in_t2, uv) * texture(in_t3, uv); }",
-                                      reads));
-    return spec;
-}
-
-} // namespace
-
 TEST_F(Render, AGraphCompilesOnTheWorkerWithNoStallOfTheFrames)
 {
     render("\x1b[?25l");
@@ -8029,39 +7996,82 @@ TEST_F(Render, AGraphCompilesOnTheWorkerWithNoStallOfTheFrames)
     WindowRenderer::Pane pane{&snapshot, {}};
     pane.params.id = 1;
     pane.params.rect = QRect(QPoint(0, 0), size);
-    // On the GUI thread, the compile is one long stall.
-    const auto direct = std::chrono::steady_clock::now();
-    QString error;
-    ASSERT_TRUE(ShaderProgram::compileGraph(slowGraph(0), 1, &error)) << error.toStdString();
-    const auto stall = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - direct);
-    ASSERT_GT(stall.count(), 50.0) << "the graph compiles too fast to show a stall";
-    // On the worker, the frames go on.
     for (int i = 0; i < 3; ++i)
         renderer->renderToImage(size, {pane}, {}, 0xff000000u);
+    // The compile waits at a gate that the test holds, so the frames below
+    // run while it is in flight. The time of a frame is not measured: on a
+    // busy machine it measures the scheduler, not a wait of the frames.
+    struct Gate
+    {
+        std::mutex mutex;
+        std::condition_variable changed;
+        bool open = false;
+        bool entered = false;
+        bool left = false;
+        std::thread::id thread;
+    } gate;
+    const auto inside = [&gate] {
+        std::lock_guard lock(gate.mutex);
+        return gate.entered && !gate.left;
+    };
     QObject context;
-    GraphCompiler compiler(&context);
+    GraphCompiler compiler(
+        &context,
+        [&gate, frames = std::this_thread::get_id()](const GraphSpec& spec, std::uint64_t graph, QString* error) {
+            {
+                std::unique_lock lock(gate.mutex);
+                gate.thread = std::this_thread::get_id();
+                gate.entered = true;
+                gate.changed.notify_all();
+                // On the thread of the frames, no frame could open the gate.
+                if (gate.thread != frames)
+                    gate.changed.wait(lock, [&gate] {
+                        return gate.open;
+                    });
+            }
+            auto program = ShaderProgram::compileGraph(spec, graph, error);
+            std::lock_guard lock(gate.mutex);
+            gate.left = true;
+            return program;
+        });
+    // The time limit counts the time at the gate too: on a busy machine the
+    // frames below can take longer than the default limit.
+    compiler.setTimeLimit(std::chrono::hours(1));
+    const auto openGate = [&gate] {
+        {
+            std::lock_guard lock(gate.mutex);
+            gate.open = true;
+        }
+        gate.changed.notify_all();
+    };
+    // Before the compiler waits for its worker, also when an assertion ends the test.
+    const auto opener = qScopeGuard(openGate);
+    GraphSpec spec;
+    spec.id = QStringLiteral("green");
+    spec.passes.push_back(graphPassOf("show", "out", "vec4 pTerminal(vec2 uv){ return vec4(0.0, 1.0, 0.0, 1.0); }"));
     std::optional<GraphCompileResult> result;
-    const auto start = std::chrono::steady_clock::now();
-    compiler.submit(QStringLiteral("script"), 1, slowGraph(1), [&](GraphCompileResult done) {
+    compiler.submit(QStringLiteral("script"), 1, spec, [&](GraphCompileResult done) {
         result = std::move(done);
     });
-    int frames = 0;
-    double longest = 0;
-    auto last = start;
-    while (!result) {
-        ASSERT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(30));
+    {
+        std::unique_lock lock(gate.mutex);
+        gate.changed.wait(lock, [&gate] {
+            return gate.entered;
+        });
+        EXPECT_NE(gate.thread, std::this_thread::get_id()) << "the graph compiled on the thread of the frames";
+    }
+    // The frames go on while the compile is in flight.
+    for (int i = 0; i < 5; ++i) {
         renderer->renderToImage(size, {pane}, {}, 0xff000000u);
         QCoreApplication::processEvents();
-        const auto now = std::chrono::steady_clock::now();
-        longest = std::max(longest, std::chrono::duration<double, std::milli>(now - last).count());
-        last = now;
-        ++frames;
+        EXPECT_TRUE(inside()) << "frame " << i << " came after the compile";
     }
-    const auto worker = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start);
-    std::cout << "compile on the GUI thread " << stall.count() << " ms, on the worker " << worker.count() << " ms, "
-              << frames << " frames meanwhile, the longest " << longest << " ms\n";
-    EXPECT_GE(frames, 5);
-    EXPECT_LT(longest, 50.0);
+    EXPECT_FALSE(result) << "the result came before the compile ended";
+    openGate();
+    while (!result) {
+        renderer->renderToImage(size, {pane}, {}, 0xff000000u);
+        QCoreApplication::processEvents();
+    }
     // The result is a program for the GUI thread's chains.
     ASSERT_EQ(result->status, GraphCompileResult::Status::Compiled) << result->error.toStdString();
     PaneShaderChains chains;
