@@ -1,14 +1,23 @@
 -- SPDX-FileCopyrightText: 2026 Phosphor Works Team
 -- SPDX-License-Identifier: GPL-3.0-or-later
 
--- The header of each pane: a pane dock of one row with the agent's state.
--- It also shows on the pane's overview card.
+-- The header of each pane: a pane dock of one row with the agent's state,
+-- Git branch, diff stat and PR/CI badge. It also shows on the pane's overview card.
 local st = require("state")
+local gitMod = require("git")
 local T = st.THEME
 
 local M = {}
 
-function M.build(terminal: any, pane: any, meta: st.PaneMeta?, gitBranch: string?, hoveredItem: string?, tick: number)
+function M.build(
+    terminal: any,
+    pane: any,
+    meta: st.PaneMeta?,
+    gitInfo: gitMod.GitInfo?,
+    prInfo: gitMod.PrInfo?,
+    hoveredItem: string?,
+    tick: number
+)
     local stateName = st.paneState(pane, meta)
     local palette = st.COLORS[stateName] or st.COLORS.idle
     local icon = st.ICON[stateName] or "○"
@@ -16,8 +25,12 @@ function M.build(terminal: any, pane: any, meta: st.PaneMeta?, gitBranch: string
 
     local label = st.paneLabel(pane, meta, terminal)
     local branchPart = ""
+    local gitBranch = gitInfo and gitInfo.label or nil
     if gitBranch and gitBranch ~= "" then
         branchPart = "  ⎇  " .. gitBranch
+        if gitInfo and gitInfo.stat ~= "" then
+            branchPart = branchPart .. " (" .. gitInfo.stat .. ")"
+        end
     elseif pane.context and pane.context ~= "" then
         branchPart = "  @" .. pane.context
     end
@@ -25,7 +38,10 @@ function M.build(terminal: any, pane: any, meta: st.PaneMeta?, gitBranch: string
     if activePort ~= "" then
         branchPart = branchPart .. "  :" .. activePort
     end
-    if meta and meta.pr ~= "" then
+    local prTag, prKind = gitMod.prBadge(prInfo)
+    if prTag ~= "" then
+        branchPart = branchPart .. "  " .. prTag
+    elseif meta and meta.pr ~= "" then
         branchPart = branchPart .. "  " .. meta.pr
     end
     if meta and meta.progress ~= "" then
@@ -35,7 +51,6 @@ function M.build(terminal: any, pane: any, meta: st.PaneMeta?, gitBranch: string
     local subBadge = activeSubs > 0 and (" ↳" .. tostring(activeSubs) .. " ") or ""
     local effDetail = st.effectiveDetail(meta)
     local msgPart = effDetail ~= "" and ("  · " .. effDetail) or ""
-    -- Whole minutes: a header that changed each second would be sent again each second.
     local age = (meta and meta.since and stateName ~= "idle") and (st.formatAgeCoarse(tick - meta.since) .. " ") or ""
 
     local rightCols = st.displayWidth(age) + 11 -- " diff ", " ", " × " and a pad column
@@ -48,6 +63,7 @@ function M.build(terminal: any, pane: any, meta: st.PaneMeta?, gitBranch: string
 
     local diffHover = hoveredItem == "diff"
     local closeHover = hoveredItem == "close"
+    local detailFg = (prKind == "error" and st.COLORS.error.text) or T.text_muted
 
     local runs = {
         { text = badge, fg = palette.fg, bg = palette.bg, bold = true, item = "focus" },
@@ -58,7 +74,7 @@ function M.build(terminal: any, pane: any, meta: st.PaneMeta?, gitBranch: string
         table.insert(runs, { text = subBadge, fg = T.mux_fg, bg = T.mux_bg, bold = true, item = "focus" })
     end
     if detailText ~= "" then
-        table.insert(runs, { text = detailText, fg = T.text_muted, bg = T.header_bg, item = "focus" })
+        table.insert(runs, { text = detailText, fg = detailFg, bg = T.header_bg, item = "focus" })
     end
     table.insert(runs, { spacer = true, bg = T.header_bg, item = "focus" })
 

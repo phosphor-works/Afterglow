@@ -1,9 +1,11 @@
 -- SPDX-FileCopyrightText: 2026 Phosphor Works Team
 -- SPDX-License-Identifier: GPL-3.0-or-later
 
--- The sidebar: a window dock at the left edge with the agents of all panes and
--- the detached mux sessions.
+-- The sidebar: a window dock at the left edge with pinned Needs Attention,
+-- panes and worktrees grouped by Repo -> Worktree/Branch (or flat Window view),
+-- and detached mux sessions.
 local st = require("state")
+local gitMod = require("git")
 local T = st.THEME
 
 local M = {}
@@ -12,6 +14,11 @@ local M = {}
 -- with room for the lines that pad the visible rows.
 local MaxRuns = 960
 local MaxBytes = 15000
+
+export type SidebarRefs = {
+    worktrees: { [number]: { path: string, branch: string, repo_root: string, is_main: boolean, pane_id: number? } },
+    repos: { [number]: { repo_root: string, repo_name: string, sample_cwd: string } },
+}
 
 local function lineCost(runs: { any }): (number, number)
     local bytes = 0
@@ -43,12 +50,39 @@ local function sectionHeader(title: string, count: number, color: string)
     })
 end
 
-local function paneRow(terminal: any, pane: any, meta: st.PaneMeta?, innerW: number, hoveredItem: string?, gitInfo: any?, tick: number, inAttention: boolean): { any }
+local function cleanPath(p: string?): string
+    if type(p) ~= "string" then
+        return ""
+    end
+    return (string.gsub(p, "/+$", ""))
+end
+
+local function lookupPr(prCache: { [string]: gitMod.PrInfo }?, gitInfo: gitMod.GitInfo?): gitMod.PrInfo?
+    if not prCache or not gitInfo or not gitInfo.is_repo or gitInfo.label == "" then
+        return nil
+    end
+    return prCache[gitInfo.repo_root .. "|" .. gitInfo.label]
+end
+
+local function paneRow(
+    terminal: any,
+    pane: any,
+    meta: st.PaneMeta?,
+    innerW: number,
+    hoveredItem: string?,
+    gitInfo: gitMod.GitInfo?,
+    prInfo: gitMod.PrInfo?,
+    tick: number,
+    inAttention: boolean,
+    indent: string?
+): { any }
     local stateName = st.paneState(pane, meta)
     local palette = st.COLORS[stateName] or st.COLORS.idle
     local item = "pane:" .. tostring(pane.id)
     local isHovered = hoveredItem == item
     local isFocused = pane.focused
+    local padLeft = indent or ""
+    local padW = st.displayWidth(padLeft)
 
     local icon = st.ICON[stateName] or "○"
     local label = st.paneLabel(pane, meta, terminal)
@@ -86,13 +120,12 @@ local function paneRow(terminal: any, pane: any, meta: st.PaneMeta?, innerW: num
     local railChar = isFocused and "▎" or " "
     local railFg = isFocused and (inAttention and palette.text or T.accent) or T.sidebar_bg
 
-    -- The columns: rail, space, icon, space, label, space, badge, right pad.
     local badgeW = st.displayWidth(badgeText)
-    local avail = math.max(4, innerW - 4 - (badgeW > 0 and (badgeW + 2) or 1))
+    local avail = math.max(4, innerW - 4 - padW - (badgeW > 0 and (badgeW + 2) or 1))
     local shortLabel = st.truncate(label, avail)
 
     local line = {
-        { text = railChar .. " ", fg = railFg, bg = rowBg, item = item },
+        { text = railChar .. " " .. padLeft, fg = railFg, bg = rowBg, item = item },
         { text = icon .. " ", fg = palette.text, bg = rowBg, bold = true, item = item },
         { text = shortLabel, fg = textFg, bg = rowBg, bold = isFocused or inAttention, item = item },
         { spacer = true, bg = rowBg, item = item },
@@ -115,11 +148,11 @@ local function paneRow(terminal: any, pane: any, meta: st.PaneMeta?, innerW: num
     local effDetail = st.effectiveDetail(meta, #visSubs > 0)
     if effDetail ~= "" then
         leftDetail = effDetail
-    elseif gitInfo and gitInfo.label and gitInfo.label ~= "" then
+    elseif padW == 0 and gitInfo and gitInfo.label and gitInfo.label ~= "" then
         leftDetail = "⎇  " .. gitInfo.label
     elseif pane.context and pane.context ~= "" then
         leftDetail = "@" .. pane.context
-    elseif pane.cwd and pane.cwd ~= "" then
+    elseif padW == 0 and pane.cwd and pane.cwd ~= "" then
         leftDetail = st.basename(pane.cwd)
     end
 
@@ -128,13 +161,17 @@ local function paneRow(terminal: any, pane: any, meta: st.PaneMeta?, innerW: num
     local rightFg = T.text_subtle
     local gitIns: string? = nil
     local gitDel: string? = nil
-    if meta and meta.pr ~= "" then
+    local prTag, prKind = gitMod.prBadge(prInfo)
+    if prTag ~= "" and padW == 0 then
+        rightMeta = prTag
+        rightFg = (st.COLORS[prKind] and st.COLORS[prKind].text) or st.COLORS.done.text
+    elseif meta and meta.pr ~= "" then
         rightMeta = meta.pr
         rightFg = st.COLORS.done.text
     elseif activePort ~= "" then
         rightMeta = ":" .. activePort
         rightFg = T.accent
-    elseif gitInfo and gitInfo.stat and gitInfo.stat ~= "" then
+    elseif padW == 0 and gitInfo and gitInfo.stat and gitInfo.stat ~= "" then
         rightMeta = gitInfo.stat
         gitIns = string.match(gitInfo.stat, "(%+%d+)")
         gitDel = string.match(gitInfo.stat, "(%-%d+)")
@@ -143,12 +180,12 @@ local function paneRow(terminal: any, pane: any, meta: st.PaneMeta?, innerW: num
 
     if leftDetail ~= "" or rightMeta ~= "" then
         local rightW = st.displayWidth(rightMeta)
-        local maxLeft = math.max(4, innerW - 4 - (rightW > 0 and (rightW + 2) or 1))
+        local maxLeft = math.max(4, innerW - 4 - padW - (rightW > 0 and (rightW + 2) or 1))
         local subRail = isFocused and "▎" or " "
         local subRailFg = isFocused and T.accent_dim or T.sidebar_bg
         sub = {
             { text = subRail, fg = subRailFg, bg = rowBg, item = item },
-            { text = "   " .. st.truncate(leftDetail, maxLeft), fg = isHovered and T.text or T.text_muted, bg = rowBg, item = item },
+            { text = "   " .. padLeft .. st.truncate(leftDetail, maxLeft), fg = isHovered and T.text or T.text_muted, bg = rowBg, item = item },
             { spacer = true, bg = rowBg, item = item },
         }
         if gitIns or gitDel then
@@ -207,12 +244,12 @@ local function paneRow(terminal: any, pane: any, meta: st.PaneMeta?, innerW: num
             end
 
             local saBadgeW = st.displayWidth(saBadge)
-            local saNameMax = math.max(4, innerW - 8 - (saBadgeW > 0 and (saBadgeW + 2) or 1))
+            local saNameMax = math.max(4, innerW - 8 - padW - (saBadgeW > 0 and (saBadgeW + 2) or 1))
             local saNameFg = (saHover or sa.state == "blocked" or sa.state == "error") and T.text_strong
                 or (sa.state == "done" and T.text_muted or T.text)
 
             local sline = {
-                { text = subRail .. "  ", fg = subRailFg, bg = saBg, item = saItem },
+                { text = subRail .. "  " .. padLeft, fg = subRailFg, bg = saBg, item = saItem },
                 { text = branch, fg = T.text_subtle, bg = saBg, item = saItem },
                 { text = saIcon .. " ", fg = saPalette.text, bg = saBg, bold = sa.state == "blocked" or sa.state == "error", item = saItem },
                 { text = st.truncate(sa.name, saNameMax), fg = saNameFg, bg = saBg, bold = sa.state == "blocked" or sa.state == "error", item = saItem },
@@ -234,7 +271,7 @@ local function paneRow(terminal: any, pane: any, meta: st.PaneMeta?, innerW: num
 
         if overflow > 0 then
             local moreLine = withBorder({
-                { text = subRail .. "  └─ ", fg = T.text_subtle, bg = rowBg, item = item },
+                { text = subRail .. "  " .. padLeft .. "└─ ", fg = T.text_subtle, bg = rowBg, item = item },
                 { text = string.format("+%d more subagents", overflow), fg = T.mux_fg, bg = rowBg, italic = true, item = item },
                 { spacer = true, bg = rowBg, item = item },
             })
@@ -245,33 +282,288 @@ local function paneRow(terminal: any, pane: any, meta: st.PaneMeta?, innerW: num
     return { primary = line, secondary = sub, subagents = subagentRows }
 end
 
--- Returns the dock and the scroll offset that it shows, which is within the
--- rows that can scroll. @p size: the columns that the dock asks for.
--- @p layoutCols: the columns that the window gives it, when it is known.
+local function pushPaneRow(pushBody: (any) -> (), row: any)
+    pushBody(row.primary)
+    if row.secondary then
+        pushBody(row.secondary)
+    end
+    for _, sline in ipairs(row.subagents or {}) do
+        pushBody(sline)
+    end
+end
+
+-- Groups panes by Repo -> Worktree/Branch (Orca style), also surfacing idle
+-- linked worktrees discovered by git_probe so the user can jump or spawn in one click.
+local function buildWorktreeSections(
+    pushBody: (any) -> (),
+    terminal: any,
+    window: any,
+    panesMeta: { [number]: st.PaneMeta },
+    gitCache: { [string]: gitMod.GitInfo },
+    prCache: { [string]: gitMod.PrInfo }?,
+    attentionIds: { [number]: boolean },
+    innerW: number,
+    hoveredItem: string?,
+    tick: number,
+    refs: SidebarRefs
+): boolean
+    type WtGroup = {
+        path: string,
+        branch: string,
+        is_main: boolean,
+        panes: { any },
+        git: gitMod.GitInfo?,
+        has_focused: boolean,
+    }
+    type RepoGroup = {
+        repo_root: string,
+        repo_name: string,
+        sample_cwd: string,
+        has_focused: boolean,
+        wt_map: { [string]: WtGroup },
+        wt_order: { string },
+    }
+
+    local repoMap: { [string]: RepoGroup } = {}
+    local repoOrder: { string } = {}
+    local nonGitPanes: { any } = {}
+    local anyRepo = false
+
+    local function ensureRepo(root: string, name: string, sampleCwd: string): RepoGroup
+        local key = cleanPath(root)
+        local g = repoMap[key]
+        if not g then
+            g = {
+                repo_root = key,
+                repo_name = name ~= "" and name or st.basename(key),
+                sample_cwd = sampleCwd,
+                has_focused = false,
+                wt_map = {},
+                wt_order = {},
+            }
+            repoMap[key] = g
+            table.insert(repoOrder, key)
+        end
+        return g
+    end
+
+    local function ensureWt(repo: RepoGroup, wtPath: string, branch: string, isMain: boolean): WtGroup
+        local key = cleanPath(wtPath)
+        local w = repo.wt_map[key]
+        if not w then
+            w = {
+                path = key,
+                branch = branch,
+                is_main = isMain,
+                panes = {},
+                git = gitCache[key],
+                has_focused = false,
+            }
+            repo.wt_map[key] = w
+            table.insert(repo.wt_order, key)
+        else
+            if branch ~= "" and w.branch == "" then
+                w.branch = branch
+            end
+            if isMain then
+                w.is_main = true
+            end
+        end
+        return w
+    end
+
+    -- First register every repo and worktree known from live panes.
+    for _, pane in ipairs(terminal.panes or {}) do
+        local g = pane.cwd and gitCache[pane.cwd] or nil
+        if g and g.is_repo and g.repo_root ~= "" then
+            anyRepo = true
+            local repo = ensureRepo(g.repo_root, g.repo_name, pane.cwd)
+            local wtKey = cleanPath(g.wt_root ~= "" and g.wt_root or pane.cwd)
+            local wt = ensureWt(repo, wtKey, g.label, wtKey == cleanPath(g.repo_root))
+            wt.git = g
+            if pane.focused and pane.window == window.id then
+                repo.has_focused = true
+                wt.has_focused = true
+            end
+            if not attentionIds[pane.id] then
+                table.insert(wt.panes, pane)
+            end
+            -- Also register sibling worktrees reported by git worktree list.
+            for _, wInfo in ipairs(g.worktrees or {}) do
+                if not wInfo.bare and wInfo.path ~= "" then
+                    ensureWt(repo, wInfo.path, wInfo.branch, wInfo.is_main)
+                end
+            end
+        elseif not attentionIds[pane.id] then
+            table.insert(nonGitPanes, pane)
+        end
+    end
+
+    if not anyRepo then
+        return false
+    end
+
+    -- Sort repos: focused repo first, then alphabetically.
+    table.sort(repoOrder, function(a, b)
+        local ra, rb = repoMap[a], repoMap[b]
+        if ra.has_focused ~= rb.has_focused then
+            return ra.has_focused
+        end
+        return string.lower(ra.repo_name) < string.lower(rb.repo_name)
+    end)
+
+    local nextWtHandle = 1
+    local nextRepoHandle = 1
+
+    for rIdx, rKey in ipairs(repoOrder) do
+        local repo = repoMap[rKey]
+        if rIdx > 1 then
+            pushBody(blankLine())
+        end
+        local rh = nextRepoHandle
+        nextRepoHandle += 1
+        refs.repos[rh] = { repo_root = repo.repo_root, repo_name = repo.repo_name, sample_cwd = repo.sample_cwd }
+        local addItem = "repo_wt:" .. tostring(rh)
+        local addHover = hoveredItem == addItem
+        local wtCount = #repo.wt_order
+        local repoMax = math.max(6, innerW - 9 - #tostring(wtCount))
+        pushBody(withBorder({
+            { text = " ▾ " .. st.truncate(repo.repo_name, repoMax) .. " ", fg = T.accent, bg = T.sidebar_bg, bold = true },
+            { text = tostring(wtCount), fg = T.text_subtle, bg = T.sidebar_bg },
+            { spacer = true, bg = T.sidebar_bg },
+            { text = " + ", fg = addHover and T.text_strong or T.text_muted, bg = addHover and T.hover_bg or T.surface, bold = true, item = addItem },
+            { text = " ", bg = T.sidebar_bg },
+        }))
+
+        -- Sort worktrees: focused first, then active panes, then main, then branch name.
+        table.sort(repo.wt_order, function(a, b)
+            local wa, wb = repo.wt_map[a], repo.wt_map[b]
+            if wa.has_focused ~= wb.has_focused then
+                return wa.has_focused
+            end
+            local actA, actB = #wa.panes > 0, #wb.panes > 0
+            if actA ~= actB then
+                return actA
+            end
+            if wa.is_main ~= wb.is_main then
+                return wa.is_main
+            end
+            return string.lower(wa.branch) < string.lower(wb.branch)
+        end)
+
+        for _, wKey in ipairs(repo.wt_order) do
+            local wt = repo.wt_map[wKey]
+            local wh = nextWtHandle
+            nextWtHandle += 1
+            local primaryPane = wt.panes[1]
+            refs.worktrees[wh] = {
+                path = wt.path,
+                branch = wt.branch,
+                repo_root = repo.repo_root,
+                is_main = wt.is_main,
+                pane_id = primaryPane and primaryPane.id or nil,
+            }
+            local wtItem = "wt:" .. tostring(wh)
+            local wtHover = hoveredItem == wtItem
+            local wtBg = wtHover and T.hover_bg or (wt.has_focused and T.surface or T.sidebar_bg)
+
+            local prInfo = lookupPr(prCache, wt.git)
+            local prTag, prKind = gitMod.prBadge(prInfo)
+            local statStr = (wt.git and wt.git.stat) or ""
+            local rightText = ""
+            local rightFg = T.text_subtle
+            local insPart: string? = nil
+            local delPart: string? = nil
+            if prTag ~= "" then
+                rightText = prTag
+                rightFg = (st.COLORS[prKind] and st.COLORS[prKind].text) or st.COLORS.done.text
+            elseif statStr ~= "" then
+                rightText = statStr
+                insPart = string.match(statStr, "(%+%d+)")
+                delPart = string.match(statStr, "(%-%d+)")
+            elseif #wt.panes == 0 then
+                rightText = wt.is_main and "main" or "idle"
+            elseif wt.is_main then
+                rightText = "main"
+            end
+
+            local rightW = st.displayWidth(rightText)
+            local brIcon = #wt.panes > 0 and "⎇ " or "◇ "
+            local brIconFg = #wt.panes > 0 and T.accent or T.text_subtle
+            local brFg = wtHover and T.text_strong or (#wt.panes > 0 and T.text or T.text_muted)
+            local brMax = math.max(4, innerW - 5 - (rightW > 0 and (rightW + 2) or 1))
+            local brLine = {
+                { text = "  ", bg = wtBg, item = wtItem },
+                { text = brIcon, fg = brIconFg, bg = wtBg, bold = #wt.panes > 0, item = wtItem },
+                { text = st.truncate(wt.branch ~= "" and wt.branch or st.basename(wt.path), brMax), fg = brFg, bg = wtBg, bold = wt.has_focused, item = wtItem },
+                { spacer = true, bg = wtBg, item = wtItem },
+            }
+            if insPart or delPart then
+                if insPart then
+                    table.insert(brLine, { text = insPart .. " ", fg = st.COLORS.done.text, bg = wtBg, item = wtItem })
+                end
+                if delPart then
+                    table.insert(brLine, { text = delPart .. " ", fg = st.COLORS.error.text, bg = wtBg, item = wtItem })
+                end
+            elseif rightText ~= "" then
+                table.insert(brLine, { text = rightText .. " ", fg = rightFg, bg = wtBg, item = wtItem })
+            end
+            withBorder(brLine)
+            pushBody(brLine)
+
+            for _, pane in ipairs(wt.panes) do
+                local row = paneRow(terminal, pane, panesMeta[pane.id], innerW, hoveredItem, wt.git, prInfo, tick, false, "  ")
+                pushPaneRow(pushBody, row)
+            end
+        end
+    end
+
+    if #nonGitPanes > 0 then
+        pushBody(blankLine())
+        pushBody(sectionHeader("OTHER PANES", #nonGitPanes, T.text_muted))
+        for _, pane in ipairs(nonGitPanes) do
+            local row = paneRow(terminal, pane, panesMeta[pane.id], innerW, hoveredItem, nil, nil, tick, false, "")
+            pushPaneRow(pushBody, row)
+        end
+    end
+
+    return true
+end
+
+-- Returns the dock, the clamped scroll offset, and the handle lookup tables
+-- for clickable worktrees and repos.
 function M.build(
     terminal: any,
     window: any,
     panesMeta: { [number]: st.PaneMeta },
     muxSessions: { st.MuxSession },
-    gitCache: { [string]: any },
+    gitCache: { [string]: gitMod.GitInfo },
     size: number,
     layoutCols: number?,
     hoveredItem: string?,
     scrollOffset: number,
-    tick: number
-): (any, number)
+    tick: number,
+    sidebarMode: string?,
+    prCache: { [string]: gitMod.PrInfo }?
+): (any, number, SidebarRefs)
     local w = math.max(18, math.min(80, size))
     local innerW = math.max(17, math.min(w, layoutCols or w)) - 1
     local visibleRows = math.max(2, math.min(256, math.floor(tonumber(window.rows) or 45)))
     local lines = {}
+    local refs: SidebarRefs = { worktrees = {}, repos = {} }
+    local mode = sidebarMode == "window" and "window" or "worktree"
 
     -- The header, which does not scroll
-    local headerTitle = window.session ~= "" and ("⚡ " .. st.truncate(window.session, math.max(6, innerW - 11))) or "⚡ Fleet"
+    local headerTitle = window.session ~= "" and ("⚡ " .. st.truncate(window.session, math.max(6, innerW - 15))) or "⚡ Fleet"
+    local modeHover = hoveredItem == "toggle_sidebar_mode"
     local addHover = hoveredItem == "spawn_agent"
     local hideHover = hoveredItem == "hide_sidebar"
+    local modeIcon = mode == "worktree" and " ⎇ " or " ⊞ "
     table.insert(lines, withBorder({
         { text = " " .. headerTitle, fg = T.accent, bg = T.sidebar_bg, bold = true },
         { spacer = true, bg = T.sidebar_bg },
+        { text = modeIcon, fg = modeHover and T.text_strong or T.accent, bg = modeHover and T.hover_bg or T.surface, item = "toggle_sidebar_mode" },
+        { text = " ", bg = T.sidebar_bg },
         { text = " + ", fg = addHover and T.text_strong or T.text, bg = addHover and T.hover_bg or T.surface, bold = true, item = "spawn_agent" },
         { text = " ", bg = T.sidebar_bg },
         { text = " × ", fg = hideHover and T.text_strong or T.text_muted, bg = hideHover and T.hover_bg or T.sidebar_bg, item = "hide_sidebar" },
@@ -284,7 +576,7 @@ function M.build(
         table.insert(body, runs)
     end
 
-    -- 1. Panes and detached sessions that need attention
+    -- 1. Panes and detached sessions that need attention (always pinned at top)
     local queue = st.attentionQueue(terminal, panesMeta)
     local detachedAttention = {}
     local detachedNormal = {}
@@ -317,14 +609,10 @@ function M.build(
         pushBody(sectionHeader("NEEDS ATTENTION", totalAttention, hasBlocked and st.COLORS.blocked.text or st.COLORS.error.text))
         for _, entry in ipairs(queue) do
             attentionIds[entry.pane.id] = true
-            local row = paneRow(terminal, entry.pane, entry.meta, innerW, hoveredItem, gitCache[entry.pane.cwd], tick, true)
-            pushBody(row.primary)
-            if row.secondary then
-                pushBody(row.secondary)
-            end
-            for _, sline in ipairs(row.subagents or {}) do
-                pushBody(sline)
-            end
+            local g = entry.pane.cwd and gitCache[entry.pane.cwd] or nil
+            local pr = lookupPr(prCache, g)
+            local row = paneRow(terminal, entry.pane, entry.meta, innerW, hoveredItem, g, pr, tick, true, "")
+            pushPaneRow(pushBody, row)
         end
         for _, sess in ipairs(detachedAttention) do
             local item = "mux:" .. tostring(sess.handle)
@@ -354,49 +642,53 @@ function M.build(
         pushBody(blankLine())
     end
 
-    -- 2. The panes of this window
-    local thisWin = {}
-    local otherWin = {}
-    for _, pane in ipairs(terminal.panes) do
-        if not attentionIds[pane.id] then
-            if pane.window == window.id then
-                table.insert(thisWin, pane)
-            else
-                table.insert(otherWin, pane)
+    -- 2. Repo -> Worktree grouping (when enabled and repos are known), else Window view
+    local drewWorktrees = false
+    if mode == "worktree" then
+        drewWorktrees = buildWorktreeSections(pushBody, terminal, window, panesMeta, gitCache, prCache, attentionIds, innerW, hoveredItem, tick, refs)
+    end
+
+    if not drewWorktrees then
+        local thisWin = {}
+        local otherWin = {}
+        for _, pane in ipairs(terminal.panes) do
+            if not attentionIds[pane.id] then
+                if pane.window == window.id then
+                    table.insert(thisWin, pane)
+                else
+                    table.insert(otherWin, pane)
+                end
+            end
+        end
+
+        pushBody(sectionHeader("THIS WINDOW", #thisWin, T.accent))
+        if #thisWin == 0 then
+            pushBody(withBorder({
+                { text = "  (all need attention)", fg = T.text_subtle, bg = T.sidebar_bg, italic = true },
+                { spacer = true, bg = T.sidebar_bg },
+            }))
+        else
+            for _, pane in ipairs(thisWin) do
+                local g = pane.cwd and gitCache[pane.cwd] or nil
+                local pr = lookupPr(prCache, g)
+                local row = paneRow(terminal, pane, panesMeta[pane.id], innerW, hoveredItem, g, pr, tick, false, "")
+                pushPaneRow(pushBody, row)
+            end
+        end
+
+        if #otherWin > 0 then
+            pushBody(blankLine())
+            pushBody(sectionHeader("OTHER WINDOWS", #otherWin, T.text_muted))
+            for _, pane in ipairs(otherWin) do
+                local g = pane.cwd and gitCache[pane.cwd] or nil
+                local pr = lookupPr(prCache, g)
+                local row = paneRow(terminal, pane, panesMeta[pane.id], innerW, hoveredItem, g, pr, tick, false, "")
+                pushBody(row.primary)
             end
         end
     end
 
-    pushBody(sectionHeader("THIS WINDOW", #thisWin, T.accent))
-    if #thisWin == 0 then
-        pushBody(withBorder({
-            { text = "  (all need attention)", fg = T.text_subtle, bg = T.sidebar_bg, italic = true },
-            { spacer = true, bg = T.sidebar_bg },
-        }))
-    else
-        for _, pane in ipairs(thisWin) do
-            local row = paneRow(terminal, pane, panesMeta[pane.id], innerW, hoveredItem, gitCache[pane.cwd], tick, false)
-            pushBody(row.primary)
-            if row.secondary then
-                pushBody(row.secondary)
-            end
-            for _, sline in ipairs(row.subagents or {}) do
-                pushBody(sline)
-            end
-        end
-    end
-
-    -- 3. The panes of the other windows
-    if #otherWin > 0 then
-        pushBody(blankLine())
-        pushBody(sectionHeader("OTHER WINDOWS", #otherWin, T.text_muted))
-        for _, pane in ipairs(otherWin) do
-            local row = paneRow(terminal, pane, panesMeta[pane.id], innerW, hoveredItem, gitCache[pane.cwd], tick, false)
-            pushBody(row.primary)
-        end
-    end
-
-    -- 4. Detached mux sessions
+    -- 3. Detached mux sessions
     if #detachedNormal > 0 then
         pushBody(blankLine())
         pushBody(sectionHeader("BACKGROUND", #detachedNormal, T.mux_fg))
@@ -420,8 +712,7 @@ function M.build(
         end
     end
 
-    -- Only the rows that show go to the dock, within its limits of runs and
-    -- bytes. The scroll offset stays within the rows that can scroll.
+    -- Only the rows that show go to the dock, within its limits of runs and bytes.
     local bodyRows = visibleRows - #lines
     local maxScroll = math.max(0, #body - bodyRows)
     local offset = math.max(0, math.min(maxScroll, math.floor(scrollOffset or 0)))
@@ -435,7 +726,6 @@ function M.build(
     local padRuns, padBytes = lineCost(pad)
     for i = offset + 1, math.min(#body, offset + bodyRows) do
         local r, b = lineCost(body[i])
-        -- Room for this line and for the pad lines of the rows below it.
         local below = visibleRows - #lines - 1
         if runs + r + below * padRuns > MaxRuns or bytes + b + below * padBytes > MaxBytes then
             break
@@ -457,7 +747,8 @@ function M.build(
         fill = T.sidebar_bg,
         lines = lines,
     },
-        offset
+        offset,
+        refs
 end
 
 return M

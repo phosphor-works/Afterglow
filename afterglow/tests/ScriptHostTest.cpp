@@ -11536,7 +11536,9 @@ TEST_F(ScriptHostTest, AgentFleetOpensTheMenuOfASidebarPaneAsAContextMenu)
     }
     EXPECT_EQ(
         titles,
-        (QStringList{QStringLiteral("Focus Pane"), QStringLiteral("Show Git Diff"), QStringLiteral("-"),
+        (QStringList{QStringLiteral("Focus Pane"), QStringLiteral("Show Git Diff & Review"),
+                     QStringLiteral("Git & PR Actions…"), QStringLiteral("Manage Git Worktrees…"),
+                     QStringLiteral("Send PR / CI Feedback to Agent…"), QStringLiteral("-"),
                      QStringLiteral("Interrupt the Agent (Ctrl+C)…"), QStringLiteral("Move to a New Tab"),
                      QStringLiteral("Move to a New Window"), QStringLiteral("-"), QStringLiteral("Close Pane…")}));
     EXPECT_EQ(diffKey, QStringLiteral("Ctrl+Space, V"));
@@ -13122,6 +13124,384 @@ TEST_F(ScriptHostTest, AgentFleetMenusAskBeforeTheyCloseAPaneOrEndASession)
     ASSERT_EQ(appliedOf(QStringLiteral("mux_kill")).size(), 1);
     EXPECT_EQ(appliedOf(QStringLiteral("mux_kill"))[0].value(QStringLiteral("name")).toString(),
               QStringLiteral("night-build"));
+}
+
+namespace {
+bool makeTempGitRepo(const QString& rootDir, QString& repoDir, QString& linkedDir)
+{
+    repoDir = rootDir + QStringLiteral("/demo-repo");
+    linkedDir = rootDir + QStringLiteral("/linked-wt");
+    if (!QDir().mkpath(repoDir))
+        return false;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("GIT_AUTHOR_NAME"), QStringLiteral("Test User"));
+    env.insert(QStringLiteral("GIT_AUTHOR_EMAIL"), QStringLiteral("test@example.com"));
+    env.insert(QStringLiteral("GIT_COMMITTER_NAME"), QStringLiteral("Test User"));
+    env.insert(QStringLiteral("GIT_COMMITTER_EMAIL"), QStringLiteral("test@example.com"));
+    auto git = [&](const QStringList& args) {
+        QProcess p;
+        p.setProcessEnvironment(env);
+        p.setWorkingDirectory(repoDir);
+        p.start(QStringLiteral("git"),
+                QStringList{QStringLiteral("-c"), QStringLiteral("init.defaultBranch=main")} + args);
+        return p.waitForFinished(15000) && p.exitStatus() == QProcess::NormalExit && p.exitCode() == 0;
+    };
+    if (!git({QStringLiteral("init")}))
+        return false;
+    if (!git({QStringLiteral("config"), QStringLiteral("user.name"), QStringLiteral("Test User")}))
+        return false;
+    if (!git({QStringLiteral("config"), QStringLiteral("user.email"), QStringLiteral("test@example.com")}))
+        return false;
+    QFile f(repoDir + QStringLiteral("/alpha.txt"));
+    if (!f.open(QIODevice::WriteOnly))
+        return false;
+    f.write("line 1\nline 2\nline 3\n");
+    f.close();
+    if (!git({QStringLiteral("add"), QStringLiteral(".")}))
+        return false;
+    if (!git({QStringLiteral("commit"), QStringLiteral("-m"), QStringLiteral("Initial commit")}))
+        return false;
+    if (!git({QStringLiteral("checkout"), QStringLiteral("-b"), QStringLiteral("feat/orca")}))
+        return false;
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return false;
+    f.write("line 1\nline TWO\nline 3\n");
+    f.close();
+    if (!git({QStringLiteral("worktree"), QStringLiteral("add"), QStringLiteral("-b"), QStringLiteral("feat/linked"),
+              linkedDir, QStringLiteral("main")}))
+        return false;
+    return true;
+}
+} // namespace
+
+TEST_F(ScriptHostTest, AgentFleetGroupsByWorktreeAndTogglesSidebarMode)
+{
+    if (QStandardPaths::findExecutable(QStringLiteral("git")).isEmpty()
+        || QStandardPaths::findExecutable(QStringLiteral("python3")).isEmpty())
+        GTEST_SKIP() << "git and python3 are required";
+    QString repoDir, linkedDir;
+    ASSERT_TRUE(makeTempGitRepo(files.path(), repoDir, linkedDir));
+
+    installPackage(QStringLiteral("agent-fleet"), QStringLiteral(AFTERGLOW_DATA_PACKAGES));
+    if (HasFatalFailure())
+        return;
+    WRITE(user, QStringLiteral("agent-fleet/config.json"),
+          R"({"git":true,"pr_status":false,"ports":false,"subagent_scan":false,"sidebar_mode":"worktree"})");
+    if (HasFatalFailure())
+        return;
+    paneState[7][QStringLiteral("cwd")] = repoDir;
+    paneState[7][QStringLiteral("focused")] = true;
+    fleetWindow();
+    host->setEnabled(true);
+    pump();
+
+    // First tick runs git_probe.py against the real temporary repo.
+    host->dispatch(QStringLiteral("on_timer"), 0, {{QStringLiteral("name"), QStringLiteral("tick")}});
+    ASSERT_TRUE(await(
+        [&] {
+            const QString sb = dockText(QStringLiteral("fleet_sidebar"));
+            return sb.contains(QStringLiteral("feat/orca")) && sb.contains(QStringLiteral("feat/linked"));
+        },
+        8000))
+        << dockText(QStringLiteral("fleet_sidebar")).toStdString();
+
+    const QString grouped = dockText(QStringLiteral("fleet_sidebar"));
+    EXPECT_TRUE(grouped.contains(QStringLiteral("demo-repo"))) << grouped.toStdString();
+    EXPECT_TRUE(grouped.contains(QStringLiteral("repo_wt:"))) << grouped.toStdString();
+    EXPECT_TRUE(grouped.contains(QStringLiteral("wt:"))) << grouped.toStdString();
+
+    // Toggle to flat window view via command.
+    rec.applied.clear();
+    Client& c = fleetRun(QStringLiteral("toggle-sidebar-mode"), {});
+    EXPECT_EQ(c.status.value_or(-1), 0);
+    EXPECT_EQ(c.out, QStringLiteral("sidebar_mode: window\n"));
+    const QString flat = dockText(QStringLiteral("fleet_sidebar"));
+    EXPECT_TRUE(flat.contains(QStringLiteral("THIS WINDOW"))) << flat.toStdString();
+    EXPECT_FALSE(flat.contains(QStringLiteral("feat/linked"))) << flat.toStdString();
+
+    // Toggle back to worktree view by clicking the header mode button.
+    rec.applied.clear();
+    host->dispatch(QStringLiteral("on_dock_click"), 7,
+                   {{QStringLiteral("dock"), QStringLiteral("fleet_sidebar")},
+                    {QStringLiteral("scope"), QStringLiteral("window")},
+                    {QStringLiteral("window"), 1},
+                    {QStringLiteral("item"), QStringLiteral("toggle_sidebar_mode")},
+                    {QStringLiteral("button"), QStringLiteral("left")}});
+    pump();
+    EXPECT_TRUE(dockText(QStringLiteral("fleet_sidebar")).contains(QStringLiteral("feat/linked")));
+
+    const auto d = firstDiagnostic();
+    EXPECT_EQ(d[QStringLiteral("handler_errors")].toULongLong(), 0u);
+    EXPECT_EQ(d[QStringLiteral("effect_errors")].toULongLong(), 0u);
+}
+
+TEST_F(ScriptHostTest, AgentFleetRendersRightInspectorFeedsCiLogsAndInjectsDiffReview)
+{
+    if (QStandardPaths::findExecutable(QStringLiteral("git")).isEmpty()
+        || QStandardPaths::findExecutable(QStringLiteral("python3")).isEmpty())
+        GTEST_SKIP() << "git and python3 are required";
+    QString repoDir, linkedDir;
+    ASSERT_TRUE(makeTempGitRepo(files.path(), repoDir, linkedDir));
+
+    installPackage(QStringLiteral("agent-fleet"), QStringLiteral(AFTERGLOW_DATA_PACKAGES));
+    if (HasFatalFailure())
+        return;
+    // Stub gh_probe.py so PR and CI status run deterministically offline.
+    WRITE(user, QStringLiteral("agent-fleet/tools/gh_probe.py"), R"(
+import sys
+cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+if cmd == "status":
+    print("PR\t42\tOPEN\t0\tCHANGES_REQUESTED\tMERGEABLE\thttps://example.com/pr/42\tOrca redesign")
+    print("COUNTS\t1\t1\t0\t0\t1\t0")
+    print("CHK\tfail\tunit-tests\thttps://example.com/run/1\tCI")
+elif cmd == "failed-logs":
+    print("Please fix unit-tests on PR #42")
+elif cmd == "pr-comments":
+    print("Please address review comment on alpha.txt:2")
+)");
+    WRITE(user, QStringLiteral("agent-fleet/config.json"),
+          R"({"git":true,"pr_status":true,"ports":false,"subagent_scan":false,"inspector":true})");
+    if (HasFatalFailure())
+        return;
+
+    paneState[7][QStringLiteral("cwd")] = repoDir;
+    paneState[7][QStringLiteral("focused")] = true;
+    fleetWindow();
+    host->setEnabled(true);
+    pump();
+
+    // Tick 1 launches git-probe; tick 2 (after git cache populates) launches gh-status.
+    host->dispatch(QStringLiteral("on_timer"), 0, {{QStringLiteral("name"), QStringLiteral("tick")}});
+    ASSERT_TRUE(await(
+        [&] {
+            return dockText(QStringLiteral("fleet_inspector")).contains(QStringLiteral("alpha.txt"));
+        },
+        8000))
+        << dockText(QStringLiteral("fleet_inspector")).toStdString();
+
+    // Verify right dock placement and file item handle.
+    QVariantMap inspectorDock;
+    for (const QVariantMap& eff : appliedOf(QStringLiteral("dock"))) {
+        if (eff.value(QStringLiteral("id")) == QLatin1String("fleet_inspector"))
+            inspectorDock = eff;
+    }
+    EXPECT_EQ(inspectorDock.value(QStringLiteral("edge")).toString(), QStringLiteral("right"));
+    EXPECT_TRUE(dockText(QStringLiteral("fleet_inspector")).contains(QStringLiteral("ifile:1")));
+
+    // Trigger gh-status poll and switch inspector to PR tab.
+    host->dispatch(QStringLiteral("on_timer"), 0, {{QStringLiteral("name"), QStringLiteral("tick")}});
+    ASSERT_TRUE(await(
+        [&] {
+            return dockText(QStringLiteral("fleet_pane")).contains(QStringLiteral("#42"));
+        },
+        8000))
+        << dockText(QStringLiteral("fleet_pane")).toStdString();
+
+    auto clickInspector = [&](const QString& item) {
+        rec.applied.clear();
+        host->dispatch(QStringLiteral("on_dock_click"), 7,
+                       {{QStringLiteral("dock"), QStringLiteral("fleet_inspector")},
+                        {QStringLiteral("scope"), QStringLiteral("window")},
+                        {QStringLiteral("window"), 1},
+                        {QStringLiteral("item"), item},
+                        {QStringLiteral("button"), QStringLiteral("left")}});
+        pump();
+    };
+
+    clickInspector(QStringLiteral("insp_tab:pr"));
+    const QString prTab = dockText(QStringLiteral("fleet_inspector"));
+    EXPECT_TRUE(prTab.contains(QStringLiteral("#42"))) << prTab.toStdString();
+    EXPECT_TRUE(prTab.contains(QStringLiteral("unit-tests"))) << prTab.toStdString();
+    EXPECT_TRUE(prTab.contains(QStringLiteral("ichk:1"))) << prTab.toStdString();
+
+    // Clicking Fix CI sends failing CI logs back into pane 7.
+    clickInspector(QStringLiteral("insp_send_ci"));
+    ASSERT_TRUE(await(
+        [&] {
+            return !appliedOf(QStringLiteral("send_text")).isEmpty();
+        },
+        5000));
+    EXPECT_TRUE(appliedOf(QStringLiteral("send_text"))
+                    .last()
+                    .value(QStringLiteral("text"))
+                    .toString()
+                    .contains(QStringLiteral("Please fix unit-tests on PR #42")));
+
+    // Switch to Worktrees tab and verify linked worktree appears.
+    clickInspector(QStringLiteral("insp_tab:worktrees"));
+    EXPECT_TRUE(dockText(QStringLiteral("fleet_inspector")).contains(QStringLiteral("feat/linked")));
+
+    // Back to Changes tab and click alpha.txt -> opens diff_review.py overlay with capture="file".
+    clickInspector(QStringLiteral("insp_tab:changes"));
+    overlays.clear();
+    clickInspector(QStringLiteral("ifile:1"));
+    ASSERT_TRUE(await(
+        [&] {
+            return !overlays.isEmpty() && bool(pendingReply);
+        },
+        5000));
+    const QVariantMap ov = overlays.last();
+    const QStringList cmd = ov.value(QStringLiteral("command")).toStringList();
+    const auto spec = ov.value(QStringLiteral("spec")).value<OverlaySpec>();
+    EXPECT_EQ(spec.capture, OverlaySpec::Capture::File);
+    EXPECT_TRUE(cmd.contains(QStringLiteral("--file")));
+    EXPECT_TRUE(cmd.contains(QStringLiteral("alpha.txt")));
+
+    // Return inline review comments from the overlay -> sent directly into pane 7.
+    rec.applied.clear();
+    std::exchange(pendingReply,
+                  {})({{},
+                       {{QStringLiteral("exit_code"), 0},
+                        {QStringLiteral("stdout"),
+                         QStringLiteral("ACTION:send_review\nSUBMIT:1\nCOUNT:1\n---\nPlease fix alpha.txt:2\n")}},
+                       {}});
+    pump(20);
+    ASSERT_FALSE(appliedOf(QStringLiteral("send_text")).isEmpty());
+    EXPECT_EQ(appliedOf(QStringLiteral("send_text")).last().value(QStringLiteral("pane")).toUInt(), 7u);
+    EXPECT_EQ(appliedOf(QStringLiteral("send_text")).last().value(QStringLiteral("text")).toString(),
+              QStringLiteral("Please fix alpha.txt:2\n"));
+
+    // Toggle inspector off per window.
+    rec.applied.clear();
+    Client& toggle = fleetRun(QStringLiteral("toggle-inspector"), {});
+    EXPECT_EQ(toggle.status.value_or(-1), 0);
+    EXPECT_EQ(toggle.out, QStringLiteral("inspector: off\n"));
+    bool undockedInspector = false;
+    for (const QVariantMap& eff : appliedOf(QStringLiteral("undock"))) {
+        if (eff.value(QStringLiteral("id")) == QLatin1String("fleet_inspector"))
+            undockedInspector = true;
+    }
+    EXPECT_TRUE(undockedInspector);
+
+    const auto d = firstDiagnostic();
+    EXPECT_EQ(d[QStringLiteral("handler_errors")].toULongLong(), 0u);
+    EXPECT_EQ(d[QStringLiteral("effect_errors")].toULongLong(), 0u);
+}
+
+TEST_F(ScriptHostTest, AgentFleetSpawnIncludesAgyCustomPresetsAndParallelFanout)
+{
+    if (QStandardPaths::findExecutable(QStringLiteral("git")).isEmpty())
+        GTEST_SKIP() << "git is required";
+    QString repoDir, linkedDir;
+    ASSERT_TRUE(makeTempGitRepo(files.path(), repoDir, linkedDir));
+
+    installPackage(QStringLiteral("agent-fleet"), QStringLiteral(AFTERGLOW_DATA_PACKAGES));
+    if (HasFatalFailure())
+        return;
+    WRITE(user, QStringLiteral("agent-fleet/config.json"), R"({
+        "git": false,
+        "ports": false,
+        "subagent_scan": false,
+        "default_agent": "custom-ai",
+        "agents": [
+            {"id": "custom-ai", "title": "Custom AI", "command": ["echo", "hi"], "prompt_flag": "--prompt"},
+            {"id": "missing-ai", "title": "Missing AI", "argv": ["afterglow-definitely-missing-agent-bin"]}
+        ]
+    })");
+    if (HasFatalFailure())
+        return;
+
+    paneState[7][QStringLiteral("cwd")] = repoDir;
+    paneState[7][QStringLiteral("focused")] = true;
+    fleetWindow();
+
+    QStringList capturedIds;
+    QStringList capturedTitles;
+    QStringList selectAnswers;
+    quint32 nextPane = 50;
+    applyHook = [&](const QVariantMap& e) -> ScriptHost::EffectResult {
+        const QString kind = e.value(QStringLiteral("kind")).toString();
+        if (kind == QLatin1String("select")) {
+            if (e.value(QStringLiteral("title")).toString() == QStringLiteral("Spawn agent · Program")) {
+                for (const QVariant& itemVar : e.value(QStringLiteral("items")).toList()) {
+                    const QVariantMap m = itemVar.toMap();
+                    capturedIds << m.value(QStringLiteral("id")).toString();
+                    capturedTitles << m.value(QStringLiteral("title")).toString();
+                }
+            }
+            if (selectAnswers.isEmpty())
+                return {QStringLiteral("Canceled"), {}, QStringLiteral("cancelled")};
+            return {{}, {{QStringLiteral("id"), selectAnswers.takeFirst()}}, {}};
+        }
+        if (kind == QLatin1String("split") || kind == QLatin1String("new_tab")) {
+            const quint32 created = nextPane++;
+            paneState.insert(
+                created,
+                {{QStringLiteral("id"), created},
+                 {QStringLiteral("window"), 1},
+                 {QStringLiteral("tab_id"), 10},
+                 {QStringLiteral("tab"), 0},
+                 {QStringLiteral("focused"), false},
+                 {QStringLiteral("cwd"), e.value(QStringLiteral("options")).toMap().value(QStringLiteral("cwd"))},
+                 {QStringLiteral("command"), QStringLiteral("agy")},
+                 {QStringLiteral("title"), QStringLiteral("agy")}});
+            return {{}, {{QStringLiteral("pane_id"), created}}, {}};
+        }
+        return {};
+    };
+
+    host->advanceClockForTest(0);
+    host->setEnabled(true);
+    pump();
+
+    // 1. Inspect spawn program list: custom default pinned first, detected agents shown, missing binaries omitted.
+    host->advanceClockForTest(1000);
+    Client& c1 = fleetRun(QStringLiteral("spawn"), {});
+    EXPECT_EQ(c1.status.value_or(-1), 0);
+    ASSERT_FALSE(capturedIds.isEmpty());
+    EXPECT_EQ(capturedIds.first(), QStringLiteral("custom-ai"));
+    EXPECT_FALSE(capturedIds.contains(QStringLiteral("missing-ai")))
+        << capturedIds.join(QLatin1Char(',')).toStdString();
+    EXPECT_FALSE(capturedTitles.join(QLatin1Char('|')).contains(QStringLiteral("not in PATH")));
+    if (!QStandardPaths::findExecutable(QStringLiteral("agy")).isEmpty()) {
+        EXPECT_TRUE(capturedIds.contains(QStringLiteral("agy"))) << capturedIds.join(QLatin1Char(',')).toStdString();
+        EXPECT_TRUE(capturedTitles.join(QLatin1Char('|')).contains(QStringLiteral("Antigravity (agy)")));
+    }
+    EXPECT_TRUE(capturedIds.contains(QStringLiteral("__fanout__")));
+
+    // 2. Parallel fan-out of 2× agy in isolated worktrees with an initial prompt.
+    host->advanceClockForTest(2000);
+    rec.applied.clear();
+    selectAnswers = {QStringLiteral("same-2"), QStringLiteral("agy"), QStringLiteral("main"),
+                     QStringLiteral("split-right")};
+    Client& c2 = newClient();
+    start(QStringLiteral("agent-fleet"), QStringLiteral("spawn-fanout"), c2, {}, 7);
+
+    // First prompt: branch prefix.
+    ASSERT_TRUE(await(
+        [&] {
+            return bool(pendingReply);
+        },
+        5000));
+    std::exchange(pendingReply, {})({{}, {{QStringLiteral("text"), QStringLiteral("feat/fan")}}, {}});
+    // Second prompt: optional initial prompt for all workers.
+    ASSERT_TRUE(await(
+        [&] {
+            return bool(pendingReply);
+        },
+        5000));
+    std::exchange(pendingReply, {})({{}, {{QStringLiteral("text"), QStringLiteral("Fix the bug")}}, {}});
+
+    ASSERT_TRUE(await(
+        [&] {
+            return c2.status.has_value();
+        },
+        8000));
+    EXPECT_EQ(c2.status.value_or(-1), 0) << c2.err.toStdString();
+
+    const auto splits = appliedOf(QStringLiteral("split"));
+    ASSERT_EQ(splits.size(), 2);
+    for (const QVariantMap& sp : splits) {
+        EXPECT_EQ(sp.value(QStringLiteral("command")).toStringList(),
+                  (QStringList{QStringLiteral("agy"), QStringLiteral("-i"), QStringLiteral("Fix the bug")}));
+        const QString cwd = sp.value(QStringLiteral("options")).toMap().value(QStringLiteral("cwd")).toString();
+        EXPECT_TRUE(cwd.contains(QStringLiteral(".worktrees"))) << cwd.toStdString();
+        EXPECT_TRUE(QDir(cwd).exists()) << cwd.toStdString();
+    }
+
+    const auto d = firstDiagnostic();
+    EXPECT_EQ(d[QStringLiteral("handler_errors")].toULongLong(), 0u);
+    EXPECT_EQ(d[QStringLiteral("effect_errors")].toULongLong(), 0u);
 }
 
 int main(int argc, char** argv)

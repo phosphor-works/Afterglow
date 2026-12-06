@@ -26,7 +26,14 @@ end
 
 -- The runs of the right side of the bar: the pill of a key mode, or the
 -- counts and the overview button.
-local function rightRuns(terminal: any, panesMeta: { [number]: st.PaneMeta }, muxSessions: { st.MuxSession }, hoveredItem: string?, activeMode: string?): { any }
+local function rightRuns(
+    terminal: any,
+    panesMeta: { [number]: st.PaneMeta },
+    muxSessions: { st.MuxSession },
+    hoveredItem: string?,
+    activeMode: string?,
+    inspectorOpen: boolean?
+): { any }
     local runs = {}
     local counts = st.counts(terminal, panesMeta)
     for _, sess in ipairs(muxSessions or {}) do
@@ -104,6 +111,15 @@ local function rightRuns(terminal: any, panesMeta: { [number]: st.PaneMeta }, mu
         bg = ovHover and T.hover_bg or T.surface,
         item = "open_overview",
     })
+    table.insert(runs, { text = " ", bg = T.bar_bg })
+    local inspHover = hoveredItem == "toggle_inspector"
+    table.insert(runs, {
+        text = " ◫ ",
+        fg = inspHover and T.text_strong or (inspectorOpen and T.accent or T.text_muted),
+        bg = inspHover and T.hover_bg or (inspectorOpen and T.accent_bg or T.surface),
+        bold = inspectorOpen == true,
+        item = "toggle_inspector",
+    })
     return runs
 end
 
@@ -127,7 +143,8 @@ function M.build(
     muxSessions: { st.MuxSession },
     hoveredItem: string?,
     activeMode: string?,
-    dockCols: number?
+    dockCols: number?,
+    inspectorOpen: boolean?
 )
     local runs = {}
     local cols = dockCols or window.cols or 100
@@ -147,7 +164,7 @@ function M.build(
 
     -- The right side is measured first: the tabs get the columns that are left,
     -- so that a window with many tabs never pushes the attention pill out.
-    local right = rightRuns(terminal, panesMeta, muxSessions, hoveredItem, activeMode)
+    local right = rightRuns(terminal, panesMeta, muxSessions, hoveredItem, activeMode, inspectorOpen)
     local addButton = 4 -- " " and " + "
     local tabAvail = math.max(0, cols - st.displayWidth(brand) - 1 - addButton - runsWidth(right) - 1)
 

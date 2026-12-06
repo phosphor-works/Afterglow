@@ -2,11 +2,16 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 
 -- Agent Fleet shows the agents that run in panes and in mux sessions: a
--- sidebar, a top bar, a footer and a header on each pane. Key modes triage
--- the agents and drive the pane overview, dialogs start agents in Git
--- worktrees, and signals give each pane's state to the rim shader pack.
+-- worktree-grouped left sidebar, a right Changes/PR/Worktrees inspector, a top
+-- bar, a footer and a header on each pane. Key modes triage agents and drive
+-- the pane overview, dialogs start agents (including agy and parallel fan-out)
+-- in Git worktrees, an interactive diff overlay sends inline review comments
+-- back to agents, and signals give each pane's state to the rim shader pack.
 local st = require("state")
+local gitMod = require("git")
+local wtMod = require("worktree")
 local sidebar = require("sidebar")
+local inspector = require("inspector")
 local topbar = require("topbar")
 local footer = require("footer")
 local paneHeader = require("pane_header")
@@ -28,11 +33,19 @@ local script = {
 local Defaults: { [string]: any } = {
     sidebar = true,
     sidebar_width = 30,
+    sidebar_mode = "worktree",
+    inspector = true,
+    inspector_width = 32,
+    inspector_tab = "changes",
     topbar = true,
     footer = true,
     pane_headers = true,
     git = true,
     git_refresh_seconds = 15,
+    diff_base = "",
+    diff_side_by_side = false,
+    pr_status = true,
+    pr_refresh_seconds = 60,
     ports = true,
     port_poll_seconds = 10,
     subagent_scan = true,
@@ -44,15 +57,42 @@ local Defaults: { [string]: any } = {
     deny_text = "3\n",
     signal_channel = 6,
     agent_sessions = false,
+    default_agent = "",
+    agents = {},
+    worktree_dir = ".worktrees",
+    worktree_setup_cmd = "",
+    review_submit_mode = "ask",
 }
 local Ranges: { [string]: { number } } = {
     sidebar_width = { 18, 80 },
+    inspector_width = { 20, 80 },
     git_refresh_seconds = { 5, 300 },
+    pr_refresh_seconds = { 15, 600 },
     port_poll_seconds = { 5, 120 },
     subagent_scan_seconds = { 2, 30 },
     signal_channel = { 0, 7 },
 }
-local MaxTextOption: { [string]: number } = { leader_label = 16, approve_text = 64, deny_text = 64 }
+local MaxTextOption: { [string]: number } = {
+    leader_label = 16,
+    approve_text = 64,
+    deny_text = 64,
+    diff_base = 64,
+    default_agent = 64,
+    worktree_dir = 128,
+    worktree_setup_cmd = 256,
+}
+local EnumOptions: { [string]: { [string]: boolean } } = {
+    sidebar_mode = { worktree = true, window = true },
+    inspector_tab = { changes = true, pr = true, worktrees = true },
+    review_submit_mode = { ask = true, submit = true, paste = true },
+}
+local NoControlText: { [string]: boolean } = {
+    leader_label = true,
+    diff_base = true,
+    default_agent = true,
+    worktree_dir = true,
+    worktree_setup_cmd = true,
+}
 
 local function normalizeConfig(raw: any): { [string]: any }
     local source = type(raw) == "table" and raw or {}
@@ -68,10 +108,13 @@ local function normalizeConfig(raw: any): { [string]: any }
             else
                 out[key] = default
             end
+        elseif type(default) == "table" then
+            out[key] = if type(v) == "table" then v else {}
+        elseif EnumOptions[key] then
+            out[key] = if type(v) == "string" and EnumOptions[key][v] then v else default
         else
-            local ok = type(v) == "string" and #v <= MaxTextOption[key]
-            -- The label shows in a dock: no control characters.
-            if ok and key == "leader_label" and string.find(v, "%c") then
+            local ok = type(v) == "string" and #v <= (MaxTextOption[key] or 64)
+            if ok and NoControlText[key] and string.find(v, "%c") then
                 ok = false
             end
             out[key] = if ok then v else default
@@ -82,21 +125,20 @@ end
 
 local config: { [string]: any } = normalizeConfig(nil)
 local keybinds: { leader: string, commands: { [string]: { string } } } = { leader = "", commands = {} }
+local packageAssets: { [string]: string } = {}
+local packageHome: string = ""
 local persisted: { [string]: any } = {}
 local stateRevision: number = 0
--- The tick at which a save or its read started, while its result waits. A
--- result that the host dropped never comes: after SaveLostTicks the save
--- counts as gone.
 local saveInFlightTick: number? = nil
 local SaveLostTicks = 5
 local savePending = false
--- The reads and writes again after the failures of one save, at most
--- MaxSaveRetries: a failure other than a conflict fails again.
 local saveRetries = 0
 local MaxSaveRetries = 2
 local tick: number = 0
 
 local sidebarEnabled: boolean = true
+local sidebarMode: string = "worktree"
+local inspectorEnabled: boolean = true
 local topbarEnabled: boolean = true
 local footerEnabled: boolean = true
 local headersEnabled: boolean = true
@@ -107,37 +149,35 @@ local triage = triageMod.new()
 local overviewState = overviewMod.new()
 local menuState = fleetMenu.new()
 
--- The state of the docks of each window and pane. Not saved: window IDs
--- start again from 1 when Afterglow starts again.
+-- Per-window UI state (not saved: window IDs restart with Afterglow).
 local windowSidebar: { [number]: boolean } = {}
+local windowInspector: { [number]: boolean } = {}
+local windowInspectorTab: { [number]: string } = {}
+local windowInspectorScope: { [number]: string } = {}
 local windowTopbar: { [number]: boolean } = {}
 local windowFooter: { [number]: boolean } = {}
 local windowHeaders: { [number]: boolean } = {}
 local sidebarWidths: { [number]: number } = {}
+local inspectorWidths: { [number]: number } = {}
 local topbarWidths: { [number]: number } = {}
 local footerWidths: { [number]: number } = {}
 local sidebarScroll: { [number]: number } = {}
+local inspectorScroll: { [number]: number } = {}
+local sidebarRefsByWin: { [number]: sidebar.SidebarRefs } = {}
+local inspectorRefsByWin: { [number]: inspector.InspectorRefs } = {}
 local hovered: { [string]: string? } = {}
 
--- What each dock showed last, so that a dock goes again only when it changed,
--- and the signal value that each pane has. A pane that this instance has not
--- set yet has no value here: it gets one.
 local lastDockKey: { [string]: string } = {}
 local lastSignal: { [number]: number } = {}
 local lastSignalChannel: number = config.signal_channel
+local installedAgentsCache: { [string]: boolean }? = nil
 
 ------------------------------------------------------------------------------
--- The budgets of the host (ScriptHost): at most 64 effects in a handler's
--- list, 20 effects and 60 docks in each second. A longer list applies
--- nothing, and an effect past a budget is dropped. The fleet spends at most
--- EffectBudget and DockBudget in two ticks in a row, so that any second
--- stays within the host's budgets. Background work leaves ReserveEffects for
--- the keys and clicks of the user.
+-- Host effect and dock budgets
 local MaxEffectsPerCall = 64
 local EffectBudget = 18
 local DockBudget = 56
 local ReserveEffects = 6
--- The kinds outside the host's budget (budgetFree in ScriptHost).
 local BudgetFree: { [string]: boolean } = {
     sleep = true,
     end_key_mode = true,
@@ -148,7 +188,7 @@ local BudgetFree: { [string]: boolean } = {
     exit = true,
     release_shader = true,
 }
-local spentEffects = { 0, 0 } -- this tick, the tick before
+local spentEffects = { 0, 0 }
 local spentDocks = { 0, 0 }
 
 local function hasRoom(kind: string, reserve: number?): boolean
@@ -172,7 +212,6 @@ local function spend(effect: any)
     end
 end
 
--- Appends an effect that the user asked for. Returns false when the list is full.
 local function add(out: { any }, effect: any?): boolean
     if effect == nil then
         return true
@@ -185,7 +224,6 @@ local function add(out: { any }, effect: any?): boolean
     return true
 end
 
--- Appends background work, only within the budget and with the reserve left.
 local function addBackground(out: { any }, effect: any, reserve: number?): boolean
     if #out >= MaxEffectsPerCall - 8 or not hasRoom(effect.kind, reserve or ReserveEffects) then
         return false
@@ -195,8 +233,6 @@ local function addBackground(out: { any }, effect: any, reserve: number?): boole
     return true
 end
 
--- Waits for an effect. Returns its data, its error and the terminal of its
--- result: the snapshot of the event is old after a wait.
 local function awaitFresh(effect: any, terminal: any): (any?, any?, any)
     spend(effect)
     local data, err, res = afterglow.await(effect)
@@ -208,13 +244,28 @@ local function fail(ev: any, message: string, code: number?): { any }
 end
 
 ------------------------------------------------------------------------------
--- Docks
+-- Docks and caches
 
 local function sidebarOn(winId: number): boolean
     if windowSidebar[winId] ~= nil then
         return windowSidebar[winId]
     end
     return sidebarEnabled
+end
+
+local function inspectorOn(winId: number): boolean
+    if windowInspector[winId] ~= nil then
+        return windowInspector[winId]
+    end
+    return inspectorEnabled
+end
+
+local function inspectorTabFor(winId: number): string
+    return windowInspectorTab[winId] or config.inspector_tab or "changes"
+end
+
+local function inspectorScopeFor(winId: number): string
+    return windowInspectorScope[winId] or "working"
 end
 
 local function topbarOn(winId: number): boolean
@@ -238,30 +289,24 @@ local function headersOn(winId: number): boolean
     return headersEnabled
 end
 
--- The draw timer fires DrawMs after the first change, then each DrawRepeatMs
--- while changes wait: a timer costs an effect of the budget, so a stream of
--- events must not start one for each flush. Its calls cost no budget.
 local DrawMs = 150
 local DrawRepeatMs = 250
--- Something changed that a flush has not sent yet.
 local dirty: boolean = false
--- The tick at which the draw timer started or fired last, while it runs.
 local drawArmedTick: number? = nil
 
--- Async caches: cwd -> { label, stat, tick }
-local gitCache: { [string]: { label: string, stat: string, tick: number } } = {}
--- The background jobs that wait for a result, with the tick of their start.
+-- Async caches: cwd -> GitInfo, "repo_root|branch" -> PrInfo
+local gitCache: { [string]: gitMod.GitInfo } = {}
+local prCache: { [string]: gitMod.PrInfo } = {}
+local ghMissing: boolean = false
 local jobs: { [string]: number } = {}
--- The tick before which a job that failed does not start again, and its failures in a row.
 local backoffUntil: { [string]: number } = {}
 local failures: { [string]: number } = {}
 local gitJobCwd: string? = nil
+local ghJobKey: string? = nil
 local lastPortPoll: number = -999
 local subscanQueue: { number } = {}
 local lastSubscan: number = -999
 
--- A job whose result never came (its list was lost to an error of the
--- handler that started it) counts as ended after this many ticks.
 local JobTimeoutTicks = 30
 
 local function jobRunning(name: string): boolean
@@ -282,8 +327,6 @@ local function jobEnded(name: string, ok: boolean, baseSeconds: number)
         failures[name] = nil
         backoffUntil[name] = nil
     else
-        -- A job that fails (a program that is missing, a refusal of the host)
-        -- waits longer after each failure, up to 10 minutes.
         local n = (failures[name] or 0) + 1
         failures[name] = n
         backoffUntil[name] = tick + math.min(600, baseSeconds * 2 ^ math.min(n, 8))
@@ -294,7 +337,37 @@ local function backedOff(name: string): boolean
     return backoffUntil[name] ~= nil and tick < backoffUntil[name]
 end
 
--- A stable text of everything that a dock effect gives the host.
+local function prKeyFor(gitInfo: gitMod.GitInfo?): string?
+    if not gitInfo or not gitInfo.is_repo or gitInfo.repo_root == "" or gitInfo.label == "" then
+        return nil
+    end
+    if string.sub(gitInfo.label, 1, 1) == "(" then
+        return nil
+    end
+    return gitInfo.repo_root .. "|" .. gitInfo.label
+end
+
+local function lookupPr(gitInfo: gitMod.GitInfo?): gitMod.PrInfo?
+    local key = prKeyFor(gitInfo)
+    return key and prCache[key] or nil
+end
+
+local function invalidateGit(cwd: string?, includePr: boolean?)
+    if not cwd or cwd == "" then
+        return
+    end
+    local g = gitCache[cwd]
+    if g then
+        g.tick = -999
+        if includePr then
+            local key = prKeyFor(g)
+            if key and prCache[key] then
+                prCache[key].tick = -999
+            end
+        end
+    end
+end
+
 local function dockKey(spec: any?): string
     if not spec then
         return ""
@@ -353,12 +426,8 @@ local function activeModeFor(window: any): string?
     return nil
 end
 
--- Sends the signal of each pane whose state changed, within the budget.
--- Returns whether some wait for a later flush.
 local function flushSignals(out: { any }, terminal: any, limit: number): boolean
     if lastSignalChannel ~= config.signal_channel then
-        -- The old channel goes back to 0 first: a pack that reads it must not
-        -- keep a state that the fleet no longer sends there.
         for id, value in pairs(lastSignal) do
             if value ~= 0 then
                 if #out >= limit or not hasRoom("signal", 2) then
@@ -386,11 +455,6 @@ local function flushSignals(out: { any }, terminal: any, limit: number): boolean
     return left
 end
 
--- Sends what changed: signals, then docks, within the budgets and at most
--- @p limit effects in @p out. What does not fit stays dirty for the next flush.
--- @p terminal must be the snapshot of the current event, or of a result
--- after a wait: the panes that it does not list lose their state.
--- Returns how many effects it added.
 local function flush(out: { any }, terminal: any, limit: number?): number
     local cap = math.min(limit or MaxEffectsPerCall, MaxEffectsPerCall)
     local before = #out
@@ -400,8 +464,6 @@ local function flush(out: { any }, terminal: any, limit: number?): number
 
     local liveWin: { [number]: boolean } = {}
     local livePane: { [number]: boolean } = {}
-    -- Each dock whose text changed, in the order that it goes: the windows
-    -- first, the focused one first, then the headers of the panes.
     local pending: { { slot: string, key: string, effect: any } } = {}
     local function want(slot: string, spec: any?, anchor: any, id: string, scope: string?)
         if spec then
@@ -428,11 +490,66 @@ local function flush(out: { any }, terminal: any, limit: number?): number
             local mode = activeModeFor(window)
             local w = tostring(window.id)
             local sbHoverKey = "window:" .. w .. ":fleet_sidebar"
+            local inspHoverKey = "window:" .. w .. ":fleet_inspector"
             local tbHoverKey = "window:" .. w .. ":fleet_topbar"
             local ftHoverKey = "window:" .. w .. ":fleet_footer"
 
+            local sbSpec = nil
+            if sidebarOn(window.id) then
+                local offset, refs
+                sbSpec, offset, refs = sidebar.build(
+                    terminal,
+                    window,
+                    panesMeta,
+                    muxSessions,
+                    gitCache,
+                    config.sidebar_width,
+                    sidebarWidths[window.id],
+                    hovered[sbHoverKey],
+                    sidebarScroll[window.id] or 0,
+                    tick,
+                    sidebarMode,
+                    prCache
+                )
+                sidebarScroll[window.id] = offset
+                sidebarRefsByWin[window.id] = refs
+            else
+                sidebarRefsByWin[window.id] = nil
+            end
+
+            local inspSpec = nil
+            if inspectorOn(window.id) then
+                local offset, irefs
+                inspSpec, offset, irefs = inspector.build(
+                    terminal,
+                    window,
+                    panesMeta,
+                    gitCache,
+                    prCache,
+                    inspectorTabFor(window.id),
+                    inspectorScopeFor(window.id),
+                    config.inspector_width,
+                    inspectorWidths[window.id],
+                    hovered[inspHoverKey],
+                    inspectorScroll[window.id] or 0
+                )
+                inspectorScroll[window.id] = offset
+                inspectorRefsByWin[window.id] = irefs
+            else
+                inspectorRefsByWin[window.id] = nil
+            end
+
             local tbSpec = topbarOn(window.id)
-                and topbar.build(terminal, window, panesMeta, muxSessions, hovered[tbHoverKey], mode, topbarWidths[window.id])
+                and topbar.build(
+                    terminal,
+                    window,
+                    panesMeta,
+                    muxSessions,
+                    hovered[tbHoverKey],
+                    mode,
+                    topbarWidths[window.id],
+                    inspectorOn(window.id)
+                )
             want("w:" .. w .. ":fleet_topbar", tbSpec or nil, anchor, "fleet_topbar")
 
             local ftSpec = footerOn(window.id)
@@ -446,28 +563,14 @@ local function flush(out: { any }, terminal: any, limit: number?): number
                     mode,
                     footerWidths[window.id],
                     keybinds,
-                    config
+                    config,
+                    hovered[inspHoverKey],
+                    sidebarRefsByWin[window.id],
+                    inspectorRefsByWin[window.id]
                 )
             want("w:" .. w .. ":fleet_footer", ftSpec or nil, anchor, "fleet_footer")
-
-            local sbSpec = nil
-            if sidebarOn(window.id) then
-                local offset
-                sbSpec, offset = sidebar.build(
-                    terminal,
-                    window,
-                    panesMeta,
-                    muxSessions,
-                    gitCache,
-                    config.sidebar_width,
-                    sidebarWidths[window.id],
-                    hovered[sbHoverKey],
-                    sidebarScroll[window.id] or 0,
-                    tick
-                )
-                sidebarScroll[window.id] = offset
-            end
             want("w:" .. w .. ":fleet_sidebar", sbSpec, anchor, "fleet_sidebar")
+            want("w:" .. w .. ":fleet_inspector", inspSpec, anchor, "fleet_inspector")
         end
     end
 
@@ -482,9 +585,10 @@ local function flush(out: { any }, terminal: any, limit: number?): number
         livePane[pane.id] = true
         local spec = nil
         if headersOn(pane.window) then
-            local g = gitCache[pane.cwd]
+            local g = pane.cwd and gitCache[pane.cwd] or nil
+            local pr = lookupPr(g)
             local hKey = "pane:" .. tostring(pane.id) .. ":fleet_pane"
-            spec = paneHeader.build(terminal, pane, panesMeta[pane.id], g and g.label, hovered[hKey], tick)
+            spec = paneHeader.build(terminal, pane, panesMeta[pane.id], g, pr, hovered[hKey], tick)
         end
         want("p:" .. tostring(pane.id) .. ":fleet_pane", spec, pane, "fleet_pane", "pane")
     end
@@ -500,7 +604,7 @@ local function flush(out: { any }, terminal: any, limit: number?): number
     end
     dirty = left
 
-    -- What closed windows and panes leave behind
+    -- Clean up closed windows and panes.
     for slot in pairs(lastDockKey) do
         local kind, idStr = string.match(slot, "^([wp]):(%d+):")
         local id = tonumber(idStr)
@@ -520,7 +624,23 @@ local function flush(out: { any }, terminal: any, limit: number?): number
             lastSignal[id] = nil
         end
     end
-    for _, map in ipairs({ sidebarWidths, topbarWidths, footerWidths, sidebarScroll, windowSidebar, windowTopbar, windowFooter, windowHeaders }) do
+    for _, map in ipairs({
+        sidebarWidths,
+        inspectorWidths,
+        topbarWidths,
+        footerWidths,
+        sidebarScroll,
+        inspectorScroll,
+        sidebarRefsByWin,
+        inspectorRefsByWin,
+        windowSidebar,
+        windowInspector,
+        windowInspectorTab,
+        windowInspectorScope,
+        windowTopbar,
+        windowFooter,
+        windowHeaders,
+    }) do
         for wid in pairs(map) do
             if not liveWin[wid] then
                 map[wid] = nil
@@ -530,9 +650,7 @@ local function flush(out: { any }, terminal: any, limit: number?): number
     return #out - before
 end
 
--- Starts the draw timer, which flushes with the snapshot of its own event.
 local function armDraw(out: { any })
-    -- A timer that the host refused never fires: after two ticks it counts as gone.
     if drawArmedTick ~= nil and tick - drawArmedTick < 2 then
         return
     end
@@ -542,16 +660,11 @@ local function armDraw(out: { any })
     end
 end
 
--- Stops the draw timer. A cancel costs no budget.
 local function stopDraw(out: { any })
     drawArmedTick = nil
     add(out, afterglow.cancel("draw"))
 end
 
--- Marks the docks as changed. Signals go at once. The docks go now with
--- @p immediate (an answer to the pointer or a key), else with the draw timer,
--- which gathers the changes of many events into one flush.
--- @p terminal: the snapshot of the event, or nil after a wait.
 local function redraw(out: { any }, terminal: any?, immediate: boolean?): { any }
     dirty = true
     if terminal and immediate then
@@ -565,7 +678,6 @@ local function redraw(out: { any }, terminal: any?, immediate: boolean?): { any 
     return out
 end
 
--- The pulse of a state that a pane just took, when the budget has room.
 local function pulseFor(out: { any }, pane: any, stateName: st.AgentState)
     if not config.pulses then
         return
@@ -584,7 +696,7 @@ local function pulseFor(out: { any }, pane: any, stateName: st.AgentState)
 end
 
 ------------------------------------------------------------------------------
--- Background jobs
+-- Background jobs: Git/worktrees, GitHub PR/CI, listening ports, subagents
 
 local function parseShortStat(stdout: string?): string
     if not stdout or stdout == "" then
@@ -602,32 +714,63 @@ local function parseShortStat(stdout: string?): string
     return ""
 end
 
-local function gitCommand(cwd: string, args: { string }): { string }
-    local command = { "git", "-c", "core.fsmonitor=false", "--no-optional-locks", "-C", cwd }
-    for _, a in ipairs(args) do
-        table.insert(command, a)
-    end
-    return command
-end
-
 local function maybeStartGit(out: { any }, terminal: any)
     if not config.git or jobRunning("git") or backedOff("git") then
         return
     end
-    for _, pane in ipairs(terminal.panes) do
+    -- Focused pane first so active worktree changes appear immediately.
+    local ordered = table.clone(terminal.panes or {})
+    table.sort(ordered, function(a, b)
+        if a.focused ~= b.focused then
+            return a.focused
+        end
+        return a.id < b.id
+    end)
+    for _, pane in ipairs(ordered) do
         if not triageMod.localDirectoryProblem(pane) and pane.cwd ~= "/" then
             local cached = gitCache[pane.cwd]
-            -- A directory outside a repository is asked again less often.
-            local ttl = (cached and cached.label == "") and math.max(config.git_refresh_seconds * 4, 60) or config.git_refresh_seconds
+            local ttl = (cached and not cached.is_repo) and math.max(config.git_refresh_seconds * 4, 60) or config.git_refresh_seconds
             if not cached or (tick - cached.tick) >= ttl then
-                local effect = afterglow.exec(
-                    "git-branch",
-                    gitCommand(pane.cwd, { "rev-parse", "--abbrev-ref", "HEAD" }),
-                    { timeout_ms = 1500, max_bytes = 4096 }
-                )
+                local effect = gitMod.probeEffect(packageAssets.git_probe, pane.cwd, config.diff_base)
                 if addBackground(out, effect) then
                     jobs.git = tick
                     gitJobCwd = pane.cwd
+                end
+                return
+            end
+        end
+    end
+end
+
+local function maybeStartGh(out: { any }, terminal: any)
+    if not config.git or not config.pr_status or ghMissing or not packageAssets.gh_probe then
+        return
+    end
+    if jobRunning("gh") or backedOff("gh") then
+        return
+    end
+    local ordered = table.clone(terminal.panes or {})
+    table.sort(ordered, function(a, b)
+        if a.focused ~= b.focused then
+            return a.focused
+        end
+        return a.id < b.id
+    end)
+    for _, pane in ipairs(ordered) do
+        local g = pane.cwd and gitCache[pane.cwd] or nil
+        local key = prKeyFor(g)
+        if g and key then
+            local cached = prCache[key]
+            local ttl = config.pr_refresh_seconds
+            if cached and cached.status == "unavailable" then
+                ttl = math.max(ttl * 3, 180)
+            end
+            if not cached or (tick - cached.tick) >= ttl then
+                local cwd = g.wt_root ~= "" and g.wt_root or pane.cwd
+                local effect = gitMod.ghStatusEffect(packageAssets.gh_probe, cwd, g.label)
+                if addBackground(out, effect) then
+                    jobs.gh = tick
+                    ghJobKey = key
                 end
                 return
             end
@@ -645,7 +788,6 @@ local function maybePollPorts(out: { any })
     end
 end
 
--- The listening TCP ports of `ss -tlnHp`, matched to panes by their command or title.
 local function applyDetectedPorts(terminal: any, stdout: string?)
     for _, meta in pairs(panesMeta) do
         meta.detected_port = ""
@@ -660,7 +802,6 @@ local function applyDetectedPorts(terminal: any, stdout: string?)
         local proc = string.match(line, 'users:%(%("([^"]+)"')
         if port and proc then
             local pnum = tonumber(port) or 0
-            -- Ports from 32768 are the kernel's ephemeral range: the RPC ports of agent programs, not servers.
             if (pnum >= 1024 and pnum < 32768) or pnum == 80 or pnum == 443 then
                 table.insert(listeners, { port = port, proc = string.lower(proc) })
             end
@@ -685,7 +826,6 @@ local function applyDetectedPorts(terminal: any, stdout: string?)
     end
 end
 
--- Whether Claude Code runs in the pane: its screen lists the subagents.
 local function isClaudePane(pane: any): boolean
     if pane.shell == "prompt" then
         return false
@@ -695,7 +835,6 @@ local function isClaudePane(pane: any): boolean
     return string.find(cmd, "claude", 1, true) ~= nil or string.find(title, "claude", 1, true) ~= nil
 end
 
--- Reads the screen of the Claude Code panes, a few in each tick.
 local function maybeScanSubagents(out: { any }, terminal: any, force: boolean?)
     if not config.subagent_scan or backedOff("subscan") then
         return
@@ -732,20 +871,25 @@ end
 ------------------------------------------------------------------------------
 -- Saved state
 
-local ToggleNames = { "sidebar", "topbar", "footer", "pane_headers" }
+local ToggleNames = { "sidebar", "inspector", "topbar", "footer", "pane_headers" }
 
 local function togglesNow(): { [string]: boolean }
-    return { sidebar = sidebarEnabled, topbar = topbarEnabled, footer = footerEnabled, pane_headers = headersEnabled }
+    return {
+        sidebar = sidebarEnabled,
+        inspector = inspectorEnabled,
+        topbar = topbarEnabled,
+        footer = footerEnabled,
+        pane_headers = headersEnabled,
+    }
 end
 
--- Saves the toggles, with the options that they were made under: a later
--- change of an option wins over a toggle made before it.
--- @p again: a write after a failure or a conflict, not a new change.
 local function saveToggles(out: { any }, again: boolean?)
     if not again then
         saveRetries = 0
     end
     persisted.toggles = togglesNow()
+    persisted.sidebar_mode = sidebarMode
+    persisted.sidebar_mode_config = config.sidebar_mode
     local under: { [string]: boolean } = {}
     for _, name in ipairs(ToggleNames) do
         under[name] = config[name]
@@ -769,8 +913,17 @@ local function restoredToggle(name: string): boolean
     return config[name]
 end
 
+local function restoredSidebarMode(): string
+    if (persisted.sidebar_mode == "worktree" or persisted.sidebar_mode == "window")
+        and persisted.sidebar_mode_config == config.sidebar_mode
+    then
+        return persisted.sidebar_mode
+    end
+    return config.sidebar_mode
+end
+
 ------------------------------------------------------------------------------
--- Toggles and modes
+-- Toggles, modes, and workflows
 
 local function toggle(map: { [number]: boolean }, current: (number) -> boolean, global: boolean, terminal: any, winId: number?, value: boolean?): (boolean, boolean)
     if winId and winId ~= 0 then
@@ -785,14 +938,17 @@ local function toggle(map: { [number]: boolean }, current: (number) -> boolean, 
     return nextVal, nextVal
 end
 
--- Shows or hides a dock in a window, or in every window without one.
--- Returns whether it shows now.
 local function setDock(name: string, terminal: any, winId: number?, value: boolean?): boolean
     local on
     if name == "sidebar" then
         on, sidebarEnabled = toggle(windowSidebar, sidebarOn, sidebarEnabled, terminal, winId, value)
         if not winId or winId == 0 then
             windowSidebar = {}
+        end
+    elseif name == "inspector" then
+        on, inspectorEnabled = toggle(windowInspector, inspectorOn, inspectorEnabled, terminal, winId, value)
+        if not winId or winId == 0 then
+            windowInspector = {}
         end
     elseif name == "topbar" then
         on, topbarEnabled = toggle(windowTopbar, topbarOn, topbarEnabled, terminal, winId, value)
@@ -813,7 +969,6 @@ local function setDock(name: string, terminal: any, winId: number?, value: boole
     return on
 end
 
--- Ends the menu, the triage and the fleet's overview mode. Returns whether one was active.
 local function endModes(): boolean
     local was = menuState.active or triage.active or overviewState.active
     fleetMenu.close(menuState)
@@ -848,26 +1003,368 @@ local function appendAll(out: { any }, effects: { any }?)
     end
 end
 
--- Runs the spawn dialogs, and keeps what they made. The dialogs wait: the
--- snapshot of the event is old after them, so the docks go with the draw timer.
-local function runSpawn(out: { any }, pane: any): string?
-    local made, err = spawnMod.run(pane, muxSessions, config.agent_sessions)
-    if made and made.pane_id then
-        local meta = st.ensure(panesMeta, made.pane_id, tick)
-        meta.agent = made.label
-        st.setState(panesMeta, made.pane_id, made.working and "working" or "idle", nil, tick, true, "agent")
-        add(out, afterglow.set_title(made.pane_id, made.label))
-    elseif made and made.session then
-        add(out, afterglow.notify("Agent Fleet", "Started the detached session " .. made.session, pane))
-    elseif err then
-        add(out, afterglow.notify("Agent Fleet", "Could not spawn the agent: " .. err, pane))
+local function recordSpawned(out: { any }, pane: any, madeList: { spawnMod.Spawned }, err: string?)
+    local sessionsStarted = {}
+    for _, made in ipairs(madeList or {}) do
+        if made.pane_id then
+            local meta = st.ensure(panesMeta, made.pane_id, tick)
+            meta.agent = made.label
+            st.setState(panesMeta, made.pane_id, made.working and "working" or "idle", nil, tick, true, "agent")
+            add(out, afterglow.set_title(made.pane_id, made.label))
+        elseif made.session then
+            table.insert(sessionsStarted, made.session)
+        end
     end
+    if #sessionsStarted == 1 then
+        add(out, afterglow.notify("Agent Fleet", "Started detached session " .. sessionsStarted[1], pane))
+    elseif #sessionsStarted > 1 then
+        add(out, afterglow.notify("Agent Fleet", "Started detached sessions: " .. table.concat(sessionsStarted, ", "), pane))
+    elseif #madeList > 1 then
+        add(out, afterglow.notify("Agent Fleet", string.format("Started %d parallel agents in worktrees", #madeList), pane))
+    end
+    if err then
+        add(out, afterglow.notify("Agent Fleet", "Spawn notice: " .. err, pane))
+    end
+end
+
+local function getInstalledAgents(): { [string]: boolean }
+    if not installedAgentsCache then
+        installedAgentsCache = spawnMod.detectInstalled(spawnMod.resolveHarnesses(config))
+    end
+    return installedAgentsCache :: { [string]: boolean }
+end
+
+local function runSpawn(out: { any }, pane: any): string?
+    local madeList, err = spawnMod.run(pane, muxSessions, config, packageHome, getInstalledAgents())
+    recordSpawned(out, pane, madeList, err)
+    invalidateGit(pane and pane.cwd, false)
     redraw(out, nil)
     return err
 end
 
--- Asks before a click closes a pane or ends a session. Returns whether the
--- user agreed, and the terminal after the dialog.
+local function runSpawnFanout(out: { any }, pane: any): string?
+    local madeList, err = spawnMod.runFanout(pane, muxSessions, config, packageHome, getInstalledAgents())
+    recordSpawned(out, pane, madeList, err)
+    invalidateGit(pane and pane.cwd, false)
+    redraw(out, nil)
+    return err
+end
+
+local function runSpawnInDir(out: { any }, pane: any, dir: string, branchLabel: string?): string?
+    local made, err = spawnMod.runInDirectory(pane, dir, branchLabel, muxSessions, config, getInstalledAgents())
+    if made then
+        recordSpawned(out, pane, { made }, err)
+    elseif err then
+        add(out, afterglow.notify("Agent Fleet", "Could not spawn agent: " .. err, pane))
+    end
+    invalidateGit(pane and pane.cwd, false)
+    redraw(out, nil)
+    return err
+end
+
+local function runOpenOrCreatePr(out: { any }, pane: any, cwd: string, prInfo: gitMod.PrInfo?)
+    local effects, created = gitMod.openOrCreatePr(pane, cwd, prInfo)
+    appendAll(out, effects)
+    if created then
+        invalidateGit(cwd, true)
+    end
+end
+
+-- Opens the interactive Diff & Review TUI and handles any returned review
+-- comments or PR action.
+local function runDiff(
+    out: { any },
+    pane: any,
+    terminal: any,
+    modeOverride: string?,
+    fileOverride: string?
+): string?
+    local mode = modeOverride or (pane and inspectorScopeFor(pane.window)) or "working"
+    local opts: triageMod.DiffOptions = {
+        script_path = packageAssets.diff_review,
+        mode = mode,
+        file = fileOverride,
+        base = config.diff_base,
+        side_by_side = config.diff_side_by_side,
+        submit_mode = config.review_submit_mode,
+        pane_label = pane and st.paneLabel(pane, panesMeta[pane.id], terminal) or nil,
+    }
+    local overlay, problem = triageMod.diffOverlay(pane, opts)
+    if not overlay then
+        add(out, afterglow.notify("Agent Fleet", problem or "No diff", pane))
+        return problem or "No diff"
+    end
+    local data, _, fresh = awaitFresh(overlay, terminal)
+    invalidateGit(pane and pane.cwd, false)
+    local resultEffects, followUp = triageMod.applyDiffResult(pane.id, data and data.stdout, fresh)
+    appendAll(out, resultEffects)
+    if followUp == "open_pr" then
+        local target = afterglow.panes(fresh, "pane", pane.id)[1] or pane
+        local g = target.cwd and gitCache[target.cwd] or nil
+        runOpenOrCreatePr(out, target, target.cwd, lookupPr(g))
+    end
+    redraw(out, fresh, true)
+    return nil
+end
+
+local function createWorktreeAndSpawn(out: { any }, anchor: any, sampleCwd: string)
+    local branchRes = afterglow.await(afterglow.prompt(anchor, "Branch of the new worktree", "feat/"))
+    local branch = branchRes and type(branchRes.text) == "string" and (string.match(branchRes.text, "^%s*(.-)%s*$") or "") or ""
+    if branch == "" then
+        return
+    end
+    local baseBranches = wtMod.listBaseBranches(sampleCwd)
+    local baseBranch: string? = nil
+    if #baseBranches > 1 then
+        local baseItems = {}
+        for _, b in ipairs(baseBranches) do
+            table.insert(baseItems, { id = b, title = b == "HEAD" and "HEAD (current commit)" or b })
+        end
+        local picked = afterglow.await(afterglow.select(anchor, "Base branch for " .. st.truncate(branch, 32), baseItems))
+        if not picked then
+            return
+        end
+        baseBranch = picked.id
+    end
+    local wtPath, wtErr = wtMod.create(
+        sampleCwd,
+        branch,
+        baseBranch,
+        config.worktree_dir,
+        config.worktree_setup_cmd,
+        packageHome
+    )
+    if not wtPath then
+        add(out, afterglow.notify("Agent Fleet", "Could not create worktree: " .. (wtErr or "git failed"), anchor))
+        return
+    end
+    if wtErr then
+        add(out, afterglow.notify("Agent Fleet", wtErr, anchor))
+    end
+    invalidateGit(sampleCwd, false)
+    runSpawnInDir(out, anchor, wtPath, branch)
+end
+
+local function worktreeContextMenu(
+    out: { any },
+    anchor: any,
+    wtPath: string,
+    branch: string,
+    isMain: boolean,
+    paneId: number?,
+    terminal: any
+)
+    local items = {}
+    if paneId then
+        table.insert(items, { id = "focus", title = "Focus Pane" })
+    end
+    table.insert(items, { id = "spawn", title = "Spawn Agent Here…" })
+    table.insert(items, { id = "shell", title = "Open Shell Tab Here" })
+    table.insert(items, { id = "diff", title = "Show Git Diff" })
+    if not isMain then
+        table.insert(items, { separator = true })
+        table.insert(items, { id = "remove", title = "Remove Worktree…" })
+    end
+    local choice, _, fresh = awaitFresh(afterglow.menu(anchor, items), terminal)
+    if not choice then
+        return
+    end
+    if choice.id == "focus" and paneId then
+        local target = afterglow.panes(fresh, "pane", paneId)[1]
+        if target then
+            add(out, afterglow.focus(target))
+        end
+    elseif choice.id == "spawn" then
+        runSpawnInDir(out, anchor, wtPath, branch)
+    elseif choice.id == "shell" then
+        add(out, afterglow.new_tab(anchor, wtPath))
+    elseif choice.id == "diff" then
+        local fakePane = table.clone(anchor)
+        fakePane.cwd = wtPath
+        runDiff(out, fakePane, fresh)
+    elseif choice.id == "remove" then
+        local ok, msg, closeEffs = wtMod.remove(anchor, wtPath, branch, fresh)
+        appendAll(out, closeEffs)
+        if msg then
+            add(out, afterglow.notify("Agent Fleet", msg, anchor))
+        end
+        if ok then
+            invalidateGit(anchor.cwd, false)
+            redraw(out, nil)
+        end
+    end
+end
+
+local function runWorktreeManager(out: { any }, pane: any, terminal: any): string?
+    local problem = triageMod.localDirectoryProblem(pane)
+    if problem then
+        add(out, afterglow.notify("Agent Fleet", problem, pane))
+        return problem
+    end
+    local wts, err = wtMod.listWorktrees(pane.cwd)
+    if err then
+        add(out, afterglow.notify("Agent Fleet", err, pane))
+        return err
+    end
+    local items = {
+        { id = "__new__", title = "+ Create new worktree…" },
+        { id = "__fanout__", title = "⚡ Parallel fan-out across worktrees…" },
+    }
+    for idx, wt in ipairs(wts) do
+        if not wt.bare then
+            local openPanes = wtMod.panesInWorktree(terminal, wt.path)
+            local status = #openPanes > 0 and string.format("%d pane%s", #openPanes, #openPanes == 1 and "" or "s") or "idle"
+            local mainTag = wt.is_main and " [main]" or ""
+            table.insert(items, {
+                id = "wt:" .. tostring(idx),
+                title = "⎇ " .. wt.branch .. mainTag .. " · " .. status .. " · " .. st.truncate(st.basename(wt.path), 24),
+            })
+        end
+    end
+    local picked, _, fresh = awaitFresh(afterglow.select(pane, "Git Worktrees", items), terminal)
+    if not picked then
+        return nil
+    end
+    if picked.id == "__new__" then
+        createWorktreeAndSpawn(out, pane, pane.cwd)
+        return nil
+    elseif picked.id == "__fanout__" then
+        return runSpawnFanout(out, pane)
+    end
+    local idx = tonumber(string.match(picked.id, "^wt:(%d+)$") or "")
+    local wt = idx and wts[idx]
+    if not wt then
+        return nil
+    end
+    local openPanes = wtMod.panesInWorktree(fresh, wt.path)
+    local actItems = {}
+    if #openPanes > 0 then
+        table.insert(actItems, { id = "focus", title = "Focus active pane in " .. wt.branch })
+    end
+    table.insert(actItems, { id = "spawn", title = "Spawn agent in " .. wt.branch .. "…" })
+    table.insert(actItems, { id = "shell", title = "Open shell tab in " .. wt.branch })
+    table.insert(actItems, { id = "diff", title = "Review Git diff of " .. wt.branch })
+    if not wt.is_main then
+        table.insert(actItems, { id = "remove", title = "Remove worktree " .. wt.branch .. "…" })
+    end
+    local act, _, after = awaitFresh(afterglow.select(pane, "Worktree · " .. wt.branch, actItems), fresh)
+    if not act then
+        return nil
+    end
+    if act.id == "focus" and openPanes[1] then
+        add(out, afterglow.focus(openPanes[1]))
+    elseif act.id == "spawn" then
+        runSpawnInDir(out, pane, wt.path, wt.branch)
+    elseif act.id == "shell" then
+        add(out, afterglow.new_tab(pane, wt.path))
+    elseif act.id == "diff" then
+        local fake = table.clone(pane)
+        fake.cwd = wt.path
+        runDiff(out, fake, after)
+    elseif act.id == "remove" then
+        local ok, msg, closeEffs = wtMod.remove(pane, wt.path, wt.branch, after)
+        appendAll(out, closeEffs)
+        if msg then
+            add(out, afterglow.notify("Agent Fleet", msg, pane))
+        end
+        if ok then
+            invalidateGit(pane.cwd, false)
+            redraw(out, nil)
+        end
+    end
+    return nil
+end
+
+local function runGitActions(out: { any }, pane: any, terminal: any): string?
+    local problem = triageMod.localDirectoryProblem(pane)
+    if problem then
+        add(out, afterglow.notify("Agent Fleet", problem, pane))
+        return problem
+    end
+    local g = gitCache[pane.cwd]
+    local pr = lookupPr(g)
+    local items = {
+        { id = "diff", title = "Open interactive Diff & Review…" },
+        { id = "stage-all", title = "Stage all changes (git add -A)" },
+        { id = "unstage-all", title = "Unstage all changes (git reset HEAD)" },
+        { id = "commit", title = "Commit staged changes…" },
+        { id = "push", title = "Push branch to origin" },
+        { id = "pr", title = (pr and pr.status == "ok") and ("Open PR #" .. tostring(pr.number) .. " in browser") or "Create Pull Request…" },
+        { id = "send-ci", title = "Send failing CI logs to agent…" },
+        { id = "send-comments", title = "Send unresolved PR comments to agent…" },
+    }
+    local choice, _, fresh = awaitFresh(afterglow.select(pane, "Git & PR Actions", items), terminal)
+    if not choice then
+        return nil
+    end
+    local cwd = (g and g.wt_root ~= "" and g.wt_root) or pane.cwd
+    local branch = g and g.label or nil
+    if choice.id == "diff" then
+        return runDiff(out, pane, fresh)
+    elseif choice.id == "stage-all" then
+        local ok, msg = gitMod.stageAll(cwd)
+        add(out, afterglow.notify("Agent Fleet", ok and "Staged all changes" or ("Stage failed: " .. msg), pane))
+        invalidateGit(pane.cwd, false)
+    elseif choice.id == "unstage-all" then
+        local ok, msg = gitMod.unstageAll(cwd)
+        add(out, afterglow.notify("Agent Fleet", ok and "Unstaged all changes" or ("Unstage failed: " .. msg), pane))
+        invalidateGit(pane.cwd, false)
+    elseif choice.id == "commit" then
+        local ok, msg = gitMod.commitPrompt(pane, cwd)
+        if msg then
+            add(out, afterglow.notify("Agent Fleet", ok and ("Committed: " .. msg) or ("Commit failed: " .. msg), pane))
+        end
+        if ok then
+            invalidateGit(pane.cwd, true)
+        end
+    elseif choice.id == "push" then
+        local ok, msg = gitMod.pushBranch(cwd)
+        add(out, afterglow.notify("Agent Fleet", ok and "Pushed branch to origin" or ("Push failed: " .. msg), pane))
+        invalidateGit(pane.cwd, true)
+    elseif choice.id == "pr" then
+        runOpenOrCreatePr(out, pane, cwd, pr)
+    elseif choice.id == "send-ci" then
+        local effs, err = gitMod.sendGhFeedbackToPane(pane, packageAssets.gh_probe, "failed-logs", cwd, branch, nil, config.review_submit_mode)
+        appendAll(out, effs)
+        if err then
+            add(out, afterglow.notify("Agent Fleet", err, pane))
+        end
+    elseif choice.id == "send-comments" then
+        local effs, err = gitMod.sendGhFeedbackToPane(pane, packageAssets.gh_probe, "pr-comments", cwd, branch, nil, config.review_submit_mode)
+        appendAll(out, effs)
+        if err then
+            add(out, afterglow.notify("Agent Fleet", err, pane))
+        end
+    end
+    redraw(out, nil)
+    return nil
+end
+
+local function runPrFeedback(out: { any }, pane: any, terminal: any): string?
+    local problem = triageMod.localDirectoryProblem(pane)
+    if problem then
+        add(out, afterglow.notify("Agent Fleet", problem, pane))
+        return problem
+    end
+    local g = gitCache[pane.cwd]
+    local cwd = (g and g.wt_root ~= "" and g.wt_root) or pane.cwd
+    local branch = g and g.label or nil
+    local choice = afterglow.await(afterglow.select(pane, "Send GitHub PR feedback to agent", {
+        { id = "failed-logs", title = "Send failing CI check logs to agent" },
+        { id = "pr-comments", title = "Send unresolved PR review comments to agent" },
+    }))
+    if not choice then
+        return nil
+    end
+    local effs, err = gitMod.sendGhFeedbackToPane(pane, packageAssets.gh_probe, choice.id, cwd, branch, nil, config.review_submit_mode)
+    appendAll(out, effs)
+    if err then
+        add(out, afterglow.notify("Agent Fleet", err, pane))
+        return err
+    end
+    return nil
+end
+
 local function confirm(anchor: any, title: string, yes: string, terminal: any): (boolean, any)
     local choice, _, fresh = awaitFresh(afterglow.select(anchor, title, {
         { id = "yes", title = yes },
@@ -883,10 +1380,14 @@ function script.on_load(ev)
     config = normalizeConfig(ev.config or (ev.package and ev.package.config))
     lastSignalChannel = config.signal_channel
     keybinds = (type(ev.keybinds) == "table" and ev.keybinds) or { leader = "", commands = {} }
+    packageAssets = (ev.package and type(ev.package.assets) == "table") and ev.package.assets or {}
+    packageHome = (ev.package and type(ev.package.home) == "string") and ev.package.home or ""
     persisted = (ev.storage and type(ev.storage.value) == "table") and ev.storage.value or {}
     stateRevision = (ev.storage and ev.storage.revision) or 0
 
     sidebarEnabled = restoredToggle("sidebar")
+    sidebarMode = restoredSidebarMode()
+    inspectorEnabled = restoredToggle("inspector")
     topbarEnabled = restoredToggle("topbar")
     footerEnabled = restoredToggle("footer")
     headersEnabled = restoredToggle("pane_headers")
@@ -897,7 +1398,6 @@ function script.on_load(ev)
     end
     st.restoreSubagents(panesMeta, persisted.subagents, ev.terminal, tick)
 
-    -- The tick first: everything else waits for it.
     local out = {}
     add(out, afterglow.timer("tick", 1000, 1000))
     flush(out, ev.terminal)
@@ -911,6 +1411,8 @@ end
 
 function script.on_unload(ev)
     persisted.toggles = togglesNow()
+    persisted.sidebar_mode = sidebarMode
+    persisted.sidebar_mode_config = config.sidebar_mode
     local under: { [string]: boolean } = {}
     for _, name in ipairs(ToggleNames) do
         under[name] = config[name]
@@ -924,13 +1426,22 @@ function script.on_config_changed(ev)
     local prev = config
     if type(ev.config) == "table" then
         config = normalizeConfig(ev.config)
+        installedAgentsCache = nil
     end
     if type(ev.keybinds) == "table" then
         keybinds = ev.keybinds
     end
-    -- A changed option wins over the toggles of the windows.
     if config.sidebar ~= prev.sidebar then
         setDock("sidebar", ev.terminal, nil, config.sidebar)
+    end
+    if config.sidebar_mode ~= prev.sidebar_mode then
+        sidebarMode = config.sidebar_mode
+    end
+    if config.inspector ~= prev.inspector then
+        setDock("inspector", ev.terminal, nil, config.inspector)
+    end
+    if config.inspector_tab ~= prev.inspector_tab then
+        windowInspectorTab = {}
     end
     if config.topbar ~= prev.topbar then
         setDock("topbar", ev.terminal, nil, config.topbar)
@@ -944,9 +1455,15 @@ function script.on_config_changed(ev)
     if not config.subagent_scan then
         subscanQueue = {}
     end
-    if config.git ~= prev.git or config.ports ~= prev.ports or config.subagent_scan ~= prev.subagent_scan then
+    if config.git ~= prev.git or config.ports ~= prev.ports or config.subagent_scan ~= prev.subagent_scan or config.pr_status ~= prev.pr_status then
         backoffUntil = {}
         failures = {}
+        ghMissing = false
+    end
+    if config.diff_base ~= prev.diff_base then
+        for _, g in pairs(gitCache) do
+            g.tick = -999
+        end
     end
     local out = {}
     flush(out, ev.terminal)
@@ -975,16 +1492,12 @@ function script.on_mux_changed(ev)
 end
 
 function script.on_overview_changed(ev)
-    -- Only the overview that the fleet's key mode drives is the fleet's.
     if not ev.open and overviewState.active and overviewState.window_id == ev.window then
         overviewMod.reset(overviewState)
     end
     return redraw({}, ev.terminal)
 end
 
--- The key mode of the fleet ended without its own end_key_mode: the end key,
--- an error, the overview that closed, a key mode in another window, or the
--- window that closed. Each mode of that window ends.
 function script.on_key_mode_ended(ev)
     if menuState.window_id == ev.window then
         fleetMenu.close(menuState)
@@ -1001,7 +1514,6 @@ end
 function script.on_pane_created(ev)
     local initialState, initialText = st.initialPaneState(ev.pane)
     local _, resolved = st.setState(panesMeta, ev.pane.id, initialState, initialText, tick, ev.pane.focused, "agent")
-    -- A new pane has no signal yet: it needs one only for a state other than idle.
     if resolved == "idle" then
         lastSignal[ev.pane.id] = 0
     end
@@ -1017,7 +1529,6 @@ function script.on_pane_closed(ev)
     if triage.current_pane == id then
         triage.current_pane = nil
     end
-    -- The menu acts on its pane: it ends with it.
     if menuState.active and menuState.pane_id == id then
         fleetMenu.close(menuState)
         add(out, afterglow.end_key_mode())
@@ -1037,10 +1548,13 @@ function script.on_focus(ev)
     local meta = panesMeta[ev.pane.id]
     if meta then
         meta.unread = false
-        -- The user saw what a shell event said (an exit status, a bell).
         if meta.source == "shell" and (meta.state == "error" or meta.state == "blocked" or meta.state == "done") then
             st.setState(panesMeta, ev.pane.id, "idle", nil, tick, true, "shell")
         end
+    end
+    -- Reset inspector scroll when switching to a pane with a different cwd.
+    if ev.pane and ev.pane.window then
+        inspectorScroll[ev.pane.window] = 0
     end
     return redraw({}, ev.terminal, true)
 end
@@ -1049,7 +1563,6 @@ function script.on_title(ev)
     return redraw({}, ev.terminal)
 end
 
--- A new state of a pane: its pulse, its signal and its docks.
 local function stateChanged(ev: any, changed: boolean, nextState: st.AgentState): { any }
     local out = {}
     if changed then
@@ -1064,13 +1577,14 @@ function script.on_status(ev)
         return nil
     end
     local changed, nextState = st.setState(panesMeta, ev.pane.id, state, ev.text, tick, ev.pane.focused, "agent")
+    if state == "done" and ev.pane and ev.pane.cwd then
+        invalidateGit(ev.pane.cwd, false)
+    end
     return stateChanged(ev, changed, nextState)
 end
 
 function script.on_command_started(ev)
     local entry = st.ensure(panesMeta, ev.pane.id, tick)
-    -- An agent's own blocked or error state stays. An interactive program
-    -- (an agent, a shell, an editor) does not make the pane "working".
     local agentAttention = entry.source == "agent" and (entry.state == "blocked" or entry.state == "error")
     if not agentAttention and not st.isInteractiveCommand(ev.command) then
         local changed, nextState = st.setState(panesMeta, ev.pane.id, "working", ev.command, tick, ev.pane.focused, "shell")
@@ -1080,10 +1594,11 @@ function script.on_command_started(ev)
 end
 
 function script.on_command_finished(ev)
-    if ev.pane.cwd and gitCache[ev.pane.cwd] then
-        gitCache[ev.pane.cwd].tick = -999
+    if ev.pane.cwd then
+        local cmd = string.lower(ev.command or "")
+        local touchPr = string.find(cmd, "gh%s+pr") ~= nil or string.find(cmd, "git%s+push") ~= nil
+        invalidateGit(ev.pane.cwd, touchPr)
     end
-    -- The agent of the pane ended: its subagents end with it.
     if st.isInteractiveCommand(ev.command) then
         st.finishActiveSubagents(panesMeta, ev.pane.id, "idle", nil, tick)
         jobs["subscan:" .. tostring(ev.pane.id)] = nil
@@ -1117,6 +1632,9 @@ function script.on_user_var(ev)
         entry.agent = st.cleanText(value, 64)
     elseif ev.name == "agent_pr" then
         entry.pr = st.cleanText(value, 32)
+        if ev.pane and ev.pane.cwd then
+            invalidateGit(ev.pane.cwd, true)
+        end
     elseif ev.name == "agent_port" then
         entry.port = string.match(value, "^%d%d?%d?%d?%d?$") or ""
     elseif ev.name == "agent_progress" then
@@ -1136,17 +1654,32 @@ function script.on_user_var(ev)
     return redraw({}, ev.terminal)
 end
 
--- Removes the Git results of directories that no pane shows.
-local function pruneGitCache(terminal: any)
-    local used: { [string]: boolean } = {}
+local function pruneGitAndPrCache(terminal: any)
+    local usedCwd: { [string]: boolean } = {}
+    local usedPr: { [string]: boolean } = {}
     for _, pane in ipairs(terminal.panes) do
         if pane.cwd then
-            used[pane.cwd] = true
+            usedCwd[pane.cwd] = true
+            local g = gitCache[pane.cwd]
+            if g then
+                if g.wt_root ~= "" then
+                    usedCwd[g.wt_root] = true
+                end
+                local key = prKeyFor(g)
+                if key then
+                    usedPr[key] = true
+                end
+            end
         end
     end
     for cwd in pairs(gitCache) do
-        if not used[cwd] then
+        if not usedCwd[cwd] then
             gitCache[cwd] = nil
+        end
+    end
+    for key in pairs(prCache) do
+        if not usedPr[key] then
+            prCache[key] = nil
         end
     end
 end
@@ -1154,15 +1687,11 @@ end
 function script.on_timer(ev)
     if ev.name == "draw" then
         local out = {}
-        -- No change in the last interval: the timer stops until the next one.
         if not dirty then
             stopDraw(out)
             return out
         end
         drawArmedTick = tick
-        -- Docks that the budget holds back keep the timer: its calls cost no
-        -- budget, and a later call sends them when the budget has room. A
-        -- cancel now would need a new timer, an effect, at the next event.
         flush(out, ev.terminal)
         return out
     end
@@ -1172,9 +1701,8 @@ function script.on_timer(ev)
         spentEffects = { 0, spentEffects[1] }
         spentDocks = { 0, spentDocks[1] }
         st.expireSubagents(panesMeta, tick)
-        pruneGitCache(ev.terminal)
+        pruneGitAndPrCache(ev.terminal)
         local out = {}
-        -- A save whose result the host dropped: a change that waited for it saves now.
         if saveInFlightTick ~= nil and tick - saveInFlightTick >= SaveLostTicks then
             saveInFlightTick = nil
             if savePending then
@@ -1184,6 +1712,7 @@ function script.on_timer(ev)
         end
         flush(out, ev.terminal)
         maybeStartGit(out, ev.terminal)
+        maybeStartGh(out, ev.terminal)
         maybePollPorts(out)
         maybeScanSubagents(out, ev.terminal, false)
         if dirty then
@@ -1197,7 +1726,22 @@ end
 function script.on_result(ev)
     local out = {}
     local id = ev.request_id or ""
-    if id == "git-branch" then
+    if id == "git-probe" then
+        jobEnded("git", ev.ok, config.git_refresh_seconds)
+        local cwd = gitJobCwd
+        gitJobCwd = nil
+        if cwd then
+            if ev.ok and ev.data and type(ev.data.stdout) == "string" then
+                local parsed = gitMod.parseGitProbe(ev.data.stdout, tick)
+                gitCache[cwd] = parsed
+                if parsed.is_repo and parsed.wt_root ~= "" and parsed.wt_root ~= cwd then
+                    gitCache[parsed.wt_root] = parsed
+                end
+            else
+                gitCache[cwd] = gitMod.emptyGitInfo(tick)
+            end
+        end
+    elseif id == "git-branch" then
         jobEnded("git", ev.ok or (ev.error and ev.error.code == "process_failed") or false, 15)
         local cwd = gitJobCwd
         gitJobCwd = nil
@@ -1206,13 +1750,17 @@ function script.on_result(ev)
             if ev.ok and ev.data and type(ev.data.stdout) == "string" then
                 branch = st.cleanText(string.match(ev.data.stdout, "^%s*(.-)%s*$") or "", 128)
             end
-            gitCache[cwd] = { label = branch, stat = "", tick = tick }
-            -- The size of the change, for the +N -N of the sidebar. No external
-            -- diff or text conversion that the repository's configuration names runs.
+            local info = gitMod.emptyGitInfo(tick)
+            info.is_repo = branch ~= ""
+            info.label = branch
+            info.wt_root = cwd
+            info.repo_root = cwd
+            info.repo_name = st.basename(cwd)
+            gitCache[cwd] = info
             if branch ~= "" then
                 local effect = afterglow.exec(
                     "git-stat",
-                    gitCommand(cwd, { "diff", "--no-ext-diff", "--no-textconv", "--shortstat" }),
+                    gitMod.gitCommand(cwd, { "diff", "--no-ext-diff", "--no-textconv", "--shortstat" }),
                     { timeout_ms = 1500, max_bytes = 4096 }
                 )
                 if addBackground(out, effect) then
@@ -1228,6 +1776,17 @@ function script.on_result(ev)
         if cwd and gitCache[cwd] then
             gitCache[cwd].stat = (ev.ok and ev.data) and parseShortStat(ev.data.stdout) or ""
         end
+    elseif id == "gh-status" then
+        jobEnded("gh", ev.ok, config.pr_refresh_seconds)
+        local key = ghJobKey
+        ghJobKey = nil
+        if key and ev.ok and ev.data and type(ev.data.stdout) == "string" then
+            local parsed = gitMod.parseGhProbe(ev.data.stdout, tick)
+            if parsed.status == "nogh" then
+                ghMissing = true
+            end
+            prCache[key] = parsed
+        end
     elseif id == "ports-ss" then
         jobEnded("ports", ev.ok, config.port_poll_seconds)
         applyDetectedPorts(ev.terminal, ev.ok and ev.data and ev.data.stdout or nil)
@@ -1237,9 +1796,6 @@ function script.on_result(ev)
             stateRevision = ev.data.revision
             saveRetries = 0
         elseif not ev.ok then
-            -- Another write came first: read the revision, then write again.
-            -- Another failure gives up after MaxSaveRetries, and the next
-            -- change of a toggle saves again.
             if saveRetries < MaxSaveRetries and add(out, afterglow.request("state-read", afterglow.state_read())) then
                 savePending = true
                 saveRetries += 1
@@ -1259,7 +1815,6 @@ function script.on_result(ev)
         if ev.ok and ev.data and type(ev.data.revision) == "number" then
             stateRevision = ev.data.revision
         end
-        -- A read that failed gives the save up, as a write that failed does.
         if savePending and ev.ok then
             savePending = false
             saveToggles(out, true)
@@ -1275,7 +1830,6 @@ function script.on_result(ev)
         end
         jobEnded("subscan:" .. tostring(pid), true, 0)
         if not ev.ok then
-            -- A refusal holds for every pane: all scans wait. A pane that closed refuses nothing.
             if not (ev.error and ev.error.code == "no_pane") then
                 jobEnded("subscan", false, config.subagent_scan_seconds)
             end
@@ -1300,6 +1854,9 @@ function script.on_dock_layout(ev)
         if ev.dock == "fleet_sidebar" and sidebarWidths[ev.window] ~= ev.cols then
             sidebarWidths[ev.window] = ev.cols
             return redraw({}, ev.terminal, true)
+        elseif ev.dock == "fleet_inspector" and inspectorWidths[ev.window] ~= ev.cols then
+            inspectorWidths[ev.window] = ev.cols
+            return redraw({}, ev.terminal, true)
         elseif ev.dock == "fleet_topbar" and topbarWidths[ev.window] ~= ev.cols then
             topbarWidths[ev.window] = ev.cols
             return redraw({}, ev.terminal, true)
@@ -1321,13 +1878,20 @@ function script.on_dock_hover(ev)
 end
 
 function script.on_dock_wheel(ev)
-    if ev.dock == "fleet_sidebar" and ev.scope == "window" then
+    if ev.scope == "window" and ev.dock == "fleet_sidebar" then
         local cur = sidebarScroll[ev.window] or 0
-        -- The sidebar's build keeps the offset within the rows that can scroll.
         if ev.direction == "down" then
             sidebarScroll[ev.window] = cur + ev.steps
         elseif ev.direction == "up" then
             sidebarScroll[ev.window] = math.max(0, cur - ev.steps)
+        end
+        return redraw({}, ev.terminal, true)
+    elseif ev.scope == "window" and ev.dock == "fleet_inspector" then
+        local cur = inspectorScroll[ev.window] or 0
+        if ev.direction == "down" then
+            inspectorScroll[ev.window] = cur + ev.steps
+        elseif ev.direction == "up" then
+            inspectorScroll[ev.window] = math.max(0, cur - ev.steps)
         end
         return redraw({}, ev.terminal, true)
     end
@@ -1335,7 +1899,6 @@ function script.on_dock_wheel(ev)
 end
 
 function script.on_dock_drag(ev)
-    -- A pane row dropped on another pane row moves the pane beside that pane.
     if ev.dock == "fleet_sidebar" and ev.scope == "window" and ev.phase == "end" and ev.item and ev.over then
         local srcId = tonumber(string.match(ev.item, "^pane:(%d+)$") or "")
         local dstId = tonumber(string.match(ev.over, "^pane:(%d+)$") or "")
@@ -1346,22 +1909,18 @@ function script.on_dock_drag(ev)
     return nil
 end
 
-local function diffOrNotice(pane: any): any
-    local overlay, problem = triageMod.diffOverlay(pane)
-    return overlay or afterglow.notify("Agent Fleet", problem or "No diff", pane)
-end
-
--- The first key chord of a command of the fleet, as the hint of its menu item.
 local function commandKey(command: string): string?
     local chords = keybinds.commands[command]
     return if type(chords) == "table" and type(chords[1]) == "string" then chords[1] else nil
 end
 
--- The menu of a pane's row: the host's context menu, at the click.
 local function paneContextMenu(anchor: any, targetPane: any, terminal: any): { any }?
     local items = {
         { id = "focus", title = "Focus Pane" },
-        { id = "diff", title = "Show Git Diff", shortcut = commandKey("diff") },
+        { id = "diff", title = "Show Git Diff & Review", shortcut = commandKey("diff") },
+        { id = "git-actions", title = "Git & PR Actions…" },
+        { id = "worktrees", title = "Manage Git Worktrees…" },
+        { id = "pr-feedback", title = "Send PR / CI Feedback to Agent…" },
         { separator = true },
         { id = "interrupt", title = "Interrupt the Agent (Ctrl+C)…" },
         { id = "new-tab", title = "Move to a New Tab" },
@@ -1378,7 +1937,6 @@ local function paneContextMenu(anchor: any, targetPane: any, terminal: any): { a
     if not choice then
         return nil
     end
-    -- The pane can have closed while the menu was open.
     local target = afterglow.panes(fresh, "pane", targetPane.id)[1]
     if not target then
         return nil
@@ -1387,9 +1945,14 @@ local function paneContextMenu(anchor: any, targetPane: any, terminal: any): { a
     if choice.id == "focus" then
         add(out, afterglow.focus(target))
     elseif choice.id == "diff" then
-        add(out, diffOrNotice(target))
+        runDiff(out, target, fresh)
+    elseif choice.id == "git-actions" then
+        runGitActions(out, target, fresh)
+    elseif choice.id == "worktrees" then
+        runWorktreeManager(out, target, fresh)
+    elseif choice.id == "pr-feedback" then
+        runPrFeedback(out, target, fresh)
     elseif choice.id == "interrupt" then
-        -- Ctrl+C stops the agent's work: as a close, it asks first.
         local agreed, after = confirm(anchor, "Interrupt the agent in " .. label .. "?", "Interrupt", fresh)
         if agreed and afterglow.panes(after, "pane", target.id)[1] then
             add(out, afterglow.send_text(target, "\x03"))
@@ -1402,9 +1965,7 @@ local function paneContextMenu(anchor: any, targetPane: any, terminal: any): { a
         st.clearSubagents(panesMeta, target.id, false)
         redraw(out, fresh, true)
     elseif choice.id == "close" then
-        -- As a middle click: the pane's program ends with it.
         local agreed, after = confirm(anchor, "Close the pane " .. label .. "?", "Close pane", fresh)
-        -- The pane can have closed while the dialog was open.
         if agreed and afterglow.panes(after, "pane", target.id)[1] then
             add(out, afterglow.close(target.id))
         end
@@ -1432,12 +1993,60 @@ local function muxContextMenu(anchor: any, sessName: string, terminal: any): any
             return afterglow.mux_rename(sessName, newName)
         end
     elseif choice.id == "kill" then
-        -- As a middle click: the programs of the session end with it.
         if confirm(anchor, "End the session " .. name .. "?", "End session", fresh) then
             return afterglow.mux_kill(sessName)
         end
     end
     return nil
+end
+
+local function inspectorFileContextMenu(
+    out: { any },
+    anchor: any,
+    fileRef: { entry: gitMod.FileEntry, scope: string, cwd: string },
+    terminal: any
+)
+    local entry = fileRef.entry
+    local items = {
+        { id = "diff", title = "Open Diff for " .. st.truncate(st.basename(entry.path), 36) },
+    }
+    if entry.stage == "S" then
+        table.insert(items, { id = "unstage", title = "Unstage File" })
+    elseif entry.stage == "U" or entry.stage == "?" then
+        table.insert(items, { id = "stage", title = "Stage File" })
+        table.insert(items, { id = "discard", title = entry.stage == "?" and "Delete Untracked File…" or "Discard Unstaged Changes…" })
+    end
+    table.insert(items, { separator = true })
+    table.insert(items, { id = "copy", title = "Copy Relative Path" })
+
+    local choice, _, fresh = awaitFresh(afterglow.menu(anchor, items), terminal)
+    if not choice then
+        return
+    end
+    if choice.id == "diff" then
+        runDiff(out, anchor, fresh, fileRef.scope, entry.path)
+    elseif choice.id == "stage" then
+        local ok, msg = gitMod.stageFile(fileRef.cwd, entry.path)
+        add(out, afterglow.notify("Agent Fleet", ok and ("Staged " .. entry.path) or ("Stage failed: " .. msg), anchor))
+        invalidateGit(anchor.cwd, false)
+        redraw(out, nil)
+    elseif choice.id == "unstage" then
+        local ok, msg = gitMod.unstageFile(fileRef.cwd, entry.path)
+        add(out, afterglow.notify("Agent Fleet", ok and ("Unstaged " .. entry.path) or ("Unstage failed: " .. msg), anchor))
+        invalidateGit(anchor.cwd, false)
+        redraw(out, nil)
+    elseif choice.id == "discard" then
+        local ok, msg = gitMod.discardFile(anchor, fileRef.cwd, entry.path, entry.stage == "?")
+        if msg then
+            add(out, afterglow.notify("Agent Fleet", ok and ("Updated " .. entry.path) or msg, anchor))
+        end
+        if ok then
+            invalidateGit(anchor.cwd, false)
+            redraw(out, nil)
+        end
+    elseif choice.id == "copy" then
+        add(out, afterglow.copy(entry.path))
+    end
 end
 
 function script.on_dock_click(ev)
@@ -1446,42 +2055,74 @@ function script.on_dock_click(ev)
         return nil
     end
 
-    -- The items of a pane's header
+    -- Pane header clicks
     if ev.dock == "fleet_pane" and ev.scope == "pane" and ev.pane then
         if item == "focus" then
             return afterglow.focus(ev.pane)
         elseif item == "diff" then
-            return diffOrNotice(ev.pane)
+            local out = {}
+            runDiff(out, ev.pane, ev.terminal)
+            return out
         elseif item == "close" then
             return afterglow.close(ev.pane)
         end
         return nil
     end
 
-    -- The items of the window docks: the sidebar, the top bar and the footer
     local out = {}
     local function leaveModes()
         if endModes() then
             add(out, afterglow.end_key_mode())
         end
     end
+
     if item == "open_menu" and ev.pane then
         leaveModes()
         appendAll(out, fleetMenu.open(menuState, ev.pane))
         return redraw(out, ev.terminal, true)
     elseif item == "open_diff" and ev.pane then
-        leaveModes()
-        add(out, diffOrNotice(ev.pane))
-        return redraw(out, ev.terminal, true)
-    elseif item == "toggle_sidebar" or item == "hide_sidebar" or item == "hide_footer" then
+        if endModes() then
+            afterglow.await(afterglow.end_key_mode())
+        end
+        runDiff(out, ev.pane, ev.terminal)
+        return out
+    elseif item == "open_worktrees" and ev.pane then
+        if endModes() then
+            afterglow.await(afterglow.end_key_mode())
+        end
+        runWorktreeManager(out, ev.pane, ev.terminal)
+        return out
+    elseif item == "open_git_actions" and ev.pane then
+        if endModes() then
+            afterglow.await(afterglow.end_key_mode())
+        end
+        runGitActions(out, ev.pane, ev.terminal)
+        return out
+    elseif item == "open_pr_feedback" and ev.pane then
+        if endModes() then
+            afterglow.await(afterglow.end_key_mode())
+        end
+        runPrFeedback(out, ev.pane, ev.terminal)
+        return out
+    elseif item == "toggle_sidebar" or item == "hide_sidebar" or item == "toggle_inspector" or item == "hide_inspector" or item == "hide_footer" then
         leaveModes()
         if item == "toggle_sidebar" then
             setDock("sidebar", ev.terminal, ev.window, nil)
         elseif item == "hide_sidebar" then
             setDock("sidebar", ev.terminal, ev.window, false)
+        elseif item == "toggle_inspector" then
+            setDock("inspector", ev.terminal, ev.window, nil)
+        elseif item == "hide_inspector" then
+            setDock("inspector", ev.terminal, ev.window, false)
         else
             setDock("footer", ev.terminal, ev.window, false)
         end
+        saveToggles(out)
+        return redraw(out, ev.terminal, true)
+    elseif item == "toggle_sidebar_mode" then
+        leaveModes()
+        sidebarMode = sidebarMode == "worktree" and "window" or "worktree"
+        sidebarScroll[ev.window] = 0
         saveToggles(out)
         return redraw(out, ev.terminal, true)
     elseif item == "new_tab" and ev.pane then
@@ -1492,6 +2133,12 @@ function script.on_dock_click(ev)
         end
         runSpawn(out, ev.pane)
         return out
+    elseif item == "spawn_fanout" and ev.pane then
+        if endModes() then
+            afterglow.await(afterglow.end_key_mode())
+        end
+        runSpawnFanout(out, ev.pane)
+        return out
     elseif item == "next_attention" then
         leaveModes()
         appendAll(out, (jumpAttentionOrAttach(ev.terminal, false)))
@@ -1500,7 +2147,6 @@ function script.on_dock_click(ev)
         local wasMenu = menuState.active
         fleetMenu.close(menuState)
         local effects, jumped = jumpAttentionOrAttach(ev.terminal, true)
-        -- The triage takes over the menu's key mode, else the menu's ends.
         if wasMenu and not (jumped and triage.active) then
             add(out, afterglow.end_key_mode())
         end
@@ -1525,7 +2171,176 @@ function script.on_dock_click(ev)
         return redraw(out, freshTerm, true)
     end
 
-    -- A pane or a subagent in the sidebar: "pane:<id>" or "sub:<pane id>:<handle>"
+    -- Right inspector actions
+    local inspTab = string.match(item, "^insp_tab:(%a+)$")
+    if inspTab and (inspTab == "changes" or inspTab == "pr" or inspTab == "worktrees") then
+        windowInspectorTab[ev.window] = inspTab
+        inspectorScroll[ev.window] = 0
+        if inspTab == "pr" and ev.pane and ev.pane.cwd then
+            maybeStartGh(out, ev.terminal)
+        end
+        return redraw(out, ev.terminal, true)
+    end
+    local inspScope = string.match(item, "^insp_scope:(%a+)$")
+    if inspScope and (inspScope == "working" or inspScope == "branch") then
+        windowInspectorScope[ev.window] = inspScope
+        inspectorScroll[ev.window] = 0
+        return redraw(out, ev.terminal, true)
+    end
+    if item == "insp_refresh" then
+        ghMissing = false
+        backoffUntil = {}
+        failures = {}
+        if ev.pane and ev.pane.cwd then
+            invalidateGit(ev.pane.cwd, true)
+        end
+        maybeStartGit(out, ev.terminal)
+        maybeStartGh(out, ev.terminal)
+        return redraw(out, ev.terminal, true)
+    elseif item == "git_stage_all" and ev.pane and ev.pane.cwd then
+        local ok, msg = gitMod.stageAll(ev.pane.cwd)
+        add(out, afterglow.notify("Agent Fleet", ok and "Staged all changes" or ("Stage failed: " .. msg), ev.pane))
+        invalidateGit(ev.pane.cwd, false)
+        return redraw(out, nil)
+    elseif item == "git_commit" and ev.pane and ev.pane.cwd then
+        local ok, msg = gitMod.commitPrompt(ev.pane, ev.pane.cwd)
+        if msg then
+            add(out, afterglow.notify("Agent Fleet", ok and ("Committed: " .. msg) or ("Commit failed: " .. msg), ev.pane))
+        end
+        if ok then
+            invalidateGit(ev.pane.cwd, true)
+        end
+        return redraw(out, nil)
+    elseif item == "git_push" and ev.pane and ev.pane.cwd then
+        local ok, msg = gitMod.pushBranch(ev.pane.cwd)
+        add(out, afterglow.notify("Agent Fleet", ok and "Pushed branch to origin" or ("Push failed: " .. msg), ev.pane))
+        invalidateGit(ev.pane.cwd, true)
+        return redraw(out, nil)
+    elseif (item == "insp_pr_open" or item == "insp_pr_create") and ev.pane and ev.pane.cwd then
+        local g = gitCache[ev.pane.cwd]
+        local cwd = (g and g.wt_root ~= "" and g.wt_root) or ev.pane.cwd
+        runOpenOrCreatePr(out, ev.pane, cwd, lookupPr(g))
+        return redraw(out, nil)
+    elseif item == "insp_send_ci" and ev.pane and ev.pane.cwd then
+        local g = gitCache[ev.pane.cwd]
+        local cwd = (g and g.wt_root ~= "" and g.wt_root) or ev.pane.cwd
+        local effs, err = gitMod.sendGhFeedbackToPane(ev.pane, packageAssets.gh_probe, "failed-logs", cwd, g and g.label or nil, nil, config.review_submit_mode)
+        appendAll(out, effs)
+        if err then
+            add(out, afterglow.notify("Agent Fleet", err, ev.pane))
+        end
+        return out
+    elseif item == "insp_send_comments" and ev.pane and ev.pane.cwd then
+        local g = gitCache[ev.pane.cwd]
+        local cwd = (g and g.wt_root ~= "" and g.wt_root) or ev.pane.cwd
+        local effs, err = gitMod.sendGhFeedbackToPane(ev.pane, packageAssets.gh_probe, "pr-comments", cwd, g and g.label or nil, nil, config.review_submit_mode)
+        appendAll(out, effs)
+        if err then
+            add(out, afterglow.notify("Agent Fleet", err, ev.pane))
+        end
+        return out
+    elseif item == "insp_wt_new" and ev.pane and ev.pane.cwd then
+        createWorktreeAndSpawn(out, ev.pane, ev.pane.cwd)
+        return out
+    end
+
+    -- Inspector file, check, and worktree rows
+    local irefs = inspectorRefsByWin[ev.window]
+    if irefs and ev.pane then
+        local fIdx = tonumber(string.match(item, "^ifile:(%d+)$") or "")
+        if fIdx and irefs.files[fIdx] then
+            local fref = irefs.files[fIdx]
+            if ev.button == "right" then
+                inspectorFileContextMenu(out, ev.pane, fref, ev.terminal)
+                return out
+            end
+            runDiff(out, ev.pane, ev.terminal, fref.scope, fref.entry.path)
+            return out
+        end
+        local cIdx = tonumber(string.match(item, "^ichk:(%d+)$") or "")
+        if cIdx and irefs.checks[cIdx] then
+            local chk = irefs.checks[cIdx]
+            local g = ev.pane.cwd and gitCache[ev.pane.cwd] or nil
+            local cwd = (g and g.wt_root ~= "" and g.wt_root) or ev.pane.cwd
+            if ev.button == "right" then
+                local mItems = {}
+                if chk.bucket == "fail" then
+                    table.insert(mItems, { id = "send-logs", title = "Send Failure Logs to Agent" })
+                end
+                if chk.url ~= "" then
+                    table.insert(mItems, { id = "open", title = "Open Check in Browser" })
+                end
+                if #mItems > 0 then
+                    local ch = afterglow.await(afterglow.menu(ev.pane, mItems))
+                    if ch and ch.id == "send-logs" then
+                        local effs, err = gitMod.sendGhFeedbackToPane(ev.pane, packageAssets.gh_probe, "failed-logs", cwd, g and g.label or nil, chk.name, config.review_submit_mode)
+                        appendAll(out, effs)
+                        if err then
+                            add(out, afterglow.notify("Agent Fleet", err, ev.pane))
+                        end
+                    elseif ch and ch.id == "open" then
+                        add(out, afterglow.open_url(chk.url))
+                    end
+                end
+                return out
+            end
+            if chk.bucket == "fail" then
+                local effs, err = gitMod.sendGhFeedbackToPane(ev.pane, packageAssets.gh_probe, "failed-logs", cwd, g and g.label or nil, chk.name, config.review_submit_mode)
+                appendAll(out, effs)
+                if err then
+                    add(out, afterglow.notify("Agent Fleet", err, ev.pane))
+                end
+                return out
+            elseif chk.url ~= "" then
+                return afterglow.open_url(chk.url)
+            end
+            return nil
+        end
+        local wIdx = tonumber(string.match(item, "^iwt:(%d+)$") or "")
+        if wIdx and irefs.worktrees[wIdx] then
+            local wref = irefs.worktrees[wIdx]
+            if ev.button == "right" then
+                worktreeContextMenu(out, ev.pane, wref.entry.path, wref.entry.branch, wref.entry.is_main, wref.pane_id, ev.terminal)
+                return out
+            end
+            if wref.pane_id then
+                local target = afterglow.panes(ev.terminal, "pane", wref.pane_id)[1]
+                if target then
+                    return afterglow.focus(target)
+                end
+            end
+            runSpawnInDir(out, ev.pane, wref.entry.path, wref.entry.branch)
+            return out
+        end
+    end
+
+    -- Left sidebar worktree and repo-add rows
+    local srefs = sidebarRefsByWin[ev.window]
+    if srefs and ev.pane then
+        local wtH = tonumber(string.match(item, "^wt:(%d+)$") or "")
+        if wtH and srefs.worktrees[wtH] then
+            local w = srefs.worktrees[wtH]
+            if ev.button == "right" then
+                worktreeContextMenu(out, ev.pane, w.path, w.branch, w.is_main, w.pane_id, ev.terminal)
+                return out
+            end
+            if w.pane_id then
+                local target = afterglow.panes(ev.terminal, "pane", w.pane_id)[1]
+                if target then
+                    return afterglow.focus(target)
+                end
+            end
+            runSpawnInDir(out, ev.pane, w.path, w.branch)
+            return out
+        end
+        local repoH = tonumber(string.match(item, "^repo_wt:(%d+)$") or "")
+        if repoH and srefs.repos[repoH] then
+            createWorktreeAndSpawn(out, ev.pane, srefs.repos[repoH].sample_cwd)
+            return out
+        end
+    end
+
+    -- A pane or a subagent in the sidebar
     local paneIdStr = string.match(item, "^pane:(%d+)$") or string.match(item, "^sub:(%d+):%d+$")
     if paneIdStr then
         local paneId = tonumber(paneIdStr)
@@ -1539,7 +2354,6 @@ function script.on_dock_click(ev)
             end
             local label = st.truncate(st.paneLabel(target, panesMeta[target.id], ev.terminal), 48)
             local agreed, fresh = confirm(ev.pane, "Close the pane " .. label .. "?", "Close pane", ev.terminal)
-            -- The pane can have closed while the dialog was open.
             if agreed and afterglow.panes(fresh, "pane", target.id)[1] then
                 return afterglow.close(target.id)
             end
@@ -1558,7 +2372,7 @@ function script.on_dock_click(ev)
         return afterglow.focus(target)
     end
 
-    -- A tab in the top bar: "tab:<tab id>"
+    -- A tab in the top bar
     local tabId = tonumber(string.match(item, "^tab:(%d+)$") or "")
     if tabId then
         for _, tab in ipairs(ev.terminal.tabs) do
@@ -1582,7 +2396,7 @@ function script.on_dock_click(ev)
         return nil
     end
 
-    -- A detached mux session in the sidebar: "mux:<handle>"
+    -- A detached mux session in the sidebar
     local sess = st.muxByHandle(muxSessions, tonumber(string.match(item, "^mux:(%d+)$") or ""))
     if sess then
         local name = sess.name
@@ -1612,6 +2426,15 @@ local function menuKey(ev: any): { any }
     fleetMenu.close(menuState)
     local out = {}
 
+    local function leaveAndFlush(freshTerm: any): any
+        local pre = {}
+        flush(pre, freshTerm, 16)
+        if #pre > 0 then
+            afterglow.await_all(pre)
+        end
+        return freshTerm
+    end
+
     if action == "triage" then
         local effects, jumped = jumpAttentionOrAttach(ev.terminal, true)
         if not (jumped and triage.active) then
@@ -1628,28 +2451,45 @@ local function menuKey(ev: any): { any }
         local effects, freshTerm = overviewMod.open(overviewState, pane, fresh, keybinds, config)
         appendAll(out, effects)
         return redraw(out, freshTerm or fresh, true)
-    elseif action == "spawn" and target then
+    elseif (action == "spawn" or action == "spawn-fanout" or action == "worktrees" or action == "git-actions" or action == "pr-feedback" or action == "diff") and target then
         local _, _, fresh = awaitFresh(afterglow.end_key_mode(), ev.terminal)
-        -- The docks lose the menu before the dialogs open.
-        local pre = {}
-        flush(pre, fresh, 16)
-        if #pre > 0 then
-            afterglow.await_all(pre)
-        end
+        leaveAndFlush(fresh)
         local pane = afterglow.panes(fresh, "pane", target.id)[1]
         if pane then
-            runSpawn(out, pane)
+            if action == "spawn" then
+                runSpawn(out, pane)
+            elseif action == "spawn-fanout" then
+                runSpawnFanout(out, pane)
+            elseif action == "worktrees" then
+                runWorktreeManager(out, pane, fresh)
+            elseif action == "git-actions" then
+                runGitActions(out, pane, fresh)
+            elseif action == "pr-feedback" then
+                runPrFeedback(out, pane, fresh)
+            elseif action == "diff" then
+                runDiff(out, pane, fresh)
+            end
         end
         return out
-    elseif action == "toggle-sidebar" or action == "toggle-footer" or action == "toggle-topbar" or action == "toggle-headers" then
-        local dockName = ({ ["toggle-sidebar"] = "sidebar", ["toggle-footer"] = "footer", ["toggle-topbar"] = "topbar", ["toggle-headers"] = "pane_headers" })[action]
+    elseif action == "toggle-sidebar" or action == "toggle-inspector" or action == "toggle-footer" or action == "toggle-topbar" or action == "toggle-headers" then
+        local dockName = ({
+            ["toggle-sidebar"] = "sidebar",
+            ["toggle-inspector"] = "inspector",
+            ["toggle-footer"] = "footer",
+            ["toggle-topbar"] = "topbar",
+            ["toggle-headers"] = "pane_headers",
+        })[action]
         setDock(dockName, ev.terminal, targetWin, nil)
         add(out, afterglow.end_key_mode())
         saveToggles(out)
         return redraw(out, ev.terminal, true)
-    elseif action == "diff" and target then
+    elseif action == "toggle-sidebar-mode" then
+        sidebarMode = sidebarMode == "worktree" and "window" or "worktree"
+        if targetWin then
+            sidebarScroll[targetWin] = 0
+        end
         add(out, afterglow.end_key_mode())
-        add(out, diffOrNotice(target))
+        saveToggles(out)
         return redraw(out, ev.terminal, true)
     elseif action == "next-attention" then
         add(out, afterglow.end_key_mode())
@@ -1668,7 +2508,6 @@ local function menuKey(ev: any): { any }
     return redraw(out, ev.terminal, true)
 end
 
--- The keys of the fleet's overview mode.
 local function overviewKey(ev: any): { any }?
     local targetWin = overviewState.window_id or (ev.pane and ev.pane.window) or ev.terminal.active_window
     local target = ev.pane and afterglow.panes(ev.terminal, "pane", ev.pane)[1]
@@ -1677,11 +2516,11 @@ local function overviewKey(ev: any): { any }?
         return nil
     end
     local out = {}
-    if followUp == "menu" or followUp == "triage" or followUp == "spawn" then
-        -- The overview closes first: the next mode starts in the window as it is then.
+    if followUp == "menu" or followUp == "triage" or followUp == "spawn" or followUp == "diff" then
         local res = afterglow.await_all(effects)
         local fresh = (res and res[#res] and res[#res].terminal) or ev.terminal
-        local pane = target and afterglow.panes(fresh, "pane", target.id)[1]
+        local activeId = fresh.active_pane ~= 0 and fresh.active_pane or (target and target.id)
+        local pane = activeId and afterglow.panes(fresh, "pane", activeId)[1]
         if followUp == "menu" and pane then
             appendAll(out, fleetMenu.open(menuState, pane))
         elseif followUp == "triage" then
@@ -1689,12 +2528,18 @@ local function overviewKey(ev: any): { any }?
         elseif followUp == "spawn" and pane then
             runSpawn(out, pane)
             return out
+        elseif followUp == "diff" and pane then
+            runDiff(out, pane, fresh)
+            return out
         end
         return redraw(out, fresh, true)
     end
     appendAll(out, effects)
     if followUp == "toggle-sidebar" then
         setDock("sidebar", ev.terminal, targetWin, nil)
+        saveToggles(out)
+    elseif followUp == "toggle-inspector" then
+        setDock("inspector", ev.terminal, targetWin, nil)
         saveToggles(out)
     elseif followUp == "toggle-footer" then
         setDock("footer", ev.terminal, targetWin, nil)
@@ -1717,28 +2562,31 @@ function script.on_key(ev)
         return overviewKey(ev)
     end
     if triage.active then
-        local effects, handled = triageMod.handleKey(triage, ev, panesMeta, config)
+        local effects, handled, followUp = triageMod.handleKey(triage, ev, panesMeta, config)
         if not handled then
             return nil
         end
         local out = {}
+        if followUp == "diff" then
+            local res = afterglow.await_all(effects)
+            local fresh = (res and res[#res] and res[#res].terminal) or ev.terminal
+            local target = ev.pane and afterglow.panes(fresh, "pane", ev.pane)[1]
+            if target then
+                runDiff(out, target, fresh)
+            end
+            return out
+        end
         appendAll(out, effects)
         return redraw(out, ev.terminal, true)
     end
-    -- A key mode that no mode of the fleet holds any more.
     return afterglow.end_key_mode()
 end
 
 ------------------------------------------------------------------------------
 -- Commands
 
--- The sources whose run acts on the focused pane when it names none.
 local FocusSources: { [string]: boolean } = { palette = true, key = true, menu = true }
 
--- The pane that a command acts on: the pane of the run, else the focused
--- pane for a run from the palette, a key or the menu. A run from a shell or
--- a control client that names no pane gets nil, and so does a run whose pane
--- has closed.
 local function commandPane(ev: any): any?
     if ev.pane then
         return afterglow.panes(ev.terminal, "pane", ev.pane)[1]
@@ -1868,9 +2716,7 @@ local function spawnWorker(ev: any, target: any?): { any }
     end
     name = st.cleanText(name, 64)
     local detach = false
-    -- The client's directory, else the pane's.
     local cwd = ev.cwd or ""
-    -- The options come before the command. The first word that is not one starts it.
     local i = 2
     while i <= #ev.args do
         local a = ev.args[i]
@@ -1946,7 +2792,6 @@ local function renderPreview(ev: any, target: any?): { any }
         if string.sub(src, 1, 1) ~= "/" and not cwd then
             return fail(ev, "a relative path needs the directory of the client", 2)
         end
-        -- A path that starts with "-" would read as an option of aglow icat.
         if string.sub(src, 1, 1) == "-" then
             src = "./" .. src
         end
@@ -1984,6 +2829,16 @@ function script.run_command(command, ev)
         return redraw(out, ev.terminal, true)
     elseif command == "toggle-sidebar" then
         return toggleCommand(ev, target, "sidebar", "sidebar")
+    elseif command == "toggle-inspector" then
+        return toggleCommand(ev, target, "inspector", "inspector")
+    elseif command == "toggle-sidebar-mode" then
+        sidebarMode = sidebarMode == "worktree" and "window" or "worktree"
+        if target and target.window then
+            sidebarScroll[target.window] = 0
+        end
+        saveToggles(out)
+        add(out, afterglow.output(ev, "sidebar_mode: " .. sidebarMode .. "\n"))
+        return redraw(out, ev.terminal, true)
     elseif command == "toggle-topbar" then
         return toggleCommand(ev, target, "topbar", "top bar")
     elseif command == "toggle-footer" then
@@ -2004,17 +2859,31 @@ function script.run_command(command, ev)
         fleetMenu.close(menuState)
         local effects, freshTerm = overviewMod.open(overviewState, target, ev.terminal, keybinds, config)
         appendAll(out, effects)
-        -- Without a result, the overview did not open: the draw timer brings a new snapshot.
         return redraw(out, freshTerm, true)
     elseif command == "diff" then
         if not target then
             return fail(ev, NoPane)
         end
-        local overlay, problem = triageMod.diffOverlay(target)
-        if not overlay then
-            return fail(ev, problem or "no diff")
+        local modeArg: string? = nil
+        local fileArg: string? = nil
+        for _, a in ipairs(ev.args or {}) do
+            if a == "--working" then
+                modeArg = "working"
+            elseif a == "--staged" then
+                modeArg = "staged"
+            elseif a == "--branch" then
+                modeArg = "branch"
+            elseif string.sub(a, 1, 2) == "--" then
+                return fail(ev, "usage: diff [--working|--staged|--branch] [FILE]", 2)
+            elseif not fileArg then
+                fileArg = a
+            end
         end
-        return overlay
+        local err = runDiff(out, target, ev.terminal, modeArg, fileArg)
+        if err then
+            appendAll(out, fail(ev, err))
+        end
+        return out
     elseif command == "spawn" then
         if not target then
             return fail(ev, NoPane)
@@ -2024,6 +2893,56 @@ function script.run_command(command, ev)
             appendAll(out, fail(ev, err))
         end
         return out
+    elseif command == "spawn-fanout" then
+        if not target then
+            return fail(ev, NoPane)
+        end
+        local err = runSpawnFanout(out, target)
+        if err then
+            appendAll(out, fail(ev, err))
+        end
+        return out
+    elseif command == "worktrees" then
+        if not target then
+            return fail(ev, NoPane)
+        end
+        local err = runWorktreeManager(out, target, ev.terminal)
+        if err then
+            appendAll(out, fail(ev, err))
+        end
+        return out
+    elseif command == "git-actions" then
+        if not target then
+            return fail(ev, NoPane)
+        end
+        local err = runGitActions(out, target, ev.terminal)
+        if err then
+            appendAll(out, fail(ev, err))
+        end
+        return out
+    elseif command == "pr-feedback" then
+        if not target then
+            return fail(ev, NoPane)
+        end
+        local err = runPrFeedback(out, target, ev.terminal)
+        if err then
+            appendAll(out, fail(ev, err))
+        end
+        return out
+    elseif command == "refresh" then
+        ghMissing = false
+        backoffUntil = {}
+        failures = {}
+        for _, g in pairs(gitCache) do
+            g.tick = -999
+        end
+        for _, p in pairs(prCache) do
+            p.tick = -999
+        end
+        maybeStartGit(out, ev.terminal)
+        maybeStartGh(out, ev.terminal)
+        add(out, afterglow.output(ev, "refreshed\n"))
+        return redraw(out, ev.terminal, true)
     elseif command == "spawn-worker" then
         return spawnWorker(ev, target)
     elseif command == "render-preview" then

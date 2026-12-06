@@ -14,7 +14,6 @@
 --   Leader, key         the Leader chords of the fleet's commands
 --   Escape, q           close the overview and keep the focus where it was
 local st = require("state")
-local triageMod = require("triage")
 
 local M = {}
 
@@ -309,21 +308,20 @@ function M.handleKey(
         return { afterglow.overview(pane, operation), afterglow.end_key_mode() }, true, followUp
     end
 
-    -- The overview closes onto the highlighted pane, and its diff shows there.
+    -- The overview closes onto the highlighted pane, and its diff shows there
+    -- through init.luau so inline review comments can be returned to the pane.
     local function diff(): ({ any }, boolean, string?)
         local target = highlighted and afterglow.panes(ev.terminal, "pane", highlighted)[1] or nil
         if not target then
             return {}, true, nil
         end
-        local overlay, problem = triageMod.diffOverlay(target)
         M.reset(ov)
         return {
             afterglow.overview(pane, "choose"),
             afterglow.end_key_mode(),
-            overlay or afterglow.notify("Agent Fleet", problem or "No diff", target),
         },
             true,
-            nil
+            "diff"
     end
 
     local function badge(pending: boolean): { any }
@@ -355,6 +353,7 @@ function M.handleKey(
                             end
                             return effects, true, nil
                         elseif cmdName == "toggle-sidebar"
+                            or cmdName == "toggle-inspector"
                             or cmdName == "toggle-footer"
                             or cmdName == "toggle-topbar"
                             or cmdName == "toggle-headers"

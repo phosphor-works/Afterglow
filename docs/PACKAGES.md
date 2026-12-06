@@ -562,7 +562,7 @@ A package of the library does not load until you turn it on in `Scripts.packages
     "packages": {
       "agent-fleet": {
         "enabled": true,
-        "permissions": ["terminal.read", "terminal.input", "process", "mux", "mux.agent", "remote"]
+        "permissions": ["terminal.read", "terminal.input", "process", "open_url", "mux", "mux.agent", "remote"]
       }
     }
   }

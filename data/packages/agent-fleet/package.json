@@ -1,13 +1,14 @@
 {
   "id": "agent-fleet",
   "name": "Agent Fleet",
-  "description": "Shows the coding agents that run in panes and mux sessions, with keys to triage them and to start new ones",
+  "description": "Manages coding agents across Git worktrees and mux sessions with a left fleet sidebar, a right changes and PR inspector, and an interactive diff reviewer",
   "version": "1.0.0",
   "api_version": 1,
   "permissions": {
     "terminal.read": "Reads the screen of agent panes to find their state and their subagents",
-    "terminal.input": "Types the answers of triage, and Ctrl+C to stop an agent",
-    "process": "Runs git and ss to show branches and ports, and starts agents in splits, tabs and overlays",
+    "terminal.input": "Types the answers of triage, inline diff review comments, PR feedback, and Ctrl+C to stop an agent",
+    "process": "Runs git, gh and ss to show worktrees, diffs, PR checks and ports, and starts agents in splits, tabs and overlays",
+    "open_url": "Opens pull requests and CI check pages in your browser, and copies changed file paths",
     "mux": "Shows, attaches and ends the mux sessions of agents",
     "mux.agent": "Starts agent sessions when you turn on the agent_sessions option",
     "remote": "Lets the agent hooks on remote hosts report the state of their agents"
@@ -17,7 +18,10 @@
   "modules": {
     "main": "init.luau",
     "state": "state.luau",
+    "git": "git.luau",
+    "worktree": "worktree.luau",
     "sidebar": "sidebar.luau",
+    "inspector": "inspector.luau",
     "topbar": "topbar.luau",
     "footer": "footer.luau",
     "pane_header": "pane_header.luau",
@@ -26,14 +30,27 @@
     "spawn": "spawn.luau",
     "fleet_menu": "fleet_menu.luau"
   },
+  "assets": {
+    "git_probe": "tools/git_probe.py",
+    "gh_probe": "tools/gh_probe.py",
+    "diff_review": "tools/diff_review.py"
+  },
   "config": {
     "sidebar": true,
     "sidebar_width": 30,
+    "sidebar_mode": "worktree",
+    "inspector": true,
+    "inspector_width": 32,
+    "inspector_tab": "changes",
     "topbar": true,
     "footer": true,
     "pane_headers": true,
     "git": true,
     "git_refresh_seconds": 15,
+    "diff_base": "",
+    "diff_side_by_side": false,
+    "pr_status": true,
+    "pr_refresh_seconds": 60,
     "ports": true,
     "port_poll_seconds": 10,
     "subagent_scan": true,
@@ -44,7 +61,12 @@
     "approve_text": "1\n",
     "deny_text": "3\n",
     "signal_channel": 6,
-    "agent_sessions": false
+    "agent_sessions": false,
+    "default_agent": "",
+    "agents": [],
+    "worktree_dir": ".worktrees",
+    "worktree_setup_cmd": "",
+    "review_submit_mode": "ask"
   },
   "shaders": {
     "path": "shaders",
@@ -61,6 +83,14 @@
     "toggle-sidebar": {
       "summary": "Show or hide the fleet sidebar of the window",
       "palette": "Toggle the fleet sidebar"
+    },
+    "toggle-sidebar-mode": {
+      "summary": "Switch the fleet sidebar between worktree grouping and window view",
+      "palette": "Switch sidebar view (worktree/window)"
+    },
+    "toggle-inspector": {
+      "summary": "Show or hide the right fleet inspector (changes, PR checks and worktrees)",
+      "palette": "Toggle the fleet inspector"
     },
     "toggle-topbar": {
       "summary": "Show or hide the fleet top bar of the window",
@@ -87,12 +117,33 @@
       "palette": "Start agent triage"
     },
     "diff": {
-      "summary": "Show the Git diff of the pane's directory in a popup",
-      "palette": "Show the Git diff of the pane"
+      "summary": "Open the interactive Git diff and review overlay for the pane",
+      "usage": "[--working|--staged|--branch] [FILE]",
+      "palette": "Show the Git diff & review"
     },
     "spawn": {
-      "summary": "Start an agent in a split, a tab or a detached mux session, also in a new Git worktree",
+      "summary": "Start an agent in a split, tab or detached mux session, in a new or existing Git worktree",
       "palette": "Spawn an agent…"
+    },
+    "spawn-fanout": {
+      "summary": "Spawn 2 or 3 agents in parallel Git worktrees with an optional shared prompt",
+      "palette": "Fan out agents across worktrees…"
+    },
+    "worktrees": {
+      "summary": "Create, switch, inspect or remove Git worktrees of the pane's repository",
+      "palette": "Manage Git worktrees…"
+    },
+    "git-actions": {
+      "summary": "Stage, unstage, commit, push, open a pull request or send PR feedback to the agent",
+      "palette": "Git & PR actions…"
+    },
+    "pr-feedback": {
+      "summary": "Fetch failing CI logs or unresolved PR comments and send them to the agent pane",
+      "palette": "Send PR or CI feedback to agent…"
+    },
+    "refresh": {
+      "summary": "Refresh Git, worktree and pull request status now",
+      "palette": "Refresh fleet Git and PR state"
     },
     "report": {
       "summary": "Set the agent state of the pane: working, blocked, done, error or idle",
