@@ -16,6 +16,7 @@ To build `aglow` and `aglow-mux` alone, without Qt, see [build aglow and aglow-m
 - FreeType, HarfBuzz, FriBidi and fontconfig.
 - xkbcommon, wayland-client, `wayland-scanner` and the 32-bit PCRE2 library.
 - KF6 WindowSystem.
+- libarchive 3.6 or later. `afterglow pkg add` unpacks the archives of packages with it.
 - GTest, unless you configure with `-DBUILD_TESTING=OFF`.
 - The static C and C++ runtime libraries (`libc.a` and `libstdc++.a`), for `aglow`.
   Fedora puts them in the packages `glibc-static` and `libstdc++-static`.
@@ -45,6 +46,7 @@ The notice of libjpeg-turbo covers them, and a fix of either comes with a releas
 | `qqc2-desktop-style` | Draws tabs, menus and prompts in the Plasma style | The controls use the Fusion style. |
 | `bash-completion` | Loads the Bash completions of `afterglow` and `aglow` | Bash does not complete `afterglow` and `aglow` arguments. |
 | ImageMagick 7 (`magick`), at run time | Lets `aglow icat` show AVIF, HEIC, JPEG XL, QOI, SVG, TGA, ICO and CUR images. With it, `aglow icat` also shows a BMP with JPEG or PNG data, and a BMP with run-length encoding that does not fit its depth. See [other formats and URLs](DESKTOP.md#other-formats-and-urls). | `aglow icat` refuses these images with a message. |
+| `git`, at run time and for the tests | Fetches the Git sources of `afterglow pkg add`, `update` and `sync`. The package tests make Git repositories. | `afterglow pkg add` of a Git source fails with `cannot run git`, and the `PkgInstallTest` tests fail. |
 | `curl`, at run time | Lets `aglow icat` show images from `http`, `https` and `ftp` URLs | `aglow icat` refuses these URLs with a message. |
 | NASM | Builds the SIMD code of libjpeg-turbo on x86-64 computers | `aglow` and `aglow-mux` decode JPEG images more slowly. The configuration says so. |
 | Python 3 (3.9 or later for the tests of `aglow`) | Runs the Python tests in CTest | These tests are not added to CTest. The configuration names the tests of `aglow` that it leaves out. With `AFTERGLOW_NATIVE_TESTS=ON`, the configuration stops with an error. |

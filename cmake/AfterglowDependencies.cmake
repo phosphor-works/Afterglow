@@ -50,10 +50,10 @@ set(AFTERGLOW_DEPS phosphor-libs zlib-ng xxhash libpng libjpeg-turbo libwebp lcm
 # The phosphor-libs commit (LGPL-2.1-or-later, phosphor-works/phosphor-libs)
 # that the Phosphor libraries are built from (cmake/AfterglowPhosphor.cmake).
 # A commit, not a release, so VERSION is the commit hash.
-set(AFTERGLOW_DEP_phosphor-libs_VERSION "3719a794fa6add4bce3169bbabd20dcc904f82bb")
-set(AFTERGLOW_DEP_phosphor-libs_URL "https://github.com/phosphor-works/phosphor-libs/archive/3719a794fa6add4bce3169bbabd20dcc904f82bb.tar.gz")
-set(AFTERGLOW_DEP_phosphor-libs_FILE "phosphor-libs-3719a794fa6add4bce3169bbabd20dcc904f82bb.tar.gz")
-set(AFTERGLOW_DEP_phosphor-libs_SHA256 "489a24837fbcc9eff703bb23ba56176d1a7180c2321ec25a9097ac0d4ab890eb")
+set(AFTERGLOW_DEP_phosphor-libs_VERSION "ee40d94358e6d998ea08711e4e0fc19bd7e5eaff")
+set(AFTERGLOW_DEP_phosphor-libs_URL "https://github.com/phosphor-works/phosphor-libs/archive/ee40d94358e6d998ea08711e4e0fc19bd7e5eaff.tar.gz")
+set(AFTERGLOW_DEP_phosphor-libs_FILE "phosphor-libs-ee40d94358e6d998ea08711e4e0fc19bd7e5eaff.tar.gz")
+set(AFTERGLOW_DEP_phosphor-libs_SHA256 "9f2bc3944e5d6a001bc3201d45248da8f6ed128e3078ed8deb7667cbeb95e5f1")
 
 # zlib-ng (Zlib license), in its zlib-compatible build: o=z images, file
 # transfer compression, and the inflate of the bundled libpng. The hash
@@ -212,7 +212,7 @@ option(PHOSPHOR_LIBS_INSTALLED
 # finds the packages that it needs itself.
 set(AFTERGLOW_PHOSPHOR_PACKAGES
     PhosphorAnimation PhosphorAudio PhosphorChannel PhosphorConfig PhosphorDBus PhosphorFsLoader PhosphorIpc
-    PhosphorMcp PhosphorPaths PhosphorScripting PhosphorShaders PhosphorShortcuts PhosphorWayland)
+    PhosphorMcp PhosphorPackages PhosphorPaths PhosphorScripting PhosphorShaders PhosphorShortcuts PhosphorWayland)
 
 # CPM keeps part of its state in ordinary variables of the scope that includes
 # it, so it is loaded here, at the including scope, and not in a function. The
@@ -337,10 +337,19 @@ endfunction()
 # phosphor-libs, that tree is unpacked only when the tests are built.
 macro(afterglow_add_phosphor_libs)
     set(PHOSPHOR_EMBED_APP "afterglow")
+    # phosphor-packages, the installer of afterglow pkg add, which the tree
+    # builds only for an app that asks for it. A normal variable: the
+    # option() of the tree takes it (CMP0077), and no cache entry reaches the
+    # other apps of a build.
+    set(PHOSPHOR_LIBS_PACKAGES ON)
     set(AFTERGLOW_PHOSPHOR_SUITE_MODULE "")
     set(AFTERGLOW_PHOSPHOR_LIBS_SOURCE_DIR "")
     if(TARGET PhosphorChannel)
         message(STATUS "Afterglow: phosphor-libs is already in this build")
+        if(NOT TARGET PhosphorPackages AND NOT AFTERGLOW_AGLOW_ONLY)
+            message(FATAL_ERROR "phosphor-libs is in this build without phosphor-packages. Set "
+                                "PHOSPHOR_LIBS_PACKAGES to ON before the first app adds the tree.")
+        endif()
     elseif(PHOSPHOR_LIBS_INSTALLED)
         if(AFTERGLOW_AGLOW_ONLY)
             message(FATAL_ERROR "AFTERGLOW_AGLOW_ONLY builds phosphor-channel from the pinned tree. "

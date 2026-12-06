@@ -37,6 +37,10 @@ namespace PhosphorFsLoader {
 class WatchedDirectorySet;
 }
 
+namespace PhosphorPackages {
+struct AppProfile;
+}
+
 namespace Afterglow {
 
 class ScriptTasks;
@@ -269,6 +273,11 @@ public:
     /// The directories of the package library, lowest priority first. A
     /// script or package of a search path wins an id clash with one of them.
     void setLibraryPaths(const QStringList& dirs);
+    /// The directories of the installed packages: the store, its links and
+    /// the lock file (packageProfile() by default). Each scan reads the lock
+    /// file again.
+    void setPackageProfile(const PhosphorPackages::AppProfile& profile);
+    const PhosphorPackages::AppProfile& packageProfile() const;
     QStringList libraryPaths() const
     {
         return m_libraryPaths;
@@ -585,6 +594,8 @@ private:
     QByteArray m_prelude;
     QStringList m_searchPaths;
     QStringList m_libraryPaths;
+    /// Never null: packageProfile() until a test sets its own.
+    std::unique_ptr<PhosphorPackages::AppProfile> m_packageProfile;
     QHash<QString, bool> m_packageStates;
     QHash<QString, QStringList> m_approved;
     /// What the last scan did not load because of Scripts.packages: the

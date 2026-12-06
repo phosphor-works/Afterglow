@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "ScriptHost.h"
+#include "PackageInstall.h"
 #include "OverlaySpec.h"
 #include "ScriptGraphSpec.h"
 #include "ScriptTasks.h"
@@ -101,6 +102,9 @@ struct ScriptHost::Script
     QVariantMap baseConfig; ///< package.json config + sibling config.json (before Scripts.config overrides)
     QVariantMap packageInfo;
     QString shaderDirectory;
+    /// The directories of its package tree, whose files it reads without
+    /// files.read (ScriptPackage::directories).
+    QStringList dataDirectories;
     QVariantMap suggests;
     QHash<QString, int> pulses;
     ScriptState::Snapshot storage;
@@ -841,6 +845,8 @@ ScriptHost::ScriptHost(Callbacks callbacks, QObject* parent)
     , m_searchPaths(defaultSearchPaths())
     , m_stateDirectory(PhosphorPaths::appStateDir() + QStringLiteral("/scripts"))
 {
+    // The free function: the member of the same name reads this pointer.
+    m_packageProfile = std::make_unique<PhosphorPackages::AppProfile>(Afterglow::packageProfile());
     QFile prelude(QStringLiteral(":/afterglow/scripting/afterglow.luau"));
     if (prelude.open(QIODevice::ReadOnly)) {
         m_prelude = prelude.readAll();
@@ -849,6 +855,16 @@ ScriptHost::ScriptHost(Callbacks callbacks, QObject* parent)
     }
     m_tasks = std::make_unique<ScriptTasks>();
     m_clock.start();
+}
+
+void ScriptHost::setPackageProfile(const PhosphorPackages::AppProfile& profile)
+{
+    *m_packageProfile = profile;
+}
+
+const PhosphorPackages::AppProfile& ScriptHost::packageProfile() const
+{
+    return *m_packageProfile;
 }
 
 ScriptHost::~ScriptHost()
@@ -1530,6 +1546,15 @@ QStringList ScriptHost::performScan(const QStringList& directories)
         // Highest priority first, so a candidate whose id a winner already
         // holds is known to lose without running its code again.
         QHash<QString, QString> holders; // id -> path
+        // The lock file of the installed packages, one time for the scan.
+        const InstalledPackages installed = InstalledPackages::load(*m_packageProfile);
+        // An update, a rollback or a sync of a library changes only the lock
+        // file: the packages that require the library load again.
+        // Its directory only until it exists: a save of config.json there
+        // would scan again for nothing.
+        watched << (QFileInfo::exists(installed.profile.lockFile)
+                        ? installed.profile.lockFile
+                        : QFileInfo(installed.profile.lockFile).absolutePath());
         for (auto it = candidates.crbegin(); it != candidates.crend(); ++it) {
             const QString& path = *it;
             ScriptPackage package;
@@ -1538,11 +1563,14 @@ QStringList ScriptHost::performScan(const QStringList& directories)
             QString failure;
             PermissionGrant grant = fullTrust();
             if (isPackage) {
-                failure = ScriptPackage::read(path, package);
+                failure = ScriptPackage::read(path, package, &installed);
                 // The manifest was found in a directory of the library, or its
                 // folder leads into one (a scripts directory linked to it).
+                // A package of the store is installed, also through a link
+                // from a scripts directory: its grant is enforced too.
                 const bool library = libraryManifests.contains(path)
-                    || inLibrary(QFileInfo(path).absoluteDir().absolutePath() + QStringLiteral("/.."));
+                    || inLibrary(QFileInfo(path).absoluteDir().absolutePath() + QStringLiteral("/.."))
+                    || installed.inStore(QFileInfo(path).canonicalFilePath());
                 grant = packageGrant(package, library);
                 watched << package.watched;
                 if (failure.isEmpty() && package.id != QFileInfo(path).absoluteDir().dirName())
@@ -1576,6 +1604,8 @@ QStringList ScriptHost::performScan(const QStringList& directories)
                                            {QStringLiteral("version"), package.version},
                                            {QStringLiteral("state_version"), package.stateVersion},
                                            {QStringLiteral("assets"), package.assets},
+                                           {QStringLiteral("directory"), package.directories.value(0)},
+                                           {QStringLiteral("libraries"), package.libraries},
                                            {QStringLiteral("config"), package.config},
                                            {QStringLiteral("shaders"), package.shaderDirectory},
                                            {QStringLiteral("packs"), package.shaderPacks},
@@ -1938,6 +1968,7 @@ ScriptHost::ScriptPtr ScriptHost::load(const QString& path, const QByteArray& so
         script->package = true;
         script->modules = package->modules;
         script->shaderDirectory = package->shaderDirectory;
+        script->dataDirectories = package->directories;
         script->suggests = package->suggests;
         script->pulses = package->pulses;
         script->stateVersion = package->stateVersion;
@@ -1947,6 +1978,8 @@ ScriptHost::ScriptPtr ScriptHost::load(const QString& path, const QByteArray& so
                                {QStringLiteral("version"), package->version},
                                {QStringLiteral("api_version"), ScriptApiVersion},
                                {QStringLiteral("assets"), package->assets},
+                               {QStringLiteral("directory"), package->directories.value(0)},
+                               {QStringLiteral("libraries"), package->libraries},
                                {QStringLiteral("home"), QDir::homePath()},
                                {QStringLiteral("config"), mergedConfig}};
         error = ScriptState(m_stateDirectory).read(script->id, script->storage);
@@ -3559,6 +3592,23 @@ void ScriptHost::applyEffect(const ScriptPtr& script, const QVariantMap& raw, qu
         for (const QString& permission : ScriptPermissions::ofEffect(effect))
             if (!script->grant.allows(permission))
                 missing << permission;
+        // A package reads the files of its own tree without files.read
+        // (workspace#148, D6): the read goes to the path with every link
+        // resolved, which must stay in the tree.
+        if (missing == QStringList{QStringLiteral("files.read")}
+            && (kind == QLatin1String("read_file") || kind == QLatin1String("read_bytes"))
+            && str(effect, "path").startsWith(QLatin1Char('/'))) {
+            const QString resolved = QFileInfo(str(effect, "path")).canonicalFilePath();
+            const bool own = !resolved.isEmpty()
+                && std::any_of(script->dataDirectories.cbegin(), script->dataDirectories.cend(),
+                               [&](const QString& dir) {
+                                   return resolved.startsWith(dir + QLatin1Char('/'));
+                               });
+            if (own) {
+                effect.insert(QStringLiteral("path"), resolved);
+                missing.clear();
+            }
+        }
         if (!error.isEmpty()) {
             // A validation failure must never reach the host callbacks.
         } else if (!missing.isEmpty()) {

@@ -437,8 +437,9 @@ export type GraphStateEvent = {
 export type PackageLoadEvent = {
     terminal: State,
     -- config: the configuration at load time, as ev.config. It does not follow a later change.
+    -- directory: the package directory, with every link resolved. libraries: the directory of each library, by ID.
     package: { id: string, version: string, api_version: number, home: string,
-        config: {[string]: any}, assets: {[string]: string} },
+        config: {[string]: any}, assets: {[string]: string}, directory: string, libraries: {[string]: string} },
     config: {[string]: any},
     keybinds: KeybindsInfo,
     storage: { version: number, revision: number, value: {[string]: any} },

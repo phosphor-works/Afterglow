@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Phosphor Works Team
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "PackageCatalog.h"
+#include "PackageInstall.h"
 #include "ScriptPermissions.h"
 #include <PhosphorPaths/SuiteDirectories.h>
 
@@ -38,7 +39,8 @@ QString originName(PackageEntry::Origin origin)
 }
 
 QList<PackageEntry> scanPackages(const QStringList& scripts, const QStringList& library, const QString& installed,
-                                 const QHash<QString, bool>& states, const QHash<QString, QStringList>& approved)
+                                 const QHash<QString, bool>& states, const QHash<QString, QStringList>& approved,
+                                 const PhosphorPackages::AppProfile& profile)
 {
     const auto clean = [](const QString& dir) {
         return QDir::cleanPath(QFileInfo(dir).absoluteFilePath());
@@ -61,6 +63,7 @@ QList<PackageEntry> scanPackages(const QStringList& scripts, const QStringList& 
     }
     // Each ID's copies, highest priority first.
     QMap<QString, QList<PackageEntry>> copies;
+    const InstalledPackages installedPackages = InstalledPackages::load(profile);
     for (auto dir = dirs.crbegin(); dir != dirs.crend(); ++dir) {
         // Hidden folders are not packages, as for ScriptHost: a copy in
         // progress (afterglow pkg fork) is one.
@@ -72,7 +75,7 @@ QList<PackageEntry> scanPackages(const QStringList& scripts, const QStringList& 
             entry.id = folder.fileName();
             entry.directory = folder.absoluteFilePath();
             entry.origin = dir->second;
-            entry.error = ScriptPackage::read(manifest, entry.package);
+            entry.error = ScriptPackage::read(manifest, entry.package, &installedPackages);
             // The ID is the name of the directory: a manifest that names
             // another does not load.
             if (entry.error.isEmpty() && entry.package.id != entry.id)
@@ -92,7 +95,10 @@ QList<PackageEntry> scanPackages(const QStringList& scripts, const QStringList& 
         PackageEntry winner = loads == all.end() ? all.front() : *loads;
         all.erase(loads == all.end() ? all.begin() : loads);
         winner.overrides = all;
-        const bool fromLibrary = winner.origin != PackageEntry::Origin::Scripts;
+        // A package of the store is installed, also through a link from a
+        // scripts directory: its grant is enforced, as ScriptHost does.
+        const bool fromLibrary = winner.origin != PackageEntry::Origin::Scripts
+            || installedPackages.inStore(QFileInfo(winner.directory).canonicalFilePath());
         winner.on = winner.error.isEmpty() && states.value(winner.id, !fromLibrary);
         // As ScriptHost: a package of the library waits for the approval of
         // each permission that it declares.

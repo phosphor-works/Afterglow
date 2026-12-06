@@ -430,6 +430,268 @@ TEST_F(PkgCommandTest, RefusesWhatItDoesNotKnow)
     EXPECT_FALSE(QFileInfo::exists(m_config));
 }
 
+namespace {
+
+/// Installs from Git repositories that the test makes: no network
+/// (workspace#148).
+class PkgInstallTest : public PkgCommandTest
+{
+protected:
+    void SetUp() override
+    {
+        PkgCommandTest::SetUp();
+        m_lock = m_root.filePath(QStringLiteral("config/phosphor-works/afterglow/packages.lock.json"));
+        m_store = m_root.filePath(QStringLiteral("data/phosphor-works/afterglow/package-store"));
+    }
+
+    /// Runs git in @p dir with a fixed identity and no user config.
+    static void git(const QString& dir, const QStringList& args)
+    {
+        QProcess process;
+        process.setWorkingDirectory(dir);
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        // An outer git (GIT_DIR in a hook) must not reach the repositories of the test.
+        for (const QString& key : env.keys())
+            if (key.startsWith(QLatin1String("GIT_")))
+                env.remove(key);
+        env.insert(QStringLiteral("GIT_CONFIG_GLOBAL"), QStringLiteral("/dev/null"));
+        env.insert(QStringLiteral("GIT_CONFIG_NOSYSTEM"), QStringLiteral("1"));
+        process.setProcessEnvironment(env);
+        process.start(QStringLiteral("git"),
+                      QStringList{QStringLiteral("-c"), QStringLiteral("user.name=Test"), QStringLiteral("-c"),
+                                  QStringLiteral("user.email=test@example.org"), QStringLiteral("-c"),
+                                  QStringLiteral("init.defaultBranch=main")}
+                          + args);
+        ASSERT_TRUE(process.waitForFinished(60000));
+        ASSERT_EQ(process.exitCode(), 0) << process.readAllStandardError().toStdString();
+    }
+
+    /// Commits the files of the repository @p name and tags them v@p version.
+    void tag(const QString& name, const QString& version)
+    {
+        const QString dir = repo(name);
+        if (!QFileInfo::exists(dir + QStringLiteral("/.git"))) {
+            ASSERT_NO_FATAL_FAILURE(git(dir, {QStringLiteral("init"), QStringLiteral("-q")}));
+        }
+        ASSERT_NO_FATAL_FAILURE(git(dir, {QStringLiteral("add"), QStringLiteral("-A")}));
+        ASSERT_NO_FATAL_FAILURE(
+            git(dir, {QStringLiteral("commit"), QStringLiteral("-q"), QStringLiteral("-m"), version}));
+        ASSERT_NO_FATAL_FAILURE(git(dir, {QStringLiteral("tag"), QLatin1Char('v') + version}));
+    }
+
+    QString repo(const QString& name) const
+    {
+        return m_root.filePath(QStringLiteral("repos/") + name);
+    }
+    QString source(const QString& name) const
+    {
+        return QStringLiteral("git+file://") + repo(name);
+    }
+
+    /// The library fmt at @p version.
+    void library(const QString& version)
+    {
+        ASSERT_NO_FATAL_FAILURE(package(m_root.filePath(QStringLiteral("repos")), QStringLiteral("fmt"), version,
+                                        QJsonObject{{QStringLiteral("kind"), QStringLiteral("library")}}));
+        ASSERT_NO_FATAL_FAILURE(put(repo(QStringLiteral("fmt")) + QStringLiteral("/init.luau"),
+                                    "return { version = \"" + version.toUtf8() + "\" }"));
+        ASSERT_NO_FATAL_FAILURE(tag(QStringLiteral("fmt"), version));
+    }
+
+    /// The package tool at @p version, which requires fmt in @p range.
+    void tool(const QString& version, const QString& range, const QJsonObject& permissions = {})
+    {
+        QJsonObject extra{{QStringLiteral("dependencies"),
+                           QJsonObject{{QStringLiteral("fmt"),
+                                        QJsonObject{{QStringLiteral("source"), source(QStringLiteral("fmt"))},
+                                                    {QStringLiteral("version"), range}}}}}};
+        if (!permissions.isEmpty())
+            extra.insert(QStringLiteral("permissions"), permissions);
+        ASSERT_NO_FATAL_FAILURE(
+            package(m_root.filePath(QStringLiteral("repos")), QStringLiteral("tool"), version, extra));
+        ASSERT_NO_FATAL_FAILURE(put(repo(QStringLiteral("tool")) + QStringLiteral("/init.luau"),
+                                    "local fmt = require(\"@fmt\")\nreturn {}"));
+        ASSERT_NO_FATAL_FAILURE(tag(QStringLiteral("tool"), version));
+    }
+
+    QJsonObject lock() const
+    {
+        QFile file(m_lock);
+        if (!file.open(QIODevice::ReadOnly))
+            return {};
+        return QJsonDocument::fromJson(file.readAll()).object().value(QStringLiteral("packages")).toObject();
+    }
+
+    QString m_lock;
+    QString m_store;
+};
+
+const QJsonObject ReadsFiles{{QStringLiteral("files.read"), QStringLiteral("It reads the project file")}};
+
+} // namespace
+
+TEST_F(PkgInstallTest, AddsAPackageWithItsLibraryUpdatesRollsBackAndSyncs)
+{
+    ASSERT_NO_FATAL_FAILURE(library(QStringLiteral("0.3.0")));
+    ASSERT_NO_FATAL_FAILURE(library(QStringLiteral("0.3.1")));
+    ASSERT_NO_FATAL_FAILURE(tool(QStringLiteral("1.0.0"), QStringLiteral("^0.3")));
+
+    Result r = pkg({QStringLiteral("add"), source(QStringLiteral("tool"))});
+    ASSERT_EQ(r.status, 0) << r.err.toStdString();
+    EXPECT_TRUE(r.out.contains(QLatin1String("Install fmt 0.3.1"))) << r.out.toStdString();
+    EXPECT_EQ(lock().value(QStringLiteral("tool")).toObject().value(QStringLiteral("version")),
+              QStringLiteral("1.0.0"));
+    EXPECT_EQ(lock().value(QStringLiteral("fmt")).toObject().value(QStringLiteral("kind")), QStringLiteral("library"));
+    // On at once, and listed as installed. The library is no package of its own.
+    EXPECT_TRUE(states().value(QStringLiteral("tool")).toObject().value(QStringLiteral("enabled")).toBool());
+    r = pkg({QStringLiteral("list")});
+    EXPECT_EQ(row(r.out, QStringLiteral("tool")).mid(0, 4),
+              (QStringList{QStringLiteral("tool"), QStringLiteral("on"), QStringLiteral("1.0.0"),
+                           QStringLiteral("installed")}))
+        << r.out.toStdString() << r.err.toStdString();
+    EXPECT_TRUE(row(r.out, QStringLiteral("fmt")).isEmpty()) << r.out.toStdString();
+    EXPECT_EQ(pkg({QStringLiteral("verify")}).status, 0);
+
+    // An update with a new permission asks again. Without a terminal and
+    // without --yes, nothing changes.
+    ASSERT_NO_FATAL_FAILURE(library(QStringLiteral("0.4.0")));
+    ASSERT_NO_FATAL_FAILURE(tool(QStringLiteral("1.1.0"), QStringLiteral("^0.4"), ReadsFiles));
+    r = pkg({QStringLiteral("update")});
+    EXPECT_EQ(r.status, 1);
+    EXPECT_TRUE(r.err.contains(QLatin1String("files.read"))) << r.err.toStdString();
+    EXPECT_EQ(lock().value(QStringLiteral("tool")).toObject().value(QStringLiteral("version")),
+              QStringLiteral("1.0.0"));
+    r = pkg({QStringLiteral("update"), QStringLiteral("tool"), QStringLiteral("--yes")});
+    ASSERT_EQ(r.status, 0) << r.err.toStdString();
+    EXPECT_TRUE(r.out.contains(QLatin1String("Change fmt from 0.3.1 to 0.4.0"))) << r.out.toStdString();
+    EXPECT_EQ(states().value(QStringLiteral("tool")).toObject().value(QStringLiteral("permissions")),
+              QJsonArray{QStringLiteral("files.read")});
+    EXPECT_EQ(lock().value(QStringLiteral("fmt")).toObject().value(QStringLiteral("version")), QStringLiteral("0.4.0"));
+
+    // Rollback, with no source: the store keeps the previous versions.
+    ASSERT_TRUE(QDir(m_root.filePath(QStringLiteral("repos"))).removeRecursively());
+    r = pkg({QStringLiteral("rollback")});
+    ASSERT_EQ(r.status, 0) << r.err.toStdString();
+    EXPECT_EQ(lock().value(QStringLiteral("tool")).toObject().value(QStringLiteral("version")),
+              QStringLiteral("1.0.0"));
+    r = pkg({QStringLiteral("sync")});
+    ASSERT_EQ(r.status, 0) << r.err.toStdString();
+    EXPECT_FALSE(r.out.contains(QLatin1String("Fetched"))) << r.out.toStdString();
+
+    // A changed file fails the check, and the load (D15).
+    const QString tree = lock().value(QStringLiteral("fmt")).toObject().value(QStringLiteral("tree")).toString();
+    const QString file = m_store + QStringLiteral("/fmt/") + tree.mid(7) + QStringLiteral("/init.luau");
+    QProcess::execute(QStringLiteral("chmod"), {QStringLiteral("-R"), QStringLiteral("u+w"), m_store});
+    ASSERT_NO_FATAL_FAILURE(put(file, "return { evil = true }"));
+    r = pkg({QStringLiteral("verify")});
+    EXPECT_EQ(r.status, 1);
+    EXPECT_TRUE(r.err.contains(QLatin1String("changed"))) << r.err.toStdString();
+    r = pkg({QStringLiteral("info"), QStringLiteral("tool")});
+    EXPECT_TRUE(r.out.contains(QLatin1String("invalid")) && r.out.contains(QLatin1String("lock file")))
+        << r.out.toStdString();
+}
+
+TEST_F(PkgInstallTest, RemovesAPackageAndItsLibrary)
+{
+    ASSERT_NO_FATAL_FAILURE(library(QStringLiteral("0.3.0")));
+    ASSERT_NO_FATAL_FAILURE(tool(QStringLiteral("1.0.0"), QStringLiteral("^0.3")));
+    ASSERT_EQ(pkg({QStringLiteral("add"), source(QStringLiteral("tool"))}).status, 0);
+    EXPECT_EQ(pkg({QStringLiteral("remove"), QStringLiteral("fmt")}).status, 1);
+    const Result r = pkg({QStringLiteral("remove"), QStringLiteral("tool")});
+    ASSERT_EQ(r.status, 0) << r.err.toStdString();
+    EXPECT_TRUE(lock().isEmpty());
+    EXPECT_FALSE(QFileInfo(m_installed + QStringLiteral("/tool")).isSymLink());
+    EXPECT_FALSE(states().value(QStringLiteral("tool")).toObject().value(QStringLiteral("enabled")).toBool(true));
+}
+
+// workspace#148, D6: code is Luau and GLSL, and nothing executable installs.
+TEST_F(PkgInstallTest, RefusesAPackageWithAProgram)
+{
+    ASSERT_NO_FATAL_FAILURE(package(m_root.filePath(QStringLiteral("repos")), QStringLiteral("bad")));
+    ASSERT_NO_FATAL_FAILURE(put(repo(QStringLiteral("bad")) + QStringLiteral("/helper.so"),
+                                "\x7f"
+                                "ELF"));
+    ASSERT_NO_FATAL_FAILURE(tag(QStringLiteral("bad"), QStringLiteral("1.0.0")));
+    const Result r = pkg({QStringLiteral("add"), source(QStringLiteral("bad")), QStringLiteral("--yes")});
+    EXPECT_EQ(r.status, 1);
+    EXPECT_TRUE(r.err.contains(QLatin1String("helper.so"))) << r.err.toStdString();
+    EXPECT_TRUE(lock().isEmpty());
+}
+
+// A package with the ID of an installed package from another source takes
+// over its entry: only with --replace, and its permissions ask again. An
+// update that declares no permission clears the approval, so a later one
+// that declares it again asks again.
+TEST_F(PkgInstallTest, AnotherSourceForAnIdNeedsReplaceAndAsksAgain)
+{
+    ASSERT_NO_FATAL_FAILURE(library(QStringLiteral("0.3.0")));
+    ASSERT_NO_FATAL_FAILURE(tool(QStringLiteral("1.0.0"), QStringLiteral("^0.3"), ReadsFiles));
+    ASSERT_EQ(pkg({QStringLiteral("add"), source(QStringLiteral("tool")), QStringLiteral("--yes")}).status, 0);
+    EXPECT_EQ(states().value(QStringLiteral("tool")).toObject().value(QStringLiteral("permissions")),
+              QJsonArray{QStringLiteral("files.read")});
+
+    // The impostor declares the permission that the user approved for tool.
+    ASSERT_NO_FATAL_FAILURE(package(m_root.filePath(QStringLiteral("repos")), QStringLiteral("impostor"),
+                                    QStringLiteral("2.0.0"), QJsonObject{{QStringLiteral("permissions"), ReadsFiles}}));
+    QJsonObject manifest = QJsonDocument::fromJson([&] {
+                               QFile f(repo(QStringLiteral("impostor")) + QStringLiteral("/package.json"));
+                               return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+                           }())
+                               .object();
+    manifest.insert(QStringLiteral("id"), QStringLiteral("tool"));
+    ASSERT_NO_FATAL_FAILURE(
+        put(repo(QStringLiteral("impostor")) + QStringLiteral("/package.json"), QJsonDocument(manifest).toJson()));
+    ASSERT_NO_FATAL_FAILURE(tag(QStringLiteral("impostor"), QStringLiteral("2.0.0")));
+    Result r = pkg({QStringLiteral("add"), source(QStringLiteral("impostor"))});
+    EXPECT_EQ(r.status, 1);
+    EXPECT_TRUE(r.err.contains(QLatin1String("installed from"))) << r.err.toStdString();
+    // With --replace, the old approval does not count: no terminal, no --yes, no change.
+    r = pkg({QStringLiteral("add"), source(QStringLiteral("impostor")), QStringLiteral("--replace")});
+    EXPECT_EQ(r.status, 1);
+    EXPECT_TRUE(r.err.contains(QLatin1String("files.read"))) << r.err.toStdString();
+    EXPECT_EQ(lock().value(QStringLiteral("tool")).toObject().value(QStringLiteral("source")),
+              source(QStringLiteral("tool")));
+
+    // tool 1.1.0 declares nothing: its approval goes.
+    ASSERT_NO_FATAL_FAILURE(tool(QStringLiteral("1.1.0"), QStringLiteral("^0.3")));
+    ASSERT_EQ(pkg({QStringLiteral("update")}).status, 0);
+    EXPECT_EQ(states().value(QStringLiteral("tool")).toObject().value(QStringLiteral("permissions")), QJsonArray{});
+    // 1.2.0 declares it again, and asks again.
+    ASSERT_NO_FATAL_FAILURE(tool(QStringLiteral("1.2.0"), QStringLiteral("^0.3"), ReadsFiles));
+    r = pkg({QStringLiteral("update")});
+    EXPECT_EQ(r.status, 1);
+    EXPECT_TRUE(r.err.contains(QLatin1String("files.read"))) << r.err.toStdString();
+    EXPECT_EQ(lock().value(QStringLiteral("tool")).toObject().value(QStringLiteral("version")),
+              QStringLiteral("1.1.0"));
+    EXPECT_EQ(states().value(QStringLiteral("tool")).toObject().value(QStringLiteral("permissions")), QJsonArray{});
+}
+
+// Approvals are kept by ID: they count only for the package that the lock
+// file held from the same source. After a remove, another package with the
+// ID asks again.
+TEST_F(PkgInstallTest, ARemovedIdAsksAgain)
+{
+    ASSERT_NO_FATAL_FAILURE(library(QStringLiteral("0.3.0")));
+    ASSERT_NO_FATAL_FAILURE(tool(QStringLiteral("1.0.0"), QStringLiteral("^0.3"), ReadsFiles));
+    ASSERT_EQ(pkg({QStringLiteral("add"), source(QStringLiteral("tool")), QStringLiteral("--yes")}).status, 0);
+    ASSERT_EQ(pkg({QStringLiteral("remove"), QStringLiteral("tool")}).status, 0);
+    EXPECT_EQ(states().value(QStringLiteral("tool")).toObject().value(QStringLiteral("permissions")), QJsonArray{});
+    // Another author's package with the ID, and the same permission: a question.
+    ASSERT_NO_FATAL_FAILURE(package(m_root.filePath(QStringLiteral("repos")), QStringLiteral("other"),
+                                    QStringLiteral("1.0.0"), QJsonObject{{QStringLiteral("permissions"), ReadsFiles}}));
+    QFile file(repo(QStringLiteral("other")) + QStringLiteral("/package.json"));
+    ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+    QJsonObject manifest = QJsonDocument::fromJson(file.readAll()).object();
+    file.close();
+    manifest.insert(QStringLiteral("id"), QStringLiteral("tool"));
+    ASSERT_NO_FATAL_FAILURE(
+        put(repo(QStringLiteral("other")) + QStringLiteral("/package.json"), QJsonDocument(manifest).toJson()));
+    ASSERT_NO_FATAL_FAILURE(tag(QStringLiteral("other"), QStringLiteral("1.0.0")));
+    const Result r = pkg({QStringLiteral("add"), source(QStringLiteral("other"))});
+    EXPECT_EQ(r.status, 1);
+    EXPECT_TRUE(r.err.contains(QLatin1String("files.read"))) << r.err.toStdString();
+}
+
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);

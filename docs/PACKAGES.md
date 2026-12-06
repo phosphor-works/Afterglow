@@ -17,12 +17,16 @@ Afterglow checks the package paths against the directory that the symlink points
 
 ## Install a package
 
-The example packages do not activate themselves.
+To install a package from a Git repository or an archive, use `afterglow pkg add` (see [install remote packages](#install-remote-packages)).
+
+To install a local copy of a package:
 
 1. Copy a complete package directory into `~/.config/phosphor-works/afterglow/scripts/`.
 2. Keep the directory name, the manifest ID and the module file names unchanged.
 3. Follow the instructions of the package for the settings that it needs.
 4. After the reload, open the command palette again to see the new commands.
+
+The example packages do not activate themselves.
 
 ## Manifest
 
@@ -55,7 +59,8 @@ The example packages do not activate themselves.
 | `entry` | Required. The name of the module that Afterglow loads first. It must be a key of `modules` |
 | `modules` | Required. Maps each module name to its file. A module name has 1 to 64 letters, digits, `_` and `-` |
 | `config` | Optional. An object of configuration values (see [configuration and assets](#configuration-and-assets)) |
-| `dependencies` | Optional. Maps each package ID to its `path` and its exact `version` |
+| `kind` | Optional. `package` (the default) or `library`. A library loads only through `require("@id")` of a package that depends on it (see [library packages](#library-packages)) |
+| `dependencies` | Optional. Maps each package ID to its `path` and its exact `version` (a vendored copy), or to its `source` and a `version` range (a library that `afterglow pkg add` installs) |
 | `assets` | Optional. Maps each asset name to its file. An asset name has the rules of a module name |
 | `commands` | Optional. See [commands](#commands) |
 | `shaders`, `pulses` | Optional. See [shaders](#shaders) |
@@ -67,10 +72,11 @@ The entry module can set `metadata.id`. It must then equal the manifest ID.
 `require("format")` loads the declared module once for each instance.
 `require("@utils")` loads the entry module of the included dependency.
 The dependency must have its own manifest, the ID `utils` and the exact declared version.
-Afterglow reads only `id`, `version`, `api_version`, `entry`, `modules` and `dependencies` from the manifest of a dependency.
+Afterglow reads only `id`, `version`, `api_version`, `kind`, `entry`, `modules` and `dependencies` from the manifest of a dependency.
 Its other fields, such as `commands`, `config`, `assets` and `shaders`, have no effect.
 
-Imports use local files. Afterglow does not download dependencies.
+A vendored dependency is a local copy in the package: Afterglow does not download it.
+A dependency with a `source` is a library that `afterglow pkg add` installs (see [library packages](#library-packages)).
 Dependencies share the caller's sandbox and state namespace.
 Cycles and undeclared imports cause an error.
 When two packages of one tree include the same dependency, each gets its own copy.
@@ -164,7 +170,7 @@ The effect does not count toward the [effect budgets](SCRIPTING.md#execution-lim
 | `terminal.read` | `read_text`, `read_region` and `semantic_regions`. The actions `copy`, `copy_html`, `paste`, `select_all`, `show_last_output`, `show_first_output_on_screen` and `show_last_visited_output`. |
 | `terminal.input` | `send_text`, and the action `paste` |
 | `process` | `exec` and `overlay`. `split`, `new_tab` and `new_window` with a command or with `env` in their options. `mux_new` with a command. |
-| `files.read` | `read_file`, `read_bytes` and `watch_file`, and so `on_file_changed` |
+| `files.read` | `read_file`, `read_bytes` and `watch_file`, and so `on_file_changed`. A package reads the files of its own directory and of its libraries with `read_file` and `read_bytes` without it. |
 | `open_url` | `open_url` and `copy`, and the actions `copy` and `copy_html` |
 | `mux` | `mux_sessions`, `mux_new`, `mux_attach`, `mux_detach`, `mux_rename` and `mux_kill`. The actions `rename_session`, `detach_session` and `switch_session`. The event `on_mux_changed`. |
 | `mux.agent` | `mux_new` with `agent`. `Scripts.allowAgentSessions` must also be on. |
@@ -224,7 +230,7 @@ A change to them sends `on_config_changed(ev)` with the new `ev.config`, and doe
 | Object | Contents |
 | --- | --- |
 | `ev.terminal` | The [terminal snapshot](SCRIPTING.md#terminal-state) |
-| `ev.package` | ID, version, API version, user home directory (`home`), asset paths, and `config`. `config` is the configuration at load time, the same as `ev.config` of `on_load`. It does not change: read `ev.config` of `on_config_changed` for a later change. |
+| `ev.package` | ID, version, API version, user home directory (`home`), asset paths, the package directory with every link resolved (`directory`), the directory of each library by ID (`libraries`), and `config`. `config` is the configuration at load time, the same as `ev.config` of `on_load`. It does not change: read `ev.config` of `on_config_changed` for a later change. |
 | `ev.config` | The configuration: `config` of `package.json`, with the options of `config.json`, then those of `Scripts.config.<id>`, each over the one before |
 | `ev.keybinds` | `leader`: `Keybinds.leader`. `commands`: each command of this package to the key chords that run it. The keys are in Qt's portable text form (see [events and lifecycle](SCRIPTING.md#events-and-lifecycle)). |
 | `ev.storage` | Stored value, schema version and revision |
@@ -363,6 +369,114 @@ Only explicit disk state survives these operations.
 Package removal cancels tasks and removes UI contributions.
 The stored data remains available for a later installation.
 
+## Install remote packages
+
+`afterglow pkg add SOURCE` installs a package from a Git repository or an archive, with the libraries that it requires.
+
+| Source | Example | Fetched from |
+| --- | --- | --- |
+| GitHub | `gh:alice/fmt` | `https://github.com/alice/fmt.git` |
+| Git over HTTPS or a local Git repository | `git+https://example.org/fmt.git`, `git+file:///home/alice/src/fmt` | The URL after `git+` |
+| An archive | `https://example.org/fmt-0.3.0.tar.gz`, `file:///home/alice/fmt.zip` | The URL |
+
+A Git source has its versions in tags `vX.Y.Z`. `add` installs the highest version in the range of `--version`, by default the highest version.
+An archive holds one version: the version of its manifest. An archive is a `.tar`, `.tar.gz`, `.tgz`, `.tar.xz`, `.tar.zst`, `.tar.bz2` or `.zip` file.
+When all its files are in one top directory, as in the archives of a Git host, that directory is the package.
+Plain HTTP is refused.
+Afterglow runs the `git` program to fetch a Git source, with only the `https` and `file` transports, and never checks out a work tree.
+
+Before it installs, `add` shows what changes.
+When a package declares a permission that you have not approved, `add` shows its permissions and asks.
+`--yes` does not ask. Without a terminal, such a package needs `--yes`.
+`add` then turns the package on, with the permissions that you approved.
+An approval counts only for the same package from the same source. A new package, or a package from another source with an ID that you approved before, asks again.
+A package with the ID of an installed package from another source needs `--replace`.
+
+### What a remote package can hold
+
+The code of a package is Luau (`.luau`) and GLSL (`.glsl`, `.frag`, `.vert`) only.
+`add` refuses a package that holds any of these files:
+
+- A file that is executable.
+- A native binary (ELF, Mach-O or PE) or a WASM module, by the first bytes of the file.
+- A script that starts with `#!`.
+- Code of another kind, such as `.so`, `.dll`, `.wasm`, `.lua`, `.py`, `.sh` or `.js`.
+
+A data file of any other type installs: images, textures, fonts, color schemes, sounds and JSON.
+A package reads its own files with `afterglow.read_file` and `afterglow.read_bytes` without the `files.read` permission, but only in its own directory and in the directories of its libraries. The path must be absolute: `ev.package.directory`, `ev.package.libraries` and the asset paths give them.
+A file outside them needs `files.read`.
+Afterglow leaves out the files and directories whose name starts with a dot, such as `.github`, and symbolic links.
+
+| Limit | Value | At the limit |
+| --- | --- | --- |
+| Files of one package | 1,024 | The package does not install. |
+| One file | 4 MiB | The package does not install. |
+| All the files of one package | 32 MiB | The package does not install. |
+| One archive, compressed | 32 MiB | The download stops, and the package does not install. |
+| Entries of one archive or Git tree, also those that it leaves out | 8,192 | The package does not install. |
+| All the packages that `add` installed, the libraries included | 64 | The change stops. |
+| One version range | 128 characters and 4 comparators | The manifest is refused. |
+| One run of `git`, or one download | 300 seconds | The install stops. |
+
+### The lock file and the store
+
+`add` writes `packages.lock.json` in the configuration directory of Afterglow, `~/.config/phosphor-works/afterglow`. Only the installer writes it.
+The lock file, the store and the links belong to the user, not to one config file: `--config` changes only where the commands write the `enabled` and `permissions` entries.
+For each installed package and library, it records the version, the source, the commit of the tag or the SHA-256 of the archive, and the tree hash of its files.
+It also records the packages before the last change, for `afterglow pkg rollback`.
+
+The files of each version are in a read-only directory of the store, `~/.local/share/phosphor-works/afterglow/package-store/<id>/<hash>`.
+A package that is not a library has a link to its version in `~/.local/share/phosphor-works/afterglow/packages`.
+At each load, Afterglow checks the files of an installed package and of each of its libraries against the tree hash of the lock file.
+A package whose files changed does not load, and `afterglow ctl scripts` shows the error.
+`afterglow pkg verify` names the changed packages, and `afterglow pkg sync` puts the pinned files back.
+
+To set up the same packages on another computer:
+
+1. Copy `packages.lock.json` into `~/.config/phosphor-works/afterglow/` there.
+2. Copy the `Scripts.packages` entries of `config.json`, or set them with Home Manager.
+3. Run `afterglow pkg sync`.
+
+The packages then load with the permissions that you approved. `sync` turns no package on.
+
+| Command | What it does |
+| --- | --- |
+| `afterglow pkg add SOURCE [--version RANGE] [--replace] [--yes]` | Installs the package at `SOURCE` and its libraries, and turns it on. An installed package with the same ID and source changes to the new range. One from another source needs `--replace`, and its approved permissions do not count. |
+| `afterglow pkg update [ID]` | Changes `ID`, or each package that `add` installed, and its libraries, to the highest versions in their ranges. A new permission asks again. |
+| `afterglow pkg remove ID` | Removes a package that `add` installed, and each library that no other package requires. When no other copy has the ID, it turns the entry off and clears its approved permissions. |
+| `afterglow pkg rollback` | Goes back to the packages before the last `add`, `update`, `remove` or `rollback`. It needs no network: the store keeps the previous versions. |
+| `afterglow pkg sync` | Installs what `packages.lock.json` names, at the commits and archive hashes that it pins. A version that the store holds needs no network. A tag that points to another commit now, or an archive with another hash, is refused. |
+| `afterglow pkg verify` | Checks the files of each installed package against its tree hash, and each link. |
+
+### Library packages
+
+A library is a package with `"kind": "library"`. It does not load on its own: a package loads it with `require("@id")`.
+A package names a library in `dependencies`, with its source and a range of versions:
+
+```json
+"dependencies": {"fmt": {"source": "gh:alice/fmt", "version": "^0.3"}}
+```
+
+| Range | Versions |
+| --- | --- |
+| `*` | Any version |
+| `1.2.3` | Only 1.2.3 |
+| `1.2`, `1` | 1.2.x, 1.x.x |
+| `^1.2.3`, `^0.3`, `^0.0.3` | From 1.2.3 to before 2.0.0, from 0.3.0 to before 0.4.0, only 0.0.3 |
+| `~1.2.3` | From 1.2.3 to before 1.3.0 |
+| `>=1.2.3 <2.0.0` | The comparators `>=`, `>`, `<=`, `<` and `=`, separated by spaces, all of which must hold |
+
+Each ID has one version and one source for all the packages of Afterglow.
+`add` chooses the highest version that is in every range that asks for the ID, and keeps an installed version that still fits.
+Two sources for one ID, or no version in every range, stop the install.
+The short form `"fmt": "^0.3"`, with no source, is refused: a dependency names its `source`.
+
+A library runs in the sandbox of the package that requires it, with the permissions of that package.
+So a library declares no permissions, and the manifest of a library that declares a permission does not install.
+A vendored dependency cannot name a library: name it in the manifest of the package.
+A package in a scripts directory can require an installed library, but `afterglow pkg remove` removes each library that no installed package requires.
+At load, a package tree holds at most 16 packages, the libraries included, although `add` accepts up to 64 packages in all.
+
 ## Bundled packages
 
 Afterglow installs the bundled packages from `data/packages/` into `<datadir>/phosphor-works/afterglow/packages/`.
@@ -389,7 +503,7 @@ A change applies at once: the package loads, or stops.
 | Directory | Holds |
 | --- | --- |
 | `phosphor-works/afterglow/packages` in each system data directory, such as `/usr/share` | The bundled packages |
-| `~/.local/share/phosphor-works/afterglow/packages` | Packages that you install. A package here wins over a bundled package with the same ID. |
+| `~/.local/share/phosphor-works/afterglow/packages` | Packages that you install, and the links of `afterglow pkg add`. A package here wins over a bundled package with the same ID. |
 | A scripts directory, such as `~/.config/phosphor-works/afterglow/scripts` | Scripts and packages that load unless their entry has `"enabled": false` |
 
 `afterglow pkg enable agent-fleet` writes the same entry (see [turn packages on and off](#turn-packages-on-and-off)).

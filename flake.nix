@@ -62,7 +62,12 @@
 
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
-          inputsFrom = [ (package pkgs) ];
+          # The Phosphor libraries too: a configure in the shell builds the
+          # pinned tree, which needs libarchive.
+          inputsFrom = [
+            (package pkgs)
+            (package pkgs).passthru.phosphorLibs
+          ];
           packages = [
             pkgs.ccache
             pkgs.clang-tools

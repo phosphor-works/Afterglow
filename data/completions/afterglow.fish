@@ -505,7 +505,12 @@ function __afterglow_pkg
             __afterglow_print list\t'List the packages' info\t'Show a package' enable\t'Turn a package on' \
                 disable\t'Turn a package off' path\t'Print the directory of a package' \
                 fork\t'Copy a package into the scripts directory to change it' \
-                unfork\t'Remove the copy that fork made'
+                unfork\t'Remove the copy that fork made' \
+                add\t'Install a package from a Git repository or an archive' \
+                update\t'Update the installed packages' remove\t'Remove an installed package' \
+                rollback\t'Go back to the packages before the last change' \
+                sync\t'Install what packages.lock.json names' \
+                verify\t'Check the installed packages against packages.lock.json'
         end
         return
     end
@@ -517,8 +522,12 @@ function __afterglow_pkg
     end
     string match -q -- '-*' "$cur"; or return
     set -l offer
-    contains -- $command enable unfork; and not contains -- --yes $argv
+    contains -- $command enable unfork add update rollback; and not contains -- --yes $argv
     and set -a offer --yes\t'Do not ask'
+    test $command = add; and not contains -- --version $argv
+    and set -a offer --version\t'The range of versions'
+    test $command = add; and not contains -- --replace $argv
+    and set -a offer --replace\t'Replace an installed package of another source'
     contains -- --config $argv; or set -a offer --config\t'The config file to read and write'
     __afterglow_print $offer
 end

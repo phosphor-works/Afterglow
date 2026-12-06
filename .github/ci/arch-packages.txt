@@ -9,6 +9,8 @@
 # static aglow.
 base-devel
 git
+# phosphor-packages unpacks package archives with it.
+libarchive
 ccache
 cmake
 ninja

@@ -224,12 +224,15 @@ qt_add_library(afterglow_scripting STATIC src/scripting/ScriptHost.cpp src/scrip
     src/scripting/ScriptTasks.cpp src/scripting/ScriptTasks.h
     src/scripting/ScriptPackage.cpp src/scripting/ScriptPackage.h
     src/scripting/PackageCatalog.cpp src/scripting/PackageCatalog.h
+    src/scripting/PackageInstall.cpp src/scripting/PackageInstall.h
     src/scripting/ScriptPermissions.cpp src/scripting/ScriptPermissions.h
     src/scripting/ScriptState.cpp src/scripting/ScriptState.h
     src/scripting/GraphStrikes.cpp src/scripting/GraphStrikes.h
     src/scripting/ScriptGraphSpec.cpp src/scripting/ScriptGraphSpec.h)
 target_include_directories(afterglow_scripting PUBLIC src)
 target_link_libraries(afterglow_scripting PUBLIC afterglow_paths afterglow_overlayspec PhosphorScripting::PhosphorScripting PhosphorFsLoader::PhosphorFsLoader
+    # The installer of packages, and the lock file that each load checks.
+    PhosphorPackages::PhosphorPackages
     # The render graphs of scripts: their specs, and the worker that compiles them.
     Afterglow::Render
     Qt6::Core Qt6::Concurrent

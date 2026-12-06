@@ -1,6 +1,6 @@
 # afterglow pkg
 
-> List the Luau packages of Afterglow, and turn them on and off.
+> List, install and update the Luau packages of Afterglow, and turn them on and off.
 > The commands write `Scripts.packages` in `config.json`, and a running Afterglow follows at once.
 
 - List the packages with their state, version and origin:
@@ -26,6 +26,18 @@
 - Remove that copy and use the bundled package again:
 
 `afterglow pkg unfork {{agent-fleet}}`
+
+- Install a package and its libraries from a Git repository:
+
+`afterglow pkg add gh:{{owner}}/{{repository}}`
+
+- Update the installed packages, or go back to the packages before the last change:
+
+`afterglow pkg {{update|rollback}}`
+
+- Install what `packages.lock.json` pins, for example on a new computer:
+
+`afterglow pkg sync`
 
 <!-- SPDX-FileCopyrightText: 2026 Phosphor Works Team -->
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
