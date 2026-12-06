@@ -619,7 +619,7 @@ Read them through the functions below.
 `paneTexel()` reads the current tab's panes from the pass input.
 It reads other tabs from images that Afterglow renders while the overview shows.
 The highlighted card's tab is at full resolution. Other tabs share one window-sized atlas, so they are smaller.
-These images do not include layer, pane or window shaders.
+These images include layer, pane and window shaders.
 `previousTabTexel()` and `closingPaneTexel()` read the same kind of image.
 Use `paneTexel()` in window, overview, tab transition and pane effects passes.
 In layer, pane and overlay transition passes, the input is one pane and not the window, so `paneTexel()` reads the wrong place.
@@ -640,8 +640,7 @@ Afterglow runs it after the window chain and the pane effects while the switch r
 `tabTransitionProgress()` runs from 0, the tab being left, to 1, the new tab. `Animation.tabCurve` eases it, and a spring can pass 1.
 `tabTransitionDirection()` is 1 toward a tab on the right and -1 toward one on the left.
 Draw the tab being left at progress 0 and the new tab at 1. The switch then starts and ends without a jump.
-The tab being left has no layer, pane or window shaders, because its image does not include them.
-With window shaders, the first frame of a switch can differ from the frame before it.
+The tab being left includes layer, pane and window shaders, so the switch starts from what was on screen.
 The overview takes precedence: a switch that the overview makes does not run the transition.
 [The flat tab transition](../data/shaders/shared/flat_tabs.glsl) of Phosphor Tabs and Plain Tabs slides the new tab in flat.
 The example pack [Tab Switch](../examples/shaders/tab-switch/effect.frag) shows a cube, a page flip, a shatter and a slide.

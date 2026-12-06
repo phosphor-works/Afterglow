@@ -481,6 +481,9 @@ public:
         /// Solid rectangles drawn over the panes, as render() takes them for
         /// the current tab (split dividers, focus dimming).
         std::vector<std::pair<QRect, std::uint32_t>> overlays;
+        /// The index in @c panes of the tab's active pane, or -1 for the first.
+        /// Used for window shaders when no pane has keyboard focus or the highlight.
+        int focusedPane = -1;
     };
     /// The pane overview for terminal_panes.glsl, eased by the host. The
     /// overview chain runs while it is open and until it has closed.

@@ -84,6 +84,12 @@ struct ShaderRegionState
     /// unless they do not exist yet: then it makes and steps them, and the
     /// frame's own panes take that result.
     bool overlayHost = false;
+    /// A pane or window rendered for an offscreen tab slice (captureTabSlice):
+    /// the tab being left during a switch, another tab in the overview, or a
+    /// closing pane. It leaves text history alone, binds transparent previous
+    /// text and tab images, and keeps its multi-pass window state apart from
+    /// the current tab's.
+    bool offscreenTab = false;
     /// A popup over the pane, in framebuffer pixels: the text there is the
     /// popup's. Empty without one, and for the pane under a fading popup.
     QRect popup;
@@ -266,6 +272,14 @@ public:
     };
     static constexpr int LayerCount = 4;
 
+    /// Which pass calls composite(): the current tab, the panes under fading
+    /// overlays, or an offscreen tab slice.
+    enum class CompositeMode {
+        CurrentTab,
+        OverlayHosts,
+        OffscreenTab,
+    };
+
     explicit PostChain(GpuDevice& device);
     ~PostChain();
 
@@ -404,6 +418,13 @@ public:
     /// target is free for the frame's own grid.
     void captureOverlayHosts(RenderFrame& frame, const std::vector<ShaderRegionState>& hosts,
                              const ShaderFrameTime& time);
+    /// After the grid target holds an offscreen tab slice (with layer chains,
+    /// after composite() when sliceLayered() is true): runs the pane and
+    /// window chains over @p panes and @p window, and copies the result into
+    /// the tab image (uTabImage). Then the grid target is free for the next
+    /// slice or the current tab.
+    void captureTabSlice(RenderFrame& frame, const std::vector<ShaderRegionState>& panes,
+                         const ShaderRegionState& window, const ShaderFrameTime& time, const QColor& clear);
     /// The regions that the overlay transition chain runs over in the next
     /// record(): the panes with their overlays, each with its progress in
     /// ShaderRegionState::overlayTransition.
@@ -472,6 +493,11 @@ public:
     void shrinkTabToAtlas(RenderFrame& frame, const QRect& tile);
     /// Layer chains run, or a chain that runs this frame reads the previous text.
     bool layered() const;
+    /// Layer chains (background, text, cursor, or script window backgrounds)
+    /// run on offscreen tab slices.
+    bool sliceLayered() const noexcept;
+    /// Any layer, pane, or window chain runs on offscreen tab slices.
+    bool hasSliceShaders() const noexcept;
     /// An always-on chain animates (time, history, feedback or spin), or an
     /// age-only program's youngest age in the last recorded frame is below
     /// its settle time, so the window renders every frame.
@@ -509,12 +535,11 @@ public:
     /// each pane background, cursor and text, with the cursor over the text
     /// unless @p cursorBelowText says otherwise for that pane. Returns with
     /// the pass open, so the caller can draw overlays before ending it.
-    /// @p hosts: the panes under fading overlays (captureOverlayHosts), which
-    /// leave the text history alone and take the composite buffers after
-    /// @p uboBase, so that the frame's own composite keeps its values.
+    /// @p mode separates text history for the current tab, panes under fading
+    /// overlays (captureOverlayHosts), and offscreen tab slices (captureTabSlice).
     void composite(RenderFrame& frame, const std::vector<ShaderRegionState>& panes,
                    const std::vector<bool>& cursorBelowText, const ShaderFrameTime& time, const QColor& clear,
-                   bool otherCursors = false, bool hosts = false, std::size_t uboBase = 0);
+                   bool otherCursors = false, CompositeMode mode = CompositeMode::CurrentTab);
 
     /// Records the shader passes after the grid pass: the pane chain, the
     /// overlay transition over setOverlayTransitions(), then the window and
@@ -811,6 +836,7 @@ private:
     /// Uniform buffers used so far this frame: a dynamic buffer holds one
     /// value per frame, so every pass takes its own.
     int m_nextUbo = 0;
+    int m_nextCompositeUbo = 0;
 };
 
 } // namespace AfterglowRender
