@@ -60,12 +60,12 @@ Commands:
                       it, after a question. --yes does not ask. The package
                       of the library is used again.
 
-Install packages by their source or by their ID in the package index:
+Install packages by their source or by their ID in a package index:
   add SOURCE [--version RANGE] [--replace] [--yes]
                       Install the package at SOURCE, with the libraries
                       that it requires, and turn it on. SOURCE is the ID
-                      of a package of the package index,
-                      gh:OWNER/REPOSITORY, git+https://HOST/PATH,
+                      of a package of a package index, NAME/ID for the
+                      index NAME, gh:OWNER/REPOSITORY, git+https://HOST/PATH,
                       git+file:///PATH, or an https or file URL of a .tar.gz,
                       .tgz, .tar.xz, .tar.zst, .tar.bz2, .tar or .zip
                       archive. A Git source installs its highest tag vX.Y.Z
@@ -87,10 +87,15 @@ Install packages by their source or by their ID in the package index:
                       store already, it uses no network.
   verify              Check the files of each installed package against the
                       tree hash that packages.lock.json pins.
-  search [WORDS]      List the packages of the package index whose ID, name
-                      or description holds each word. Scripts.packageIndex
-                      names the index. add ID installs a package of the
-                      index by its ID.
+  search [WORDS]      List the packages of the package indexes whose ID,
+                      name or description holds each word, with the index
+                      of each. add ID installs a package of an index by its
+                      ID, and add NAME/ID chooses the index NAME.
+  index list          Show the package indexes of Scripts.packageIndexes.
+  index add NAME URL [--first]
+                      Add a package index: a short name and the https or
+                      file URL of its index.json. --first puts it first.
+  index remove NAME   Remove a package index.
 
 Each command takes --config FILE: the config file to read and write, as
 afterglow --config takes it. Its scripts directory is beside it. By default,
@@ -144,8 +149,11 @@ struct Args
     QString id;
     QString config;
     QString range;
+    /// The words of a command that takes words, one for each argument.
+    QStringList words;
     bool yes = false;
     bool replace = false;
+    bool first = false;
 };
 
 /// The settings, the directories of ScriptHost for that config file, and
@@ -208,10 +216,29 @@ public:
     {
         return m_store->settings().scriptPackagePermissions.value(id);
     }
-    /// The installer profile, with the package index of Scripts.packageIndex.
+    /// The installer profile, with the package indexes of
+    /// Scripts.packageIndexes.
     PhosphorPackages::AppProfile profile() const
     {
-        return packageProfile(m_store->settings().scriptPackageIndex);
+        QList<QPair<QString, QString>> list;
+        for (const Settings::PackageIndex& index : m_store->settings().scriptPackageIndexes)
+            list.append({index.name, index.url});
+        return packageProfile(list);
+    }
+    /// The valid indexes, as read() keeps them.
+    QList<Settings::PackageIndex> indexes() const
+    {
+        return m_store->settings().scriptPackageIndexes;
+    }
+    /// Scripts.packageIndexes as the file holds it, with the entries that
+    /// read() leaves out.
+    QVariantList indexEntries() const
+    {
+        return m_store->persisted(QStringLiteral("Scripts"), QStringLiteral("packageIndexes")).toList();
+    }
+    bool setIndexEntries(const QVariantList& entries)
+    {
+        return m_store->setPackageIndexes(entries);
     }
 
 private:
@@ -706,9 +733,12 @@ bool writeApprovals(const PhosphorPackages::Plan& plan, Packages& packages, cons
 int applyPlan(const Args& args, Packages& packages, PhosphorPackages::Installer& installer,
               const PhosphorPackages::Plan& plan, const QString& turnOn = {})
 {
-    if (plan.indexOffline)
-        std::fputs("Afterglow cannot reach the package index. The plan comes from the copy of its last read.\n",
-                   stderr);
+    for (const QString& index : plan.offlineIndexes)
+        std::fprintf(stderr, "%s\n",
+                     shown(QStringLiteral("Afterglow cannot reach the package index %1. The plan comes from the copy "
+                                          "of its last read.")
+                               .arg(index))
+                         .constData());
     if (plan.changes.isEmpty()) {
         print(QStringLiteral("Nothing changes."));
         if (!turnOn.isEmpty() && !packages.isOn(turnOn))
@@ -745,7 +775,7 @@ int addPackage(const Args& args, Packages& packages)
     // The package that the source holds: the one that the user asked for.
     QString added;
     for (const PhosphorPackages::LockEntry& entry : plan.next.packages)
-        // By its source, or by its ID in the package index.
+        // By its source, or by its ID in a package index.
         if (entry.direct() && (entry.source == args.id || entry.id == args.id))
             added = entry.id;
     if (const PackageEntry* other = packages.find(added); other && other->origin == PackageEntry::Origin::Scripts)
@@ -837,58 +867,124 @@ int verifyPackages(const Args& args, Packages& packages)
 int searchPackages(const Args& args, Packages& packages)
 {
     const PhosphorPackages::AppProfile profile = packages.profile();
-    if (profile.indexUrl.isEmpty())
-        return fail(args.command, QStringLiteral("no package index is set up. Scripts.packageIndex names the index"));
+    if (profile.indexes.isEmpty())
+        return fail(args.command,
+                    QStringLiteral("no package index is set up. afterglow pkg index add NAME URL adds one"));
     PhosphorPackages::Installer installer(profile);
-    PhosphorPackages::PackageIndex index;
-    bool offline = false;
-    QString why = installer.open();
-    if (why.isEmpty())
-        why = installer.loadIndex(index, offline);
-    if (!why.isEmpty())
+    if (const QString why = installer.open(); !why.isEmpty())
         return fail(args.command, why);
-    if (offline)
-        std::fputs("Afterglow cannot reach the package index. The list comes from the copy of its last read.\n",
-                   stderr);
-    const QList<PhosphorPackages::IndexEntry> found = index.search(args.id);
-    if (found.isEmpty()) {
-        print(QStringLiteral("No package of the index matches."));
-        return 0;
-    }
     struct Row
     {
-        QString id, kind, version, state, description;
+        QString id, index, kind, version, state, description;
     };
-    QList<Row> rows{{QStringLiteral("ID"), QStringLiteral("KIND"), QStringLiteral("VERSION"), QStringLiteral("STATE"),
-                     QStringLiteral("DESCRIPTION")}};
-    for (const PhosphorPackages::IndexEntry& entry : found) {
-        const auto installed = installer.lock().packages.constFind(entry.id);
-        // Installed from the source that the index names, or another package
-        // with the same ID.
-        QString state = QStringLiteral("-");
-        if (installed != installer.lock().packages.cend()) {
-            const auto from = PhosphorPackages::Source::parse(installed->source);
-            const auto listed = PhosphorPackages::Source::parse(entry.source);
-            state = from && listed && from->sameAs(*listed)
-                ? QStringLiteral("installed %1").arg(installed->version.toString())
-                : QStringLiteral("other-source");
+    QList<Row> rows{{QStringLiteral("ID"), QStringLiteral("INDEX"), QStringLiteral("KIND"), QStringLiteral("VERSION"),
+                     QStringLiteral("STATE"), QStringLiteral("DESCRIPTION")}};
+    int readable = 0;
+    for (const PhosphorPackages::Installer::LoadedIndex& loaded : installer.loadIndexes()) {
+        if (!loaded.error.isEmpty()) {
+            std::fprintf(stderr, "%s\n",
+                         shown(QStringLiteral("The package index %1 cannot be read: %2").arg(loaded.name, loaded.error))
+                             .constData());
+            continue;
         }
-        rows.append({entry.id, PhosphorPackages::Manifest::kindName(entry.kind),
-                     entry.versions.isEmpty() ? QStringLiteral("-") : entry.versions.lastKey().toString(), state,
-                     entry.description});
+        ++readable;
+        if (loaded.offline)
+            std::fprintf(stderr, "%s\n",
+                         shown(QStringLiteral("Afterglow cannot reach the package index %1. Its list comes from the "
+                                              "copy of its last read.")
+                                   .arg(loaded.name))
+                             .constData());
+        for (const PhosphorPackages::IndexEntry& entry : loaded.index.search(args.id)) {
+            const auto installed = installer.lock().packages.constFind(entry.id);
+            // Installed from this index, from the same source by another
+            // index or by its source, or another package with the same ID.
+            QString state = QStringLiteral("-");
+            if (installed != installer.lock().packages.cend()) {
+                const auto have = PhosphorPackages::Source::parse(installed->source);
+                const auto listed = PhosphorPackages::Source::parse(entry.source);
+                state = !have || !listed || !have->sameAs(*listed) ? QStringLiteral("other-source")
+                    : installed->index == loaded.name
+                    ? QStringLiteral("installed %1").arg(installed->version.toString())
+                    : QStringLiteral("other-index");
+            }
+            rows.append({entry.id, loaded.name, PhosphorPackages::Manifest::kindName(entry.kind),
+                         entry.versions.isEmpty() ? QStringLiteral("-") : entry.versions.lastKey().toString(), state,
+                         entry.description});
+        }
     }
-    qsizetype widths[4] = {};
+    if (readable == 0)
+        return fail(args.command, QStringLiteral("no package index can be read"));
+    if (rows.size() == 1) {
+        print(QStringLiteral("No package of the indexes matches."));
+        return 0;
+    }
+    qsizetype widths[5] = {};
     for (const Row& row : rows) {
         widths[0] = std::max(widths[0], row.id.size());
-        widths[1] = std::max(widths[1], row.kind.size());
-        widths[2] = std::max(widths[2], row.version.size());
-        widths[3] = std::max(widths[3], row.state.size());
+        widths[1] = std::max(widths[1], row.index.size());
+        widths[2] = std::max(widths[2], row.kind.size());
+        widths[3] = std::max(widths[3], row.version.size());
+        widths[4] = std::max(widths[4], row.state.size());
     }
     for (const Row& row : rows)
-        print((row.id.leftJustified(widths[0]) + QStringLiteral("  ") + row.kind.leftJustified(widths[1])
-               + QStringLiteral("  ") + row.version.leftJustified(widths[2]) + QStringLiteral("  ")
-               + row.state.leftJustified(widths[3]) + QStringLiteral("  ") + row.description)
+        print((row.id.leftJustified(widths[0]) + QStringLiteral("  ") + row.index.leftJustified(widths[1])
+               + QStringLiteral("  ") + row.kind.leftJustified(widths[2]) + QStringLiteral("  ")
+               + row.version.leftJustified(widths[3]) + QStringLiteral("  ") + row.state.leftJustified(widths[4])
+               + QStringLiteral("  ") + row.description)
                   .trimmed());
+    return 0;
+}
+
+/// afterglow pkg index list, add NAME URL [--first] and remove NAME:
+/// Scripts.packageIndexes.
+int packageIndexes(const Args& args, Packages& packages)
+{
+    const QStringList& words = args.words;
+    const QString action = words.value(0, QStringLiteral("list"));
+    if (args.first && action != QLatin1String("add"))
+        return usage(QStringLiteral("--first goes with index add"));
+    if (action == QLatin1String("list") && words.size() <= 1) {
+        const QList<Settings::PackageIndex> indexes = packages.indexes();
+        if (indexes.isEmpty())
+            print(QStringLiteral("No package index is set up."));
+        for (const Settings::PackageIndex& index : indexes)
+            print(QStringLiteral("%1  %2").arg(index.name, index.url));
+        return 0;
+    }
+    // The entries as the file holds them: one that read() leaves out stays.
+    QVariantList entries = packages.indexEntries();
+    const auto field = [](const QVariant& entry, const char* key) {
+        return entry.toMap().value(QLatin1String(key)).toString();
+    };
+    if (action == QLatin1String("add") && words.size() == 3) {
+        const QString& name = words[1];
+        const QString& url = words[2];
+        if (const QString why = Settings::packageIndexProblem(name, url); !why.isEmpty())
+            return fail(args.command, why);
+        for (const QVariant& entry : std::as_const(entries)) {
+            if (field(entry, "name") == name)
+                return fail(args.command, QStringLiteral("the package index %1 is set up already").arg(name));
+            if (field(entry, "url") == url)
+                return fail(args.command,
+                            QStringLiteral("the package index %1 has this URL already").arg(field(entry, "name")));
+        }
+        const QVariantMap entry{{QStringLiteral("name"), name}, {QStringLiteral("url"), url}};
+        if (args.first)
+            entries.prepend(entry);
+        else
+            entries.append(entry);
+    } else if (action == QLatin1String("remove") && words.size() == 2) {
+        const qsizetype before = entries.size();
+        entries.removeIf([&](const QVariant& entry) {
+            return field(entry, "name") == words[1];
+        });
+        if (entries.size() == before)
+            return fail(args.command, QStringLiteral("no package index has the name %1").arg(words[1]));
+    } else {
+        return usage(QStringLiteral("index takes list, add NAME URL [--first] or remove NAME"));
+    }
+    if (!packages.setIndexEntries(entries))
+        return fail(args.command, QStringLiteral("cannot write %1").arg(packages.configPath()));
     return 0;
 }
 
@@ -924,6 +1020,7 @@ const Command Commands[] = {
     {"sync", syncPackages, Command::Takes::Nothing, false},
     {"verify", verifyPackages, Command::Takes::Nothing, false},
     {"search", searchPackages, Command::Takes::Words, false},
+    {"index", packageIndexes, Command::Takes::Words, false},
 };
 
 } // namespace
@@ -953,6 +1050,8 @@ int runPkg(int argc, char** argv)
             args.config = QString::fromLocal8Bit(argv[i]);
         } else if (arg == QLatin1String("--yes") && command->takesYes) {
             args.yes = true;
+        } else if (arg == QLatin1String("--first") && name == "index") {
+            args.first = true;
         } else if (arg == QLatin1String("--replace") && command->takes == Command::Takes::Source) {
             args.replace = true;
         } else if (arg == QLatin1String("--version") && command->takes == Command::Takes::Source) {
@@ -960,6 +1059,7 @@ int runPkg(int argc, char** argv)
                 return usage(QStringLiteral("--version takes a range of versions"));
             args.range = QString::fromLocal8Bit(argv[i]);
         } else if (command->takes == Command::Takes::Words && !arg.startsWith(QLatin1Char('-'))) {
+            args.words << arg;
             args.id = args.id.isNull() ? arg : args.id + QLatin1Char(' ') + arg;
         } else if (command->takes != Command::Takes::Nothing && args.id.isNull() && !arg.startsWith(QLatin1Char('-'))) {
             args.id = arg;

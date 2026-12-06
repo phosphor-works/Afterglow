@@ -3976,6 +3976,10 @@ TEST_F(ConfigTest, EverySettingReachesTheSettings)
                 value = QStringLiteral("~/afterglow-test");
             } else if (name == QLatin1String("Mux.updateEnvironment")) {
                 value = QJsonArray{QStringLiteral("TEST_VARIABLE")};
+            } else if (name == QLatin1String("Scripts.packageIndexes")) {
+                value =
+                    QJsonArray{QJsonObject{{QStringLiteral("name"), QStringLiteral("mine")},
+                                           {QStringLiteral("url"), QStringLiteral("https://example.org/index.json")}}};
             } else if (name == QLatin1String("Notifications.filters")) {
                 value = QJsonArray{QStringLiteral("app:afterglow-test")};
             } else if (def.expectedType == QMetaType::QVariantMap) {
@@ -4566,14 +4570,41 @@ TEST_F(ConfigTest, ScriptCpuBudgetRemoteReadTextAndAgentSessionsHaveDefaultsOver
     EXPECT_EQ(ScriptHost::CommandLimits{}.remoteReadText, defaults.control.allowRemoteReadText);
     // An agent session gives its clients the text of its panes: off unless asked for.
     EXPECT_FALSE(defaults.scriptsAllowAgentSessions);
-    EXPECT_TRUE(defaults.scriptPackageIndex.isEmpty());
-    EXPECT_EQ(SettingsStore(path,
-                            QJsonObject{{QStringLiteral("Scripts"),
-                                         QJsonObject{{QStringLiteral("packageIndex"),
-                                                      QStringLiteral("https://example.org/index.json")}}}})
-                  .settings()
-                  .scriptPackageIndex,
-              QStringLiteral("https://example.org/index.json"));
+    // The official package index by default. An entry that breaks a rule is
+    // left out, and the others stay.
+    ASSERT_EQ(defaults.scriptPackageIndexes.size(), 1);
+    EXPECT_EQ(defaults.scriptPackageIndexes[0].name, QStringLiteral("official"));
+    EXPECT_EQ(defaults.scriptPackageIndexes[0].url, Settings::OfficialPackageIndexUrl);
+    {
+        SettingsStore store(
+            path,
+            QJsonObject{
+                {QStringLiteral("Scripts"),
+                 QJsonObject{
+                     {QStringLiteral("packageIndexes"),
+                      QJsonArray{
+                          QJsonObject{{QStringLiteral("name"), QStringLiteral("mine")},
+                                      {QStringLiteral("url"), QStringLiteral("https://example.org/index.json")}},
+                          QJsonObject{{QStringLiteral("name"), QStringLiteral("Bad")},
+                                      {QStringLiteral("url"), QStringLiteral("https://example.org/x.json")}},
+                          QJsonObject{{QStringLiteral("name"), QStringLiteral("mine")},
+                                      {QStringLiteral("url"), QStringLiteral("https://example.org/y.json")}},
+                          QJsonObject{{QStringLiteral("name"), QStringLiteral("plain")},
+                                      {QStringLiteral("url"), QStringLiteral("http://example.org/z.json")}},
+                          QJsonObject{{QStringLiteral("name"), QStringLiteral("again")},
+                                      {QStringLiteral("url"), QStringLiteral("https://example.org/index.json")}},
+                          QJsonObject{{QStringLiteral("name"), QStringLiteral("-x")},
+                                      {QStringLiteral("url"), QStringLiteral("https://example.org/w.json")}}}}}}});
+        ASSERT_EQ(store.settings().scriptPackageIndexes.size(), 1);
+        EXPECT_EQ(store.settings().scriptPackageIndexes[0].name, QStringLiteral("mine"));
+        ASSERT_EQ(store.problems().size(), 5) << store.problems().join(QLatin1Char('\n')).toStdString();
+        // Each problem names the setting and its entry.
+        for (const QString& name : {QStringLiteral("Bad"), QStringLiteral("mine"), QStringLiteral("plain"),
+                                    QStringLiteral("again"), QStringLiteral("-x")})
+            EXPECT_EQ(store.problems().filter(name).size() >= 1, true) << name.toStdString();
+        for (const QString& problem : store.problems())
+            EXPECT_TRUE(problem.contains(QLatin1String("Scripts.packageIndexes"))) << problem.toStdString();
+    }
     const Settings set =
         SettingsStore(
             path,

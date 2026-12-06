@@ -551,7 +551,7 @@ struct Builder
         const auto deps = dependencies.toObject();
         for (auto it = deps.begin(); it != deps.end(); ++it) {
             const auto dep = it.value().toObject();
-            // The short form "id": "^0.3": the library that the package index
+            // The short form "id": "^0.3": the library that a package index
             // gave, as the lock file records it.
             QJsonObject resolved = dep;
             if (validScriptId(it.key()) && it.value().isString()) {
@@ -564,13 +564,13 @@ struct Builder
                         locked = &*found;
                 }
                 if (!locked)
-                    return refused(QStringLiteral("dependency %1 names no source, and no library of the package "
+                    return refused(QStringLiteral("dependency %1 names no source, and no library of a package "
                                                   "index has that ID. afterglow pkg add installs the package with "
                                                   "its libraries")
                                        .arg(it.key()));
-                if (!locked->indexed)
+                if (locked->index.isEmpty())
                     return refused(QStringLiteral("dependency %1 names no source, and the installed library %1 did "
-                                                  "not come from the package index. Name its source in "
+                                                  "not come from a package index. Name its source in "
                                                   "dependencies")
                                        .arg(it.key()));
                 resolved = QJsonObject{{QStringLiteral("source"), locked->source},

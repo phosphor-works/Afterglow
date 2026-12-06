@@ -433,6 +433,62 @@ TEST_F(PkgCommandTest, RefusesWhatItDoesNotKnow)
     EXPECT_FALSE(QFileInfo::exists(m_config));
 }
 
+// afterglow pkg index changes Scripts.packageIndexes alone: the other keys
+// and an entry that breaks a rule stay as the user wrote them.
+TEST_F(PkgCommandTest, IndexCommandsChangeOnlyTheIndexList)
+{
+    const QString official =
+        QStringLiteral("https://raw.githubusercontent.com/phosphor-works/afterglow-packages/main/index.json");
+    const QJsonObject typo{{QStringLiteral("name"), QStringLiteral("typo")},
+                           {QStringLiteral("url"), QStringLiteral("http://example.org/index.json")}};
+    ASSERT_NO_FATAL_FAILURE(put(
+        m_config,
+        QJsonDocument(
+            QJsonObject{
+                {QStringLiteral("Font"), QJsonObject{{QStringLiteral("size"), 13}}},
+                {QStringLiteral("Scripts"),
+                 QJsonObject{{QStringLiteral("packages"),
+                              QJsonObject{{QStringLiteral("tool"), QJsonObject{{QStringLiteral("enabled"), true}}}}},
+                             {QStringLiteral("packageIndexes"),
+                              QJsonArray{QJsonObject{{QStringLiteral("name"), QStringLiteral("official")},
+                                                     {QStringLiteral("url"), official}},
+                                         typo}}}}})
+            .toJson()));
+    const auto file = [&] {
+        QFile f(m_config);
+        return f.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(f.readAll()).object() : QJsonObject();
+    };
+    const auto indexes = [&] {
+        return file().value(QStringLiteral("Scripts")).toObject().value(QStringLiteral("packageIndexes"));
+    };
+    // A file URL with a space in its path is one argument.
+    const QString spaced = QStringLiteral("file:///srv/my packages/index.json");
+    Result r = pkg(
+        {QStringLiteral("index"), QStringLiteral("add"), QStringLiteral("mine"), spaced, QStringLiteral("--first")});
+    ASSERT_EQ(r.status, 0) << r.err.toStdString();
+    r = pkg({QStringLiteral("index"), QStringLiteral("list")});
+    EXPECT_EQ(r.out, QStringLiteral("mine  %1\nofficial  %2\n").arg(spaced, official)) << r.out.toStdString();
+    EXPECT_EQ(file().value(QStringLiteral("Font")).toObject().value(QStringLiteral("size")), 13);
+    EXPECT_TRUE(states().contains(QStringLiteral("tool")));
+    EXPECT_TRUE(indexes().toArray().contains(typo)) << QJsonDocument(file()).toJson().toStdString();
+    ASSERT_EQ(pkg({QStringLiteral("index"), QStringLiteral("remove"), QStringLiteral("mine")}).status, 0);
+    EXPECT_TRUE(indexes().toArray().contains(typo)) << QJsonDocument(file()).toJson().toStdString();
+    // --first goes with add only.
+    for (const QStringList& args :
+         {QStringList{QStringLiteral("index"), QStringLiteral("list"), QStringLiteral("--first")},
+          QStringList{QStringLiteral("index"), QStringLiteral("remove"), QStringLiteral("official"),
+                      QStringLiteral("--first")}}) {
+        r = pkg(args);
+        EXPECT_EQ(r.status, 2) << args.join(QLatin1Char(' ')).toStdString();
+    }
+    // The default list again: the file holds no packageIndexes.
+    ASSERT_NO_FATAL_FAILURE(put(m_config, "{}"));
+    ASSERT_EQ(pkg({QStringLiteral("index"), QStringLiteral("remove"), QStringLiteral("official")}).status, 0);
+    EXPECT_EQ(indexes(), QJsonArray());
+    ASSERT_EQ(pkg({QStringLiteral("index"), QStringLiteral("add"), QStringLiteral("official"), official}).status, 0);
+    EXPECT_TRUE(indexes().isUndefined()) << QJsonDocument(file()).toJson().toStdString();
+}
+
 namespace {
 
 /// Installs from Git repositories that the test makes: no network
@@ -750,49 +806,99 @@ TEST_F(PkgInstallTest, InstallsAPackageOfTheIndexByItsId)
     ASSERT_TRUE(pinned);
     const QString indexFile = m_root.filePath(QStringLiteral("index/index.json"));
     ASSERT_NO_FATAL_FAILURE(put(indexFile, QJsonDocument(index).toJson()));
-    // Without an index, an ID is no source.
-    Result r = pkg({QStringLiteral("add"), QStringLiteral("tool")});
+    // The official index is the default. With no index, an ID is no source.
+    Result r = pkg({QStringLiteral("index"), QStringLiteral("list")});
+    EXPECT_TRUE(r.out.startsWith(QLatin1String("official  https://"))) << r.out.toStdString();
+    ASSERT_EQ(pkg({QStringLiteral("index"), QStringLiteral("remove"), QStringLiteral("official")}).status, 0);
+    r = pkg({QStringLiteral("add"), QStringLiteral("tool")});
     EXPECT_EQ(r.status, 1);
-    EXPECT_TRUE(r.err.contains(QLatin1String("no package index"))) << r.err.toStdString();
-    // Without an index, search says where to name one.
+    EXPECT_TRUE(r.err.contains(QLatin1String("package index"))) << r.err.toStdString();
+    // Without an index, search says how to add one.
     r = pkg({QStringLiteral("search")});
     EXPECT_EQ(r.status, 1);
-    EXPECT_TRUE(r.err.contains(QLatin1String("Scripts.packageIndex"))) << r.err.toStdString();
-    ASSERT_NO_FATAL_FAILURE(put(m_config,
-                                QJsonDocument(QJsonObject{{QStringLiteral("Scripts"),
-                                                           QJsonObject{{QStringLiteral("packageIndex"),
-                                                                        QStringLiteral("file://") + indexFile}}}})
-                                    .toJson()));
+    EXPECT_TRUE(r.err.contains(QLatin1String("afterglow pkg index add"))) << r.err.toStdString();
+    r = pkg({QStringLiteral("index"), QStringLiteral("add"), QStringLiteral("Bad Name"), QStringLiteral("x")});
+    EXPECT_EQ(r.status, 1);
+    EXPECT_TRUE(r.err.contains(QLatin1String("lowercase letters"))) << r.err.toStdString();
+    ASSERT_EQ(pkg({QStringLiteral("index"), QStringLiteral("add"), QStringLiteral("local"),
+                   QStringLiteral("file://") + indexFile})
+                  .status,
+              0);
+    EXPECT_EQ(pkg({QStringLiteral("index"), QStringLiteral("add"), QStringLiteral("local"),
+                   QStringLiteral("file://") + indexFile})
+                  .status,
+              1);
+    // Each index has its own URL, and so its own offline copy.
+    r = pkg({QStringLiteral("index"), QStringLiteral("add"), QStringLiteral("again"),
+             QStringLiteral("file://") + indexFile});
+    EXPECT_EQ(r.status, 1);
+    EXPECT_TRUE(r.err.contains(QLatin1String("local"))) << r.err.toStdString();
     r = pkg({QStringLiteral("search"), QStringLiteral("formats")});
     ASSERT_EQ(r.status, 0) << r.err.toStdString();
-    EXPECT_EQ(
-        row(r.out, QStringLiteral("tool")).mid(0, 4),
-        (QStringList{QStringLiteral("tool"), QStringLiteral("package"), QStringLiteral("1.0.0"), QStringLiteral("-")}))
+    EXPECT_EQ(row(r.out, QStringLiteral("tool")).mid(0, 5),
+              (QStringList{QStringLiteral("tool"), QStringLiteral("local"), QStringLiteral("package"),
+                           QStringLiteral("1.0.0"), QStringLiteral("-")}))
         << r.out.toStdString();
-    EXPECT_EQ(row(r.out, QStringLiteral("fmt")).value(1), QStringLiteral("library")) << r.out.toStdString();
+    EXPECT_EQ(row(r.out, QStringLiteral("fmt")).value(2), QStringLiteral("library")) << r.out.toStdString();
     // Each word must match.
     r = pkg({QStringLiteral("search"), QStringLiteral("formats"), QStringLiteral("pane")});
     EXPECT_FALSE(row(r.out, QStringLiteral("tool")).isEmpty()) << r.out.toStdString();
     EXPECT_TRUE(row(r.out, QStringLiteral("fmt")).isEmpty()) << r.out.toStdString();
-    EXPECT_TRUE(
-        pkg({QStringLiteral("add"), QStringLiteral("nosuch")}).err.contains(QLatin1String("not in the package index")));
+    r = pkg({QStringLiteral("add"), QStringLiteral("nosuch")});
+    EXPECT_EQ(r.status, 1);
+    EXPECT_TRUE(r.err.contains(QLatin1String("nosuch"))) << r.err.toStdString();
     // A tag that no review listed does not install.
     ASSERT_NO_FATAL_FAILURE(put(repo(QStringLiteral("tool")) + QStringLiteral("/NOTES.md"), "unreviewed"));
     ASSERT_NO_FATAL_FAILURE(tag(QStringLiteral("tool"), QStringLiteral("1.1.0")));
     r = pkg({QStringLiteral("add"), QStringLiteral("tool")});
     ASSERT_EQ(r.status, 0) << r.err.toStdString();
     EXPECT_TRUE(r.out.contains(QLatin1String("Install fmt 0.3.0"))) << r.out.toStdString();
-    EXPECT_TRUE(lock().value(QStringLiteral("fmt")).toObject().value(QStringLiteral("index")).toBool());
-    EXPECT_TRUE(lock().value(QStringLiteral("tool")).toObject().value(QStringLiteral("index")).toBool());
+    EXPECT_EQ(lock().value(QStringLiteral("fmt")).toObject().value(QStringLiteral("index")), QStringLiteral("local"));
+    EXPECT_EQ(lock().value(QStringLiteral("tool")).toObject().value(QStringLiteral("index")), QStringLiteral("local"));
     EXPECT_EQ(lock().value(QStringLiteral("tool")).toObject().value(QStringLiteral("version")),
               QStringLiteral("1.0.0"));
     // The short form loads from the lock file: the package is on, not invalid.
     r = pkg({QStringLiteral("list")});
     EXPECT_EQ(row(r.out, QStringLiteral("tool")).value(1), QStringLiteral("on")) << r.out.toStdString();
     r = pkg({QStringLiteral("search"), QStringLiteral("tool")});
-    EXPECT_EQ(row(r.out, QStringLiteral("tool")).mid(3, 2),
+    EXPECT_EQ(row(r.out, QStringLiteral("tool")).mid(4, 2),
               (QStringList{QStringLiteral("installed"), QStringLiteral("1.0.0")}))
         << r.out.toStdString();
+    // A second index that lists the ID: add ID refuses and names both, and
+    // add NAME/ID chooses.
+    const QString otherFile = m_root.filePath(QStringLiteral("index/other.json"));
+    ASSERT_NO_FATAL_FAILURE(put(otherFile, QJsonDocument(index).toJson()));
+    ASSERT_EQ(pkg({QStringLiteral("index"), QStringLiteral("add"), QStringLiteral("other"),
+                   QStringLiteral("file://") + otherFile})
+                  .status,
+              0);
+    r = pkg({QStringLiteral("search"), QStringLiteral("tool")});
+    EXPECT_TRUE(r.out.contains(QLatin1String("tool  local")) && r.out.contains(QLatin1String("tool  other")))
+        << r.out.toStdString();
+    r = pkg({QStringLiteral("remove"), QStringLiteral("tool")});
+    ASSERT_EQ(r.status, 0) << r.err.toStdString();
+    r = pkg({QStringLiteral("add"), QStringLiteral("tool")});
+    EXPECT_EQ(r.status, 1);
+    EXPECT_TRUE(r.err.contains(QLatin1String("local")) && r.err.contains(QLatin1String("other")))
+        << r.err.toStdString();
+    r = pkg({QStringLiteral("add"), QStringLiteral("other/tool")});
+    ASSERT_EQ(r.status, 0) << r.err.toStdString();
+    EXPECT_EQ(lock().value(QStringLiteral("tool")).toObject().value(QStringLiteral("index")), QStringLiteral("other"));
+    // In the search of local, tool is installed with the same source from
+    // another index.
+    r = pkg({QStringLiteral("search"), QStringLiteral("tool")});
+    EXPECT_TRUE(r.out.contains(QLatin1String("other-index"))) << r.out.toStdString();
+    ASSERT_EQ(pkg({QStringLiteral("index"), QStringLiteral("remove"), QStringLiteral("other")}).status, 0);
+    // Its index is gone: an update of tool refuses, and an update of every
+    // package keeps it as it is.
+    r = pkg({QStringLiteral("update"), QStringLiteral("tool")});
+    EXPECT_EQ(r.status, 1);
+    EXPECT_TRUE(r.err.contains(QLatin1String("not set up"))) << r.err.toStdString();
+    r = pkg({QStringLiteral("update")});
+    EXPECT_EQ(r.status, 0) << r.err.toStdString();
+    EXPECT_EQ(lock().value(QStringLiteral("tool")).toObject().value(QStringLiteral("index")), QStringLiteral("other"));
+    ASSERT_EQ(pkg({QStringLiteral("remove"), QStringLiteral("tool")}).status, 0);
+    ASSERT_EQ(pkg({QStringLiteral("add"), QStringLiteral("local/tool")}).status, 0);
     // Offline: the copy of the last read.
     ASSERT_TRUE(QFile::remove(indexFile));
     r = pkg({QStringLiteral("search")});
@@ -815,7 +921,7 @@ TEST_F(PkgInstallTest, AShortDependencyNeedsALibraryOfTheIndex)
         QJsonObject{{QStringLiteral("dependencies"), QJsonObject{{QStringLiteral("fmt"), QStringLiteral("^0.3")}}}}));
     const Result r = pkg({QStringLiteral("list")});
     EXPECT_EQ(row(r.out, QStringLiteral("mine")).value(1), QStringLiteral("invalid")) << r.out.toStdString();
-    EXPECT_TRUE(r.out.contains(QLatin1String("did not come from the package index"))) << r.out.toStdString();
+    EXPECT_TRUE(r.out.contains(QLatin1String("did not come from a package index"))) << r.out.toStdString();
 }
 
 int main(int argc, char** argv)
