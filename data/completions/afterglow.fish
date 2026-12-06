@@ -506,7 +506,7 @@ function __afterglow_pkg
                 disable\t'Turn a package off' path\t'Print the directory of a package' \
                 fork\t'Copy a package into the scripts directory to change it' \
                 unfork\t'Remove the copy that fork made' \
-                add\t'Install a package from a Git repository or an archive' \
+                add\t'Install a package by its source or its ID in the package index' \
                 update\t'Update the installed packages' remove\t'Remove an installed package' \
                 rollback\t'Go back to the packages before the last change' \
                 sync\t'Install what packages.lock.json names' \

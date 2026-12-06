@@ -16,6 +16,8 @@
 #include <QProcess>
 #include <QTemporaryDir>
 
+#include <PhosphorPackages/TreeHash.h>
+
 #include <gtest/gtest.h>
 
 namespace {
@@ -54,6 +56,7 @@ protected:
         env.insert(QStringLiteral("XDG_DATA_HOME"), m_root.filePath(QStringLiteral("data")));
         env.insert(QStringLiteral("XDG_DATA_DIRS"), m_root.filePath(m_system));
         env.insert(QStringLiteral("XDG_STATE_HOME"), m_root.filePath(QStringLiteral("state")));
+        env.insert(QStringLiteral("XDG_CACHE_HOME"), m_root.filePath(QStringLiteral("cache")));
         process.setProcessEnvironment(env);
         process.setStandardInputFile(QProcess::nullDevice());
         process.start(QStringLiteral(AFTERGLOW_BINARY), QStringList{QStringLiteral("pkg")} + args);
@@ -690,6 +693,106 @@ TEST_F(PkgInstallTest, ARemovedIdAsksAgain)
     const Result r = pkg({QStringLiteral("add"), source(QStringLiteral("other"))});
     EXPECT_EQ(r.status, 1);
     EXPECT_TRUE(r.err.contains(QLatin1String("files.read"))) << r.err.toStdString();
+}
+
+// workspace#149: a package of the package index installs by its ID, its
+// short-form dependency resolves through the index at the install and at the
+// load, and pkg search finds it.
+TEST_F(PkgInstallTest, InstallsAPackageOfTheIndexByItsId)
+{
+    ASSERT_NO_FATAL_FAILURE(library(QStringLiteral("0.3.0")));
+    ASSERT_NO_FATAL_FAILURE(package(
+        m_root.filePath(QStringLiteral("repos")), QStringLiteral("tool"), QStringLiteral("1.0.0"),
+        QJsonObject{{QStringLiteral("description"), QStringLiteral("Formats the pane")},
+                    {QStringLiteral("dependencies"), QJsonObject{{QStringLiteral("fmt"), QStringLiteral("^0.3")}}}}));
+    ASSERT_NO_FATAL_FAILURE(
+        put(repo(QStringLiteral("tool")) + QStringLiteral("/init.luau"), "local fmt = require(\"@fmt\")\nreturn {}"));
+    ASSERT_NO_FATAL_FAILURE(tag(QStringLiteral("tool"), QStringLiteral("1.0.0")));
+    // The pins of each package, as a review of the index records them.
+    bool pinned = true;
+    const auto pin = [&](const QString& name, const QString& version) {
+        QProcess git;
+        git.setWorkingDirectory(repo(name));
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        for (const QString& key : env.keys())
+            if (key.startsWith(QLatin1String("GIT_")))
+                env.remove(key);
+        git.setProcessEnvironment(env);
+        git.start(QStringLiteral("git"), {QStringLiteral("rev-parse"), QStringLiteral("HEAD")});
+        pinned = git.waitForFinished(60000) && git.exitCode() == 0 && pinned;
+        const QString copy = m_root.filePath(QStringLiteral("tree-") + name);
+        QDir().mkpath(copy);
+        for (const QString& file : QDir(repo(name)).entryList(QDir::Files))
+            pinned = QFile::copy(repo(name) + QLatin1Char('/') + file, copy + QLatin1Char('/') + file) && pinned;
+        PhosphorPackages::Tree tree;
+        pinned = PhosphorPackages::Tree::compute(copy, {}, tree).isEmpty() && pinned;
+        return QJsonObject{
+            {version,
+             QJsonObject{{QStringLiteral("commit"), QString::fromLatin1(git.readAllStandardOutput().trimmed())},
+                         {QStringLiteral("tree"), tree.hash},
+                         {QStringLiteral("permissions"), QJsonArray()}}}};
+    };
+    const QJsonObject index{
+        {QStringLiteral("indexVersion"), 1},
+        {QStringLiteral("packages"),
+         QJsonObject{
+             {QStringLiteral("fmt"),
+              QJsonObject{{QStringLiteral("source"), source(QStringLiteral("fmt"))},
+                          {QStringLiteral("kind"), QStringLiteral("library")},
+                          {QStringLiteral("name"), QStringLiteral("Fmt")},
+                          {QStringLiteral("description"), QStringLiteral("Formats text")},
+                          {QStringLiteral("versions"), pin(QStringLiteral("fmt"), QStringLiteral("0.3.0"))}}},
+             {QStringLiteral("tool"),
+              QJsonObject{{QStringLiteral("source"), source(QStringLiteral("tool"))},
+                          {QStringLiteral("name"), QStringLiteral("Tool")},
+                          {QStringLiteral("description"), QStringLiteral("Formats the pane")},
+                          {QStringLiteral("versions"), pin(QStringLiteral("tool"), QStringLiteral("1.0.0"))}}}}}};
+    ASSERT_TRUE(pinned);
+    const QString indexFile = m_root.filePath(QStringLiteral("index/index.json"));
+    ASSERT_NO_FATAL_FAILURE(put(indexFile, QJsonDocument(index).toJson()));
+    // Without an index, an ID is no source.
+    Result r = pkg({QStringLiteral("add"), QStringLiteral("tool")});
+    EXPECT_EQ(r.status, 1);
+    EXPECT_TRUE(r.err.contains(QLatin1String("no package index"))) << r.err.toStdString();
+    ASSERT_NO_FATAL_FAILURE(put(m_config,
+                                QJsonDocument(QJsonObject{{QStringLiteral("Scripts"),
+                                                           QJsonObject{{QStringLiteral("packageIndex"),
+                                                                        QStringLiteral("file://") + indexFile}}}})
+                                    .toJson()));
+    EXPECT_TRUE(
+        pkg({QStringLiteral("add"), QStringLiteral("nosuch")}).err.contains(QLatin1String("not in the package index")));
+    // A tag that no review listed does not install.
+    ASSERT_NO_FATAL_FAILURE(put(repo(QStringLiteral("tool")) + QStringLiteral("/NOTES.md"), "unreviewed"));
+    ASSERT_NO_FATAL_FAILURE(tag(QStringLiteral("tool"), QStringLiteral("1.1.0")));
+    r = pkg({QStringLiteral("add"), QStringLiteral("tool")});
+    ASSERT_EQ(r.status, 0) << r.err.toStdString();
+    EXPECT_TRUE(r.out.contains(QLatin1String("Install fmt 0.3.0"))) << r.out.toStdString();
+    EXPECT_TRUE(lock().value(QStringLiteral("fmt")).toObject().value(QStringLiteral("index")).toBool());
+    EXPECT_TRUE(lock().value(QStringLiteral("tool")).toObject().value(QStringLiteral("index")).toBool());
+    EXPECT_EQ(lock().value(QStringLiteral("tool")).toObject().value(QStringLiteral("version")),
+              QStringLiteral("1.0.0"));
+    // The short form loads from the lock file: the package is on, not invalid.
+    r = pkg({QStringLiteral("list")});
+    EXPECT_EQ(row(r.out, QStringLiteral("tool")).value(1), QStringLiteral("on")) << r.out.toStdString();
+    // Offline: the copy of the last read, and a note.
+    ASSERT_TRUE(QFile::remove(indexFile));
+    r = pkg({QStringLiteral("update")});
+    EXPECT_EQ(r.status, 0) << r.err.toStdString();
+    EXPECT_TRUE(r.err.contains(QLatin1String("copy of its last read"))) << r.err.toStdString();
+}
+
+// The short form loads only a library that the package index gave: one
+// that the user added by its source does not count.
+TEST_F(PkgInstallTest, AShortDependencyNeedsALibraryOfTheIndex)
+{
+    ASSERT_NO_FATAL_FAILURE(library(QStringLiteral("0.3.0")));
+    ASSERT_EQ(pkg({QStringLiteral("add"), source(QStringLiteral("fmt"))}).status, 0);
+    ASSERT_NO_FATAL_FAILURE(package(
+        m_scripts, QStringLiteral("mine"), QStringLiteral("1.0.0"),
+        QJsonObject{{QStringLiteral("dependencies"), QJsonObject{{QStringLiteral("fmt"), QStringLiteral("^0.3")}}}}));
+    const Result r = pkg({QStringLiteral("list")});
+    EXPECT_EQ(row(r.out, QStringLiteral("mine")).value(1), QStringLiteral("invalid")) << r.out.toStdString();
+    EXPECT_TRUE(r.out.contains(QLatin1String("did not come from the package index"))) << r.out.toStdString();
 }
 
 int main(int argc, char** argv)

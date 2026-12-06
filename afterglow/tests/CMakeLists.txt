@@ -126,7 +126,9 @@ gtest_discover_tests(afterglow_mux_command_tests PROPERTIES TIMEOUT 120)
 
 # afterglow pkg, in data and config directories of its own.
 qt_add_executable(afterglow_pkg_command_tests PkgCommandTest.cpp)
-target_link_libraries(afterglow_pkg_command_tests PRIVATE Qt6::Core GTest::gtest)
+target_link_libraries(afterglow_pkg_command_tests PRIVATE Qt6::Core GTest::gtest
+    # The tree hash of a package, for the pins of a test index.
+    PhosphorPackages::PhosphorPackages)
 set_target_properties(afterglow_pkg_command_tests PROPERTIES AUTOMOC OFF)
 afterglow_test_runs(afterglow_pkg_command_tests AFTERGLOW_BINARY afterglow)
 gtest_discover_tests(afterglow_pkg_command_tests PROPERTIES TIMEOUT 60)

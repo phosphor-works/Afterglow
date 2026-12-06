@@ -60,10 +60,11 @@ Commands:
                       it, after a question. --yes does not ask. The package
                       of the library is used again.
 
-Install packages from a Git repository or an archive:
+Install packages by their source or by their ID in the package index:
   add SOURCE [--version RANGE] [--replace] [--yes]
                       Install the package at SOURCE, with the libraries
-                      that it requires, and turn it on. SOURCE is
+                      that it requires, and turn it on. SOURCE is the ID
+                      of a package of the package index,
                       gh:OWNER/REPOSITORY, git+https://HOST/PATH,
                       git+file:///PATH, or an https or file URL of a .tar.gz,
                       .tgz, .tar.xz, .tar.zst, .tar.bz2, .tar or .zip
@@ -202,6 +203,11 @@ public:
     QStringList approved(const QString& id) const
     {
         return m_store->settings().scriptPackagePermissions.value(id);
+    }
+    /// The installer profile, with the package index of Scripts.packageIndex.
+    PhosphorPackages::AppProfile profile() const
+    {
+        return packageProfile(m_store->settings().scriptPackageIndex);
     }
 
 private:
@@ -696,6 +702,9 @@ bool writeApprovals(const PhosphorPackages::Plan& plan, Packages& packages, cons
 int applyPlan(const Args& args, Packages& packages, PhosphorPackages::Installer& installer,
               const PhosphorPackages::Plan& plan, const QString& turnOn = {})
 {
+    if (plan.indexOffline)
+        std::fputs("Afterglow cannot reach the package index. The plan comes from the copy of its last read.\n",
+                   stderr);
     if (plan.changes.isEmpty()) {
         print(QStringLiteral("Nothing changes."));
         if (!turnOn.isEmpty() && !packages.isOn(turnOn))
@@ -722,7 +731,7 @@ int applyPlan(const Args& args, Packages& packages, PhosphorPackages::Installer&
 
 int addPackage(const Args& args, Packages& packages)
 {
-    PhosphorPackages::Installer installer(packageProfile());
+    PhosphorPackages::Installer installer(packages.profile());
     PhosphorPackages::Plan plan;
     QString why = installer.open();
     if (why.isEmpty())
@@ -732,7 +741,8 @@ int addPackage(const Args& args, Packages& packages)
     // The package that the source holds: the one that the user asked for.
     QString added;
     for (const PhosphorPackages::LockEntry& entry : plan.next.packages)
-        if (entry.direct() && entry.source == args.id)
+        // By its source, or by its ID in the package index.
+        if (entry.direct() && (entry.source == args.id || entry.id == args.id))
             added = entry.id;
     if (const PackageEntry* other = packages.find(added); other && other->origin == PackageEntry::Origin::Scripts)
         std::fprintf(stderr, "A copy of %s in %s overrides the installed package.\n", shown(added).constData(),
@@ -742,7 +752,7 @@ int addPackage(const Args& args, Packages& packages)
 
 int updatePackages(const Args& args, Packages& packages)
 {
-    PhosphorPackages::Installer installer(packageProfile());
+    PhosphorPackages::Installer installer(packages.profile());
     PhosphorPackages::Plan plan;
     QString why = installer.open();
     if (why.isEmpty())
@@ -754,7 +764,7 @@ int updatePackages(const Args& args, Packages& packages)
 
 int removePackage(const Args& args, Packages& packages)
 {
-    PhosphorPackages::Installer installer(packageProfile());
+    PhosphorPackages::Installer installer(packages.profile());
     PhosphorPackages::Plan plan;
     QString why = installer.open();
     if (why.isEmpty())
@@ -776,7 +786,7 @@ int removePackage(const Args& args, Packages& packages)
 
 int rollbackPackages(const Args& args, Packages& packages)
 {
-    PhosphorPackages::Installer installer(packageProfile());
+    PhosphorPackages::Installer installer(packages.profile());
     PhosphorPackages::Plan plan;
     QString why = installer.open();
     if (why.isEmpty())
@@ -788,7 +798,7 @@ int rollbackPackages(const Args& args, Packages& packages)
 
 int syncPackages(const Args& args, Packages& packages)
 {
-    PhosphorPackages::Installer installer(packageProfile());
+    PhosphorPackages::Installer installer(packages.profile());
     QStringList fetched;
     QString why = installer.open();
     if (why.isEmpty())
@@ -803,9 +813,9 @@ int syncPackages(const Args& args, Packages& packages)
     return 0;
 }
 
-int verifyPackages(const Args& args, Packages&)
+int verifyPackages(const Args& args, Packages& packages)
 {
-    PhosphorPackages::Installer installer(packageProfile());
+    PhosphorPackages::Installer installer(packages.profile());
     if (const QString why = installer.open(); !why.isEmpty())
         return fail(args.command, why);
     const QStringList problems = installer.verify();

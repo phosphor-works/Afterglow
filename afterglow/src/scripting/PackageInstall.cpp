@@ -4,10 +4,11 @@
 #include "PackageCatalog.h"
 #include "ScriptPackage.h"
 #include <PhosphorPaths/SuiteDirectories.h>
+#include <QCryptographicHash>
 
 namespace Afterglow {
 
-PhosphorPackages::AppProfile packageProfile()
+PhosphorPackages::AppProfile packageProfile(const QString& indexUrl)
 {
     PhosphorPackages::AppProfile profile;
     profile.appName = QStringLiteral("afterglow");
@@ -21,6 +22,15 @@ PhosphorPackages::AppProfile packageProfile()
     profile.storeDir = PhosphorPaths::appDataDir() + QStringLiteral("/package-store");
     profile.linkDir = installedLibraryPath();
     profile.lockFile = PhosphorPaths::appPackagesLockFile();
+    // Scripts.packageIndex, and the copy of its last read for offline use.
+    profile.indexUrl = indexUrl;
+    // One copy for each index URL: the copy of one index never stands in
+    // for another.
+    if (!indexUrl.isEmpty())
+        profile.indexCache = PhosphorPaths::appCacheDir()
+            + QStringLiteral("/package-index-%1.json")
+                  .arg(QString::fromLatin1(
+                      QCryptographicHash::hash(indexUrl.toUtf8(), QCryptographicHash::Sha256).toHex().left(16)));
     return profile;
 }
 

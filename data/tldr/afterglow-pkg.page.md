@@ -35,6 +35,10 @@
 
 `afterglow pkg {{update|rollback}}`
 
+- Install a package of the package index by its ID:
+
+`afterglow pkg add {{package_id}}`
+
 - Install what `packages.lock.json` pins, for example on a new computer:
 
 `afterglow pkg sync`
