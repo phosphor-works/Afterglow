@@ -233,13 +233,15 @@ def mcp_options():
 
 
 def pkg_commands():
-    """COMMAND -> options of afterglow pkg, from the Commands table in Pkg.cpp: --config for each, and --yes for those
-    that take it."""
+    """COMMAND -> options of afterglow pkg, from the Commands table in Pkg.cpp: --config for each, --yes for those
+    that take it, and --version and --replace for those that take a source."""
     table = re.search(r'^const Command Commands\[\] = \{(.*?)^\};', PKG.read_text(), re.M | re.S)
     if not table:
         raise SystemExit(f'FAIL: no Commands table in {PKG}')
     commands = {name: {'--config'} | ({'--yes'} if yes == 'true' else set())
-                for name, yes in re.findall(r'\{"([a-z]+)", \w+, (?:true|false), (true|false)\}', table.group(1))}
+                | ({'--version', '--replace'} if takes == 'Source' else set())
+                for name, takes, yes in re.findall(r'\{"([a-z]+)", \w+, Command::Takes::(\w+), (true|false)\}',
+                                                   table.group(1))}
     if not commands:
         raise SystemExit(f'FAIL: no commands in the Commands table of {PKG}')
     return commands
@@ -680,6 +682,7 @@ def pkg_cases(commands):
         yield f'afterglow pkg {command} -', options
         yield f'afterglow pkg {command} --config x -', options - {'--config'}
     yield 'afterglow pkg enable x --yes -', {'--config'}
+    yield 'afterglow pkg add x --version 1 --replace -', {'--yes', '--config'}
     yield 'afterglow pkg list --config ', FILES
     # The IDs are the packages': nothing to offer, not files.
     yield 'afterglow pkg info ', lambda got: 'adir' not in got and 'afile' not in got

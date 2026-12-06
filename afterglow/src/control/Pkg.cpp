@@ -5,8 +5,12 @@
 
 #include "config/Settings.h"
 #include "scripting/PackageCatalog.h"
+#include "scripting/PackageInstall.h"
 #include "scripting/ScriptHost.h"
 #include "scripting/ScriptNames.h"
+
+#include <PhosphorPackages/Installer.h>
+#include <PhosphorPackages/Source.h>
 
 #include <QCoreApplication>
 #include <QDir>
@@ -56,9 +60,38 @@ Commands:
                       it, after a question. --yes does not ask. The package
                       of the library is used again.
 
+Install packages from a Git repository or an archive:
+  add SOURCE [--version RANGE] [--replace] [--yes]
+                      Install the package at SOURCE, with the libraries
+                      that it requires, and turn it on. SOURCE is
+                      gh:OWNER/REPOSITORY, git+https://HOST/PATH,
+                      git+file:///PATH, or an https or file URL of a .tar.gz,
+                      .tgz, .tar.xz, .tar.zst, .tar.bz2, .tar or .zip
+                      archive. A Git source installs its highest tag vX.Y.Z
+                      in RANGE (by default any version). When a package
+                      declares permissions that you have not approved, it
+                      shows them and asks first. --yes does not ask. A
+                      package with the ID of an installed package from
+                      another source needs --replace, and asks again about
+                      each permission.
+  update [ID] [--yes] Update ID, or each package that add installed, to the
+                      highest version in its range. A new permission asks
+                      again.
+  remove ID           Remove a package that add installed, and the libraries
+                      that nothing else requires.
+  rollback            Go back to the packages before the last add, update,
+                      remove or rollback.
+  sync                Install what packages.lock.json names, at the commits
+                      and hashes that it pins. With every version in the
+                      store already, it uses no network.
+  verify              Check the files of each installed package against the
+                      tree hash that packages.lock.json pins.
+
 Each command takes --config FILE: the config file to read and write, as
 afterglow --config takes it. Its scripts directory is beside it. By default,
-~/.config/phosphor-works/afterglow/config.json.
+~/.config/phosphor-works/afterglow/config.json. The installed packages, their
+store and packages.lock.json in ~/.config/phosphor-works/afterglow are the
+same for every config file.
 )";
 
 /// @p text with each control character as '?': a directory name can hold any.
@@ -105,7 +138,9 @@ struct Args
     QString command;
     QString id;
     QString config;
+    QString range;
     bool yes = false;
+    bool replace = false;
 };
 
 /// The settings, the directories of ScriptHost for that config file, and
@@ -117,31 +152,30 @@ public:
         : m_store(std::make_unique<SettingsStore>(config))
         , m_scriptsDirectory(QFileInfo(config).absolutePath() + QStringLiteral("/scripts"))
     {
-        // As Application sets them: the scripts directory beside the config
-        // file has the highest priority.
-        QStringList scripts = ScriptHost::defaultSearchPaths();
-        scripts.last() = m_scriptsDirectory;
-        m_packages = scanPackages(scripts, ScriptHost::defaultLibraryPaths(), installedLibraryPath(),
-                                  m_store->settings().scriptPackages, m_store->settings().scriptPackagePermissions);
-        m_missing =
-            missingPackages(m_packages, scripts, ScriptHost::defaultLibraryPaths(), m_store->settings().scriptPackages);
     }
 
     const QList<PackageEntry>& all() const
     {
+        scan();
         return m_packages;
     }
     /// The IDs that Scripts.packages turns on, which nothing has.
     const QStringList& missing() const
     {
+        scan();
         return m_missing;
     }
     const PackageEntry* find(const QString& id) const
     {
-        for (const PackageEntry& entry : m_packages)
+        for (const PackageEntry& entry : all())
             if (entry.id == id)
                 return &entry;
         return nullptr;
+    }
+    /// Reads the packages again, after a command changed them.
+    void rescan()
+    {
+        m_scanned = false;
     }
     bool scriptsOn() const
     {
@@ -161,12 +195,38 @@ public:
     {
         return m_store->setPackageEnabled(id, on, approved);
     }
+    bool isOn(const QString& id) const
+    {
+        return m_store->settings().scriptPackages.value(id, false);
+    }
+    QStringList approved(const QString& id) const
+    {
+        return m_store->settings().scriptPackagePermissions.value(id);
+    }
 
 private:
+    /// The scan, on the first use: it hashes each installed package, which
+    /// the commands of the installer do not need.
+    void scan() const
+    {
+        if (m_scanned)
+            return;
+        m_scanned = true;
+        // As Application sets them: the scripts directory beside the config
+        // file has the highest priority.
+        QStringList scripts = ScriptHost::defaultSearchPaths();
+        scripts.last() = m_scriptsDirectory;
+        m_packages = scanPackages(scripts, ScriptHost::defaultLibraryPaths(), installedLibraryPath(),
+                                  m_store->settings().scriptPackages, m_store->settings().scriptPackagePermissions);
+        m_missing =
+            missingPackages(m_packages, scripts, ScriptHost::defaultLibraryPaths(), m_store->settings().scriptPackages);
+    }
+
     std::unique_ptr<SettingsStore> m_store;
     QString m_scriptsDirectory;
-    QList<PackageEntry> m_packages;
-    QStringList m_missing;
+    mutable bool m_scanned = false;
+    mutable QList<PackageEntry> m_packages;
+    mutable QStringList m_missing;
 };
 
 /// The note for a command that changes a state while no script loads.
@@ -239,26 +299,26 @@ int list(const Args&, Packages& packages)
 
 /// The permissions of @p package, each with its summary and the reason of
 /// its author, and the warnings that they call for.
-void printPermissions(const ScriptPackage& package, FILE* to)
+void printPermissions(const QMap<QString, QString>& permissions, FILE* to)
 {
-    if (package.permissions.isEmpty()) {
+    if (permissions.isEmpty()) {
         std::fputs("Permissions: none declared\n", to);
         return;
     }
     std::fputs("Permissions:\n", to);
     qsizetype width = 0;
-    for (auto it = package.permissions.cbegin(); it != package.permissions.cend(); ++it)
+    for (auto it = permissions.cbegin(); it != permissions.cend(); ++it)
         width = std::max(width, it.key().size());
     // In the order of packagePermissionNames, which goes from reading to
     // running programs.
     for (const QString& name : packagePermissionNames()) {
-        if (!package.permissions.contains(name))
+        if (!permissions.contains(name))
             continue;
         std::fprintf(to, "  %s  %s\n  %s  %s\n", shown(name.leftJustified(width)).constData(),
                      shown(permissionSummary(name)).constData(), QByteArray(width, ' ').constData(),
-                     shown(package.permissions.value(name)).constData());
+                     shown(permissions.value(name)).constData());
     }
-    for (const QString& warning : permissionWarnings(package.permissions.keys()))
+    for (const QString& warning : permissionWarnings(permissions.keys()))
         std::fprintf(to, "%s\n", shown(warning).constData());
 }
 
@@ -301,7 +361,7 @@ int info(const Args& args, Packages& packages)
     if (!entry->error.isEmpty())
         return 0;
     std::fflush(stdout);
-    printPermissions(package, stdout);
+    printPermissions(package.permissions, stdout);
     QStringList commands;
     for (const ScriptCommand& command : package.commands)
         commands << command.name;
@@ -333,7 +393,7 @@ int enable(const Args& args, Packages& packages)
     // what it declares (workspace#121, D4). An update that declares a new
     // permission asks again (D13).
     if (!entry->package.permissions.isEmpty() && !args.yes) {
-        printPermissions(entry->package, stderr);
+        printPermissions(entry->package.permissions, stderr);
         if (!entry->unapproved.isEmpty() && entry->unapproved.size() < entry->package.permissions.size())
             std::fprintf(stderr, "New since you approved it: %s\n",
                          shown(entry->unapproved.join(QStringLiteral(", "))).constData());
@@ -516,18 +576,279 @@ int unfork(const Args& args, Packages& packages)
     return 0;
 }
 
-/// The commands: whether each takes an ID and --yes.
+/// What @p plan does, one line for each change, on stdout.
+void printPlan(const PhosphorPackages::Plan& plan)
+{
+    const auto describe = [](const PhosphorPackages::LockEntry& e) {
+        return QStringLiteral("%1 %2").arg(e.id, e.version.toString());
+    };
+    for (const PhosphorPackages::Change& change : plan.changes) {
+        const QString kind =
+            (change.after ? change.after : change.before)->kind == PhosphorPackages::Manifest::Kind::Library
+            ? QStringLiteral(" (library)")
+            : QString();
+        if (!change.before)
+            print(QStringLiteral("Install %1 from %2%3").arg(describe(*change.after), change.after->source, kind));
+        else if (!change.after)
+            print(QStringLiteral("Remove %1%2").arg(describe(*change.before), kind));
+        else if (change.before->version != change.after->version)
+            print(QStringLiteral("Change %1 from %2 to %3%4")
+                      .arg(change.id, change.before->version.toString(), change.after->version.toString(), kind));
+        else
+            print(
+                QStringLiteral("Install %1 again from %2%3").arg(describe(*change.after), change.after->source, kind));
+    }
+}
+
+/// The permissions that the user approved for @p change. They count only
+/// for a package that the lock file held from the same source: approvals are
+/// kept by ID, and a new package or another source with that ID is another
+/// author's code (a bundled package, or one that was removed).
+QStringList approvedFor(const PhosphorPackages::Change& change, const Packages& packages)
+{
+    if (!change.before || !change.after)
+        return {};
+    const auto before = PhosphorPackages::Source::parse(change.before->source);
+    const auto after = PhosphorPackages::Source::parse(change.after->source);
+    if (!before || !after || !before->sameAs(*after))
+        return {};
+    return packages.approved(change.id);
+}
+
+/// The packages of @p plan that declare a permission that the user has not
+/// approved: a library has none, it runs with the permissions of the
+/// package that requires it.
+QList<const PhosphorPackages::Change*> asking(const PhosphorPackages::Plan& plan, const Packages& packages)
+{
+    QList<const PhosphorPackages::Change*> out;
+    for (const PhosphorPackages::Change& change : plan.changes) {
+        if (!change.after || change.after->kind != PhosphorPackages::Manifest::Kind::Package)
+            continue;
+        const QStringList approved = approvedFor(change, packages);
+        for (auto it = change.manifest.permissions.cbegin(); it != change.manifest.permissions.cend(); ++it) {
+            if (!approved.contains(it.key())) {
+                out << &change;
+                break;
+            }
+        }
+    }
+    return out;
+}
+
+/// Shows the plan and asks about the permissions that are new. False when
+/// the user does not approve, or cannot be asked.
+bool approve(const Args& args, const PhosphorPackages::Plan& plan, const Packages& packages)
+{
+    printPlan(plan);
+    std::fflush(stdout);
+    const auto changes = asking(plan, packages);
+    if (changes.isEmpty() || args.yes)
+        return true;
+    for (const PhosphorPackages::Change* change : changes) {
+        std::fprintf(stderr, "%s %s declares these permissions:\n", shown(change->id).constData(),
+                     shown(change->after->version.toString()).constData());
+        printPermissions(change->manifest.permissions, stderr);
+        QStringList fresh;
+        for (const QString& name : change->manifest.permissions.keys())
+            if (!approvedFor(*change, packages).contains(name))
+                fresh << name;
+        if (change->before && fresh.size() < change->manifest.permissions.size())
+            std::fprintf(stderr, "New since you approved it: %s\n",
+                         shown(fresh.join(QStringLiteral(", "))).constData());
+    }
+    if (!::isatty(STDIN_FILENO)) {
+        fail(args.command,
+             QStringLiteral("the packages declare permissions: run the command in a terminal to answer "
+                            "the question, or give --yes"));
+        return false;
+    }
+    return ask(QStringLiteral("Approve the permissions and %1?").arg(args.command));
+}
+
+/// The permissions that @p manifest declares, in the order of the list.
+QStringList declared(const PhosphorPackages::Manifest& manifest)
+{
+    QStringList out;
+    for (const QString& name : packagePermissionNames())
+        if (manifest.permissions.contains(name))
+            out << name;
+    return out;
+}
+
+/// Writes the approval of each package of @p plan, whose permissions the
+/// user approved, and turns on @p turnOn.
+bool writeApprovals(const PhosphorPackages::Plan& plan, Packages& packages, const QString& turnOn = {})
+{
+    bool ok = true;
+    for (const PhosphorPackages::Change& change : plan.changes) {
+        if (!change.after || change.after->kind != PhosphorPackages::Manifest::Kind::Package)
+            continue;
+        const bool on = change.id == turnOn || packages.isOn(change.id);
+        const QStringList permissions = declared(change.manifest);
+        // Also an empty list: a later version that declares a permission
+        // again must ask again.
+        ok = packages.setOn(change.id, on, permissions) && ok;
+    }
+    return ok;
+}
+
+/// Approves and applies @p plan, then writes the approvals.
+int applyPlan(const Args& args, Packages& packages, PhosphorPackages::Installer& installer,
+              const PhosphorPackages::Plan& plan, const QString& turnOn = {})
+{
+    if (plan.changes.isEmpty()) {
+        print(QStringLiteral("Nothing changes."));
+        if (!turnOn.isEmpty() && !packages.isOn(turnOn))
+            std::fprintf(stderr, "%s is installed and off. afterglow pkg enable %s turns it on.\n",
+                         shown(turnOn).constData(), shown(turnOn).constData());
+        return 0;
+    }
+    if (!approve(args, plan, packages))
+        return 1;
+    const QString why = installer.apply(plan);
+    // The lock file is written before the links: a link that fails leaves
+    // the packages installed, and their approvals are written all the same.
+    const bool installed = installer.lock().packages == plan.next.packages;
+    if (installed && !writeApprovals(plan, packages, turnOn))
+        return fail(args.command,
+                    QStringLiteral("the packages are installed, but %1 cannot be written. afterglow pkg "
+                                   "enable ID turns a package on")
+                        .arg(packages.configPath()));
+    if (!why.isEmpty())
+        return fail(args.command, why);
+    noteScriptsOff(packages);
+    return 0;
+}
+
+int addPackage(const Args& args, Packages& packages)
+{
+    PhosphorPackages::Installer installer(packageProfile());
+    PhosphorPackages::Plan plan;
+    QString why = installer.open();
+    if (why.isEmpty())
+        why = installer.planAdd(args.id, args.range, args.replace, plan);
+    if (!why.isEmpty())
+        return fail(args.command, why);
+    // The package that the source holds: the one that the user asked for.
+    QString added;
+    for (const PhosphorPackages::LockEntry& entry : plan.next.packages)
+        if (entry.direct() && entry.source == args.id)
+            added = entry.id;
+    if (const PackageEntry* other = packages.find(added); other && other->origin == PackageEntry::Origin::Scripts)
+        std::fprintf(stderr, "A copy of %s in %s overrides the installed package.\n", shown(added).constData(),
+                     shown(other->directory).constData());
+    return applyPlan(args, packages, installer, plan, added);
+}
+
+int updatePackages(const Args& args, Packages& packages)
+{
+    PhosphorPackages::Installer installer(packageProfile());
+    PhosphorPackages::Plan plan;
+    QString why = installer.open();
+    if (why.isEmpty())
+        why = installer.planUpdate(args.id.isEmpty() ? QStringList() : QStringList{args.id}, plan);
+    if (!why.isEmpty())
+        return fail(args.command, why);
+    return applyPlan(args, packages, installer, plan);
+}
+
+int removePackage(const Args& args, Packages& packages)
+{
+    PhosphorPackages::Installer installer(packageProfile());
+    PhosphorPackages::Plan plan;
+    QString why = installer.open();
+    if (why.isEmpty())
+        why = installer.planRemove(args.id, plan);
+    if (!why.isEmpty())
+        return fail(args.command, why);
+    if (const int status = applyPlan(args, packages, installer, plan); status != 0)
+        return status;
+    // The entry is by ID: another copy of the ID (a bundled package, a copy
+    // in a scripts directory) keeps it. Else it stays, off and with no
+    // approval, so a later package with the ID asks again.
+    packages.rescan();
+    if (packages.find(args.id))
+        return 0;
+    if (!packages.setOn(args.id, false, QStringList()))
+        return fail(args.command, QStringLiteral("cannot write %1").arg(packages.configPath()));
+    return 0;
+}
+
+int rollbackPackages(const Args& args, Packages& packages)
+{
+    PhosphorPackages::Installer installer(packageProfile());
+    PhosphorPackages::Plan plan;
+    QString why = installer.open();
+    if (why.isEmpty())
+        why = installer.planRollback(plan);
+    if (!why.isEmpty())
+        return fail(args.command, why);
+    return applyPlan(args, packages, installer, plan);
+}
+
+int syncPackages(const Args& args, Packages& packages)
+{
+    PhosphorPackages::Installer installer(packageProfile());
+    QStringList fetched;
+    QString why = installer.open();
+    if (why.isEmpty())
+        why = installer.sync(fetched);
+    for (const QString& id : std::as_const(fetched))
+        print(QStringLiteral("Fetched %1").arg(id));
+    if (!why.isEmpty())
+        return fail(args.command, why);
+    print(QStringLiteral("The store holds each package that packages.lock.json names (%1).")
+              .arg(installer.lock().packages.size()));
+    noteScriptsOff(packages);
+    return 0;
+}
+
+int verifyPackages(const Args& args, Packages&)
+{
+    PhosphorPackages::Installer installer(packageProfile());
+    if (const QString why = installer.open(); !why.isEmpty())
+        return fail(args.command, why);
+    const QStringList problems = installer.verify();
+    for (const QString& problem : problems)
+        std::fprintf(stderr, "%s\n", shown(problem).constData());
+    if (!problems.isEmpty())
+        return fail(args.command,
+                    QStringLiteral("the installed packages do not match packages.lock.json. afterglow pkg sync puts "
+                                   "the pinned files back"));
+    print(
+        QStringLiteral("The installed packages match packages.lock.json (%1).").arg(installer.lock().packages.size()));
+    return 0;
+}
+
+/// What each command takes (nothing, an ID, an optional ID or a source),
+/// and whether it takes --yes.
 struct Command
 {
+    enum class Takes {
+        Nothing,
+        Id,
+        OptionalId,
+        Source
+    };
     const char* name;
     int (*run)(const Args&, Packages&);
-    bool takesId;
+    Takes takes;
     bool takesYes;
 };
 const Command Commands[] = {
-    {"list", list, false, false},      {"info", info, true, false}, {"enable", enable, true, true},
-    {"disable", disable, true, false}, {"path", path, true, false}, {"fork", fork, true, false},
-    {"unfork", unfork, true, true},
+    {"list", list, Command::Takes::Nothing, false},
+    {"info", info, Command::Takes::Id, false},
+    {"enable", enable, Command::Takes::Id, true},
+    {"disable", disable, Command::Takes::Id, false},
+    {"path", path, Command::Takes::Id, false},
+    {"fork", fork, Command::Takes::Id, false},
+    {"unfork", unfork, Command::Takes::Id, true},
+    {"add", addPackage, Command::Takes::Source, true},
+    {"update", updatePackages, Command::Takes::OptionalId, true},
+    {"remove", removePackage, Command::Takes::Id, false},
+    {"rollback", rollbackPackages, Command::Takes::Nothing, true},
+    {"sync", syncPackages, Command::Takes::Nothing, false},
+    {"verify", verifyPackages, Command::Takes::Nothing, false},
 };
 
 } // namespace
@@ -557,15 +878,24 @@ int runPkg(int argc, char** argv)
             args.config = QString::fromLocal8Bit(argv[i]);
         } else if (arg == QLatin1String("--yes") && command->takesYes) {
             args.yes = true;
-        } else if (command->takesId && args.id.isNull() && !arg.startsWith(QLatin1Char('-'))) {
+        } else if (arg == QLatin1String("--replace") && command->takes == Command::Takes::Source) {
+            args.replace = true;
+        } else if (arg == QLatin1String("--version") && command->takes == Command::Takes::Source) {
+            if (++i == argc)
+                return usage(QStringLiteral("--version takes a range of versions"));
+            args.range = QString::fromLocal8Bit(argv[i]);
+        } else if (command->takes != Command::Takes::Nothing && args.id.isNull() && !arg.startsWith(QLatin1Char('-'))) {
             args.id = arg;
         } else {
             return usage(QStringLiteral("unknown argument of %1: %2").arg(args.command, arg));
         }
     }
-    if (command->takesId && args.id.isNull())
+    if (command->takes == Command::Takes::Source && args.id.isNull())
+        return usage(QStringLiteral("%1 takes the source of a package").arg(args.command));
+    if (command->takes == Command::Takes::Id && args.id.isNull())
         return usage(QStringLiteral("%1 takes the ID of a package").arg(args.command));
-    if (command->takesId && !validScriptId(args.id))
+    if ((command->takes == Command::Takes::Id || command->takes == Command::Takes::OptionalId) && !args.id.isNull()
+        && !validScriptId(args.id))
         return usage(QStringLiteral("an ID is %1").arg(ScriptIdRule));
     // The settings and the directories need it. The settings log what they
     // cannot read on stderr, as afterglow mux does.

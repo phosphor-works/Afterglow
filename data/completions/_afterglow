@@ -458,6 +458,12 @@ _afterglow_pkg() {
             'path:print the directory of a package'
             'fork:copy a package into the scripts directory to change it'
             'unfork:remove the copy that fork made'
+            'add:install a package from a Git repository or an archive'
+            'update:update the installed packages'
+            'remove:remove an installed package'
+            'rollback:go back to the packages before the last change'
+            'sync:install what packages.lock.json names'
+            'verify:check the installed packages against packages.lock.json'
         )
         _describe -t commands 'pkg command' commands
         return
@@ -474,8 +480,21 @@ _afterglow_pkg() {
     unfork)
         _arguments '--yes[do not ask before the copy goes]' "$config" ':package:'
         ;;
-    info|disable|path|fork)
+    info|disable|path|fork|remove)
         _arguments "$config" ':package:'
+        ;;
+    add)
+        _arguments '--yes[do not ask about the permissions]' '--version[the range of versions]:range:' \
+            '--replace[replace an installed package of another source]' "$config" ':source:'
+        ;;
+    update)
+        _arguments '--yes[do not ask about the permissions]' "$config" '::package:'
+        ;;
+    rollback)
+        _arguments '--yes[do not ask about the permissions]' "$config"
+        ;;
+    sync|verify)
+        _arguments "$config"
         ;;
     esac
 }

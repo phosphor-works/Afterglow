@@ -9,6 +9,7 @@
 #include <QStringList>
 
 namespace Afterglow {
+struct InstalledPackages;
 /// A command of a script: `aglow run ID NAME`, a palette entry, a keybinding.
 struct ScriptCommand
 {
@@ -71,6 +72,12 @@ struct ScriptPackage
     /// The shader library reads the directory itself, and also checks that id.
     QString shaderDirectory;
     QStringList shaderPacks;
+    /// The canonical directories of the package tree: the package, and each
+    /// library from the store. The package reads its data files there with
+    /// read_file and read_bytes, without files.read (workspace#148, D6).
+    QStringList directories;
+    /// The directory of each library that the package requires, by ID.
+    QVariantMap libraries;
     /// Shader settings it suggests: a Shaders key and one of its pack names.
     QVariantMap suggests;
     /// Pulse effects its packs draw, by name: afterglow.pulse(pane, name).
@@ -89,7 +96,11 @@ struct ScriptPackage
     QList<Module> modules;
     /// The files that the read read, each with its stamp from before it read it.
     QList<QPair<QString, QByteArray>> stamps;
-    static QString read(const QString& manifest, ScriptPackage& result);
+    /// Reads the package of @p manifest. With @p installed, a package of the
+    /// store loads only while its files hash to the pin of the lock file, and
+    /// a dependency with a source loads the library that the lock file pins.
+    /// Each file that the read reads must have the hash of the checked tree.
+    static QString read(const QString& manifest, ScriptPackage& result, const InstalledPackages* installed = nullptr);
     /// Whether every file that the read read is still the revision that it
     /// read. A checkout that changes the files one by one, during the read,
     /// would load a mix of two revisions.

@@ -18,6 +18,7 @@
   cmake,
   ninja,
   pkg-config,
+  libarchive,
   kdePackages,
   wayland-scanner,
   qt6,
@@ -50,6 +51,8 @@ stdenv.mkDerivation {
     wayland
     # Qt declares QVulkanInstance only with the Vulkan headers present.
     vulkan-headers
+    # phosphor-packages unpacks the archives of packages with it.
+    libarchive
   ];
 
   # Libraries, and one program in bin/, phosphor-mcp-ipc, which needs no Qt
@@ -59,6 +62,8 @@ stdenv.mkDerivation {
   cmakeFlags = [
     "-DCMAKE_BUILD_TYPE=Release"
     "-DBUILD_TESTING=OFF"
+    # The installer of afterglow pkg add.
+    "-DPHOSPHOR_LIBS_PACKAGES=ON"
     "-DPHOSPHOR_DEPS_ARCHIVES=${archives}"
     "-DKDE_INSTALL_QTPLUGINDIR=${placeholder "out"}/${qt6.qtbase.qtPluginPrefix}"
     "-DKDE_INSTALL_QMLDIR=${placeholder "out"}/${qt6.qtbase.qtQmlPrefix}"

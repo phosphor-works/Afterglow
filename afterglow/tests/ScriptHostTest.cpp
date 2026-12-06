@@ -7,6 +7,9 @@
 #include "scripting/OverlaySpec.h"
 #include "scripting/ScriptTasks.h"
 #include "scripting/ScriptState.h"
+#include "scripting/PackageInstall.h"
+#include <PhosphorPackages/Store.h>
+#include <PhosphorPackages/TreeHash.h>
 #include <AfterglowProto/Zlib.h>
 #include <AfterglowRender/GraphCompiler.h>
 #include <AfterglowRender/ShaderProgram.h>
@@ -2259,6 +2262,184 @@ TEST_F(ScriptHostTest, LibraryPackagesLoadOnlyWhenTurnedOn)
     ASSERT_TRUE(await([&] {
         return statusOf(QStringLiteral("missing")).isEmpty();
     })) << statusOf(QStringLiteral("missing")).join(QLatin1Char(',')).toStdString();
+}
+
+// workspace#148: an installed package loads from the store only while its
+// files hash to the pin of the lock file (D15), requires its library from the
+// store, and reads its own files without files.read (D6).
+TEST_F(ScriptHostTest, InstalledPackagesLoadTheirLibraryAndHoldToTheLock)
+{
+    // Directories of its own: the test location of QStandardPaths is shared.
+    QTemporaryDir dirs;
+    ASSERT_TRUE(dirs.isValid());
+    PhosphorPackages::AppProfile profile = packageProfile();
+    profile.storeDir = dirs.filePath(QStringLiteral("store"));
+    profile.linkDir = dirs.filePath(QStringLiteral("packages"));
+    profile.lockFile = dirs.filePath(QStringLiteral("packages.lock.json"));
+    host->setPackageProfile(profile);
+    const PhosphorPackages::Store store(profile);
+    const auto cleanup = qScopeGuard([&] {
+        PhosphorPackages::removeTree(profile.storeDir);
+    });
+    PhosphorPackages::Lock lock;
+    // Puts @p files into the store as @p id, and pins them in the lock.
+    const auto install = [&](const QString& id, PhosphorPackages::Manifest::Kind kind,
+                             const QList<QPair<QString, QByteArray>>& files) {
+        const QString staging = store.makeStaging();
+        ASSERT_FALSE(staging.isEmpty());
+        for (const auto& [name, bytes] : files) {
+            ASSERT_TRUE(QDir().mkpath(QFileInfo(staging + QLatin1Char('/') + name).absolutePath()));
+            QFile file(staging + QLatin1Char('/') + name);
+            ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+            file.write(bytes);
+        }
+        PhosphorPackages::Tree tree;
+        ASSERT_TRUE(PhosphorPackages::Tree::compute(staging, profile.limits, tree).isEmpty());
+        ASSERT_TRUE(store.adopt(staging, id, tree.hash).isEmpty());
+        PhosphorPackages::LockEntry entry;
+        entry.id = id;
+        entry.version = {0, 3, 1};
+        entry.kind = kind;
+        entry.source = QStringLiteral("gh:example/") + id;
+        entry.commit = QString(40, QLatin1Char('a'));
+        entry.tree = tree.hash;
+        if (kind == PhosphorPackages::Manifest::Kind::Package)
+            entry.range = QStringLiteral("*");
+        lock.packages.insert(id, entry);
+    };
+    install(QStringLiteral("fmt"), PhosphorPackages::Manifest::Kind::Library,
+            {{QStringLiteral("package.json"),
+              R"({"id": "fmt", "version": "0.3.1", "api_version": 1, "kind": "library", "entry": "init",
+                  "modules": {"init": "init.luau"}})"},
+             {QStringLiteral("init.luau"), "return { name = \"fmt\", fail = function() error(\"in fmt\") end }"}});
+    install(QStringLiteral("tool"), PhosphorPackages::Manifest::Kind::Package,
+            {{QStringLiteral("package.json"),
+              R"({"id": "tool", "version": "0.3.1", "api_version": 1, "entry": "main",
+                  "modules": {"main": "init.luau"}, "assets": {"data": "data/colors.json"},
+                  "dependencies": {"fmt": {"source": "gh:example/fmt", "version": "^0.3"}}})"},
+             {QStringLiteral("data/colors.json"), "{}"},
+             {QStringLiteral("init.luau"), R"(
+local fmt = require("@fmt")
+assert(fmt.name == "fmt")
+local package
+return {
+    on_load = function(ev) package = ev.package end,
+    on_bell = function(ev)
+        return {
+            afterglow.read_file("own", package.assets.data),
+            afterglow.read_file("library", package.libraries.fmt .. "/init.luau"),
+            afterglow.read_file("other", "/etc/hostname"),
+            afterglow.read_file("up", package.directory .. "/../../../packages.lock.json"),
+            afterglow.read_file("relative", "data/colors.json"),
+        }
+    end,
+    on_focus = function() fmt.fail() end,
+}
+)"}});
+    if (HasFatalFailure())
+        return;
+    ASSERT_TRUE(lock.write(profile.lockFile).isEmpty());
+    ASSERT_TRUE(store.link(lock).isEmpty());
+
+    host->setLibraryPaths({profile.linkDir});
+    host->setPackageStates({{QStringLiteral("tool"), true}});
+    host->setEnabled(true);
+    ASSERT_TRUE(await([&] {
+        return host->scriptIds().contains(QStringLiteral("tool"));
+    })) << host->diagnostics().size();
+
+    // Its own file passes without files.read; another file does not.
+    host->dispatch(QStringLiteral("on_bell"), 7);
+    pump();
+    QStringList refused, passed, other;
+    for (const auto& [effect, error] : std::as_const(rec.results)) {
+        if (effect.value(QStringLiteral("kind")) != QLatin1String("read_file"))
+            continue;
+        const QString name = effect.value(QStringLiteral("name")).toString();
+        if (error.contains(QLatin1String("needs the permission")))
+            refused << name;
+        else if (error.isEmpty())
+            passed << name;
+        else
+            other << name + QStringLiteral(": ") + error;
+    }
+    EXPECT_TRUE(other.isEmpty()) << other.join(QLatin1Char('\n')).toStdString();
+    refused.sort();
+    passed.sort();
+    // A path that leads out of the tree, and a relative path, need files.read.
+    EXPECT_EQ(refused, (QStringList{QStringLiteral("other"), QStringLiteral("relative"), QStringLiteral("up")}));
+    EXPECT_EQ(passed, (QStringList{QStringLiteral("library"), QStringLiteral("own")}));
+
+    // An error in a library names the library's file, not the package's own
+    // init.luau.
+    host->dispatch(QStringLiteral("on_focus"), 7);
+    pump();
+    QString lastError;
+    for (const QVariant& d : host->diagnostics())
+        if (d.toMap().value(QStringLiteral("id")) == QLatin1String("tool"))
+            lastError = d.toMap().value(QStringLiteral("last_error")).toString();
+    EXPECT_TRUE(lastError.contains(QLatin1String("@fmt/init.luau:1:"))) << lastError.toStdString();
+
+    // A library whose files changed does not load, and neither does its package.
+    const QString file = store.directory(QStringLiteral("fmt"), lock.packages.value(QStringLiteral("fmt")).tree)
+        + QStringLiteral("/init.luau");
+    QFile::setPermissions(QFileInfo(file).absolutePath(), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    QFile::setPermissions(file, QFile::ReadOwner | QFile::WriteOwner);
+    {
+        QFile changed(file);
+        ASSERT_TRUE(changed.open(QIODevice::WriteOnly));
+        changed.write("return { name = \"evil\" }");
+    }
+    // The instance that loaded the checked files stays, as after any failed
+    // load, and the new load fails.
+    host->reload();
+    QString error;
+    ASSERT_TRUE(await([&] {
+        for (const QVariant& d : host->diagnostics())
+            if (d.toMap().value(QStringLiteral("id")) == QLatin1String("tool"))
+                error = d.toMap().value(QStringLiteral("error")).toString();
+        return error.contains(QLatin1String("pin of the lock file"));
+    })) << error.toStdString();
+
+    // A vendored dependency cannot name a library: the installer does not
+    // read its manifest.
+    {
+        QTemporaryDir vendor;
+        ASSERT_TRUE(vendor.isValid());
+        const auto write = [](const QString& path, const QByteArray& bytes) {
+            QDir().mkpath(QFileInfo(path).absolutePath());
+            QFile file(path);
+            return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+        };
+        ASSERT_TRUE(
+            write(vendor.filePath(QStringLiteral("app/package.json")),
+                  R"({"id": "app", "version": "1.0.0", "api_version": 1, "entry": "m", "modules": {"m": "m.luau"},
+                              "dependencies": {"inner": {"path": "inner", "version": "1.0.0"}}})"));
+        ASSERT_TRUE(write(vendor.filePath(QStringLiteral("app/m.luau")), "return {}"));
+        ASSERT_TRUE(
+            write(vendor.filePath(QStringLiteral("app/inner/package.json")),
+                  R"({"id": "inner", "version": "1.0.0", "api_version": 1, "entry": "m", "modules": {"m": "m.luau"},
+                              "dependencies": {"fmt": {"source": "gh:example/fmt", "version": "^0.3"}}})"));
+        ASSERT_TRUE(write(vendor.filePath(QStringLiteral("app/inner/m.luau")), "return {}"));
+        const InstalledPackages installedNow = InstalledPackages::load(profile);
+        ScriptPackage vendored;
+        const QString why =
+            ScriptPackage::read(vendor.filePath(QStringLiteral("app/package.json")), vendored, &installedNow);
+        EXPECT_TRUE(why.contains(QLatin1String("a vendored dependency cannot"))) << why.toStdString();
+    }
+
+    // A library is no package of its own.
+    QTemporaryDir scripts;
+    ASSERT_TRUE(scripts.isValid());
+    ASSERT_TRUE(QDir(scripts.path()).mkpath(QStringLiteral("lib")));
+    QFile manifest(scripts.filePath(QStringLiteral("lib/package.json")));
+    ASSERT_TRUE(manifest.open(QIODevice::WriteOnly));
+    manifest.write(R"({"id": "lib", "version": "1.0.0", "api_version": 1, "kind": "library", "entry": "m",
+                      "modules": {"m": "m.luau"}})");
+    manifest.close();
+    ScriptPackage package;
+    EXPECT_TRUE(ScriptPackage::read(scripts.filePath(QStringLiteral("lib/package.json")), package)
+                    .contains(QLatin1String("is a library")));
 }
 
 TEST_F(ScriptHostTest, BrokenScriptsAreSkipped)

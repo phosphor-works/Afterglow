@@ -729,7 +729,8 @@ bool TerminalWindow::managePackages(Pane* pane)
 {
     const auto scan = [this] {
         return scanPackages(m_scripts.searchPaths(), m_scripts.libraryPaths(), installedLibraryPath(),
-                            m_settings.settings().scriptPackages, m_settings.settings().scriptPackagePermissions);
+                            m_settings.settings().scriptPackages, m_settings.settings().scriptPackagePermissions,
+                            m_scripts.packageProfile());
     };
     const QList<PackageEntry> packages = scan();
     // The entries that turn on an ID that nothing has, as afterglow pkg list

@@ -311,9 +311,9 @@ Application::Application(InstanceSocket& socket, const QString& configPath, cons
     // One notice for the bundled packages that this install or upgrade
     // brings, which are off (workspace#121, D2).
     if (scriptDirectories == ScriptDirectories::System) {
-        const QList<PackageEntry> packages =
-            scanPackages(scriptPaths, m_scripts.libraryPaths(), installedLibraryPath(),
-                         m_settings.settings().scriptPackages, m_settings.settings().scriptPackagePermissions);
+        const QList<PackageEntry> packages = scanPackages(
+            scriptPaths, m_scripts.libraryPaths(), installedLibraryPath(), m_settings.settings().scriptPackages,
+            m_settings.settings().scriptPackagePermissions, m_scripts.packageProfile());
         const QList<PackageEntry> fresh = newBundledPackages(
             packages, QFileInfo(m_settings.path()).absolutePath() + QStringLiteral("/state/bundled-packages.json"));
         QStringList names;

@@ -1,11 +1,19 @@
 // SPDX-FileCopyrightText: 2026 Phosphor Works Team
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ScriptPackage.h"
+#include "PackageInstall.h"
 #include "ScriptFiles.h"
 #include "ScriptNames.h"
 #include "ScriptState.h"
 #include "../shaders/ShaderRefs.h"
+#include <PhosphorPackages/Source.h>
+#include <PhosphorPackages/Store.h>
+#include <PhosphorPackages/TreeHash.h>
+#include <QCryptographicHash>
 #include <QDir>
+#include <QDirIterator>
+#include <QHash>
+#include <QMutex>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -14,6 +22,9 @@
 #include <algorithm>
 #include <cmath>
 #include <tuple>
+#include <utility>
+
+#include <sys/stat.h>
 
 namespace Afterglow {
 namespace {
@@ -49,6 +60,61 @@ QString shown(QString name)
         name.chop(1);
     return name + QStringLiteral("…");
 }
+/// The stat of each entry of @p directory, without following links: path,
+/// type, size, inode and the change and modification times. A change of
+/// a file's contents changes its ctime, which no user can set back.
+QByteArray treeStamp(const QString& directory)
+{
+    QByteArray stamp;
+    QDirIterator it(directory, QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot,
+                    QDirIterator::Subdirectories);
+    QStringList paths;
+    while (it.hasNext())
+        paths << it.next();
+    paths.sort();
+    for (const QString& path : std::as_const(paths)) {
+        struct stat info{};
+        if (::lstat(QFile::encodeName(path).constData(), &info) != 0)
+            return {};
+        stamp += QFile::encodeName(path) + '\0' + QByteArray::number(qulonglong(info.st_mode)) + ' '
+            + QByteArray::number(qlonglong(info.st_size)) + ' ' + QByteArray::number(qulonglong(info.st_ino)) + ' '
+            + QByteArray::number(qlonglong(info.st_ctim.tv_sec)) + '.'
+            + QByteArray::number(qlonglong(info.st_ctim.tv_nsec)) + ' '
+            + QByteArray::number(qlonglong(info.st_mtim.tv_sec)) + '.'
+            + QByteArray::number(qlonglong(info.st_mtim.tv_nsec)) + '\n';
+    }
+    return QCryptographicHash::hash(stamp, QCryptographicHash::Sha256);
+}
+
+/// The tree of a store directory, hashed again only when its stamp changes:
+/// a scan runs at each change of a watched file, and a package can hold
+/// 32 MiB. Each code file is checked again when it is read.
+QString cachedTree(const QString& directory, const PhosphorPackages::Limits& limits, PhosphorPackages::Tree& tree)
+{
+    static QMutex mutex;
+    static QHash<QString, QPair<QByteArray, PhosphorPackages::Tree>> cache;
+    const QByteArray stamp = treeStamp(directory);
+    {
+        const QMutexLocker lock(&mutex);
+        const auto it = cache.constFind(directory);
+        if (!stamp.isEmpty() && it != cache.cend() && it->first == stamp) {
+            tree = it->second;
+            return {};
+        }
+    }
+    if (const QString why = PhosphorPackages::Tree::compute(directory, limits, tree); !why.isEmpty())
+        return why;
+    // The stamp from before the hash: a change while it ran hashes again.
+    const QMutexLocker lock(&mutex);
+    // Pruned versions leave entries behind: a bound, far above what one
+    // user installs.
+    if (cache.size() > 256)
+        cache.clear();
+    if (!stamp.isEmpty())
+        cache.insert(directory, {stamp, tree});
+    return {};
+}
+
 struct Builder
 {
     ScriptPackage& out;
@@ -62,6 +128,117 @@ struct Builder
     int lines = 0; ///< the line breaks in factories
     QSet<QString> loading; ///< the canonical directories of the packages that are being read
     QByteArray factories;
+    const InstalledPackages* installed; ///< the lock file, for the store
+    /// The canonical directories of the store that were checked, each with
+    /// its tree: every file read below one must have its hash there.
+    QList<QPair<QString, PhosphorPackages::Tree>> verified;
+    /// Whether the package that is being read is a vendored dependency. Its
+    /// manifest names no library: the installer does not read it.
+    bool vendored = false;
+    /// What names the files of a library in errors, "@fmt/": its files have
+    /// the names of the package's own.
+    QString label;
+
+    /// Checks the store directory @p directory against the lock file entry
+    /// that names it. The error names the package by @p who.
+    bool verify(const QString& directory, const QString& who)
+    {
+        const QString canonical = QFileInfo(directory).canonicalFilePath();
+        if (canonical.isEmpty()) {
+            error = QStringLiteral(
+                        "%1 is not in the package store. afterglow pkg sync installs what the lock file "
+                        "names")
+                        .arg(who);
+            return false;
+        }
+        for (const auto& checked : std::as_const(verified))
+            if (checked.first == canonical)
+                return true;
+        const PhosphorPackages::Store store(installed->profile);
+        // The pins of the lock file, then those before its last change: an
+        // update writes the lock file before it moves the links, and a scan
+        // between the two sees the version that was pinned before.
+        QList<PhosphorPackages::LockEntry> pins = installed->lock.packages.values();
+        pins += installed->lock.previous.values();
+        for (const PhosphorPackages::LockEntry& entry : std::as_const(pins)) {
+            if (QFileInfo(store.directory(entry.id, entry.tree)).canonicalFilePath() != canonical)
+                continue;
+            PhosphorPackages::Tree tree;
+            if (const QString why = cachedTree(canonical, installed->profile.limits, tree); !why.isEmpty()) {
+                error = QStringLiteral("%1 does not load: %2").arg(who, why);
+                return false;
+            }
+            if (tree.hash != entry.tree) {
+                error = QStringLiteral(
+                            "%1 does not load: its files changed since the install, and do not hash to "
+                            "the pin of the lock file. afterglow pkg verify names them, and afterglow pkg "
+                            "sync puts them back")
+                            .arg(who);
+                return false;
+            }
+            verified.append({canonical, tree});
+            return true;
+        }
+        error = QStringLiteral(
+                    "%1 is in the package store, but the lock file does not name this version. "
+                    "afterglow pkg sync links the versions that it names")
+                    .arg(who);
+        return false;
+    }
+    /// Whether @p contents of @p file are what the check of its store
+    /// directory hashed: a file that changed between the check and the read
+    /// does not load.
+    bool unchangedSinceCheck(const QString& file, const QByteArray& contents)
+    {
+        const QString canonical = QFileInfo(file).canonicalFilePath();
+        for (const auto& [root, tree] : std::as_const(verified)) {
+            if (!canonical.startsWith(root + QLatin1Char('/')))
+                continue;
+            const PhosphorPackages::TreeFile* checked = tree.find(canonical.mid(root.size() + 1));
+            if (!checked || checked->sha256 != QCryptographicHash::hash(contents, QCryptographicHash::Sha256)) {
+                error = QStringLiteral("%1 changed after the check of its tree hash").arg(shown(file));
+                return false;
+            }
+            return true;
+        }
+        return true;
+    }
+    /// The library @p id that a dependency with @p source and @p range names:
+    /// the version that the lock file pins, from the store.
+    QString library(const QString& id, const QString& source, const QString& range, QString& version)
+    {
+        if (!installed)
+            return QStringLiteral("dependency %1 is a library from %2. afterglow pkg add installs the package with it")
+                .arg(id, shown(source));
+        if (!installed->error.isEmpty())
+            return installed->error;
+        QString sourceError;
+        QString rangeError;
+        const auto wanted = PhosphorPackages::Source::parse(source, &sourceError);
+        const auto accepted =
+            PhosphorPackages::VersionRange::parse(range.isEmpty() ? QStringLiteral("*") : range, &rangeError);
+        if (!wanted)
+            return QStringLiteral("dependency %1: %2").arg(id, sourceError);
+        if (!accepted)
+            return QStringLiteral("dependency %1: %2").arg(id, rangeError);
+        const auto it = installed->lock.packages.constFind(id);
+        const QString fix = QStringLiteral(
+            "afterglow pkg sync installs what the lock file names, and afterglow pkg add installs a package with its "
+            "libraries");
+        if (it == installed->lock.packages.cend())
+            return QStringLiteral("the library %1 is not installed. %2").arg(id, fix);
+        const auto pinned = PhosphorPackages::Source::parse(it->source);
+        if (!pinned || !pinned->sameAs(*wanted))
+            return QStringLiteral("the library %1 is installed from %2, not from %3. %4")
+                .arg(id, shown(it->source), shown(source), fix);
+        if (it->kind != PhosphorPackages::Manifest::Kind::Library)
+            return QStringLiteral("%1 is installed as a package, not as a library").arg(id);
+        if (!accepted->contains(it->version))
+            return QStringLiteral("the library %1 is installed at the version %2, which is not in the versions %3. %4")
+                .arg(id, it->version.toString(), accepted->toString(), fix);
+        version = it->version.toString();
+        return PhosphorPackages::Store(installed->profile).directory(id, it->tree);
+    }
 
     /// An error of a rule of the manifest that is being checked, named by it.
     void refuse(const QString& why)
@@ -102,7 +279,7 @@ struct Builder
         QByteArray stamp;
         // It holds the file to its own limit.
         error = readScriptFile(file, limit, contents, root, false, &stamp);
-        if (!error.isEmpty())
+        if (!error.isEmpty() || !unchangedSinceCheck(file, contents))
             return {};
         out.stamps.append({file, stamp});
         bytes += contents.size();
@@ -260,7 +437,7 @@ struct Builder
     QByteArray package(const QString& base, const QString& prefix, const QString& alias = {},
                        const QString& expected = {})
     {
-        const QString name = QDir(top).relativeFilePath(QDir(base).filePath(QStringLiteral("package.json")));
+        const QString name = label + QDir(top).relativeFilePath(QDir(base).filePath(QStringLiteral("package.json")));
         // By where it is: a symlink can lead back into a package that is being read.
         const QString where = QFileInfo(base).canonicalFilePath();
         if (!where.isEmpty() && loading.contains(where)) {
@@ -306,7 +483,15 @@ struct Builder
         // package directory names its package.
         if (!alias.isEmpty() && id != alias)
             return refused(QStringLiteral("id is %1, but the package that depends on it names it %2").arg(id, alias));
+        const QJsonValue kind = manifest.value(QStringLiteral("kind"));
+        if (!kind.isUndefined() && kind != QJsonValue(QStringLiteral("package"))
+            && kind != QJsonValue(QStringLiteral("library")))
+            return refused(QStringLiteral("kind must be \"package\" or \"library\""));
         if (prefix == QLatin1String("root")) {
+            if (kind == QJsonValue(QStringLiteral("library")))
+                return refused(QStringLiteral("%1 is a library. A package that depends on it loads it with "
+                                              "require(\"@%1\")")
+                                   .arg(id));
             out.id = id;
             out.version = release;
             const auto schema = manifest.value(QStringLiteral("state_version"));
@@ -366,6 +551,45 @@ struct Builder
         const auto deps = dependencies.toObject();
         for (auto it = deps.begin(); it != deps.end(); ++it) {
             const auto dep = it.value().toObject();
+            if (validScriptId(it.key()) && it.value().isString())
+                return refused(QStringLiteral("dependency %1 names no source. Only a package index resolves that "
+                                              "form, and Afterglow has none yet")
+                                   .arg(it.key()));
+            if (validScriptId(it.key()) && dep.contains(QStringLiteral("source"))
+                && !dep.contains(QStringLiteral("path"))) {
+                if (vendored)
+                    return refused(QStringLiteral("dependency %1 names a library, but a vendored dependency cannot. "
+                                                  "Name it in the manifest of the package")
+                                       .arg(it.key()));
+                const QJsonValue range = dep.value(QStringLiteral("version"));
+                if (!dep.value(QStringLiteral("source")).isString() || (!range.isUndefined() && !range.isString()))
+                    return refused(
+                        QStringLiteral("dependency %1 needs a source and a version range, as text").arg(it.key()));
+                QString pinned;
+                const QString directory = library(it.key(), dep.value(QStringLiteral("source")).toString(),
+                                                  dep.value(QStringLiteral("version")).toString(), pinned);
+                if (pinned.isEmpty())
+                    return refused(directory);
+                if (!verify(directory, QStringLiteral("the library %1").arg(it.key())))
+                    return {};
+                // The library's paths stay in its own directory of the store.
+                const QString outerRoot = std::exchange(root, QFileInfo(directory).canonicalFilePath());
+                out.directories << root;
+                out.libraries.insert(it.key(), root);
+                const QString outerTop = std::exchange(top, directory);
+                const QString outerLabel = std::exchange(label, QLatin1Char('@') + it.key() + QLatin1Char('/'));
+                const bool outerVendored = std::exchange(vendored, false);
+                const QByteArray loaded = package(directory, prefix + QLatin1Char('/') + it.key(), it.key(), pinned);
+                root = outerRoot;
+                top = outerTop;
+                label = outerLabel;
+                vendored = outerVendored;
+                if (!error.isEmpty())
+                    return {};
+                checking = name;
+                aliases.insert(QLatin1Char('@') + it.key(), loaded);
+                continue;
+            }
             if (!validScriptId(it.key()) || !dep.value(QStringLiteral("path")).isString()
                 || !version(dep.value(QStringLiteral("version")).toString())) {
                 return refused(
@@ -375,8 +599,10 @@ struct Builder
             const auto directory = path(base, dep.value(QStringLiteral("path")).toString());
             if (!error.isEmpty())
                 return {};
+            const bool outerVendored = std::exchange(vendored, true);
             const QByteArray loaded = package(directory, prefix + QLatin1Char('/') + it.key(), it.key(),
                                               dep.value(QStringLiteral("version")).toString());
+            vendored = outerVendored;
             // The dependency's own error stands: nothing after it may replace it.
             if (!error.isEmpty())
                 return {};
@@ -423,7 +649,7 @@ struct Builder
             // each module would grow with the square of its size.
             const int breaks = int(source.count('\n'));
             out.modules.append({lines + 1, breaks + (source.endsWith('\n') ? 0 : 1),
-                                QDir(top).relativeFilePath(filename), factories.size(), source.size()});
+                                label + QDir(top).relativeFilePath(filename), factories.size(), source.size()});
             factories += source + "\nend\n";
             lines += breaks + 2;
         }
@@ -522,7 +748,7 @@ QString readCommands(const QVariant& table, QList<ScriptCommand>& out)
     return {};
 }
 
-QString ScriptPackage::read(const QString& manifest, ScriptPackage& result)
+QString ScriptPackage::read(const QString& manifest, ScriptPackage& result, const InstalledPackages* installed)
 {
     result = {};
     const auto root = QFileInfo(manifest).absolutePath();
@@ -530,7 +756,18 @@ QString ScriptPackage::read(const QString& manifest, ScriptPackage& result)
     // With no root, every path would pass the containment checks.
     if (canonical.isEmpty())
         return QStringLiteral("Cannot resolve the package directory %1").arg(root);
-    Builder builder{result, canonical, root, {}, {}, 0, 0, 0, 0, {}, {}};
+    Builder builder{result, canonical, root, {}, {}, 0, 0, 0, 0, {}, {}, installed, {}, false, {}};
+    // An installed package loads from the store only as the lock file pins
+    // it (workspace#148, D15).
+    if (installed) {
+        if (installed->inStore(canonical)) {
+            if (!installed->error.isEmpty())
+                return QStringLiteral("%1 does not load: %2").arg(QFileInfo(root).fileName(), installed->error);
+            if (!builder.verify(canonical, QFileInfo(root).fileName()))
+                return builder.error;
+        }
+    }
+    result.directories << canonical;
     const auto entry = builder.package(root, QStringLiteral("root"));
     if (!builder.error.isEmpty())
         return builder.error;
@@ -568,6 +805,7 @@ end
         module.offset += loader.size();
     }
     result.watched.removeDuplicates();
+    result.directories.removeDuplicates();
     return {};
 }
 bool ScriptPackage::unchanged() const

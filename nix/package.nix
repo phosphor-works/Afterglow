@@ -28,6 +28,7 @@
   ninja,
   pkg-config,
   nasm,
+  git,
   ncurses,
   python3,
   qt6,
@@ -63,11 +64,11 @@ let
   # the Phosphor libraries below, and the test of aglow and aglow-mux alone
   # builds phosphor-channel from it.
   phosphorLibsArchive = {
-    name = "phosphor-libs-3719a794fa6add4bce3169bbabd20dcc904f82bb.tar.gz";
+    name = "phosphor-libs-ee40d94358e6d998ea08711e4e0fc19bd7e5eaff.tar.gz";
     path = fetchurl {
-      url = "https://github.com/phosphor-works/phosphor-libs/archive/3719a794fa6add4bce3169bbabd20dcc904f82bb.tar.gz";
-      # sha256 489a24837fbcc9eff703bb23ba56176d1a7180c2321ec25a9097ac0d4ab890eb
-      hash = "sha256-SJokg3+8ye/3A7sjulYXbRpxgMIyHsJakJesDUq4kOs=";
+      url = "https://github.com/phosphor-works/phosphor-libs/archive/ee40d94358e6d998ea08711e4e0fc19bd7e5eaff.tar.gz";
+      # sha256 9f2bc3944e5d6a001bc3201d45248da8f6ed128e3078ed8deb7667cbeb95e5f1
+      hash = "sha256-nyvDlE5dagAbwyAdRSSNqPbtEo4weO2N63Zny+uV5fE=";
     };
   };
   depsArchives = linkFarm "afterglow-deps-archives" [
@@ -202,7 +203,18 @@ stdenv.mkDerivation {
   checkInputs = [ gtest ];
   # The shell integration and completion tests run bash as a user does: the
   # bash of stdenv has no readline, no prompt escapes and no complete.
-  nativeCheckInputs = [ bashInteractive ];
+  # afterglow pkg add runs git for a Git source. The git of the user comes
+  # first on PATH.
+  preFixup = ''
+    qtWrapperArgs+=(--suffix PATH : ${lib.makeBinPath [ git ]})
+  '';
+
+  # git: the package tests install packages from Git repositories that they
+  # make.
+  nativeCheckInputs = [
+    bashInteractive
+    git
+  ];
 
   cmakeFlags = [
     "-DCMAKE_BUILD_TYPE=Release"
