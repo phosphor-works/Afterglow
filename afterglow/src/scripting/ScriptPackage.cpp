@@ -551,23 +551,44 @@ struct Builder
         const auto deps = dependencies.toObject();
         for (auto it = deps.begin(); it != deps.end(); ++it) {
             const auto dep = it.value().toObject();
-            if (validScriptId(it.key()) && it.value().isString())
-                return refused(QStringLiteral("dependency %1 names no source. Only a package index resolves that "
-                                              "form, and Afterglow has none yet")
-                                   .arg(it.key()));
-            if (validScriptId(it.key()) && dep.contains(QStringLiteral("source"))
-                && !dep.contains(QStringLiteral("path"))) {
+            // The short form "id": "^0.3": the library that the package index
+            // gave, as the lock file records it.
+            QJsonObject resolved = dep;
+            if (validScriptId(it.key()) && it.value().isString()) {
+                if (installed && !installed->error.isEmpty())
+                    return refused(installed->error);
+                const PhosphorPackages::LockEntry* locked = nullptr;
+                if (installed) {
+                    const auto found = installed->lock.packages.constFind(it.key());
+                    if (found != installed->lock.packages.cend())
+                        locked = &*found;
+                }
+                if (!locked)
+                    return refused(QStringLiteral("dependency %1 names no source, and no library of the package "
+                                                  "index has that ID. afterglow pkg add installs the package with "
+                                                  "its libraries")
+                                       .arg(it.key()));
+                if (!locked->indexed)
+                    return refused(QStringLiteral("dependency %1 names no source, and the installed library %1 did "
+                                                  "not come from the package index. Name its source in "
+                                                  "dependencies")
+                                       .arg(it.key()));
+                resolved = QJsonObject{{QStringLiteral("source"), locked->source},
+                                       {QStringLiteral("version"), it.value().toString()}};
+            }
+            if (validScriptId(it.key()) && resolved.contains(QStringLiteral("source"))
+                && !resolved.contains(QStringLiteral("path"))) {
                 if (vendored)
                     return refused(QStringLiteral("dependency %1 names a library, but a vendored dependency cannot. "
                                                   "Name it in the manifest of the package")
                                        .arg(it.key()));
-                const QJsonValue range = dep.value(QStringLiteral("version"));
-                if (!dep.value(QStringLiteral("source")).isString() || (!range.isUndefined() && !range.isString()))
+                const QJsonValue range = resolved.value(QStringLiteral("version"));
+                if (!resolved.value(QStringLiteral("source")).isString() || (!range.isUndefined() && !range.isString()))
                     return refused(
                         QStringLiteral("dependency %1 needs a source and a version range, as text").arg(it.key()));
                 QString pinned;
-                const QString directory = library(it.key(), dep.value(QStringLiteral("source")).toString(),
-                                                  dep.value(QStringLiteral("version")).toString(), pinned);
+                const QString directory = library(it.key(), resolved.value(QStringLiteral("source")).toString(),
+                                                  resolved.value(QStringLiteral("version")).toString(), pinned);
                 if (pinned.isEmpty())
                     return refused(directory);
                 if (!verify(directory, QStringLiteral("the library %1").arg(it.key())))

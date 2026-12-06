@@ -456,6 +456,10 @@ struct Settings
     /// The largest entry of Scripts.config, in bytes of compact JSON, as a package's config.json.
     static constexpr qsizetype MaxScriptConfigBytes = 64 * 1024;
     bool scriptsAllowAgentSessions = false; ///< Scripts.allowAgentSessions: mux_new can start agent sessions
+    /// Scripts.packageIndex: the https or file URL of the index.json of the
+    /// package index, for afterglow pkg add ID. Empty when
+    /// there is no index.
+    QString scriptPackageIndex;
     QString pager = QStringLiteral("less -R");
     /// Terminal.pagerOutputLimit: bytes of a command's output that the pager
     /// gets (the last output, the first on the screen, the last visited, or

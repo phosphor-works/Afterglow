@@ -441,12 +441,60 @@ The packages then load with the permissions that you approved. `sync` turns no p
 
 | Command | What it does |
 | --- | --- |
-| `afterglow pkg add SOURCE [--version RANGE] [--replace] [--yes]` | Installs the package at `SOURCE` and its libraries, and turns it on. An installed package with the same ID and source changes to the new range. One from another source needs `--replace`, and its approved permissions do not count. |
+| `afterglow pkg add SOURCE [--version RANGE] [--replace] [--yes]` | Installs the package at `SOURCE`, or the package of the [package index](#the-package-index) with the ID `SOURCE`, and its libraries, and turns it on. An installed package with the same ID and source changes to the new range. One from another source needs `--replace`, and its approved permissions do not count. |
 | `afterglow pkg update [ID]` | Changes `ID`, or each package that `add` installed, and its libraries, to the highest versions in their ranges. A new permission asks again. |
 | `afterglow pkg remove ID` | Removes a package that `add` installed, and each library that no other package requires. When no other copy has the ID, it turns the entry off and clears its approved permissions. |
 | `afterglow pkg rollback` | Goes back to the packages before the last `add`, `update`, `remove` or `rollback`. It needs no network: the store keeps the previous versions. |
 | `afterglow pkg sync` | Installs what `packages.lock.json` names, at the commits and archive hashes that it pins. A version that the store holds needs no network. A tag that points to another commit now, or an archive with another hash, is refused. |
 | `afterglow pkg verify` | Checks the files of each installed package against its tree hash, and each link. |
+
+### The package index
+
+A package index is a reviewed list of packages. For each package, it names the source and the versions that a review pinned by commit or archive hash, and by tree hash.
+The index holds no package files.
+`Scripts.packageIndex` in `config.json` names the `index.json` of the index, by an `https` or a `file` URL.
+
+```json
+{"Scripts": {"packageIndex": "https://example.org/packages/index.json"}}
+```
+
+With an index:
+
+- `afterglow pkg add ID` installs the package with that ID from the index.
+- A dependency in the short form `"fmt": "^0.3"` resolves through the index.
+
+A package that `add ID` or a short-form dependency installs from the index installs only at the versions that the index lists.
+Its files must match the pins of the index, and its kind and permissions must match the index.
+A package that you add by its source is not held to the index.
+An update of a package from the index keeps to the index, because `packages.lock.json` records that the index gave its source.
+When the index cannot be reached (no connection, a time-out, or no file), the commands use the copy of its last read, in `~/.cache/phosphor-works/afterglow/`, and say so.
+Each index URL has a copy of its own. An index that is not valid stops the command.
+A file URL names an index on this computer, whose packages can come from local Git repositories and archives. An `https` index cannot name a local source.
+
+`index.json` has these fields:
+
+```json
+{"indexVersion": 1, "packages": {"fmt": {"source": "gh:alice/fmt", "kind": "library", "name": "Fmt",
+  "description": "Formats text.", "versions": {"0.3.1": {"commit": "<40 hex>", "tree": "sha256-<64 hex>", "permissions": []}}}}}
+```
+
+| Field | Rule |
+| --- | --- |
+| `indexVersion` | `1`. Another value refuses the index. |
+| `packages` | An object with one entry for each package ID |
+| `source` | A source, as `add` takes it. A local `file:` or `git+file:` source is allowed only in a `file` index. Two entries with one source refuse the index. |
+| `kind` | `package` (the default) or `library` |
+| `name` | Text of 1 to 64 characters, with no control or bidirectional characters |
+| `description` | Text of 1 to 512 characters, with no control or bidirectional characters |
+| `versions` | For each version `X.Y.Z`: `commit` (40 or 64 hex digits) for a Git source, or `archiveSha256` (64 hex digits) for an archive, `tree` (`sha256-` and 64 hex digits), and `permissions`, the names that the manifest declares |
+
+| Limit | Value | At the limit |
+| --- | --- | --- |
+| Packages of one index | 10,000 | The index is refused. |
+| Versions of one entry | 1 to 256 | The index is refused. |
+| The size of `index.json` | 32 MiB | The download stops, and the command fails. |
+
+`add ID` fails when the manifest of the source has another ID, or when its kind or permissions differ from the index.
 
 ### Library packages
 
@@ -469,7 +517,7 @@ A package names a library in `dependencies`, with its source and a range of vers
 Each ID has one version and one source for all the packages of Afterglow.
 `add` chooses the highest version that is in every range that asks for the ID, and keeps an installed version that still fits.
 Two sources for one ID, or no version in every range, stop the install.
-The short form `"fmt": "^0.3"`, with no source, is refused: a dependency names its `source`.
+The short form `"fmt": "^0.3"`, with no source, needs a [package index](#the-package-index). At load, it uses the library that the index gave, as the lock file records it.
 
 A library runs in the sandbox of the package that requires it, with the permissions of that package.
 So a library declares no permissions, and the manifest of a library that declares a permission does not install.

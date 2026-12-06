@@ -1233,6 +1233,13 @@ PhosphorConfig::Schema buildSchema()
              "loads unless its entry is off. A change loads or stops the script at once. afterglow ctl scripts "
              "lists the packages that are off as available, and those that need approval as needs-approval. It "
              "reports an entry that turns on an ID that no script or package has as unused-package.")},
+        {QStringLiteral("packageIndex"), d.scriptPackageIndex, QMetaType::QString,
+         QStringLiteral(
+             "The https or file URL of the index.json of the package index. afterglow pkg add installs a package of "
+             "the index by its ID, and a dependency in the short form "
+             "\"fmt\": \"^0.3\" resolves through it. A package from the index installs only at the versions that "
+             "it lists. When the URL is empty, Afterglow uses no index, and each package and dependency must name "
+             "its source.")},
         {QStringLiteral("allowAgentSessions"), d.scriptsAllowAgentSessions, QMetaType::Bool,
          QStringLiteral(
              "Allow Luau scripts to start agent sessions with afterglow.mux_new and agent set to true. The clients "
@@ -2710,6 +2717,7 @@ Settings SettingsStore::read()
     s.scriptGraphGpuBudget = st.read<int>(ScriptsGroup, QStringLiteral("graphGpuBudget"));
     s.scriptGraphGpuFrameLimit = st.read<int>(ScriptsGroup, QStringLiteral("graphGpuFrameLimit"));
     s.scriptsAllowAgentSessions = st.read<bool>(ScriptsGroup, QStringLiteral("allowAgentSessions"));
+    s.scriptPackageIndex = st.read<QString>(ScriptsGroup, QStringLiteral("packageIndex"));
     s.scriptConfigs = objectEntries(ScriptsGroup, QStringLiteral("config"), QStringLiteral("option values"));
     s.scriptPackages.clear();
     s.scriptPackagePermissions.clear();

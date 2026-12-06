@@ -4566,6 +4566,14 @@ TEST_F(ConfigTest, ScriptCpuBudgetRemoteReadTextAndAgentSessionsHaveDefaultsOver
     EXPECT_EQ(ScriptHost::CommandLimits{}.remoteReadText, defaults.control.allowRemoteReadText);
     // An agent session gives its clients the text of its panes: off unless asked for.
     EXPECT_FALSE(defaults.scriptsAllowAgentSessions);
+    EXPECT_TRUE(defaults.scriptPackageIndex.isEmpty());
+    EXPECT_EQ(SettingsStore(path,
+                            QJsonObject{{QStringLiteral("Scripts"),
+                                         QJsonObject{{QStringLiteral("packageIndex"),
+                                                      QStringLiteral("https://example.org/index.json")}}}})
+                  .settings()
+                  .scriptPackageIndex,
+              QStringLiteral("https://example.org/index.json"));
     const Settings set =
         SettingsStore(
             path,

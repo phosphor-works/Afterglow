@@ -458,7 +458,7 @@ _afterglow_pkg() {
             'path:print the directory of a package'
             'fork:copy a package into the scripts directory to change it'
             'unfork:remove the copy that fork made'
-            'add:install a package from a Git repository or an archive'
+            'add:install a package by its source or its ID in the package index'
             'update:update the installed packages'
             'remove:remove an installed package'
             'rollback:go back to the packages before the last change'
