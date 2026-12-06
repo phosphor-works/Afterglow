@@ -510,7 +510,8 @@ function __afterglow_pkg
                 update\t'Update the installed packages' remove\t'Remove an installed package' \
                 rollback\t'Go back to the packages before the last change' \
                 sync\t'Install what packages.lock.json names' \
-                verify\t'Check the installed packages against packages.lock.json'
+                verify\t'Check the installed packages against packages.lock.json' \
+                search\t'Find packages in the package index'
         end
         return
     end
