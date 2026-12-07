@@ -29,6 +29,11 @@ Some renderer tests also skip without a font that they need, or without 4× mult
 The fonts are DejaVu Sans, DejaVu Sans Mono, a color emoji font, a Nerd Font and an Arabic font.
 Check the skipped count in the CTest summary.
 Use `ctest -R PATTERN` to select tests by name.
+
+Each test runs with a HOME and XDG folders of its own in the build directory (`test-home/<test>` and `test-xdg/<test>`), and on a private session bus when `dbus-run-session` is installed.
+The standard locations of Qt and its test mode then point there, not to your `~/.config` or `~/.qttest`.
+Fontconfig then does not find the fonts in your home folder, so install the fonts of the tests for the whole system.
+The configuration stops when a test has no such isolation (`cmake/AfterglowTestIsolation.cmake`).
 See [compatibility](COMPATIBILITY.md) for protocol test names.
 
 The tests of the pseudo-terminal library start with `PtyLib.`.

@@ -21,7 +21,7 @@ if(BUILD_TESTING)
     target_link_libraries(afterglow_screen_checks_tests PRIVATE Afterglow::Vt GTest::gtest_main)
     set_target_properties(afterglow_screen_checks_tests PROPERTIES AUTOMOC OFF)
     include(GoogleTest)
-    gtest_discover_tests(afterglow_screen_checks_tests)
+    phosphor_gtest_discover_tests(afterglow_screen_checks_tests)
 
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
@@ -43,5 +43,7 @@ if(BUILD_TESTING)
         add_test(NAME afterglow_kitten_icat_paths
             COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/test_kitten_icat.py)
         set_tests_properties(afterglow_kitten_icat_paths PROPERTIES TIMEOUT 60)
+        phosphor_apply_command_test_isolation(afterglow_headless_runner afterglow_tuifuzz_runner afterglow_kitten_icat
+                                              afterglow_kitten_icat_paths)
     endif()
 endif()
