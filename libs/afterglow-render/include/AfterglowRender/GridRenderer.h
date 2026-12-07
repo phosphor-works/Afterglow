@@ -770,12 +770,13 @@ private:
         Premultiplied,
         Subpixel
     };
+    QRhiShaderResourceBindings* gridLayout();
+    QRhiShaderResourceBindings* imageLayout();
     std::unique_ptr<QRhiGraphicsPipeline> makeGridPipeline(QRhiRenderPassDescriptor* pass, GridBlend blend);
     /// With @p crossfade, a premultiplied texel that the instance's alpha
     /// scaled replaces that part of what is under it: the blend constant's
     /// alpha, which must be the instance's.
-    std::unique_ptr<QRhiGraphicsPipeline> makeImagePipeline(QRhiRenderPassDescriptor* pass,
-                                                            QRhiShaderResourceBindings* layout, bool crossfade = false);
+    std::unique_ptr<QRhiGraphicsPipeline> makeImagePipeline(QRhiRenderPassDescriptor* pass, bool crossfade = false);
 
     struct ImageDraw
     {
@@ -848,6 +849,9 @@ private:
 
     GpuDevice& m_device;
     QWindow* m_window;
+    // Layout-only SRBs whose VkDescriptorSetLayouts outlive every PipelineSet.
+    std::unique_ptr<QRhiShaderResourceBindings> m_gridLayout;
+    std::unique_ptr<QRhiShaderResourceBindings> m_imageLayout;
     std::unique_ptr<QRhiSwapChain> m_swapChain;
     std::unique_ptr<QRhiRenderPassDescriptor> m_renderPass;
     PipelineSet m_swapPipelines;

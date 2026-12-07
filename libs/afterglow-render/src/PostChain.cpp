@@ -14,6 +14,7 @@
 #include <QFile>
 #include <QLoggingCategory>
 #include <rhi/qrhi.h>
+#include <rhi/qshaderdescription.h>
 
 #include <algorithm>
 #include <bit>
@@ -32,6 +33,56 @@ int meshSamples(const ShaderProgram& program, QRhi* rhi)
 {
     const int requested = program.geometry().samples;
     return program.meshPass() && rhi->supportedSampleCounts().contains(requested) ? requested : 1;
+}
+
+std::uint32_t usedBindings(const QShaderDescription& description)
+{
+    std::uint32_t mask = 0;
+    const auto add = [&](int binding) {
+        if (binding >= 0 && binding < 32)
+            mask |= 1u << binding;
+    };
+    for (const QShaderDescription::UniformBlock& block : description.uniformBlocks())
+        add(block.binding);
+    for (const QShaderDescription::InOutVariable& sampler : description.combinedImageSamplers())
+        add(sampler.binding);
+    for (const QShaderDescription::StorageBlock& block : description.storageBlocks())
+        add(block.binding);
+    return mask;
+}
+
+struct BindingStages
+{
+    std::uint32_t vertex = 0;
+    std::uint32_t fragment = 0;
+    bool compute = false;
+
+    QRhiShaderResourceBinding::StageFlags forBinding(int binding) const noexcept
+    {
+        if (compute)
+            return QRhiShaderResourceBinding::ComputeStage;
+        const std::uint32_t bit = binding >= 0 && binding < 32 ? (1u << binding) : 0u;
+        const bool v = (vertex & bit) != 0;
+        const bool f = (fragment & bit) != 0;
+        if (v && f)
+            return QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage;
+        if (v)
+            return QRhiShaderResourceBinding::VertexStage;
+        return QRhiShaderResourceBinding::FragmentStage;
+    }
+};
+
+/// Exact stage visibility for each binding of @p program. Default passes use
+/// post.vert, which reads no descriptors. Setting FragmentStage | VertexStage
+/// unconditionally hits a Qt 6.12 QRhiVulkan barrier bug that emits only
+/// VERTEX_SHADER_BIT for sampled textures and drops FRAGMENT_SHADER_BIT.
+BindingStages bindingStagesFor(const ShaderProgram* program)
+{
+    if (program && program->computeStage())
+        return {0, 0, true};
+    if (!program || !program->vertexShader().isValid())
+        return {0, 0, false};
+    return {usedBindings(program->vertexShader().description()), usedBindings(program->shader().description()), false};
 }
 
 void setRgb(float* out, std::uint32_t rgba)
@@ -257,6 +308,11 @@ PostChain::PostChain(GpuDevice& device)
         throw std::runtime_error("missing graph_clear.comp.qsb");
     }
     m_clearShader = QShader::fromSerialized(clear.readAll());
+    QFile resolve(QStringLiteral(":/afterglow/shaders/mesh_resolve.frag.qsb"));
+    if (!resolve.open(QIODevice::ReadOnly)) {
+        throw std::runtime_error("missing mesh_resolve.frag.qsb");
+    }
+    m_resolveShader = QShader::fromSerialized(resolve.readAll());
 }
 
 /// One overview card pick: the point that waits for its frame, the readback
@@ -690,6 +746,7 @@ void PostChain::forgetPass(const QRhiRenderPassDescriptor* pass)
     std::erase_if(m_pipelines, [pass](const auto& item) {
         return item.first.second == pass;
     });
+    m_resolvePipelines.erase(pass);
 }
 
 void PostChain::release()
@@ -698,6 +755,9 @@ void PostChain::release()
     m_pipelines.clear();
     m_computePipelines.clear();
     m_clearPipeline.reset();
+    m_clearLayout.reset();
+    m_resolvePipelines.clear();
+    m_resolveLayout.reset();
     m_pickPipelines.clear();
     if (m_pick) {
         // A readback in flight keeps its texture: the pick target is one pixel,
@@ -713,6 +773,7 @@ void PostChain::release()
         }
     }
     m_composite.reset();
+    m_compositeLayout.reset();
     // A graph keeps its program and its place, and loses the contents of its
     // targets and buffers: it starts again from zeros, and its owner hears
     // of it. Readbacks in flight finish into their own objects.
@@ -795,6 +856,7 @@ QRhiTextureRenderTarget* PostChain::prepare(const QSize& size)
         forgetPass(m_renderPass.get());
         forgetPass(m_gridPass.get());
         m_composite.reset();
+        m_compositeLayout.reset();
         m_renderPass.reset();
         m_gridPass.reset();
         m_format = int(format);
@@ -1147,6 +1209,55 @@ QRhiTexture* PostChain::parameterTexture(const QImage& image, QRhiResourceUpdate
     return cache.texture.get();
 }
 
+std::unique_ptr<QRhiShaderResourceBindings> PostChain::layoutBindings(const ShaderProgram* program)
+{
+    std::unique_ptr<QRhiShaderResourceBindings> slot(m_device.rhi()->newShaderResourceBindings());
+    const BindingStages stages = bindingStagesFor(program);
+    namespace B = PhosphorShaders::Bindings;
+    std::vector<QRhiShaderResourceBinding>& entries = m_bindingEntries;
+    entries.clear();
+    entries.insert(
+        entries.end(),
+        {
+            QRhiShaderResourceBinding::uniformBuffer(B::kUniformBlock, stages.forBinding(B::kUniformBlock), nullptr),
+            QRhiShaderResourceBinding::sampledTexture(B::kConsumer, stages.forBinding(B::kConsumer), nullptr, nullptr),
+            QRhiShaderResourceBinding::sampledTexture(B::kAudioSpectrum, stages.forBinding(B::kAudioSpectrum), nullptr,
+                                                      nullptr),
+            QRhiShaderResourceBinding::sampledTexture(Bindings::PreviousText, stages.forBinding(Bindings::PreviousText),
+                                                      nullptr, nullptr),
+            QRhiShaderResourceBinding::uniformBuffer(Bindings::Scene, stages.forBinding(Bindings::Scene), nullptr),
+            QRhiShaderResourceBinding::uniformBuffer(Bindings::Panes, stages.forBinding(Bindings::Panes), nullptr),
+            QRhiShaderResourceBinding::bufferLoad(Bindings::PaneCards, stages.forBinding(Bindings::PaneCards), nullptr),
+            QRhiShaderResourceBinding::sampledTexture(Bindings::TabImage, stages.forBinding(Bindings::TabImage),
+                                                      nullptr, nullptr),
+            QRhiShaderResourceBinding::sampledTexture(Bindings::TabAtlas, stages.forBinding(Bindings::TabAtlas),
+                                                      nullptr, nullptr),
+        });
+    for (int i = 0; i < MaxShaderBuffers; ++i) {
+        const int b = B::kChannelBase + i;
+        entries.push_back(QRhiShaderResourceBinding::sampledTexture(b, stages.forBinding(b), nullptr, nullptr));
+    }
+    for (int i = 0; i < MaxShaderImages; ++i) {
+        const int b = B::kUserTextureBase + i;
+        entries.push_back(QRhiShaderResourceBinding::sampledTexture(b, stages.forBinding(b), nullptr, nullptr));
+    }
+    entries.push_back(
+        QRhiShaderResourceBinding::sampledTexture(B::kDepth, stages.forBinding(B::kDepth), nullptr, nullptr));
+    for (int i = 0; i < (program ? program->storageBuffers() : 0); ++i) {
+        const int b = Bindings::GraphBuffers + i;
+        entries.push_back(program->storageWrites() & (1u << i)
+                              ? QRhiShaderResourceBinding::bufferLoadStore(b, stages.forBinding(b), nullptr)
+                              : QRhiShaderResourceBinding::bufferLoad(b, stages.forBinding(b), nullptr));
+    }
+    if (program && program->graphStage())
+        entries.push_back(QRhiShaderResourceBinding::uniformBuffer(Bindings::GraphPass,
+                                                                   stages.forBinding(Bindings::GraphPass), nullptr));
+    slot->setBindings(entries.begin(), entries.end());
+    if (!slot->create())
+        throw std::runtime_error("shader layout bindings failed");
+    return slot;
+}
+
 QRhiShaderResourceBindings* PostChain::bindings(int ubo, int texture, const ShaderRegionState* region,
                                                 const ShaderProgram* program, const BufferInputs* buffers,
                                                 QRhiResourceUpdateBatch* updates, QRhiTexture* source,
@@ -1157,10 +1268,7 @@ QRhiShaderResourceBindings* PostChain::bindings(int ubo, int texture, const Shad
     if (!values)
         values = program;
     auto slot = std::unique_ptr<QRhiShaderResourceBindings>(m_device.rhi()->newShaderResourceBindings());
-    // A compute pass of a graph binds the same resources to its one stage.
-    const QRhiShaderResourceBinding::StageFlags stage = program && program->computeStage()
-        ? QRhiShaderResourceBinding::StageFlags(QRhiShaderResourceBinding::ComputeStage)
-        : QRhiShaderResourceBinding::FragmentStage | QRhiShaderResourceBinding::VertexStage;
+    const BindingStages stages = bindingStagesFor(program);
     auto* input = source ? source : m_textures[texture].get();
     if (region)
         input = localTexture(input, region->rect, updates);
@@ -1196,25 +1304,34 @@ QRhiShaderResourceBindings* PostChain::bindings(int ubo, int texture, const Shad
     entries.insert(
         entries.end(),
         {
-            QRhiShaderResourceBinding::uniformBuffer(B::kUniformBlock, stage, uniformBuffer(ubo)),
-            QRhiShaderResourceBinding::sampledTexture(B::kConsumer, stage, input, m_sampler.get()),
-            QRhiShaderResourceBinding::sampledTexture(B::kAudioSpectrum, stage, audio ? audio : input,
-                                                      m_device.atlasSampler()),
-            QRhiShaderResourceBinding::sampledTexture(Bindings::PreviousText, stage, history, m_sampler.get()),
-            QRhiShaderResourceBinding::uniformBuffer(Bindings::Scene, stage, sceneBuffer(ubo)),
-            QRhiShaderResourceBinding::uniformBuffer(Bindings::Panes, stage, panesBuffer()),
-            QRhiShaderResourceBinding::bufferLoad(Bindings::PaneCards, stage, paneCardsBuffer()),
+            QRhiShaderResourceBinding::uniformBuffer(B::kUniformBlock, stages.forBinding(B::kUniformBlock),
+                                                     uniformBuffer(ubo)),
+            QRhiShaderResourceBinding::sampledTexture(B::kConsumer, stages.forBinding(B::kConsumer), input,
+                                                      m_sampler.get()),
+            QRhiShaderResourceBinding::sampledTexture(B::kAudioSpectrum, stages.forBinding(B::kAudioSpectrum),
+                                                      audio ? audio : input, m_device.atlasSampler()),
+            QRhiShaderResourceBinding::sampledTexture(Bindings::PreviousText, stages.forBinding(Bindings::PreviousText),
+                                                      history, m_sampler.get()),
+            QRhiShaderResourceBinding::uniformBuffer(Bindings::Scene, stages.forBinding(Bindings::Scene),
+                                                     sceneBuffer(ubo)),
+            QRhiShaderResourceBinding::uniformBuffer(Bindings::Panes, stages.forBinding(Bindings::Panes),
+                                                     panesBuffer()),
+            QRhiShaderResourceBinding::bufferLoad(Bindings::PaneCards, stages.forBinding(Bindings::PaneCards),
+                                                  paneCardsBuffer()),
             // The shrink pass (an explicit source) renders into the atlas, so it binds neither.
-            QRhiShaderResourceBinding::sampledTexture(Bindings::TabImage, stage, tabImage, m_sampler.get()),
-            QRhiShaderResourceBinding::sampledTexture(Bindings::TabAtlas, stage, tabAtlas, m_sampler.get()),
+            QRhiShaderResourceBinding::sampledTexture(Bindings::TabImage, stages.forBinding(Bindings::TabImage),
+                                                      tabImage, m_sampler.get()),
+            QRhiShaderResourceBinding::sampledTexture(Bindings::TabAtlas, stages.forBinding(Bindings::TabAtlas),
+                                                      tabAtlas, m_sampler.get()),
         });
     for (int i = 0; i < MaxShaderBuffers; ++i) {
         QRhiTexture* channel = buffers && buffers->textures[i] ? buffers->textures[i] : input;
         // The last frame of a pack target with no feedback: zeros.
         if (buffers && (buffers->emptyChannels & (1u << i)) && updates)
             channel = parameterTexture({}, updates);
+        const int b = B::kChannelBase + i;
         entries.push_back(QRhiShaderResourceBinding::sampledTexture(
-            B::kChannelBase + i, stage, channel,
+            b, stages.forBinding(b), channel,
             buffers && buffers->samplers[i] ? buffers->samplers[i] : m_sampler.get()));
     }
     const ShaderParameterValues* overrides = nullptr;
@@ -1226,11 +1343,11 @@ QRhiShaderResourceBindings* PostChain::bindings(int ubo, int texture, const Shad
         QRhiTexture* image = input;
         if (updates)
             image = parameterTexture(values ? imageFor(*values, overrides, i) : QImage(), updates);
-        entries.push_back(
-            QRhiShaderResourceBinding::sampledTexture(B::kUserTextureBase + i, stage, image, m_sampler.get()));
+        const int b = B::kUserTextureBase + i;
+        entries.push_back(QRhiShaderResourceBinding::sampledTexture(b, stages.forBinding(b), image, m_sampler.get()));
     }
     entries.push_back(QRhiShaderResourceBinding::sampledTexture(
-        B::kDepth, stage,
+        B::kDepth, stages.forBinding(B::kDepth),
         buffers && buffers->depth ? buffers->depth : (updates ? parameterTexture({}, updates) : input),
         m_sampler.get()));
     // The storage buffers that a graph pass declares, for load and store
@@ -1239,16 +1356,18 @@ QRhiShaderResourceBindings* PostChain::bindings(int ubo, int texture, const Shad
     for (int i = 0; i < (program ? program->storageBuffers() : 0); ++i) {
         QRhiBuffer* storage =
             buffers && buffers->storage[std::size_t(i)] ? buffers->storage[std::size_t(i)] : layoutStorage();
+        const int b = Bindings::GraphBuffers + i;
         entries.push_back(program->storageWrites() & (1u << i)
-                              ? QRhiShaderResourceBinding::bufferLoadStore(Bindings::GraphBuffers + i, stage, storage)
-                              : QRhiShaderResourceBinding::bufferLoad(Bindings::GraphBuffers + i, stage, storage));
+                              ? QRhiShaderResourceBinding::bufferLoadStore(b, stages.forBinding(b), storage)
+                              : QRhiShaderResourceBinding::bufferLoad(b, stages.forBinding(b), storage));
     }
     // The GraphPass block of every stage of a graph, in the pass's own buffer.
     if (program && program->graphStage()) {
         QRhiBuffer* block = graphPassBuffer(ubo);
         if (buffers && updates)
             updates->updateDynamicBuffer(block, 0, sizeof(GraphPassUniforms), &buffers->graphPass);
-        entries.push_back(QRhiShaderResourceBinding::uniformBuffer(Bindings::GraphPass, stage, block));
+        entries.push_back(QRhiShaderResourceBinding::uniformBuffer(Bindings::GraphPass,
+                                                                   stages.forBinding(Bindings::GraphPass), block));
     }
     slot->setBindings(entries.begin(), entries.end());
     if (!slot->create())
@@ -1260,80 +1379,90 @@ QRhiShaderResourceBindings* PostChain::bindings(int ubo, int texture, const Shad
 
 QRhiGraphicsPipeline* PostChain::pipeline(const ShaderProgram& program, QRhiRenderPassDescriptor* pass)
 {
-    std::unique_ptr<QRhiGraphicsPipeline>& slot = m_pipelines[{&program, pass}];
-    if (slot) {
-        return slot.get();
+    GraphicsPipeline& entry = m_pipelines[{&program, pass}];
+    if (entry.pipeline) {
+        return entry.pipeline.get();
     }
-    slot.reset(m_device.rhi()->newGraphicsPipeline());
+    auto layout = layoutBindings(&program);
+    std::unique_ptr<QRhiGraphicsPipeline> slot(m_device.rhi()->newGraphicsPipeline());
     slot->setTopology(QRhiGraphicsPipeline::Triangles);
     slot->setFlags(QRhiGraphicsPipeline::UsesScissor);
     slot->setShaderStages(
         {{QRhiShaderStage::Vertex, program.vertexShader().isValid() ? program.vertexShader() : m_vertex},
          {QRhiShaderStage::Fragment, program.shader()}});
-    QRhiVertexInputLayout layout;
+    QRhiVertexInputLayout vertexLayout;
     if (program.meshPass()) {
         slot->setSampleCount(meshSamples(program, m_device.rhi()));
         slot->setDepthTest(true);
         slot->setDepthWrite(true);
         slot->setDepthOp(QRhiGraphicsPipeline::Less);
         if (!program.geometry().vertices.empty()) {
-            layout.setBindings({{sizeof(ShaderMeshVertex)}});
-            layout.setAttributes({{0, 0, QRhiVertexInputAttribute::Float3, offsetof(ShaderMeshVertex, position)},
-                                  {0, 1, QRhiVertexInputAttribute::Float3, offsetof(ShaderMeshVertex, normal)},
-                                  {0, 2, QRhiVertexInputAttribute::Float2, offsetof(ShaderMeshVertex, uv)}});
+            vertexLayout.setBindings({{sizeof(ShaderMeshVertex)}});
+            vertexLayout.setAttributes({{0, 0, QRhiVertexInputAttribute::Float3, offsetof(ShaderMeshVertex, position)},
+                                        {0, 1, QRhiVertexInputAttribute::Float3, offsetof(ShaderMeshVertex, normal)},
+                                        {0, 2, QRhiVertexInputAttribute::Float2, offsetof(ShaderMeshVertex, uv)}});
         }
     }
-    slot->setVertexInputLayout(layout);
+    slot->setVertexInputLayout(vertexLayout);
     if (program.depthOutput()) {
         const QRhiGraphicsPipeline::TargetBlend blends[2]{};
         slot->setTargetBlends(std::begin(blends), std::end(blends));
     }
-    // The program gives the layout its storage buffers, if it has some.
-    slot->setShaderResourceBindings(bindings(0, 0, nullptr, &program));
+    // The program gives the layout its storage buffers and per-binding stages.
+    slot->setShaderResourceBindings(layout.get());
     slot->setRenderPassDescriptor(pass);
     if (!slot->create()) {
         throw std::runtime_error("failed to create the pipeline for shader " + program.id().toStdString());
     }
-    return slot.get();
+    entry.layout = std::move(layout);
+    entry.pipeline = std::move(slot);
+    return entry.pipeline.get();
 }
 
 QRhiComputePipeline* PostChain::computePipeline(const ShaderProgram& program)
 {
-    std::unique_ptr<QRhiComputePipeline>& slot = m_computePipelines[&program];
-    if (slot)
-        return slot.get();
-    slot.reset(m_device.rhi()->newComputePipeline());
+    ComputePipeline& entry = m_computePipelines[&program];
+    if (entry.pipeline)
+        return entry.pipeline.get();
+    auto layout = layoutBindings(&program);
+    std::unique_ptr<QRhiComputePipeline> slot(m_device.rhi()->newComputePipeline());
     slot->setShaderStage({QRhiShaderStage::Compute, program.shader()});
     // The program gives the layout its storage buffers and their access.
-    slot->setShaderResourceBindings(bindings(0, 0, nullptr, &program));
+    slot->setShaderResourceBindings(layout.get());
     if (!slot->create())
         throw std::runtime_error("failed to create the compute pipeline for shader " + program.id().toStdString());
-    return slot.get();
+    entry.layout = std::move(layout);
+    entry.pipeline = std::move(slot);
+    return entry.pipeline.get();
 }
 
 void PostChain::clearGraphBuffer(RenderFrame& frame, QRhiBuffer* buffer, std::uint32_t bytes)
 {
     QRhi* rhi = m_device.rhi();
-    const auto resources = [&](QRhiBuffer* target) {
+    const auto makeBindings = [&](QRhiBuffer* target) {
         std::unique_ptr<QRhiShaderResourceBindings> slot(rhi->newShaderResourceBindings());
         slot->setBindings({QRhiShaderResourceBinding::bufferStore(0, QRhiShaderResourceBinding::ComputeStage, target)});
         if (!slot->create())
             throw std::runtime_error("graph clear bindings failed");
-        m_bindings.push_back(std::move(slot));
-        return m_bindings.back().get();
+        return slot;
     };
     if (!m_clearPipeline) {
-        m_clearPipeline.reset(rhi->newComputePipeline());
-        m_clearPipeline->setShaderStage({QRhiShaderStage::Compute, m_clearShader});
-        m_clearPipeline->setShaderResourceBindings(resources(layoutStorage()));
-        if (!m_clearPipeline->create())
+        auto layout = makeBindings(nullptr);
+        std::unique_ptr<QRhiComputePipeline> pipeline(rhi->newComputePipeline());
+        pipeline->setShaderStage({QRhiShaderStage::Compute, m_clearShader});
+        pipeline->setShaderResourceBindings(layout.get());
+        if (!pipeline->create())
             throw std::runtime_error("graph clear pipeline failed");
+        m_clearLayout = std::move(layout);
+        m_clearPipeline = std::move(pipeline);
     }
     // One invocation for each 4-byte word, in groups of 256 (graph_clear.comp):
     // 32,768 groups for the largest buffer.
     constexpr std::uint32_t Group = 256;
     auto* cb = frame.commands();
-    QRhiShaderResourceBindings* bound = resources(buffer);
+    auto resources = makeBindings(buffer);
+    QRhiShaderResourceBindings* bound = resources.get();
+    m_bindings.push_back(std::move(resources));
     frame.beginComputePass();
     cb->setComputePipeline(m_clearPipeline.get());
     cb->setShaderResources(bound);
@@ -1341,20 +1470,67 @@ void PostChain::clearGraphBuffer(RenderFrame& frame, QRhiBuffer* buffer, std::ui
     frame.endComputePass();
 }
 
-QRhiGraphicsPipeline* PostChain::pickPipeline(const ShaderProgram& program)
+QRhiGraphicsPipeline* PostChain::resolvePipeline(QRhiRenderPassDescriptor* pass)
 {
-    std::unique_ptr<QRhiGraphicsPipeline>& slot = m_pickPipelines[&program];
+    std::unique_ptr<QRhiGraphicsPipeline>& slot = m_resolvePipelines[pass];
     if (slot)
         return slot.get();
+    QRhi* rhi = m_device.rhi();
+    if (!m_resolveLayout) {
+        m_resolveLayout.reset(rhi->newShaderResourceBindings());
+        m_resolveLayout->setBindings(
+            {QRhiShaderResourceBinding::sampledTexture(0, QRhiShaderResourceBinding::FragmentStage, nullptr, nullptr)});
+        if (!m_resolveLayout->create())
+            throw std::runtime_error("mesh resolve layout bindings failed");
+    }
+    std::unique_ptr<QRhiGraphicsPipeline> pipeline(rhi->newGraphicsPipeline());
+    pipeline->setTopology(QRhiGraphicsPipeline::Triangles);
+    pipeline->setFlags(QRhiGraphicsPipeline::UsesScissor);
+    pipeline->setShaderStages({{QRhiShaderStage::Vertex, m_vertex}, {QRhiShaderStage::Fragment, m_resolveShader}});
+    pipeline->setVertexInputLayout({});
+    pipeline->setShaderResourceBindings(m_resolveLayout.get());
+    pipeline->setRenderPassDescriptor(pass);
+    if (!pipeline->create())
+        throw std::runtime_error("failed to create the mesh resolve pipeline");
+    slot = std::move(pipeline);
+    return slot.get();
+}
+
+void PostChain::resolveMultisample(RenderFrame& frame, QRhiTexture* source, QRhiTextureRenderTarget* target, QSize size)
+{
+    QRhi* rhi = m_device.rhi();
+    std::unique_ptr<QRhiShaderResourceBindings> resources(rhi->newShaderResourceBindings());
+    resources->setBindings({QRhiShaderResourceBinding::sampledTexture(0, QRhiShaderResourceBinding::FragmentStage,
+                                                                      source, m_device.atlasSampler())});
+    if (!resources->create())
+        throw std::runtime_error("mesh resolve bindings failed");
+    QRhiShaderResourceBindings* bound = resources.get();
+    m_bindings.push_back(std::move(resources));
+    auto* cb = frame.commands();
+    frame.beginPass(target, Qt::transparent, {1.0f, 0});
+    cb->setGraphicsPipeline(resolvePipeline(target->renderPassDescriptor()));
+    cb->setViewport({0, 0, float(size.width()), float(size.height())});
+    cb->setScissor(scissorFor(QRect(QPoint(), size), size));
+    cb->setShaderResources(bound);
+    cb->draw(3);
+    frame.endPass();
+}
+
+QRhiGraphicsPipeline* PostChain::pickPipeline(const ShaderProgram& program)
+{
+    GraphicsPipeline& entry = m_pickPipelines[&program];
+    if (entry.pipeline)
+        return entry.pipeline.get();
     if (!m_pick || !m_pick->pass || m_failedPickPrograms.contains(&program))
         return nullptr;
-    slot.reset(m_device.rhi()->newGraphicsPipeline());
+    auto layout = layoutBindings(nullptr);
+    std::unique_ptr<QRhiGraphicsPipeline> slot(m_device.rhi()->newGraphicsPipeline());
     slot->setTopology(QRhiGraphicsPipeline::Triangles);
     slot->setFlags(QRhiGraphicsPipeline::UsesScissor);
     slot->setShaderStages(
         {{QRhiShaderStage::Vertex, m_vertex}, {QRhiShaderStage::Fragment, program.overviewCardShader()}});
     slot->setVertexInputLayout({});
-    slot->setShaderResourceBindings(bindings(0, 0));
+    slot->setShaderResourceBindings(layout.get());
     // Write only red and green (the card number): blue holds the pass's canary from the
     // clear color so collectOverviewCardPick() can verify the GPU wrote it.
     QRhiGraphicsPipeline::TargetBlend blend;
@@ -1364,10 +1540,11 @@ QRhiGraphicsPipeline* PostChain::pickPipeline(const ShaderProgram& program)
     if (!slot->create()) {
         qCWarning(lcRender) << "The overview card test of" << program.id() << "cannot be drawn";
         m_failedPickPrograms.insert(&program);
-        slot.reset();
         return nullptr;
     }
-    return slot.get();
+    entry.layout = std::move(layout);
+    entry.pipeline = std::move(slot);
+    return entry.pipeline.get();
 }
 
 bool PostChain::hasOverviewCard() const
@@ -1511,7 +1688,9 @@ void PostChain::recordOverviewCardPick(RenderFrame& frame, const ShaderRegionSta
         TerminalUniforms u;
         fill(u, region, time, *draw.program);
         updates->updateDynamicBuffer(uniformBuffer(ubo), 0, sizeof u, &u);
-        draw.resources = bindings(ubo, 0, nullptr, draw.program, nullptr, updates);
+        // The pick pipeline uses m_vertex and overviewCardShader() with layoutBindings(nullptr).
+        // Pass draw.program only as values so its images and overrides match that layout.
+        draw.resources = bindings(ubo, 0, nullptr, nullptr, nullptr, updates, nullptr, draw.program);
     }
     m_pick->canary = (m_pick->canary % 255) + 1;
     auto* cb = frame.commands();
@@ -1570,17 +1749,31 @@ QRhiGraphicsPipeline* PostChain::compositePipeline()
     if (m_composite) {
         return m_composite.get();
     }
-    const int first = FirstLayerTexture;
-    m_composite.reset(m_device.rhi()->newGraphicsPipeline());
-    m_composite->setTopology(QRhiGraphicsPipeline::Triangles);
-    m_composite->setFlags(QRhiGraphicsPipeline::UsesScissor);
-    m_composite->setShaderStages({{QRhiShaderStage::Vertex, m_vertex}, {QRhiShaderStage::Fragment, m_compositeShader}});
-    m_composite->setVertexInputLayout({});
-    m_composite->setShaderResourceBindings(compositeBindings(0, first, first + 1, first + 2, first + 3));
-    m_composite->setRenderPassDescriptor(m_gridPass.get());
-    if (!m_composite->create()) {
+    QRhi* rhi = m_device.rhi();
+    if (!m_compositeLayout) {
+        const auto stage = QRhiShaderResourceBinding::FragmentStage;
+        m_compositeLayout.reset(rhi->newShaderResourceBindings());
+        m_compositeLayout->setBindings({
+            QRhiShaderResourceBinding::uniformBuffer(0, stage, nullptr),
+            QRhiShaderResourceBinding::sampledTexture(1, stage, nullptr, nullptr),
+            QRhiShaderResourceBinding::sampledTexture(2, stage, nullptr, nullptr),
+            QRhiShaderResourceBinding::sampledTexture(3, stage, nullptr, nullptr),
+            QRhiShaderResourceBinding::sampledTexture(4, stage, nullptr, nullptr),
+        });
+        if (!m_compositeLayout->create())
+            throw std::runtime_error("layer composite layout bindings failed");
+    }
+    std::unique_ptr<QRhiGraphicsPipeline> pipeline(rhi->newGraphicsPipeline());
+    pipeline->setTopology(QRhiGraphicsPipeline::Triangles);
+    pipeline->setFlags(QRhiGraphicsPipeline::UsesScissor);
+    pipeline->setShaderStages({{QRhiShaderStage::Vertex, m_vertex}, {QRhiShaderStage::Fragment, m_compositeShader}});
+    pipeline->setVertexInputLayout({});
+    pipeline->setShaderResourceBindings(m_compositeLayout.get());
+    pipeline->setRenderPassDescriptor(m_gridPass.get());
+    if (!pipeline->create()) {
         throw std::runtime_error("failed to create the layer composite pipeline");
     }
+    m_composite = std::move(pipeline);
     return m_composite.get();
 }
 
@@ -1738,19 +1931,28 @@ std::optional<PostChain::BufferInputs> PostChain::runGraph(RenderFrame& frame, c
             : f == GraphFormat::R32f   ? QRhiTexture::R32F
                                        : QRhiTexture::RGBA16F;
     };
+    // Resolve multisampled mesh targets in a fragment pass rather than via
+    // Vulkan render-pass resolve attachments: avoids RADV GFX12 compute-resolve
+    // DCC corruption and transitions the MSAA texture to SHADER_READ_ONLY_OPTIMAL
+    // so QRhi tracks cross-frame barriers cleanly.
+    const bool shaderResolve = rhi->isFeatureSupported(QRhi::MultisampleTexture);
     // The render target that writes @p color, and @p aux beside it. A mesh
-    // pass draws with its depth buffer, and into its multisampled textures,
-    // which resolve into the targets.
+    // pass draws with its depth buffer, and into its multisampled textures
+    // when its target has samples.
     const auto renderTarget = [&](GraphTargetState& color, int colorSide, GraphTargetState* aux, int auxSide,
                                   GraphMeshState* mesh) -> QRhiTextureRenderTarget* {
-        QRhiTexture* colorTexture = color.textures[colorSide].get();
-        QRhiTexture* auxTexture = aux ? aux->textures[auxSide].get() : nullptr;
+        const bool msaa = mesh && mesh->multisampleColor;
+        QRhiTexture* colorTexture =
+            msaa && shaderResolve ? mesh->multisampleColor.get() : color.textures[colorSide].get();
+        QRhiTexture* auxTexture = !aux ? nullptr
+            : msaa && shaderResolve    ? mesh->multisampleAux.get()
+                                       : aux->textures[auxSide].get();
         QRhiRenderBuffer* depth = mesh ? mesh->depth.get() : nullptr;
         auto& target = state.renderTargets[{colorTexture, auxTexture, depth}];
         if (!target) {
             QRhiColorAttachment colorAttachment(colorTexture);
             QRhiColorAttachment auxAttachment(auxTexture);
-            if (mesh && mesh->multisampleColor) {
+            if (msaa && !shaderResolve) {
                 colorAttachment = QRhiColorAttachment(mesh->multisampleColor.get());
                 colorAttachment.setResolveTexture(colorTexture);
                 if (auxTexture) {
@@ -1855,8 +2057,11 @@ std::optional<PostChain::BufferInputs> PostChain::runGraph(RenderFrame& frame, c
             uploadBatch()->uploadStaticBuffer(b.buffer.get(), 0, quint32(zeros.size()), zeros.constData());
         }
     };
-    // A new texture for target @p settings at @p size, its sides as zeros.
-    const auto makeTarget = [&](GraphTargetState& t, const GraphTarget& settings, QSize size) {
+    // A new texture for target @p settings at @p size. Feedback targets clear
+    // their read side so inputs see zeros before a pass writes it. Non-feedback
+    // targets clear only when requested (for example, a blocked pack pass whose
+    // writer does not run), avoiding a back-to-back write hazard on frame 0.
+    const auto makeTarget = [&](GraphTargetState& t, const GraphTarget& settings, QSize size, bool clear) {
         t = GraphTargetState();
         t.size = size;
         t.settings.format = settings.format;
@@ -1865,9 +2070,10 @@ std::optional<PostChain::BufferInputs> PostChain::runGraph(RenderFrame& frame, c
             if (!t.textures[side]->create())
                 throw std::runtime_error("graph texture allocation failed");
         }
-        // An input reads this side as the last frame before a pass writes it.
-        frame.beginPass(renderTarget(t, t.read, nullptr, 0, nullptr), Qt::transparent, {1.0f, 0});
-        frame.endPass();
+        if (settings.feedback || clear) {
+            frame.beginPass(renderTarget(t, t.read, nullptr, 0, nullptr), Qt::transparent, {1.0f, 0});
+            frame.endPass();
+        }
     };
     if (step) {
         if (state.made < 0)
@@ -1908,6 +2114,7 @@ std::optional<PostChain::BufferInputs> PostChain::runGraph(RenderFrame& frame, c
         const auto texel = [](const GraphTarget& target) -> std::uint64_t {
             return target.format == GraphFormat::Rgba16f ? 8 : 4;
         };
+        std::set<QString> freshlyMade;
         for (const GraphProgram::Pass& pass : graph.passes()) {
             if (!pass.program || pass.compute)
                 continue;
@@ -1988,18 +2195,22 @@ std::optional<PostChain::BufferInputs> PostChain::runGraph(RenderFrame& frame, c
                 budget.bytes = bytesFor(budget.size) - fixedBytes;
                 m_bufferBytes += bytesFor(budget.size);
             }
-            makeTarget(state.targets[out.name], out.settings, budget.size);
-            if (aux)
-                makeTarget(state.targets[aux->name], aux->settings, budget.size);
+            makeTarget(state.targets[out.name], out.settings, budget.size, budget.blocked);
+            freshlyMade.insert(out.name);
+            if (aux) {
+                makeTarget(state.targets[aux->name], aux->settings, budget.size, budget.blocked);
+                freshlyMade.insert(aux->name);
+            }
         }
         makeBuffers();
         // A new region, a clock that goes back, a second offscreen slice in
         // the same frame, or the first step: feedback targets start at zeros.
+        // Skip targets freshly cleared by makeTarget() above so we do not clear twice.
         if (state.frame == 0 || state.identity != identity || time.time < state.time
             || (offscreenWindowPack && state.stepped == m_frame)) {
             for (const GraphProgram::Target& target : graph.targets()) {
                 GraphTargetState& t = state.targets.at(target.name);
-                if (!target.settings.feedback)
+                if (!target.settings.feedback || freshlyMade.contains(target.name))
                     continue;
                 frame.beginPass(renderTarget(t, t.read, nullptr, 0, nullptr), Qt::transparent, {1.0f, 0});
                 frame.endPass();
@@ -2062,7 +2273,7 @@ std::optional<PostChain::BufferInputs> PostChain::runGraph(RenderFrame& frame, c
             for (const GraphProgram::Target& target : graph.targets()) {
                 GraphTargetState& t = state.targets[target.name];
                 if (!kept(target)) {
-                    makeTarget(t, target.settings, GraphProgram::targetSize(target.settings, canvas));
+                    makeTarget(t, target.settings, GraphProgram::targetSize(target.settings, canvas), false);
                     continue;
                 }
                 if (t.settings.feedback && !target.settings.feedback) {
@@ -2316,6 +2527,13 @@ std::optional<PostChain::BufferInputs> PostChain::runGraph(RenderFrame& frame, c
                 }
             }
             frame.endPass();
+            if (mesh && mesh->multisampleColor && shaderResolve) {
+                resolveMultisample(frame, mesh->multisampleColor.get(), renderTarget(out, outSide, nullptr, 0, nullptr),
+                                   out.size);
+                if (aux && mesh->multisampleAux)
+                    resolveMultisample(frame, mesh->multisampleAux.get(),
+                                       renderTarget(*aux, auxSide, nullptr, 0, nullptr), aux->size);
+            }
             out.read = outSide;
             if (aux)
                 aux->read = auxSide;

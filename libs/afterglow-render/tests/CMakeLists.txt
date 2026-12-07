@@ -36,3 +36,16 @@ include(GoogleTest)
 # they take milliseconds. A test that hangs on the GPU gives the lock back
 # at its timeout; one takes about a second.
 gtest_discover_tests(afterglow_render_tests PROPERTIES RESOURCE_LOCK gpu LABELS gpu TIMEOUT 60)
+
+# Runs the graph, mesh, multisampling, overview, layer and pointer-map render
+# tests under the Vulkan validation layer (when installed) and fails on any
+# validation error or warning (vkDebug:). Skips cleanly without Wayland/Vulkan.
+add_test(NAME afterglow_render_vulkan_validation
+    COMMAND afterglow_render_tests
+        --gtest_filter=Render.*Mesh*:Render.*Graph*:Render.*Multisamp*:Render.*Overview*:Render.*Layer*:Render.*Pointer*)
+set_tests_properties(afterglow_render_vulkan_validation PROPERTIES
+    ENVIRONMENT "AFTERGLOW_VULKAN_VALIDATION=1"
+    FAIL_REGULAR_EXPRESSION "vkDebug:"
+    RESOURCE_LOCK gpu
+    LABELS gpu
+    TIMEOUT 60)
