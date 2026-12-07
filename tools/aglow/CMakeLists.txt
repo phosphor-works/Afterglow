@@ -220,6 +220,7 @@ if(BUILD_TESTING)
                  COMMAND ${CMAKE_COMMAND} -DRESULT=${result} "-DREGEX=${regex}" ${AGLOW_RUN_OPTIONS}
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/RunCheck.cmake" -- ${ARGN})
         set_tests_properties(${name} PROPERTIES TIMEOUT 60)
+        phosphor_apply_command_test_isolation(${name})
     endfunction()
     string(REPLACE "." "\\." AGLOW_VERSION_REGEX "${PROJECT_VERSION}")
     aglow_add_run_test(aglow_version 0 "^aglow ${AGLOW_VERSION_REGEX} \\(protocol [0-9]+\\)" $<TARGET_FILE:aglow> --version)
@@ -242,6 +243,7 @@ if(BUILD_TESTING)
                  COMMAND ${CMAKE_COMMAND} -DREADELF=${CMAKE_READELF} -DBINARY=$<TARGET_FILE:aglow>
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/CheckStatic.cmake")
         set_tests_properties(aglow_static PROPERTIES TIMEOUT 60)
+        phosphor_apply_command_test_isolation(aglow_static)
     elseif(AGLOW_STATIC)
         message(STATUS "aglow: readelf was not found, so the aglow_static test is left out (install binutils to add it)")
     endif()
@@ -327,6 +329,7 @@ if(BUILD_TESTING AND TARGET afterglow)
                      "-DMUX_LIBS=${AGLOW_ONLY_MUX_LIBS}" "-DPRIVATE_SUBDIR=${AGLOW_ONLY_PRIVATE_SUBDIR}"
                      "-DCONFIG=$<CONFIG>" "-DJOBS=${AGLOW_ONLY_JOBS}" -P "${CMAKE_CURRENT_SOURCE_DIR}/AglowOnlyCheck.cmake")
     set_tests_properties(aglow_only_build PROPERTIES LABELS slow TIMEOUT 1800 PROCESSORS ${AGLOW_ONLY_JOBS})
+    phosphor_apply_command_test_isolation(aglow_only_build)
 endif()
 if(BUILD_TESTING)
     find_package(Python3 3.9 COMPONENTS Interpreter)
@@ -371,6 +374,8 @@ if(BUILD_TESTING)
         # It skips (77) on a kernel that does not show a process that waits in
         # open(), after the other cases ran.
         set_tests_properties(aglow_clipboard_cases PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+        phosphor_apply_command_test_isolation(aglow_clipboard_pty aglow_run_pty aglow_tmux_pty aglow_icat_decode
+                                              aglow_icat_external aglow_clipboard_cases)
         # What icat writes, drawn by the terminal's own renderer. It needs a
         # Vulkan driver, and it skips (77) without one.
         if(AFTERGLOW_BUILD_TOOLS)
@@ -380,6 +385,7 @@ if(BUILD_TESTING)
             # It takes its turn on the GPU with the renderer's tests (RESOURCE_LOCK gpu).
             set_tests_properties(aglow_icat_render PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu
                                  ENVIRONMENT "${AGLOW_FOREIGN_TMUX}")
+            phosphor_apply_command_test_isolation(aglow_icat_render)
         endif()
     endif()
     # The input parser and the command line, without a terminal.
@@ -392,5 +398,5 @@ if(BUILD_TESTING)
         target_link_libraries(aglow_tests PRIVATE util)
     endif()
     set_target_properties(aglow_tests PROPERTIES AUTOMOC OFF AUTOUIC OFF)
-    gtest_discover_tests(aglow_tests TEST_PREFIX "Aglow.")
+    phosphor_gtest_discover_tests(aglow_tests TEST_PREFIX "Aglow.")
 endif()

@@ -12,4 +12,4 @@ include(GoogleTest)
 # The decoders run on cut and corrupt files in the test process, with no
 # limit on their CPU time as the decoder children of aglow and aglow-mux
 # have: the timeout ends a decoder that does not return.
-gtest_discover_tests(afterglow_image_tests TEST_PREFIX "Image." PROPERTIES TIMEOUT 60)
+phosphor_gtest_discover_tests(afterglow_image_tests TEST_PREFIX "Image." PROPERTIES TIMEOUT 60)

@@ -15,4 +15,4 @@ set_target_properties(afterglow_mux_tests PROPERTIES AUTOMOC OFF AUTOUIC OFF)
 
 include(GoogleTest)
 # Each test bounds its own waits; the timeout ends a test that hangs anyway.
-gtest_discover_tests(afterglow_mux_tests TEST_PREFIX "Mux." PROPERTIES TIMEOUT 60)
+phosphor_gtest_discover_tests(afterglow_mux_tests TEST_PREFIX "Mux." PROPERTIES TIMEOUT 60)

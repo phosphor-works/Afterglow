@@ -35,7 +35,7 @@ include(GoogleTest)
 # The lock covers every test of the binary, the few that draw nothing too:
 # they take milliseconds. A test that hangs on the GPU gives the lock back
 # at its timeout; one takes about a second.
-gtest_discover_tests(afterglow_render_tests PROPERTIES RESOURCE_LOCK gpu LABELS gpu TIMEOUT 60)
+phosphor_gtest_discover_tests(afterglow_render_tests PROPERTIES RESOURCE_LOCK gpu LABELS gpu TIMEOUT 60)
 
 # Runs the graph, mesh, multisampling, overview, layer and pointer-map render
 # tests under the Vulkan validation layer (when installed) and fails on any
@@ -49,3 +49,4 @@ set_tests_properties(afterglow_render_vulkan_validation PROPERTIES
     RESOURCE_LOCK gpu
     LABELS gpu
     TIMEOUT 60)
+phosphor_apply_test_isolation(afterglow_render_tests afterglow_render_vulkan_validation)

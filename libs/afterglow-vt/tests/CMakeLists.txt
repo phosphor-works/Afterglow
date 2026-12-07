@@ -34,4 +34,4 @@ set_target_properties(afterglow_vt_tests PROPERTIES AUTOMOC OFF AUTOUIC OFF)
 include(GoogleTest)
 # A test that hangs (a parser loop that never ends) fails instead of
 # holding ctest for its default timeout.
-gtest_discover_tests(afterglow_vt_tests PROPERTIES TIMEOUT 120)
+phosphor_gtest_discover_tests(afterglow_vt_tests PROPERTIES TIMEOUT 120)

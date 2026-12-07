@@ -13507,6 +13507,8 @@ TEST_F(ScriptHostTest, AgentFleetSpawnIncludesAgyCustomPresetsAndParallelFanout)
 int main(int argc, char** argv)
 {
     // ScriptHost reads the standard locations as it starts: never the user's own.
+    // The test mode puts them under $HOME/.qttest, and CTest gives each test a
+    // HOME of its own (TestIsolationTest.cpp checks it).
     QStandardPaths::setTestModeEnabled(true);
     QCoreApplication app(argc, argv);
     ::testing::InitGoogleTest(&argc, argv);
