@@ -180,7 +180,8 @@ PointerMaps::Program* PointerMaps::program(const ShaderProgramPtr& shader)
     });
     if (!onlyCards || !description.separateImages().isEmpty() || !description.separateSamplers().isEmpty())
         return fail("its stage uses resources that a map cannot have");
-    const auto stage = QRhiShaderResourceBinding::FragmentStage | QRhiShaderResourceBinding::VertexStage;
+    // Pointer maps use post.vert, which reads no descriptors.
+    const auto stage = QRhiShaderResourceBinding::FragmentStage;
     Program result;
     for (int slot = 0; slot < Slots; ++slot) {
         std::vector<QRhiShaderResourceBinding> entries;

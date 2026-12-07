@@ -628,6 +628,9 @@ private:
         /// pack target with no feedback: they bind an empty texture, zeros.
         std::uint32_t emptyChannels = 0;
     };
+    /// Layout-only bindings for pipeline creation: no texture or buffer
+    /// references, owned by the pipeline so the VkDescriptorSetLayout outlives it.
+    std::unique_ptr<QRhiShaderResourceBindings> layoutBindings(const ShaderProgram* program);
     /// @p values: the program whose images and parameter overrides the
     /// pass binds, the step's program for a pass of a graph. Null: @p program.
     QRhiShaderResourceBindings* bindings(int ubo, int texture, const ShaderRegionState* region = nullptr,
@@ -699,19 +702,39 @@ private:
     /// pass of a graph has its own, as it has its own uniforms.
     QRhiBuffer* graphPassBuffer(int index);
     std::vector<std::unique_ptr<QRhiBuffer>> m_graphPassUbos;
+    /// A cached pipeline paired with the layout SRB whose VkDescriptorSetLayout
+    /// it references. Declared in destruction-safe order: pipeline goes first.
+    struct GraphicsPipeline
+    {
+        std::unique_ptr<QRhiShaderResourceBindings> layout;
+        std::unique_ptr<QRhiGraphicsPipeline> pipeline;
+    };
+    struct ComputePipeline
+    {
+        std::unique_ptr<QRhiShaderResourceBindings> layout;
+        std::unique_ptr<QRhiComputePipeline> pipeline;
+    };
     /// The pipeline of a compute pass of a graph.
     QRhiComputePipeline* computePipeline(const ShaderProgram& program);
-    std::map<const ShaderProgram*, std::unique_ptr<QRhiComputePipeline>> m_computePipelines;
+    std::map<const ShaderProgram*, ComputePipeline> m_computePipelines;
     /// Writes zeros into @p buffer, a graph buffer with clear = "frame", in a
     /// compute pass of its own.
     void clearGraphBuffer(RenderFrame& frame, QRhiBuffer* buffer, std::uint32_t bytes);
     QShader m_clearShader;
+    std::unique_ptr<QRhiShaderResourceBindings> m_clearLayout;
     std::unique_ptr<QRhiComputePipeline> m_clearPipeline;
+    /// Resolves a multisampled mesh texture into a single-sampled render target
+    /// through the graphics color block instead of a render-pass resolve attachment.
+    QRhiGraphicsPipeline* resolvePipeline(QRhiRenderPassDescriptor* pass);
+    void resolveMultisample(RenderFrame& frame, QRhiTexture* source, QRhiTextureRenderTarget* target, QSize size);
+    QShader m_resolveShader;
     /// The render-pass descriptor of a graph pass with these formats, sample
     /// count and depth buffer, shared by every graph. Declared before
-    /// m_graphs: their targets use them.
+    /// m_graphs and m_resolvePipelines: their targets and pipelines use them.
     QRhiRenderPassDescriptor* graphPass(QRhiTextureRenderTarget* target, int color, int aux, int samples, bool depth);
     std::map<std::tuple<int, int, int, bool>, std::unique_ptr<QRhiRenderPassDescriptor>> m_graphPasses;
+    std::unique_ptr<QRhiShaderResourceBindings> m_resolveLayout;
+    std::map<const QRhiRenderPassDescriptor*, std::unique_ptr<QRhiGraphicsPipeline>> m_resolvePipelines;
     struct GraphTargetState;
     struct GraphMeshState;
     struct GraphStorageState;
@@ -766,15 +789,15 @@ private:
     std::unique_ptr<QRhiTextureRenderTarget> m_tabAtlasTarget;
     std::unique_ptr<QRhiTextureRenderTarget> m_tabAtlasClearTarget; ///< the same texture, cleared first
     bool m_tabAtlasCleared = false; ///< this frame's first tile cleared the atlas
-    std::map<std::pair<const ShaderProgram*, const QRhiRenderPassDescriptor*>, std::unique_ptr<QRhiGraphicsPipeline>>
-        m_pipelines;
+    std::map<std::pair<const ShaderProgram*, const QRhiRenderPassDescriptor*>, GraphicsPipeline> m_pipelines;
     /// The overview pick: one request at a time, and the last result.
     struct Pick;
     std::unique_ptr<Pick> m_pick;
-    std::map<const ShaderProgram*, std::unique_ptr<QRhiGraphicsPipeline>> m_pickPipelines;
+    std::map<const ShaderProgram*, GraphicsPipeline> m_pickPipelines;
     std::set<const ShaderProgram*> m_failedPickPrograms; ///< logged once: their card test cannot be drawn
     QShader m_vertex;
     QShader m_compositeShader;
+    std::unique_ptr<QRhiShaderResourceBindings> m_compositeLayout;
     std::unique_ptr<QRhiGraphicsPipeline> m_composite;
 
     QSize m_size;

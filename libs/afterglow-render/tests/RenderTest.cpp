@@ -8157,6 +8157,132 @@ TEST_F(Render, AGraphMeshPassTakesItsVerticesFromABuffer)
     renderer->endGraph(23);
 }
 
+TEST_F(Render, MultisampledMeshWithAuxTargetResolvesAcrossFramesAndResize)
+{
+    if (!s_device->rhi()->supportedSampleCounts().contains(4))
+        GTEST_SKIP() << "no 4x multisampling";
+    GraphSpec spec;
+    spec.id = QStringLiteral("mesh-msaa-aux");
+    GraphTarget scene;
+    scene.samples = 4;
+    scene.format = GraphFormat::Rgba16f;
+    scene.feedback = true;
+    spec.targets[QStringLiteral("scene")] = scene;
+    GraphTarget depth;
+    depth.samples = 4;
+    depth.format = GraphFormat::R32f;
+    spec.targets[QStringLiteral("depth")] = depth;
+    GraphPass draw =
+        graphPassOf("draw", "scene", "vec4 pTerminal(vec2 uv){depthBuffer=vec4(0.5,0,0,1);return vec4(1,0,0,1);}");
+    draw.kind = GraphPass::Kind::Mesh;
+    draw.auxOutput = QStringLiteral("depth");
+    draw.vertex = R"(vec4 pMesh(){
+        vec2 points[3]=vec2[3](vec2(-0.8,-0.7),vec2(0.7,-0.6),vec2(-0.45,0.8));
+        return vec4(points[gl_VertexIndex],0.5,1);
+    })";
+    draw.vertexCount = 3;
+    spec.passes.push_back(draw);
+    spec.passes.push_back(graphPassOf(
+        "show", "out",
+        "vec4 pTerminal(vec2 uv){"
+        "vec4 s=texelFetch(in_scene,ivec2(gl_FragCoord.xy),0);"
+        "float d=texelFetch(in_depth,ivec2(gl_FragCoord.xy),0).r;"
+        "return vec4(s.r,d,0,1);}",
+        {{QStringLiteral("scene"), graphTarget("scene")}, {QStringLiteral("depth"), graphTarget("depth")}}));
+    QString error;
+    const auto compiled = ShaderProgram::compileGraph(spec, 25, &error);
+    ASSERT_TRUE(compiled) << error.toStdString();
+    ShaderChains chains;
+    chains.window = {compiled->instance(QStringLiteral("graph-25"))};
+    renderer->setShaderChains(chains);
+    terminal->feed("\x1b[?25l");
+    snapshot.capture(*terminal);
+
+    auto checkSize = [&](QSize size, int frames) {
+        WindowRenderer::Pane pane{&snapshot, {}};
+        pane.params.rect = QRect(QPoint(0, 0), size);
+        pane.params.focused = true;
+        QImage image;
+        for (int f = 0; f < frames; ++f) {
+            renderer->setClockOverride(float(f + 1));
+            image = renderer->renderToImage(size, {pane}, {}, 0xff000000u);
+        }
+        int partialRed = 0;
+        int partialDepth = 0;
+        for (int y = 0; y < image.height(); ++y)
+            for (int x = 0; x < image.width(); ++x) {
+                const QRgb px = image.pixel(x, y);
+                if (qRed(px) > 20 && qRed(px) < 235)
+                    ++partialRed;
+                if (qGreen(px) > 10 && qGreen(px) < 115)
+                    ++partialDepth;
+            }
+        EXPECT_GT(partialRed, 10);
+        EXPECT_GT(partialDepth, 10);
+        // Triangle interior near (-0.2, 0.0): full red and 0.5 depth (~128 green).
+        const QPoint inside(size.width() * 2 / 5, size.height() / 2);
+        EXPECT_PIXEL_NEAR(image, inside, qRgb(255, 128, 0), 10);
+    };
+    checkSize(QSize(Cols * cw, Rows * ch), 4);
+    checkSize(QSize(Cols * cw + 32, Rows * ch + 16), 2);
+}
+
+TEST_F(Render, VertexSampledTextureAndFragmentSampledTextureCoexistAcrossFrames)
+{
+    if (!s_device->rhi()->supportedSampleCounts().contains(4))
+        GTEST_SKIP() << "no 4x multisampling";
+    // Pass 1 writes a feedback texture. Pass 2 (mesh) samples it only in the
+    // vertex stage. Pass 3 samples both pass 1 and pass 2 only in the fragment stage.
+    GraphSpec spec;
+    spec.id = QStringLiteral("vert-and-frag-samplers");
+    GraphTarget heat;
+    heat.feedback = true;
+    heat.format = GraphFormat::Rgba16f;
+    spec.targets[QStringLiteral("heat")] = heat;
+    GraphTarget scene;
+    scene.samples = 4;
+    scene.format = GraphFormat::Rgba16f;
+    spec.targets[QStringLiteral("scene")] = scene;
+    spec.passes.push_back(
+        graphPassOf("heat", "heat", "vec4 pTerminal(vec2 uv){return vec4(min(texture(in_prev,uv).r+0.25,1.0),0,0,1);}",
+                    {{QStringLiteral("prev"), graphTarget("heat", true)}}));
+    GraphPass mesh =
+        graphPassOf("mesh", "scene", "layout(location=0) in float v; vec4 pTerminal(vec2 uv){return vec4(v,0,0,1);}",
+                    {{QStringLiteral("heat"), graphTarget("heat")}});
+    mesh.kind = GraphPass::Kind::Mesh;
+    mesh.vertex = R"(
+        #include <terminal_multipass.glsl>
+        layout(location=0) out float v;
+        vec4 pMesh(){
+            v = textureLod(in_heat, vec2(0.5), 0.0).r;
+            vec2 p[3] = vec2[3](vec2(-1,-1), vec2(3,-1), vec2(-1,3));
+            return vec4(p[gl_VertexIndex], 0.5, 1.0);
+        })";
+    mesh.vertexCount = 3;
+    spec.passes.push_back(mesh);
+    spec.passes.push_back(graphPassOf(
+        "show", "out", "vec4 pTerminal(vec2 uv){return vec4(texture(in_scene,uv).r, texture(in_heat,uv).r, 0.0, 1.0);}",
+        {{QStringLiteral("heat"), graphTarget("heat")}, {QStringLiteral("scene"), graphTarget("scene")}}));
+    QString error;
+    const auto compiled = ShaderProgram::compileGraph(spec, 26, &error);
+    ASSERT_TRUE(compiled) << error.toStdString();
+    ShaderChains chains;
+    chains.window = {compiled->instance(QStringLiteral("graph-26"))};
+    renderer->setShaderChains(chains);
+    terminal->feed("\x1b[?25l");
+    snapshot.capture(*terminal);
+    const QSize size(Cols * cw, Rows * ch);
+    WindowRenderer::Pane pane{&snapshot, {}};
+    pane.params.rect = QRect(QPoint(0, 0), size);
+    pane.params.focused = true;
+    QImage image;
+    for (int f = 1; f <= 4; ++f) {
+        renderer->setClockOverride(float(f));
+        image = renderer->renderToImage(size, {pane}, {}, 0xff000000u);
+    }
+    EXPECT_PIXEL_NEAR(image, cellCenter(10, 2), qRgb(255, 255, 0), 10);
+}
+
 TEST_F(Render, AWindowBackgroundGraphStepsOneTimeInAFrameOverTwoPanesAndKeepsItsHistoryThroughASplit)
 {
     terminal->feed("\x1b[?25l");

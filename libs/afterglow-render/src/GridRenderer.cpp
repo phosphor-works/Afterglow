@@ -1448,6 +1448,37 @@ void WindowRenderer::initResources(FontResources& res)
     ensureBindings(res);
 }
 
+QRhiShaderResourceBindings* WindowRenderer::gridLayout()
+{
+    if (!m_gridLayout) {
+        const auto stages = QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage;
+        m_gridLayout.reset(m_device.rhi()->newShaderResourceBindings());
+        m_gridLayout->setBindings({
+            QRhiShaderResourceBinding::uniformBuffer(0, stages, nullptr),
+            QRhiShaderResourceBinding::sampledTexture(1, QRhiShaderResourceBinding::FragmentStage, nullptr, nullptr),
+            QRhiShaderResourceBinding::sampledTexture(2, QRhiShaderResourceBinding::FragmentStage, nullptr, nullptr),
+        });
+        if (!m_gridLayout->create())
+            throw std::runtime_error("grid layout binding allocation failed");
+    }
+    return m_gridLayout.get();
+}
+
+QRhiShaderResourceBindings* WindowRenderer::imageLayout()
+{
+    if (!m_imageLayout) {
+        m_imageLayout.reset(m_device.rhi()->newShaderResourceBindings());
+        m_imageLayout->setBindings({
+            QRhiShaderResourceBinding::uniformBuffer(
+                0, QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage, nullptr),
+            QRhiShaderResourceBinding::sampledTexture(1, QRhiShaderResourceBinding::FragmentStage, nullptr, nullptr),
+        });
+        if (!m_imageLayout->create())
+            throw std::runtime_error("image layout binding allocation failed");
+    }
+    return m_imageLayout.get();
+}
+
 std::unique_ptr<QRhiGraphicsPipeline> WindowRenderer::makeGridPipeline(QRhiRenderPassDescriptor* pass, GridBlend blend)
 {
     std::unique_ptr<QRhiGraphicsPipeline> p(m_device.rhi()->newGraphicsPipeline());
@@ -1472,7 +1503,7 @@ std::unique_ptr<QRhiGraphicsPipeline> WindowRenderer::makeGridPipeline(QRhiRende
         {QRhiShaderStage::Fragment, loadShader(QStringLiteral(":/afterglow/shaders/grid.frag.qsb"))},
     });
     p->setVertexInputLayout(instanceLayout());
-    p->setShaderResourceBindings(m_pageBindings.front().get());
+    p->setShaderResourceBindings(gridLayout());
     p->setRenderPassDescriptor(pass);
     if (!p->create()) {
         throw std::runtime_error("failed to create the grid pipeline");
@@ -1480,8 +1511,7 @@ std::unique_ptr<QRhiGraphicsPipeline> WindowRenderer::makeGridPipeline(QRhiRende
     return p;
 }
 
-std::unique_ptr<QRhiGraphicsPipeline>
-WindowRenderer::makeImagePipeline(QRhiRenderPassDescriptor* pass, QRhiShaderResourceBindings* layout, bool crossfade)
+std::unique_ptr<QRhiGraphicsPipeline> WindowRenderer::makeImagePipeline(QRhiRenderPassDescriptor* pass, bool crossfade)
 {
     std::unique_ptr<QRhiGraphicsPipeline> p(m_device.rhi()->newGraphicsPipeline());
     QRhiGraphicsPipeline::TargetBlend blend = premultipliedBlend();
@@ -1501,8 +1531,7 @@ WindowRenderer::makeImagePipeline(QRhiRenderPassDescriptor* pass, QRhiShaderReso
         {QRhiShaderStage::Fragment, loadShader(QStringLiteral(":/afterglow/shaders/image.frag.qsb"))},
     });
     p->setVertexInputLayout(instanceLayout());
-    // Any image binding set has the same layout, so the first one serves.
-    p->setShaderResourceBindings(layout);
+    p->setShaderResourceBindings(imageLayout());
     p->setRenderPassDescriptor(pass);
     if (!p->create()) {
         throw std::runtime_error("failed to create the image pipeline");
@@ -2641,7 +2670,7 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
             }
             QRhiShaderResourceBindings* srb = imageBindings(it->second.first, it->second.second);
             if (!gridPipelines->image) {
-                gridPipelines->image = makeImagePipeline(gridPass, srb);
+                gridPipelines->image = makeImagePipeline(gridPass);
             }
             cb->setGraphicsPipeline(gridPipelines->image.get());
             cb->setViewport({0, 0, float(px.width()), float(px.height())});
@@ -2663,7 +2692,7 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
         // High bit keeps chrome serials apart from image texture serials.
         QRhiShaderResourceBindings* srb = imageBindings(overlayTexture, overlaySerial | (1ull << 63));
         if (!target.pipelines->image) {
-            target.pipelines->image = makeImagePipeline(target.renderPass, srb);
+            target.pipelines->image = makeImagePipeline(target.renderPass);
         }
         cb->setGraphicsPipeline(target.pipelines->image.get());
         cb->setViewport({0, 0, float(px.width()), float(px.height())});
@@ -3314,7 +3343,7 @@ void WindowRenderer::renderTo(const Target& target, const std::vector<Pane>& giv
             QRhiShaderResourceBindings* srb =
                 imageBindings(m_dockFadeTexture.get(), (1ull << 62) | m_dockFadeGeneration);
             if (!target.pipelines->crossfade)
-                target.pipelines->crossfade = makeImagePipeline(target.renderPass, srb, true);
+                target.pipelines->crossfade = makeImagePipeline(target.renderPass, true);
             cb->setGraphicsPipeline(target.pipelines->crossfade.get());
             cb->setViewport({0, 0, float(px.width()), float(px.height())});
             cb->setShaderResources(srb);

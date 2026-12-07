@@ -115,8 +115,9 @@ private:
     struct Readback;
     struct Program
     {
-        std::unique_ptr<QRhiGraphicsPipeline> pipeline;
+        // Destroy the pipeline before the descriptor-set layout in bindings[0].
         std::vector<std::unique_ptr<QRhiShaderResourceBindings>> bindings; ///< one per uniform slot
+        std::unique_ptr<QRhiGraphicsPipeline> pipeline;
     };
 
     GridPtr grid(const ShaderProgramPtr& program, const QSize& canvas, const ShaderParameterValues* overrides);
